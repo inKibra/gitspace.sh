@@ -165,8 +165,9 @@ resources a turn uses.
   under **Past notes**. Notes don't expire: they survive phase moves and handle changes and close when the workspace is
   archived. No "Clear all".
 - **The agent's questions go to the holders.** In a free workspace they go to the project roles that may assign holders.
-- **Phase moves and approvals** are checked against the project role of whoever approves them or started the turn.
-  Otherwise the agent proposes and a holder whose role allows it accepts.
+- **Phase moves:** the agent moves its workspace itself, as whoever started the turn; the move is checked against that
+  person's project role (a bot's turn, against the bot's role). Approvals are checked against the role of whoever
+  approves them.
 - **Leaving:** "Let go" releases the handle. A removed person's work stays; their handles are released.
 
 ## 7. Resources: team and personal
@@ -368,7 +369,7 @@ Carried from the 2026-11-25 list, each with the suggestion it still carries:
 1. Does a new holder inherit the open questions? *Yes.*
 2. A limit on handles per person? *No.*
 3. Can a permitted non-holder change a workspace's phase? *Only holders, plus Leads.*
-4. A phase proposal with several permitted holders: *goes to all; the first accept wins.*
+4. ~~A phase proposal with several permitted holders.~~ No phase proposals: the agent moves the phase itself (section 6).
 5. The payer changes mid-turn: *usage splits by request; the turn's starter stays its author.*
 6. Handle requests: *expire after about a day; cancelled when the asker leaves or every holder lets go.*
 7. A per-viewer status ("Waiting on Rina"): *yes.*
