@@ -1,7 +1,7 @@
 # Multi-Repo Projects — Design Doc
 
-> **Status: design, decided 2026-11-28. Not built yet**, except "Copying through a machine" (section 10), which is
-> built and described for reference. The locked visual reference is the mock in
+> **Status: design, decided 2026-11-28, revised 2026-11-30 (no path migration). Not built yet**, except "Copying
+> through a machine" (section 10), which is built and described for reference. The locked visual reference is the mock in
 > `packages/account-web/src/teams-mock/` (Project settings › Repositories and the new-project "Connect repositories"
 > step in `project-setup.tsx` and `flows/project.tsx`). Examples use the mock's invented team, Crumb & Co.
 
@@ -13,7 +13,7 @@ repositories, keeps each one's sync as it works today, and adds one record that 
 A project lists several repositories. Each entry has:
 
 - **URL**;
-- **subfolder path** in the workspace;
+- **subfolder path** in new workspaces;
 - **base branch**;
 - **how it is reached:** the team's GitHub App, a machine with SSH, or **not reachable**, shown with the fix.
 
@@ -21,15 +21,26 @@ A new project ends with a **"Connect repositories"** step. **Project settings �
 
 ## 2. Layout
 
-- **Every repository sits in its own subfolder** of the workspace.
-- **One-repo projects move too**: their checkout moves into its subfolder in a **one-time path migration**.
+- **Each workspace records where each of its repositories sits** (its mount path), in its state row (section 3). The
+  layout belongs to the workspace, not the project.
+- **Existing workspaces are one repository at `.`**: they keep today's layout and today's storage names
+  (`project-<id>`, `workspace-<id>`, the origin cache, the base branch) as the one entry of their list. Nothing is
+  moved; there is no path migration.
+- **New workspaces in a multi-repo project put every repository in its own subfolder.** The workspace root is then a
+  plain folder, not a git repository; the Instructions tell agents to work inside the repository's folder.
+- **Every reader and writer is written against the list**, so a one-repo workspace is the list of one, not a second
+  format.
+- **Out of scope for now:** a one-repo project gaining a second repository. A repository at `.` can't hold another
+  inside its worktree; when this is needed, the project's base workspace is re-created in the subfolder layout and its
+  existing workspaces stay one-repo.
 - **No submodules on disk.** Plain clones side by side.
 
 ## 3. Cross-repo state
 
 A **state row in the workspace's SQLite store** records the workspace's state across repositories:
 
-- **version N**, mapping each repository to `{path, branch, head, checkpoint}`.
+- **version N**, mapping each repository to `{path, branch, head, checkpoint}`. A workspace with no row yet is its one
+  repository at `.`, from today's checkpoint.
 - **Advanced by compare-and-swap** after each repository's checkpoint has been pushed to its own Artifacts ref
   (`refs/gitspace/spaces/<space>/checkpoints/<revision>` today). A writer reads version N, pushes the checkpoint, then
   writes N+1 only if the row is still at N.
@@ -88,8 +99,8 @@ In a multi-repo project this applies per repository whose access is "a machine w
 
 ## 12. Open questions
 
-1. How existing one-repo workspaces with uncommitted work go through the path migration (moved in place on each machine,
-   or only on next materialization) is not decided.
+1. ~~How existing one-repo workspaces with uncommitted work go through the path migration.~~ No path migration
+   (section 2).
 2. Whether the bridge machine's origin cache (`origins/<projectId>.git`) becomes one cache per repository, and how it is
    named, is not decided.
 3. What a workspace created with a subset does when an agent needs a repository that wasn't cloned (clone on demand, or
@@ -101,7 +112,8 @@ In a multi-repo project this applies per repository whose access is "a machine w
 
 1. **Repositories list** in the project model, Project settings › Repositories and the "Connect repositories" step,
    with reachability and the fix.
-2. **Subfolder layout** and the one-time path migration for one-repo projects.
+2. **Mount paths:** every path reader and writer (file tools, Change Guide paths, comments on files, Drive transfers to
+   and from machines, LFS) resolves through the workspace's repository list; existing workspaces are one entry at `.`.
 3. **State row** in the workspace's SQLite store with compare-and-swap after each checkpoint push.
 4. **Per-repository conflicts** against version N; pinned runs, checks, Review and guides record the state version.
 5. **Cloud readers** resolve commits from the state row.
