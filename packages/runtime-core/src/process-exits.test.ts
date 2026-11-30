@@ -248,6 +248,43 @@ test('a Stop its machine does not confirm backs off while it fails, then waits f
   } finally { await f.close(); }
 }, 8000);
 
+test('a Stop its machine keeps refusing adds no entry to the waiting conversation, across its tries and reconnections', async () => {
+  let now = Date.now();
+  let refusing = true, attempts = 0;
+  let tried = Promise.withResolvers<void>();
+  const f = await watched(supervisor => ({
+    async wakeAt(at) { now = at; },
+    async stopProcess(input) {
+      // Each run of tries ends after 12; the conversation then waits for a reconnection.
+      if (++attempts % 12 === 0) tried.resolve();
+      if (refusing) return { status: 'interrupted', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text: 'Original process machine is unreachable' }] };
+      return { status: 'completed', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text: JSON.stringify(await supervisor.request(DaemonRequestSchema.parse(input.args))) }] };
+    },
+  }), () => now);
+  const context = withAbortSignal(AbortSignal.timeout(4000), BACKGROUND_CONTEXT);
+  const entries = async () => (await f.root.entries({}, 200, undefined, context)).items.map(entry => `${entry.id}:${entry.kind}`);
+  try {
+    const observed = f.observed();
+    f.harness.resume();
+    await awaitWithContext(observed, context);
+    const stopping = f.root.abort(context, { background: true });
+    await awaitWithContext(tried.promise, context);
+    const waiting = await entries();
+    // Two reconnections while the machine still refuses: each starts another run of tries.
+    for (let reconnection = 0; reconnection < 2; reconnection++) {
+      tried = Promise.withResolvers();
+      await f.harness.commit(async tx => { recordMachineReconnection(await tx.doc(ProcessExitsDoc)); }, context);
+      await awaitWithContext(tried.promise, context);
+    }
+    refusing = false;
+    await f.harness.commit(async tx => { recordMachineReconnection(await tx.doc(ProcessExitsDoc)); }, context);
+    await stopping;
+    expect((await f.harness.waitForTask(f.id, context)).state.outcome).toMatchObject({ status: 'aborted', reason: 'Conversation stopped' });
+    expect(attempts).toBe(37);
+    expect(await entries()).toEqual(waiting);
+  } finally { await f.close(); }
+}, 8000);
+
 /** A machine whose supervisor restarted without the process's records: the failure its executor returns, from a real
  * supervisor that never ran the process. */
 async function forgottenProcess(input: { requestId: string; attemptId: string; args: unknown }): Promise<RuntimeToolResult> {

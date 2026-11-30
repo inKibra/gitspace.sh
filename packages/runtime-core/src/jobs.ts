@@ -2,7 +2,7 @@ import { defineDoc, defineTask, type Harness, type TaskId, type TaskRuntime, typ
 import type { JsonValue } from '@earendil-works/chord/json';
 import { boundedReplay } from './documents.js';
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
-import { PROCESS_MACHINE_DETACHED, RuntimeBashCommandArgumentsSchema, RuntimeBashControlArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeJobAcceptanceSchema, RuntimeJobObservationSchema, RuntimeToolResultSchema, receiptDigest, type RuntimeToolResult, type RuntimeJobAcceptance, type RuntimeJobObservation } from '@gitspace/protocol-runtime';
+import { PROCESS_MACHINE_DETACHED, RuntimeBashCommandArgumentsSchema, RuntimeBashControlArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeJobAcceptanceSchema, RuntimeJobObservationSchema, RuntimeToolResultSchema, type RuntimeToolResult, type RuntimeJobAcceptance, type RuntimeJobObservation } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import { DaemonResponseSchema, DaemonSnapshotSchema, type DaemonSnapshot } from '@gitspace/supervisor/protocol';
 import type { OperationalServices } from './tasks.js';
@@ -285,14 +285,11 @@ export function createProcessExitTask(services: JobServices) {
         // Read before the try, so a reconnection during it is not missed.
         const checks = (await runtime.snapshot(ProcessExitsDoc, context))?.checks ?? 0;
         try {
+          // A stop try, like an observation, leaves nothing in the transcript: a stop its machine never confirms is tried
+          // again after every reconnection, for as long as the conversation waits.
           const requestId = `process-stop:${runtime.taskId}:${poll}`;
           const { restartCount: _originRestart, ...launch } = args;
           const result = await services.stopProcess({ originAttemptId: task.input.originAttemptId, conversationId: String(runtime.conversationId), taskId: String(runtime.taskId), requestId, attemptId: requestId, args: { ...launch, op: 'stop', timeoutMs: 5000 } });
-          const sha256 = await receiptDigest(result);
-          await runtime.commit(async tx => {
-            await tx.appendEntry(runtime.conversationId, { kind: 'gitspace.executor-results', data: { results: [{ attemptId: result.attemptId, sha256 }] } });
-            return { status: 'running', checkpoint: { phase: 'observe', poll, restartCount, failures, stopFailing } };
-          }, context);
           const gone = processGone(result, args.name);
           if (gone !== null) {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted', reason: `Conversation stopped; ${gone}` } }), context);
@@ -308,11 +305,6 @@ export function createProcessExitTask(services: JobServices) {
             if (restartCount !== response.daemon.restartCount) {
               const requestId = `process-stop-observation:${runtime.taskId}:${restartCount}:${poll}`;
               const previous = await services.observeProcess({ originAttemptId: task.input.originAttemptId, conversationId: String(runtime.conversationId), taskId: String(runtime.taskId), requestId, attemptId: requestId, args: { ...args, restartCount } });
-              const sha256 = await receiptDigest(previous);
-              await runtime.commit(async tx => {
-                await tx.appendEntry(runtime.conversationId, { kind: 'gitspace.executor-results', data: { results: [{ attemptId: previous.attemptId, sha256 }] } });
-                return { status: 'running', checkpoint: { phase: 'observe', poll, restartCount, failures, stopFailing } };
-              }, context);
               const text = previous.content.find(item => item.type === 'text');
               if (previous.status !== 'completed' || !text || text.type !== 'text') throw new Error('Previous process exit observation missing');
               const archived = DaemonResponseSchema.parse(JSON.parse(text.text));
