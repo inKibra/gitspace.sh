@@ -170,6 +170,33 @@ export async function publishRef(input: { remote: string; auth: GitHttpAuth; ref
   await publishSnapshotPack({ remote: input.remote, auth: input.auth, ref: input.ref, previous: input.previous ?? zero, commit: input.commit, pack }, request);
 }
 
+/** Deletes every ref the repository advertises that `keep` rejects, each only from the commit advertised for it, in
+ * one push without a pack. With none to delete, only the advertisement is read. */
+export async function deleteRefsExcept(input: { remote: string; auth: GitHttpAuth; keep: (ref: string) => boolean }, request: ArtifactsFetch = fetch): Promise<void> {
+  const base = gitRemote(input.remote).href.replace(/\/$/u, '');
+  const headers = gitAuthorizationHeaders(input.auth);
+  const signal = AbortSignal.timeout(15_000);
+  const advertised = await request(`${base}/info/refs?service=git-receive-pack`, { headers, signal, redirect: 'manual' });
+  if (!advertised.ok) throw new Error(`Git discovery failed (${advertised.status})`);
+  if (!advertised.body) throw new Error('Git discovery returned no advertisement');
+  const doomed = new Map<string, string>();
+  let capabilities: string[] = [];
+  for (const line of packets(await collectBytes(streamBytes(advertised.body, signal), 1024 * 1024))) {
+    if (line.startsWith('#')) continue;
+    const [reference = '', caps] = line.trimEnd().split('\0');
+    if (caps !== undefined) capabilities = caps.split(' ');
+    const [oid, ref] = reference.split(' ');
+    if (oid && ref?.startsWith('refs/') && /^[0-9a-f]{40}$/u.test(oid) && !input.keep(ref)) doomed.set(ref, oid);
+  }
+  if (!doomed.size) return;
+  if (!capabilities.includes('report-status') || !capabilities.includes('delete-refs')) throw new Error('Git server does not support deleting refs');
+  const commands = [...doomed].map(([ref, oid], index) => packet(`${oid} ${zero} ${ref}${index ? '' : '\0report-status delete-refs'}\n`));
+  const response = await request(`${base}/git-receive-pack`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-git-receive-pack-request', Accept: 'application/x-git-receive-pack-result' }, body: concatBytes([...commands, encoder.encode('0000')]), signal, redirect: 'manual' });
+  if (!response.ok) throw new Error(await gitHttpFailure('Git push', response));
+  const status = packets(new Uint8Array(await response.arrayBuffer())).map(line => line.trimEnd());
+  if (!status.includes('unpack ok') || [...doomed.keys()].some(ref => !status.includes(`ok ${ref}`))) throw new Error(`Git ref deletion rejected: ${status.join('; ')}`);
+}
+
 async function readGitDiscovery(remote: URL, headers: Record<string, string>, request: ArtifactsFetch) {
   const signal = AbortSignal.timeout(15_000);
   const advertised = await request(`${remote.href.replace(/\/$/u, '')}/info/refs?service=git-upload-pack`, { headers, signal, redirect: 'manual' });
@@ -348,8 +375,9 @@ function packStream(reader: PacketReader, chunks: AsyncGenerator<Uint8Array>, ve
   });
 }
 
-/** What a copy tells the source the destination holds: `haves`, and the `boundaries` below which it may hold nothing. */
-export type CopyNegotiation = { haves: readonly string[]; boundaries: readonly string[] };
+/** What a copy tells the source the destination holds: `haves`, and the `boundaries` below which it may hold nothing.
+ * `disjoint`: the destination's history continues below the window, and the source holds none of where it does. */
+export type CopyNegotiation = { haves: readonly string[]; boundaries: readonly string[]; disjoint: boolean };
 /** Destination commits a copy reads to negotiate, newest first. */
 export const NEGOTIATION_WINDOW = 256;
 const NEGOTIATION_HAVES = 32;
@@ -366,11 +394,12 @@ const NEGOTIATION_HAVES = 32;
  * holding only the source's shallow root got 173 MB with the root declared and 39 MB without. */
 export async function copyNegotiation(window: readonly { hash: string; parents: readonly string[] }[], sourceHolds: (commit: string) => Promise<boolean>): Promise<CopyNegotiation> {
   const listed = new Set(window.map(entry => entry.hash));
-  const boundaries = await Promise.all(window.map(async entry => {
+  const edges = (await Promise.all(window.map(async entry => {
     const outside = entry.parents.filter(parent => !listed.has(parent));
-    return outside.length && (await Promise.all(outside.map(sourceHolds))).some(Boolean) ? [entry.hash] : [];
-  }));
-  return { haves: window.slice(0, NEGOTIATION_HAVES).map(entry => entry.hash), boundaries: boundaries.flat() };
+    return outside.length ? [{ hash: entry.hash, held: (await Promise.all(outside.map(sourceHolds))).some(Boolean) }] : [];
+  }))).flat();
+  const boundaries = edges.filter(edge => edge.held).map(edge => edge.hash);
+  return { haves: window.slice(0, NEGOTIATION_HAVES).map(entry => entry.hash), boundaries, disjoint: edges.length > 0 && boundaries.length === 0 };
 }
 
 /** A source's upload-pack refused a pack request. `limitable`: it answered 5xx to a request carrying haves without a
@@ -450,12 +479,14 @@ export const ARTIFACTS_COPY_DEPTH = 64;
  * large is sent with less, as `smallerArtifactsPush` steps it, down to `commit` alone. A source that answers the
  * negotiation with 5xx is asked again with the same negotiation, limited the same way: Artifacts walks the whole history
  * a request with haves and no depth needs, and fails one it cannot finish with a bare 500 after 12–35 s (2026-11-28: an
- * update base whose new tip merges thousands of commits the destination lacks). Source shallow
+ * update base whose new tip merges thousands of commits the destination lacks). A `disjoint` negotiation is limited
+ * from the first request: the source cannot walk to any history below the destination's window, so the exact request
+ * would walk the source's whole history to fail the same way. Source shallow
  * boundaries travel with the pack so a copy never invents complete ancestry, except one the destination already `held`:
  * declaring it would cut the destination's own history there. No credentials follow redirects, and an interrupted
  * download fails the push (receive-pack verifies the pack before moving the ref), so it has no destination-side effect. */
 export async function transferCommit(input: { source: { remote: string; auth: GitHttpAuth | null }; destination: { remote: string; auth: GitHttpAuth }; ref: string; previous: string | null; commit: string; negotiation: CopyNegotiation; held: (commit: string) => Promise<boolean> }, request: ArtifactsFetch = fetch): Promise<void> {
-  let limit = false;
+  let limit = input.negotiation.disjoint;
   for (let depth = ARTIFACTS_COPY_DEPTH; ;) {
     const signal = AbortSignal.timeout(TRANSFER_TIMEOUT_MS);
     let opened: CommitPack;

@@ -1341,7 +1341,8 @@ test('a new workspace repository forks the base workspace repository\'s default 
       if (options?.defaultBranchOnly !== true) { interrupted.add(target); throw artifactsError('INTERNAL_ERROR', 'An internal error occurred.'); }
       const directory = join(root, `${target}.git`);
       run(root, 'init', '-q', '--bare', '-b', 'main', directory);
-      run(directory, 'fetch', '-q', '--update-shallow', `file://${gitdir}`, 'refs/heads/main:refs/heads/main');
+      // A default-branch fork carries the donor's refs/gitspace refs too, as observed live.
+      run(directory, 'fetch', '-q', '--update-shallow', `file://${gitdir}`, 'refs/heads/main:refs/heads/main', '+refs/gitspace/*:refs/gitspace/*');
       directories.set(target, directory);
       listed.add(target);
       return { id: target, name: target, description: null, defaultBranch: 'main', remote: info(target).remote, token: 'initial', tokenExpiresAt: '' };
@@ -1407,7 +1408,7 @@ test('a new workspace repository forks the base workspace repository\'s default 
     const base = join(root, 'workspace-acme.git');
     run(root, 'init', '-q', '--bare', '-b', 'main', base);
     run(work, 'branch', 'base-checkpoint', 'HEAD~1');
-    run(base, 'fetch', '-q', '--depth', '1', `file://${work}`, 'refs/heads/main:refs/heads/main', 'refs/heads/base-checkpoint:refs/gitspace/spaces/acme/checkpoints');
+    run(base, 'fetch', '-q', '--depth', '1', `file://${work}`, 'refs/heads/main:refs/heads/main', 'refs/heads/base-checkpoint:refs/gitspace/spaces/acme/checkpoints', 'refs/heads/base-checkpoint:refs/gitspace/spaces/cache-0f3a/snapshot');
     for (const [name, directory] of [['project-acme', project], ['workspace-acme', base], ['project-solo', project]] as const) {
       directories.set(name, directory);
       listed.add(name);
@@ -1429,9 +1430,12 @@ test('a new workspace repository forks the base workspace repository\'s default 
     expect(run(workspace, 'for-each-ref', '--format=%(refname) %(objectname)').split('\n').sort()).toEqual([`refs/gitspace/spaces/pr/checkpoints ${pull}`, `refs/heads/main ${tip}`]);
     expect(run(workspace, 'show', `${pull}:pull.txt`)).toBe('pull head');
     expect(run(workspace, 'fsck', '--strict', '--no-dangling')).toBe('');
-    const requests = request.mock.calls.length;
+    // A retry with nothing left to do writes nothing and fetches nothing.
+    const uploaded = uploads.length;
+    const requested = request.mock.calls.length;
     expect(await code.createWorkspaceRepository('acme', 'pr', 'project-acme', pull)).toEqual(info('workspace-pr'));
-    expect(request.mock.calls.length).toBe(requests);
+    expect(uploads).toHaveLength(uploaded);
+    expect(request.mock.calls.slice(requested).filter(([url]) => String(url).endsWith('/git-receive-pack'))).toEqual([]);
     // A retry starting from a newer commit moves the checkpoint ref the earlier attempt left.
     await Bun.write(join(work, 'pull.txt'), 'pull head, amended\n');
     run(work, 'commit', '-q', '-am', 'pull head, amended');
@@ -1507,7 +1511,7 @@ for (const protocolVersion of [0, 2] as const) for (const wording of ['code', 's
     const head = run(work, 'rev-parse', 'HEAD');
     run(root, 'clone', '-q', '--bare', work, source);
     run(root, 'init', '-q', '--bare', '-b', 'main', destination);
-    await transferCommit({ source: { remote: 'https://source.invalid/repo.git', auth: null }, destination: { remote: 'https://destination.invalid/repo.git', auth: { kind: 'bearer', token: 'write' } }, ref: 'refs/heads/main', previous: null, commit: head, negotiation: { haves: [], boundaries: [] }, held: async commit => Bun.spawnSync(['git', 'cat-file', '-e', `${commit}^{commit}`], { cwd: destination }).exitCode === 0 });
+    await transferCommit({ source: { remote: 'https://source.invalid/repo.git', auth: null }, destination: { remote: 'https://destination.invalid/repo.git', auth: { kind: 'bearer', token: 'write' } }, ref: 'refs/heads/main', previous: null, commit: head, negotiation: { haves: [], boundaries: [], disjoint: false }, held: async commit => Bun.spawnSync(['git', 'cat-file', '-e', `${commit}^{commit}`], { cwd: destination }).exitCode === 0 });
     expect(run(destination, 'rev-parse', 'refs/heads/main')).toBe(head);
     // Depth 64 (still all 20 commits) and 16 were refused; 4 commits fit.
     expect(pushes.filter(size => size > limit)).toHaveLength(2);
@@ -1727,8 +1731,8 @@ for (const protocolVersion of [0, 2] as const) test(`a copy the source cannot ne
       ref: 'refs/heads/main', previous: w, commit: head, negotiation: await copyNegotiation(artifactsLog(destination, 'refs/heads/main'), holdsCommit(source)),
       held: holdsCommit(destination),
     });
-    // The negotiated request failed; the same haves, limited to 64 commits, did not, and W was never declared shallow.
-    expect(fetches).toEqual([{ lines: [`have ${w}`], status: 500 }, { lines: ['deepen 64', `have ${w}`], status: 200 }]);
+    // The source holds nothing below W, so the haves went limited to 64 commits at once, and W was never declared shallow.
+    expect(fetches).toEqual([{ lines: ['deepen 64', `have ${w}`], status: 200 }]);
     expect(run(destination, 'rev-parse', 'refs/heads/main')).toBe(head);
     expect(run(destination, 'rev-list', '--count', 'refs/heads/main')).toBe('21');
     // W's 256 KiB file, which the destination holds, was not sent again.

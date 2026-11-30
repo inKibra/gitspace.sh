@@ -522,6 +522,32 @@ done
   expect(git(f.remote, 'for-each-ref', 'refs/gitspace/staging/')).toBe('');
 });
 
+it('deletes the staging refs cut-short publications left when it pushes in steps, and keeps those of one still running', async () => {
+  const f = fixture();
+  writeFileSync(join(f.root, 'file'), 'base'); git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', 'base');
+  const base = git(f.root, 'rev-parse', 'HEAD');
+  git(f.root, 'update-ref', f.checkpointRef, base);
+  await f.publish();
+  const running = `refs/gitspace/staging/${Date.now()}-running/0`;
+  const cutShort = `refs/gitspace/staging/${Date.now() - 2 * 60 * 60_000}-cut-short/0`;
+  git(f.root, 'push', '-q', f.remote, `${base}:${running}`, `${base}:${cutShort}`, `${base}:refs/gitspace/staging/untimed/0`);
+  const hook = join(f.remote, 'hooks/pre-receive');
+  writeFileSync(hook, `#!/bin/sh
+while read old new ref; do
+  case "$new" in 0000000000000000000000000000000000000000) continue ;; esac
+  count=$(git rev-list --count "$new" --not --all)
+  if [ "$count" -gt 3 ]; then echo "unpack artifacts_git_receive_pack_request_too_large: push carries $count commits, limit is 3" >&2; exit 1; fi
+done
+`);
+  chmodSync(hook, 0o755);
+  for (let index = 0; index < 6; index++) { writeFileSync(join(f.root, 'file'), `content ${index}`); git(f.root, 'commit', '-qam', `commit ${index}`); }
+  const head = git(f.root, 'rev-parse', 'HEAD');
+  git(f.root, 'update-ref', f.checkpointRef, head);
+  await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: head, remoteHead: base });
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(head);
+  expect(git(f.remote, 'for-each-ref', '--format=%(refname)', 'refs/gitspace/staging/')).toBe(running);
+});
+
 it('sends a single commit too large for one push as its blobs first, then the commit, leaving no staging ref', async () => {
   const f = fixture();
   // A repository's base-branch tip copied in as one commit: 134.1 MiB in one push against Artifacts' 64 MiB.

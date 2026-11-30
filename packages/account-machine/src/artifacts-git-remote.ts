@@ -223,8 +223,11 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
   const source = input.refspec.slice(input.refspec.startsWith('+') ? 1 : 0, input.refspec.lastIndexOf(':'));
   const commit = (await git(input.repositoryPath, ['rev-parse', '--verify', `${source}^{commit}`])).trim();
   input.watch.progress?.('Reading what the GitSpace repository holds, to push in steps');
-  const held = (await input.lease(lease => git(input.repositoryPath, ['ls-remote', lease.remote], lease.environment, { signal: input.watch.signal }))).split('\n')
-    .map(line => line.split('\t')[0] ?? '').filter(oid => /^[0-9a-f]{40}$/u.test(oid));
+  const advertised = (await input.lease(lease => git(input.repositoryPath, ['ls-remote', lease.remote], lease.environment, { signal: input.watch.signal }))).split('\n')
+    .map(line => line.split('\t'));
+  const held = advertised.map(([oid]) => oid ?? '').filter(oid => /^[0-9a-f]{40}$/u.test(oid));
+  // Staging refs publications cut short left here are deleted with this one's, so a repository written in steps keeps none.
+  const abandoned = advertised.map(([, ref]) => ref ?? '').filter(abandonedStaging(Date.now()));
   // Each line: a commit, then its parents.
   const commits = (await git(input.repositoryPath, ['rev-list', '--topo-order', '--reverse', '--parents', '--ignore-missing', commit, ...(held.length ? ['--not', ...held] : [])], input.shallow, { signal: input.watch.signal }))
     .split('\n').filter(Boolean).map(line => line.split(' '));
@@ -263,10 +266,11 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
     await pushPack(input);
   } finally {
     // Staging refs hold only objects the pushed ref holds too. They are deleted even after the publication was stopped,
-    // under their own deadline; any a killed process leaves, the next copy deletes (`clearStaging`). A deletion sends no
+    // under their own deadline; any a killed process leaves, the next push in steps or project copy deletes. A deletion sends no
     // objects, so it sends no shallow boundaries either (`DELETE_SHALLOW`).
     const cleanup = { signal: AbortSignal.timeout(STAGING_CLEANUP_MS) };
-    if (refs.length) await input.lease(lease => git(input.repositoryPath, [...PUSH, lease.remote, ...refs.map(ref => `:${ref}`)], { ...lease.environment, ...DELETE_SHALLOW }, cleanup), cleanup).catch(() => undefined);
+    const deleted = [...abandoned, ...refs];
+    if (deleted.length) await input.lease(lease => git(input.repositoryPath, [...PUSH, lease.remote, ...deleted.map(ref => `:${ref}`)], { ...lease.environment, ...DELETE_SHALLOW }, cleanup), cleanup).catch(() => undefined);
   }
 }
 
@@ -332,6 +336,15 @@ const LEASE_REQUEST_MS = 60_000;
 const STAGING_CLEANUP_MS = 60_000;
 /** A staging ref older than this belongs to a publication that ended without deleting it. */
 const STAGING_STALE_MS = 60 * 60_000;
+/** Whether a ref is a staging ref a publication cut short left: begun over `STAGING_STALE_MS` before `now`, or named
+ * before staging refs carried their start (no time). */
+function abandonedStaging(now: number): (ref: string) => boolean {
+  return ref => {
+    if (!ref.startsWith('refs/gitspace/staging/')) return false;
+    const started = /^refs\/gitspace\/staging\/(\d+)-/u.exec(ref);
+    return started === null || Number(started[1]) < now - STAGING_STALE_MS;
+  };
+}
 /** A push that only deletes refs reads no shallow boundaries: git 2.43's receive-pack crashed (segfault) on a
  * deletion-only push from a shallow repository into one accepting shallow updates. */
 const DELETE_SHALLOW = { GIT_SHALLOW_FILE: '/dev/null' };
@@ -442,13 +455,8 @@ export class ArtifactsGitRemote {
   async clearStaging(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; watch?: ArtifactsWatch }): Promise<number> {
     const watch = input.watch ?? {};
     const auth = await this.auth(input.binding, 'write', watch);
-    const stale = Date.now() - STAGING_STALE_MS;
     const staging = (await this.transfer(input.binding, git(input.repositoryPath, ['ls-remote', '--refs', auth.remote, 'refs/gitspace/staging/*'], auth.environment, { signal: watch.signal })))
-      .split('\n').map(line => line.split('\t')[1] ?? '').filter(ref => {
-        if (!ref.startsWith('refs/gitspace/staging/')) return false;
-        const started = /^refs\/gitspace\/staging\/(\d+)-/u.exec(ref);
-        return started === null || Number(started[1]) < stale;
-      });
+      .split('\n').map(line => line.split('\t')[1] ?? '').filter(abandonedStaging(Date.now()));
     if (!staging.length) return 0;
     watch.progress?.(`Deleting ${staging.length} staging refs cut-short publications left in ${input.binding.repository}`);
     await this.transfer(input.binding, git(input.repositoryPath, [...PUSH, auth.remote, ...staging.map(ref => `:${ref}`)], { ...auth.environment, ...DELETE_SHALLOW }, { signal: watch.signal }));

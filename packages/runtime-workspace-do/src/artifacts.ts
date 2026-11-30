@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Result, TaggedError } from 'better-result';
 import { artifactsPushRefusal, artifactsPushSize } from '@gitspace/protocol-workspace';
-import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type GitHttpAuth, type WriteSnapshotInput } from './artifacts-snapshot.js';
+import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRefsExcept, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type GitHttpAuth, type WriteSnapshotInput } from './artifacts-snapshot.js';
 import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
 export { ArtifactsSnapshotError, type RuntimeGitCheckpoint, type SnapshotMutation, type WriteSnapshotInput } from './artifacts-snapshot.js';
@@ -477,10 +477,15 @@ export class ArtifactsCodeStore {
    * Only the default branch is forked. On single-branch scratch repositories of 300,000 objects a fork of every ref took
    * 368 s or had not finished when its caller gave up (211 s, 367 s); a default-branch fork took 22–91 s. Forks of a
    * repository holding 560 MB or more fail with "An internal error occurred." in about 30 s either way (420 MB: 52 s).
-   * Resumable: a listed repository is a finished fork, and whether it holds `start` is checked. A fork runs only while
+   * Resumable: a listed repository is a finished fork, and the checkpoint ref is moved to `start` (copied when the fork
+   * lacks it) and stray refs deleted on every attempt. A fork runs only while
    * the request that started it lasts; an interrupted one leaves its name unlisted, unreadable and refusing a fork
    * (ALREADY_EXISTS) for good (still so 25 minutes later), so that name is deleted and forked again. Nothing else forks
-   * a workspace's repository before its creation activates the workspace. A failure names the part that failed. */
+   * a workspace's repository before its creation activates the workspace. A failure names the part that failed.
+   * A default-branch fork carries the donor's `refs/gitspace` refs too (2026-11-30: a base workspace's checkpoint ref
+   * and a machine cache's snapshot ref). Every ref but branches (the default one, and the workspace branch a retried
+   * creation already set) and the workspace's own `refs/gitspace/spaces/<workspaceId>/` refs is deleted, after the
+   * checkpoint ref holds `start`, so no commit the workspace starts from is left unreferenced. */
   async createWorkspaceRepository(projectId: string, workspaceId: string, source: string, start: string | null): Promise<ArtifactsRepoInfo> {
     const name = artifactsWorkspaceRepository(workspaceId);
     if (!await this.find(name)) {
@@ -489,10 +494,18 @@ export class ArtifactsCodeStore {
       try { await this.forkDefaultBranch(donor, name); }
       catch (error) { throw new Error(`Forking the default branch of ${donor} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
     }
-    if (start !== null && !await this.readCommit(name, start)) {
-      try { await this.copyCommit(source, name, `refs/gitspace/spaces/${workspaceId}/checkpoints`, start, 'replace'); }
+    const checkpointRef = `refs/gitspace/spaces/${workspaceId}/checkpoints`;
+    if (start !== null) {
+      try { await this.copyCommit(source, name, checkpointRef, start, 'replace'); }
       catch (error) { throw new Error(`Copying ${start} from ${source} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
     }
+    const repo = await this.binding.get(name);
+    try {
+      const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
+      try { await deleteRefsExcept({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, keep: ref => ref.startsWith('refs/heads/') || ref.startsWith(`refs/gitspace/spaces/${workspaceId}/`) }); }
+      catch (error) { throw new Error(`Deleting the refs ${name} carried over from its fork failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+      finally { await repo.revokeToken(token.id); }
+    } finally { await disposeArtifactsRepository(repo); }
     return this.info(name);
   }
 
