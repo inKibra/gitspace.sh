@@ -86,17 +86,30 @@ async function tree(root: string, ref: string): Promise<Map<string, Entry>> {
   }
   return entries;
 }
-/** All reachable LFS pointers, including payloads deleted from the current tree. */
+/** All reachable LFS pointers, including payloads deleted from the current tree. Every blob small enough to be a pointer
+ * is read in one `cat-file --batch`: one `cat-file blob` process per blob took 23 minutes on the first scan of a large
+ * monorepo's history (2026-11-28), where the saved inventory had no boundary yet. */
 export async function readGitLfsPointers(root: string, revisions: string[]): Promise<Map<string, GitLfsObject>> {
   const result = new Map<string, GitLfsObject>();
   if (!revisions.length) return result;
   const objects = text(await git(root, ['rev-list', '--objects', '--no-object-names', ...revisions])).trim();
   const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects}\n`));
-  for (const line of metadata.trim().split('\n')) {
+  const small = metadata.trim().split('\n').flatMap(line => {
     const [oid, kind, size] = line.split(' ');
-    if (!oid || kind !== 'blob' || Number(size) > 1024) continue;
-    const pointer = parseGitLfsPointer(await git(root, ['cat-file', 'blob', oid]));
+    return oid && kind === 'blob' && Number(size) <= 1024 ? [oid] : [];
+  });
+  if (!small.length) return result;
+  // `--batch` answers each object as `<oid> <type> <size>\n<content>\n`.
+  const contents = await git(root, ['cat-file', '--batch'], {}, `${small.join('\n')}\n`);
+  const decoder = new TextDecoder();
+  for (let at = 0; at < contents.length;) {
+    const end = contents.indexOf(10, at);
+    if (end < 0) break;
+    const size = Number(decoder.decode(contents.subarray(at, end)).split(' ')[2]);
+    if (!Number.isInteger(size)) { at = end + 1; continue; }
+    const pointer = parseGitLfsPointer(contents.subarray(end + 1, end + 1 + size));
     if (pointer) result.set(pointer.oid, pointer);
+    at = end + 1 + size + 1;
   }
   return result;
 }
