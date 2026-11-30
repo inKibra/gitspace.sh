@@ -1,5 +1,5 @@
 import { Result } from 'better-result';
-import { cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type RemoteBranchState } from '@gitspace/protocol';
+import { cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type RemoteBranchState } from '@gitspace/protocol';
 import { OriginNeedsMachineError } from './origin-access.js';
 import { readOriginHeads } from './project-remote.js';
 import { runQueuedOperation } from './cloud-workspace-lifecycle.js';
@@ -259,6 +259,7 @@ function projectSummary(row: ProjectIndexRow): CloudProjectSummary {
     source: row.source_json ? JSON.parse(row.source_json) as GitSpaceSourceProvenance : null,
     revision: row.revision,
     remote: remoteState(row),
+    repositories: projectRepositories({ repositoryReference: row.repository_reference, baseBranch: row.base_branch }),
     archivedAt: row.archived_at,
     updatedAt: row.updated_at,
   };

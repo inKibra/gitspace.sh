@@ -190,6 +190,8 @@ export const ProjectLifecycleViewCodec = wire.object({
   revision: wire.number,
   /** The base branch on the origin (`head` null: absent there); null until first checked. */
   remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean })),
+  /** The project's repositories (`projectRepositories`); absent from older servers. */
+  repositories: wire.optional(wire.array(wire.object({ id: wire.string, url: wire.nullable(wire.string), path: wire.string, baseBranch: wire.string }))),
   archivedAt: wire.nullable(wire.date),
   updatedAt: wire.date,
 });

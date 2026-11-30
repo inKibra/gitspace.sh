@@ -117,6 +117,23 @@ export const remoteBranchStateSchema = z.object({
 });
 export type RemoteBranchState = z.infer<typeof remoteBranchStateSchema>;
 
+/** One repository of a project. `id` is stable (`setRepository` may change the URL); the first is `'origin'`.
+ * `url` null: no origin (a managed scratch repository). `path`: its folder in new workspaces, `'.'` for the only one.
+ * `baseBranch` keeps the `'HEAD'` sentinel. */
+export const projectRepositorySchema = z.object({
+  id: z.string().min(1).max(64),
+  url: z.string().min(1).max(2_048).nullable(),
+  path: z.string().min(1).max(512),
+  baseBranch: z.string().min(1).max(512),
+});
+export type ProjectRepository = z.infer<typeof projectRepositorySchema>;
+
+/** A project's repositories. Every project has one, at `.`, built from its `repositoryReference` and `baseBranch`;
+ * no list is stored. */
+export function projectRepositories(project: { repositoryReference: string | null; baseBranch: string }): ProjectRepository[] {
+  return [{ id: 'origin', url: project.repositoryReference, path: '.', baseBranch: project.baseBranch }];
+}
+
 export const cloudProjectSummarySchema = z.object({
   id: z.string().min(1).max(160),
   name: z.string().min(1).max(160),
@@ -128,6 +145,8 @@ export const cloudProjectSummarySchema = z.object({
   revision: z.number().int().positive(),
   /** The base branch on the origin; null until first checked. Stored rows from before tracking decode as null. */
   remote: remoteBranchStateSchema.nullable().default(null),
+  /** `projectRepositories` of this project. Copies saved before the field lack it. */
+  repositories: z.array(projectRepositorySchema).optional(),
   archivedAt: z.string().datetime().nullable(),
   updatedAt: z.string().datetime(),
 });

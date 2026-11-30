@@ -112,6 +112,8 @@ export interface ProjectLifecycleView {
   revision: number;
   /** The base branch on the origin; null until first checked. */
   remote: RemoteBranchState | null;
+  /** The project's repositories; absent from older servers. */
+  repositories?: ReadonlyArray<{ id: string; url: string | null; path: string; baseBranch: string }>;
   archivedAt: Date | null;
   updatedAt: Date;
 }

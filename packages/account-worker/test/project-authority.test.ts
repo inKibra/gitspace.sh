@@ -409,6 +409,21 @@ describe('ProjectAuthorityDO', () => {
     // The same address again changes nothing.
     expect(await stub.setRepository(moved.revision, 'https://github.com/fork/moved.git')).toEqual(moved);
   });
+
+  it('reads a stored project row as its one repository at ., following its address and base branch with nothing stored', async () => {
+    const stub = projectEnv.PROJECT_AUTHORITY.getByName('legacy-repositories');
+    const project = await stub.bootstrap({ id: 'legacy-repositories', name: 'Meadowlark', repositoryReference: 'https://github.com/meadowlark/site.git', baseBranch: 'main', createdBy: 'user' });
+    expect(project.repositories).toEqual([{ id: 'origin', url: 'https://github.com/meadowlark/site.git', path: '.', baseBranch: 'main' }]);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockResolvedValue(null);
+    const active = await stub.setProjectLifecycle(project.revision, 'active');
+    const moved = await stub.setRepository(active.revision, 'https://github.com/meadowlark/site-v2.git');
+    const rebased = await stub.setBaseBranch(moved.revision, 'develop', 'c'.repeat(40));
+    await runInDurableObject(stub, async (_authority, state) => {
+      const restarted = new ProjectAuthorityDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      expect(restarted.getProject()).toMatchObject({ revision: rebased.revision, repositories: [{ id: 'origin', url: 'https://github.com/meadowlark/site-v2.git', path: '.', baseBranch: 'develop' }] });
+    });
+  });
 });
 
 describe('UserProjectIndexDO', () => {
