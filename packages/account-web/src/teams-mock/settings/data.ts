@@ -240,12 +240,12 @@ Use the **Web** machine profile.
 - Redis for holds and sessions: \`redis-server --port 6379\`, also with the service tool.
 
 ## Tests
-- \`bun test\` runs in CI on the pull request (GitHub Actions); its checks gate Review.
+- \`bun test\` runs in CI on the pull request (GitHub Actions).
 
 ## Fixtures
 - Ticket fixtures are in \`db/seed/\`. Ask a Lead before loading them into staging.`;
 const CRUMB_V6 = CRUMB_V5.replace('- Ticket fixtures are in `db/seed/`. Ask a Lead before loading them into staging.', '- Run the approved script `seed-staging-db` with FIXTURES=tickets (or holds). Never run psql against staging yourself.\n\n## Secrets\n- DATABASE_URL reaches only `seed-staging-db`. REDIS_URL opens in a cleared shell for 15 min after your passkey.');
-const CRUMB_V7 = CRUMB_V6.replace('Use the **Web** machine profile.', 'Use the **Web** machine profile; the **iOS** profile only for the Apple Pay sheet in `ios/`.').replace('- `bun test` runs in CI on the pull request (GitHub Actions); its checks gate Review.', '- `bun test` runs in CI on the pull request (GitHub Actions); its checks gate Review.\n- iOS: `xcodebuild test -scheme CrumbPay -destination \'platform=iOS Simulator,name=iPhone 16\'` runs in the same CI workflow.');
+const CRUMB_V7 = CRUMB_V6.replace('Use the **Web** machine profile.', 'Use the **Web** machine profile; the **iOS** profile only for the Apple Pay sheet in `ios/`.').replace('- `bun test` runs in CI on the pull request (GitHub Actions).', '- `bun test` runs in CI on the pull request (GitHub Actions).\n- iOS: `xcodebuild test -scheme CrumbPay -destination \'platform=iOS Simulator,name=iPhone 16\'` runs in the same CI workflow.');
 const LEDGER_V2 = `# How to work on Ledger
 
 Use the **Web** and **Data** machine profiles.
@@ -254,7 +254,7 @@ Use the **Web** and **Data** machine profiles.
 - \`pnpm i\`, then \`pnpm dev\`. The reconciliation notebooks run with \`uv run marimo edit notebooks/\`.
 
 ## Tests
-- \`pnpm test\` (snapshot tests) runs in CI on the pull request; its checks gate Review.`;
+- \`pnpm test\` (snapshot tests) runs in CI on the pull request.`;
 const LEDGER_V3 = `${LEDGER_V2}
 
 ## Bank fixtures
@@ -265,10 +265,10 @@ const FIELD_NOTES_V1 = `# How to work on Field notes
 Use the **Web** machine profile.
 
 - \`npm ci\`, then \`npm run dev\` for the field app. Maps need MAPBOX_TOKEN.
-- The repository has no CI: say in your report which checks you ran, since Review relies on it.`;
+- The repository has no CI: say in your report which checks you ran.`;
 export const ENV_REVISIONS: Readonly<Record<string, readonly EnvRevision[]>> = {
   crumb: [
-    { n: 8, by: 'deps-bot', when: 'Proposed 13:35', summary: 'vitest 4.1: tests run with --pool=forks', instructions: CRUMB_V7.replace('- `bun test` runs in CI on the pull request (GitHub Actions); its checks gate Review.', '- `bun test --pool=forks` runs in CI on the pull request (vitest 4.1); its checks gate Review.'), profiles: ['web', 'ios'], proposal: { from: 'Deps bot’s agent in deps-week-48', base: 7 } },
+    { n: 8, by: 'deps-bot', when: 'Proposed 13:35', summary: 'vitest 4.1: tests run with --pool=forks', instructions: CRUMB_V7.replace('- `bun test` runs in CI on the pull request (GitHub Actions).', '- `bun test --pool=forks` runs in CI on the pull request (vitest 4.1).'), profiles: ['web', 'ios'], proposal: { from: 'Deps bot’s agent in deps-week-48', base: 7 } },
     { n: 7, by: 'maya', when: 'Today 10:12', summary: 'Added the iOS machine profile', instructions: CRUMB_V7, profiles: ['web', 'ios'], proposal: null },
     { n: 6, by: 'theo', when: 'Nov 20', summary: 'Fixtures through the approved script seed-staging-db', instructions: CRUMB_V6, profiles: ['web'], proposal: null },
     { n: 5, by: 'maya', when: 'Nov 3', summary: 'Written by Set up with an agent in setup-environment', instructions: CRUMB_V5, profiles: ['web'], proposal: null },

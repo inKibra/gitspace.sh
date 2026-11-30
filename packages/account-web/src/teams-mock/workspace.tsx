@@ -102,26 +102,9 @@ export function CommitsCard({ workspaceId }: { workspaceId: string }) {
   </section>;
 }
 
-/** The gate into Review: the pull request's CI checks, read from GitHub through the GitHub App. Failing or running
- * checks hold Review; with no CI on the repository (or checks GitSpace can't read) Review relies on the agent's
- * report. Returns the line to show and why Review is held, if it is. */
-function reviewGate(row: Row): { line: ReactNode; held: string | null } {
-  const pull = row.workspace.pulls[0];
-  const checks = pull?.checks ?? null;
-  const tone = checks === 'passing' ? badgeColors.green : checks === 'failing' ? badgeColors.red : checks === 'pending' ? badgeColors.amber : badgeColors.gray;
-  const text = !pull ? 'No CI checks: Review relies on the agent’s report · no pull request yet'
-    : checks === 'passing' ? `CI checks on #${pull.number} pass · read from GitHub through the GitHub App; they gate Review`
-    : checks === 'failing' ? `CI checks on #${pull.number} fail · Review waits until the pull request’s checks pass`
-    : checks === 'pending' ? `CI checks on #${pull.number} are running · Review waits for them`
-    : checks === 'none' ? `No CI checks: Review relies on the agent’s report · #${pull.number}’s repository runs no CI`
-    : `No CI checks: Review relies on the agent’s report · GitSpace can’t read #${pull.number}’s checks`;
-  const held = pull && checks === 'failing' ? `CI checks on #${pull.number} fail: Review waits until they pass` : pull && checks === 'pending' ? `CI checks on #${pull.number} are still running: Review waits for them` : null;
-  return { held, line: <p data-review-gate={checks ?? 'unreadable'} className="flex items-center gap-1.5 text-[12px] text-muted-foreground"><span className="size-1.5 shrink-0 rounded-full" style={{ background: tone }} /><span className={checks === 'failing' ? 'text-foreground' : undefined}>{text}</span></p> };
-}
-
 /** The agent (or the bot holding the handle) asks to move the workspace on: it can't move itself; a holder whose role
  * allows the target accepts. A bot's own project role is named when it refuses; with only a bot holding, any person
- * in the project whose role allows the move accepts. Into Review, the pull request's CI checks gate it too. */
+ * in the project whose role allows the move accepts. */
 function PhaseProposal({ row, to, onAccept }: { row: Row; to: Phase; onAccept(): void }) {
   useRoles();
   const api = useMock();
@@ -130,15 +113,13 @@ function PhaseProposal({ row, to, onAccept }: { row: Row; to: Phase; onAccept():
   const bot = row.holders.map(principalOf).find((principal) => principal.kind === 'bot');
   const people = bot ? membersOf(projectId) : row.holders;
   const permitted = people.filter((id) => why(id, projectId, `phase.${to}`) === null);
-  const gate = to === 'review' ? reviewGate(row) : null;
-  const refusal = (!bot && !row.mine ? `Only a holder accepts · ${permitted.length ? names(permitted) : 'no holder'} can` : why(me, projectId, `phase.${to}`)) ?? gate?.held ?? null;
+  const refusal = (!bot && !row.mine ? `Only a holder accepts · ${permitted.length ? names(permitted) : 'no holder'} can` : why(me, projectId, `phase.${to}`)) ?? null;
   const proposer = bot ? actorLabel(bot.id) : 'The agent';
-  if (row.phase === to) return <div data-proposal="accepted" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />Moved to {PHASE_LABEL[to]} · accepted on {bot ? `${bot.name}’s` : 'the agent’s'} proposal by {api.viewer.first}</p>{gate?.line}</div>;
+  if (row.phase === to) return <div data-proposal="accepted" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />Moved to {PHASE_LABEL[to]} · accepted on {bot ? `${bot.name}’s` : 'the agent’s'} proposal by {api.viewer.first}</p></div>;
   return <section data-proposal="" className="flex flex-col gap-2 rounded-2xl border border-border px-3.5 py-3" style={{ boxShadow: `inset 3px 0 0 color-mix(in oklab, ${badgeColors.violet} 70%, transparent)` }}>
     <p className="flex items-center gap-2 text-[13px] text-foreground">{bot ? <Avatar userId={bot.id} size={16} /> : <ClipboardCheck width={15} height={15} strokeWidth={1.75} style={{ color: badgeColors.violet }} />}<span className="font-medium">{proposer} proposes moving to {PHASE_LABEL[to]}</span></p>
     {bot ? <p data-bot-refusal="" className="text-[12.5px] leading-relaxed text-muted-foreground"><span className="text-foreground">{why(bot.id, projectId, `phase.${to}`) ?? `${bot.name} may move it itself`}.</span> The lockfile diff is in the pull request. A person whose project role may move into {PHASE_LABEL[to]} accepts{permitted.length ? ` (${names(permitted)})` : ''}; it’s recorded as theirs, on {bot.name}’s proposal.</p>
       : <p className="text-[12.5px] leading-relaxed text-muted-foreground">Every requirement is met and the Change Guide is written. Agents act for the account and can’t change phase themselves; a holder whose role may move into {PHASE_LABEL[to]} accepts{permitted.length ? ` (${names(permitted)})` : ''}.</p>}
-    {gate?.line}
     <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
       <Button variant="ghost" size="compact" onClick={() => api.say(`Not yet · ${bot ? bot.name : 'the agent'} keeps working in Code`)}>Not yet</Button>
       <Tooltip content={refusal ?? `Moves ${row.name} to ${PHASE_LABEL[to]} · recorded as accepted by ${api.viewer.name}`} side="top">
@@ -328,7 +309,7 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
           </div> : null}
           {heldAsk && heldEntry ? <ResolvedRow label={heldEntry.label} about="sends when the Undo runs out" secondsLeft={Math.max(1, Math.ceil((UNDO_MS - (now - heldEntry.at)) / 1000))} onUndo={() => onUndo(heldAsk.id)} /> : null}
           {row.answered ? <p className="flex items-center gap-2 text-caption text-muted-foreground"><span className="status-dot" data-pulse="" style={{ color: '#22c55e' }} />Working on the answer…</p> : null}
-          {row.id === 'slot-holds' || row.id === 'offline-drafts' ? <PhaseProposal row={row} to="review" onAccept={() => onMovePhase('review')} /> : row.phase === 'review' && !botHolder ? <div data-review-state="" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />In Review</p>{reviewGate(row).line}</div> : null}
+          {row.id === 'slot-holds' || row.id === 'offline-drafts' ? <PhaseProposal row={row} to="review" onAccept={() => onMovePhase('review')} /> : row.phase === 'review' && !botHolder ? <div data-review-state="" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />In Review</p></div> : null}
           <ScriptTranscript workspaceId={row.id} />
           <AutofillEvents workspaceId={row.id} />
           {botHolder ? <PhaseProposal row={row} to="review" onAccept={() => onMovePhase('review')} /> : null}

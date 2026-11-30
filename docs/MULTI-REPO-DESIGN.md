@@ -94,8 +94,8 @@ In a multi-repo project this applies per repository whose access is "a machine w
    named, is not decided.
 3. What a workspace created with a subset does when an agent needs a repository that wasn't cloned (clone on demand, or
    refuse) is not decided.
-4. ~~How the CI gate into Review combines several pull requests.~~ Decided: there is no gate; each repository's pull
-   request shows its own checks where the workspace moves into Review (`ENVIRONMENT-DESIGN.md`).
+4. ~~How CI combines several pull requests at Review.~~ Not a question: phases and CI are not connected
+   (`ENVIRONMENT-DESIGN.md` §7).
 
 ## 13. Build order
 

@@ -9,7 +9,7 @@
 Today a repository describes its workspace environment in `.gitspace/`: a `bundle.json` of profiles, checks, values and
 secret names, ordered lifecycle scripts run per phase, a services list, and approvals of each script's content. A new
 workspace runs an automatic prepare turn. This design replaces that with project configuration held by GitSpace,
-machine profiles held by the team, approved scripts, and the pull request's CI shown where a workspace moves into Review.
+machine profiles held by the team, and approved scripts.
 
 ## 1. What is removed
 
@@ -42,8 +42,6 @@ Environment is a section of Project settings. It holds:
 - **Written by "Set up with an agent"**: an agent inspects the repositories and writes the first Instructions, listing
   the approved scripts to use and, before pushing, the tests CI runs.
 - **Edited by Leads**, proposed by any member (section 2).
-- When a repository has no CI, the Instructions tell agents to say in their report which checks they ran, since whoever
-  moves the workspace into Review then relies on it (section 7).
 
 ## 4. Machine profiles
 
@@ -100,16 +98,13 @@ Secrets reach work only by the delivery their rule allows (`TEAMS-DESIGN.md` ›
 There is no network-secret or proxy delivery. Known values are redacted from command output, best effort: values derived
 from a secret are not covered.
 
-## 7. CI shown at Review
+## 7. Phases and CI
 
-- **CI never blocks a phase move.** Whoever moves a workspace into Review, a person or its agent, can always move it.
-- **The pull request's CI checks show where the move is made**, read through the team's GitHub App: the phase menu and
-  the workspace card show passing, failing and running checks, so a red or running PR is visible before it lands in
-  Review.
-- A project with no CI, or whose checks GitSpace can't read, shows **"No CI checks: Review relies on the agent's
-  report"**.
-- A team that wants merges blocked on CI uses GitHub's branch protection; GitSpace does not duplicate it.
-- GitSpace no longer runs its own checks before Review.
+- **Phases are lanes.** Plan, Code, Review and Ship say where a workspace is; a person or its agent moves it.
+- **CI is not connected to phases.** GitSpace does not start, wait for or block GitHub CI when a workspace changes phase,
+  and a CI result does not move a workspace.
+- **Automations can target a lane**: an automation may run only for workspaces in the phases it names, as automations do
+  today.
 
 ## 8. Importing `.gitspace/`
 
@@ -186,9 +181,8 @@ Read from `packages/protocol-environment` and this repository's own `.gitspace/`
    revision).
 2. **Instructions** delivered to agents, and "Set up with an agent".
 3. **Import** of `.gitspace/`, `AGENTS.md` and `CLAUDE.md` as a proposal.
-4. **CI status at Review** through the GitHub App, with the "No CI checks" state.
-5. **Machine profiles:** library, approvals, per-machine approve or decline, readiness and Run setup, placement.
-6. **Approved scripts with interactive prompts** (after the library in `TEAMS-DESIGN.md`), including the MCP URL
+4. **Machine profiles:** library, approvals, per-machine approve or decline, readiness and Run setup, placement.
+5. **Approved scripts with interactive prompts** (after the library in `TEAMS-DESIGN.md`), including the MCP URL
    elicitation.
-7. **Stop the prepare turn and lifecycle runs** for projects with an approved revision.
-8. **Delete** the lifecycle runner, lifecycle approvals, environment profiles and drafts, and the services manager.
+6. **Stop the prepare turn and lifecycle runs** for projects with an approved revision.
+7. **Delete** the lifecycle runner, lifecycle approvals, environment profiles and drafts, and the services manager.

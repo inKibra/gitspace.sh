@@ -527,7 +527,7 @@ export function SetUpWithAgentWizard({ project, onClose }: { project: string; on
     window.setTimeout(() => {
       setBusy(false);
       const listed = usable.filter((script) => !current.instructions.includes(`\`${script.name}\``));
-      const instructions = listed.length ? `${current.instructions}\n\n## Approved scripts\n${listed.map((script) => `- \`${script.name}\`: ${script.description}.`).join('\n')}` : `${current.instructions}\n\n## Before pushing\n- Run the tests CI runs on a machine ready for ${current.profiles.map(profileName).join(' and ')}: the pull request’s CI checks gate Review.`;
+      const instructions = listed.length ? `${current.instructions}\n\n## Approved scripts\n${listed.map((script) => `- \`${script.name}\`: ${script.description}.`).join('\n')}` : `${current.instructions}\n\n## Before pushing\n- Run the tests CI runs on a machine ready for ${current.profiles.map(profileName).join(' and ')}.`;
       const revision: EnvRevision = { n: next, by: viewer.id, when: 'Proposed just now', summary: listed.length ? `Agent: lists the approved scripts ${listed.map((script) => script.name).join(', ')}` : 'Agent: what to run before pushing', instructions, profiles: current.profiles, proposal: { from: `Agent in ${workspace} (started by ${viewer.first})`, base: current.n } };
       addRevision(project, revision);
       setupRuns.set({ ...setupRuns.get(), [project]: [{ workspace, branch, machine: host?.label ?? machine, by: viewer.id, proposed: next }, ...(setupRuns.get()[project] ?? [])] });
