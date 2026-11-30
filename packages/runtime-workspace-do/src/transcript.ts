@@ -27,7 +27,9 @@ const FORWARD_IDS = 256;
  * has any; a page of one execution's rows, which may be sparse, stops at its first window that has any. Windows that
  * show no row (entries the transcript skips: data-only entries, withdrawn notices, fix steps) it reads past, up to
  * `SCAN_WINDOWS`; a page that finds no row by then names the entry the next page in its direction reads from
- * (`TranscriptPage.before`/`after`). */
+ * (`TranscriptPage.before`/`after`). A window that shows only rows the page already has (an execution whose hidden
+ * calls span windows, which every window it observes projects) does not count towards `PAGE_WINDOWS`, so a page reads
+ * on to where that row starts, within `SCAN_WINDOWS`. */
 const PAGE_FILL_ROWS = 24;
 const PAGE_WINDOWS = 8;
 const SCAN_WINDOWS = 128;
@@ -441,6 +443,19 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
     return { id, ordinal: value.ordinal, turnId: value.turn, turnStatus: projection.turns.get(value.turn) ?? 'done', contentRevision: value.revision, ...previewTranscriptItem(withImageUrls(value.item, imageUrl)) };
   }
 
+  /** Adds a window's rows to a page's `rows` by ID; a window `older` than those before it was read after them. A row
+   * more than one window projects keeps its earliest ordinal, where it starts, and the content of the newest window
+   * that showed it. Returns whether any of `shown` was new to the page. */
+  function gather(rows: Map<string, TranscriptRow>, shown: readonly TranscriptRow[], older: boolean): boolean {
+    let added = false;
+    for (const next of shown) {
+      const held = rows.get(next.id);
+      if (!held) added = true;
+      rows.set(next.id, !held ? next : { ...(older ? held : next), ordinal: Math.min(held.ordinal, next.ordinal) });
+    }
+    return added;
+  }
+
   /** The leading rows of `rows` that fit one page. */
   function fit(rows: readonly TranscriptRow[]): TranscriptRow[] {
     const kept: TranscriptRow[] = [];
@@ -501,42 +516,53 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
       const start = request.around !== null ? anchored?.value.ordinal ?? request.aroundOrdinal ?? null
         : request.after === null ? null : request.after + 1;
       if (start !== null) {
-        // Ascending: from the row asked around (or after), reading later windows until the page is full.
-        const rows: TranscriptRow[] = [];
+        // Ascending: from the row asked around (or after), reading later windows until the page is full. Rows of the
+        // first window that start before `start` belong to earlier pages, here too when later windows show them again.
+        const gathered = new Map<string, TranscriptRow>();
+        const earlier = new Set<string>();
         let hasBefore = false;
         let newer = false;
+        let repeated = 0;
         let from = entryOf(start);
         for (let visited = 1; ; visited++) {
           const view = await windowStarting(conversationId, from, highWater);
           if (!view.entries.length) break;
           const projection = await project(conversationId, view, openers, running);
           const rowsOf = own(projection, view, request.executionId);
-          if (visited === 1) hasBefore = view.older || rowsOf.some(([, value]) => value.ordinal < start);
-          rows.push(...rowsOf.filter(([, value]) => value.ordinal >= start).map(([id, value]) => row(projection, id, value)));
+          if (visited === 1) {
+            hasBefore = view.older || rowsOf.some(([, value]) => value.ordinal < start);
+            for (const [id, value] of rowsOf) if (value.ordinal < start) earlier.add(id);
+          }
+          const shown = rowsOf.filter(([id]) => !earlier.has(id)).map(([id, value]) => row(projection, id, value));
+          if (shown.length > 0 && !gather(gathered, shown, false)) repeated++;
           newer = view.newer;
           from = view.last + 1;
-          if (!view.newer || rows.length >= enough || rows.length > 0 && visited >= PAGE_WINDOWS || visited >= SCAN_WINDOWS) break;
+          if (!view.newer || gathered.size >= enough || gathered.size > 0 && visited - repeated >= PAGE_WINDOWS || visited >= SCAN_WINDOWS) break;
         }
+        const rows = [...gathered.values()].sort((left, right) => left.ordinal - right.ordinal);
         const fitted = fit(rows);
         const vanished = request.around !== null && anchored === undefined;
         if (!vanished || fitted.length > 0) return { ...envelope, rows: fitted, hasBefore, hasAfter: fitted.length < rows.length || newer, ...(rows.length === 0 && newer ? { after: from * ENTRY_ORDINALS - 1 } : {}) };
       }
       // Descending: the latest rows, or those before `before`, reading earlier windows until the page is full.
       const before = request.before;
-      const collected: TranscriptRow[] = [];
+      const gathered = new Map<string, TranscriptRow>();
       let older = false;
       let oldest = 0;
+      let repeated = 0;
       let maxEntry = before === null ? null : before === 0 ? -1 : entryOf(before - 1);
       for (let visited = 1; maxEntry !== -1; visited++) {
         const view = await windowEnding(conversationId, maxEntry, highWater);
         if (!view.entries.length) { older = false; break; }
         const projection = await project(conversationId, view, openers, running);
-        collected.unshift(...own(projection, view, request.executionId).filter(([, value]) => before === null || value.ordinal < before).map(([id, value]) => row(projection, id, value)));
+        const shown = own(projection, view, request.executionId).filter(([, value]) => before === null || value.ordinal < before).map(([id, value]) => row(projection, id, value));
+        if (shown.length > 0 && !gather(gathered, shown, true)) repeated++;
         older = view.older;
         oldest = view.first;
         maxEntry = oldest - 1;
-        if (!view.older || collected.length >= enough || collected.length > 0 && visited >= PAGE_WINDOWS || visited >= SCAN_WINDOWS) break;
+        if (!view.older || gathered.size >= enough || gathered.size > 0 && visited - repeated >= PAGE_WINDOWS || visited >= SCAN_WINDOWS) break;
       }
+      const collected = [...gathered.values()].sort((left, right) => left.ordinal - right.ordinal);
       const fitted = fit([...collected].reverse()).reverse();
       return { ...envelope, rows: fitted, hasBefore: fitted.length < collected.length || older, hasAfter: before !== null && entryOf(before - 1) < highWater, ...(collected.length === 0 && older ? { before: oldest * ENTRY_ORDINALS } : {}) };
     },

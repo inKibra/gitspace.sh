@@ -157,6 +157,40 @@ test('a page reads past entries that show no row to the newest rows, and pages p
   });
 });
 
+test('an execution whose calls span many windows shows as one row where it started, with its newest state, on every page', async () => {
+  await fixture(async (_harness, storage, root) => {
+    await turn(root, 0, 1);
+    // A background job launched, then polled by 400 calls the execution row stands for: about 800 entries, many windows.
+    const startedAt = new Date(1_000).toISOString();
+    const job = (status: string) => ({ id: 'bg_1', type: 'bash', status, label: 'long build', startedAt });
+    await root.commit(async tx => {
+      await input(tx, root, [{ role: 'user', content: 'prompt 1', timestamp: 1 }]);
+      await tx.appendEntry(root.id, { kind: 'pi.assistant', model: [assistant([{ type: 'toolCall', id: 'launch', name: 'bash', arguments: { command: 'build' } }], 1)] });
+      await tx.appendEntry(root.id, { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'launch', toolName: 'bash', content: [{ type: 'text', text: 'started bg_1' }], details: { async: { type: 'bash', jobId: 'bg_1', state: 'running', startedAt } }, isError: false, timestamp: 1 }] });
+      for (let call = 0; call < 400; call++) {
+        const id = `poll-${call}`;
+        await tx.appendEntry(root.id, { kind: 'pi.assistant', model: [assistant([{ type: 'toolCall', id, name: 'hub', arguments: { op: 'jobs' } }], 1)] });
+        await tx.appendEntry(root.id, { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: id, toolName: 'hub', content: [{ type: 'text', text: 'bg_1' }], details: { op: 'jobs', jobs: [job(call === 399 ? 'completed' : 'running')] }, isError: false, timestamp: 1 }] });
+      }
+    }, context);
+    const reader = createTranscriptReader(storage, none);
+    const request = { generation: null, before: null, after: null, around: null };
+    const latest = await reader.page(root.id, request);
+    const executions = latest.rows.filter(row => row.item.type === 'execution');
+    expect(executions).toHaveLength(1);
+    expect(executions[0]!.item).toMatchObject({ type: 'execution', status: 'done' });
+    expect(latest.rows.map(row => row.item.type === 'message' ? row.item.text : row.item.type)).toEqual(['prompt 0', 'tool-call', 'answer 0', 'prompt 1', 'execution']);
+    expect(new Set(latest.rows.map(row => row.id)).size).toBe(latest.rows.length);
+    // Read forward from the start, the execution is again one row, at the same place.
+    const forward = await reader.page(root.id, { ...request, generation: latest.generation, after: latest.rows[2]!.ordinal });
+    expect(forward.rows.map(row => [row.id, row.ordinal])).toEqual(latest.rows.slice(3).map(row => [row.id, row.ordinal]));
+    expect(forward.rows.at(-1)!.item).toMatchObject({ type: 'execution', status: 'done' });
+    // The execution's own page lists each of its calls once.
+    const calls = await reader.page(root.id, { ...request, executionId: executions[0]!.id });
+    expect(new Set(calls.rows.map(row => row.id)).size).toBe(calls.rows.length);
+  });
+});
+
 test('withdrawn notices leave the transcript while the other notices stay', async () => {
   await fixture(async (_harness, storage, root) => {
     await turn(root, 0, 1);
