@@ -36,7 +36,7 @@ export const PROJECT_PERMISSIONS: ReadonlyArray<PermissionGroup<ProjectAction>> 
     { action: 'workspace.archive', label: 'Archive workspaces', phrase: 'archive workspaces' },
     { action: 'workspace.delete', label: 'Delete workspaces', phrase: 'delete workspaces' },
   ] },
-  { title: 'Phase moves', description: 'Per target phase. An agent or a bot whose role can’t move proposes; a person whose role allows it accepts.', rows: [
+  { title: 'Phase moves', description: 'Per target phase. The agent moves its workspace itself, as whoever started the turn: checked against that person’s role (a bot’s turn, against the bot’s role).', rows: [
     { action: 'phase.plan', label: 'Move into Plan', phrase: 'move into Plan' },
     { action: 'phase.code', label: 'Move into Code', phrase: 'move into Code' },
     { action: 'phase.review', label: 'Move into Review', phrase: 'move into Review' },
@@ -160,15 +160,16 @@ function isAccountAction(action: Action): action is AccountAction { return actio
 
 /** Null when `principalId` may do `action` (in `projectId` for a project action), else the reason naming the role that
  * refuses it: "Your project role in Crumb (Designer) can't move into Code", or for a bot "Deps bot’s project role in
- * Crumb (Contributor) can't move into Review". */
-export function why(principalId: string, projectId: string, action: Action): string | null {
+ * Crumb (Contributor) can't move into Review". When `viewer` is someone else, a person is named too ("Sam’s project
+ * role in Field notes (Contributor) can't move into Review"). */
+export function why(principalId: string, projectId: string, action: Action, viewer: string = principalId): string | null {
   if (isAccountAction(action)) return whyAccount(principalId, action);
   const principal = findPrincipal(principalId);
-  const whose = principal?.kind === 'bot' ? `${principal.name}’s` : 'Your';
+  const named = principal?.kind === 'bot' ? principal.name : principalId !== viewer && principal ? principal.first : null;
   const project = PROJECTS.find((entry) => entry.id === projectId)?.name ?? 'this project';
   const role = projectRoleOf(principalId, projectId);
-  if (!role) return principal?.kind === 'bot' ? `${principal.name} isn’t a member of ${project}` : `You’re not a member of ${project}`;
-  return role.allowed.has(action) ? null : `${whose} project role in ${project} (${role.name}) can’t ${phraseOf(action)}`;
+  if (!role) return named ? `${named} isn’t a member of ${project}` : `You’re not a member of ${project}`;
+  return role.allowed.has(action) ? null : `${named ? `${named}’s` : 'Your'} project role in ${project} (${role.name}) can’t ${phraseOf(action)}`;
 }
 /** "Your account role (Member) can't edit inference profiles". */
 export function whyAccount(principalId: string, action: AccountAction): string | null {

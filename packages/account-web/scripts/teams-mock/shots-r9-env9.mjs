@@ -156,22 +156,15 @@ await r.session('as=maya&mode=board&group=state&arrive=never', async (page, step
   await press(d, 'Done');
 }, { height: 1000 });
 
-// ── 13. Review is gated by the pull request's CI checks ──
-await r.session('as=maya&open=slot-holds&arrive=never', async (page, step) => {
-  await scrollTo(page, '[data-proposal]');
-  await page.locator('[data-proposal]').getByRole('button', { name: /Accept/ }).hover();
-  await page.waitForTimeout(700);
-  await step('r9-env9-ci-01-failing', 'slot-holds as Maya: the agent proposes Review; “CI checks on #41 fail · Review waits until the pull request’s checks pass”; Accept is held and says so on hover');
-}, { height: 1000 });
-await r.session('as=sam&open=offline-drafts&arrive=never', async (page, step) => {
-  await scrollTo(page, '[data-proposal]');
-  await step('r9-env9-ci-02-no-ci', 'offline-drafts (Field notes) as Sam: the repository runs no CI, so the proposal says “No CI checks: Review relies on the agent’s report”; CI doesn’t hold Accept here (it’s dimmed only because Sam’s Contributor role can’t move into Review)');
-}, { height: 1000 });
-await r.flow('as=theo&open=menu-cache&arrive=never', 'r9-env9-ci-03-passing-review', 'menu-cache in Review as Theo: “CI checks on #38 pass · read from GitHub through the GitHub App; they gate Review”', {
-  act: async (page) => { await scrollTo(page, '[data-review-state]'); },
+// ── 13. The agent moves phases itself, as whoever started the turn ──
+await r.flow('as=maya&open=slot-holds&arrive=never', 'r9-env9-phase-01-moved', 'slot-holds as Maya: “Moved to Review · by the agent, as Maya”, checked against Maya’s project role (Lead in Crumb); the board shows it in Review', {
+  height: 1000, act: async (page) => { await scrollTo(page, '[data-phase-move]'); },
 });
-await r.flow('as=maya&open=deps-week-48&arrive=never', 'r9-env9-ci-04-pending-bot', 'deps-week-48 (Deps bot holds it) as Maya: the bot proposes Review; “CI checks on #46 are running · Review waits for them”; Accept is held until they finish', {
-  act: async (page) => { await scrollTo(page, '[data-proposal]'); },
+await r.flow('as=sam&open=offline-drafts&arrive=never', 'r9-env9-phase-02-refused', 'offline-drafts (Field notes) as Sam: “Can’t move to Review: Your project role in Field notes (Contributor) can’t move into Review · by the agent, as Sam”; it stays in Code', {
+  height: 1000, act: async (page) => { await scrollTo(page, '[data-phase-move]'); },
+});
+await r.flow('as=maya&open=deps-week-48&arrive=never', 'r9-env9-phase-03-bot', 'deps-week-48 as Maya: “Moved to Code · by Deps bot”, then “Can’t move to Review: Deps bot’s project role in Crumb (Contributor) can’t move into Review · by Deps bot”; it stays in Code', {
+  height: 1000, act: async (page) => { await scrollTo(page, '[data-phase-move="refused"]'); },
 });
 
 await r.finish();

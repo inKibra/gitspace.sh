@@ -110,8 +110,8 @@ export const bots = createStore<readonly Bot[]>([
     description: 'Cuts the release branch on Fridays, bumps versions, opens the release pull request and posts notes to #releases.',
     notes: 'Publishes @crumbco/* to npm only from Ship, and only with Theo’s approval. Ask Theo before widening its slice.' },
   { kind: 'bot', id: 'deps-bot', name: 'Deps bot', first: 'Deps bot', initials: 'DB', accountRole: 'member', color: '#5f3dc4', sponsor: 'maya', formerSponsor: null, lapse: null, expires: null, created: 'Oct 30',
-    description: 'Every Monday: a workspace for the week’s dependency updates; bumps, runs the tests, proposes Review.',
-    notes: 'Never merges: a person moves its workspace into Review. Majors are listed in deps.toml.' },
+    description: 'Every Monday: a workspace for the week’s dependency updates; bumps, runs the tests and moves the workspace into Code itself.',
+    notes: 'Never merges: its role (Contributor in Crumb) can’t move into Review, so a person does. Majors are listed in deps.toml.' },
   { kind: 'bot', id: 'triage-bot', name: 'Support triage bot', first: 'Support triage bot', initials: 'ST', accountRole: 'member', color: '#adb5bd', sponsor: null, formerSponsor: 'Devon Hale', lapse: 'left the team', expires: 'Dec 21', created: 'Sep 8',
     description: 'Turns support emails tagged “bug” into workspaces in Crumb with the customer’s steps.',
     notes: 'Set up by Devon Hale for the support mailbox forwarder.' },
@@ -209,7 +209,7 @@ function ws(fields: Pick<MockWorkspace, 'id' | 'projectId' | 'name' | 'phase' | 
 }
 
 export const WORKSPACES: readonly MockWorkspace[] = [
-  ws({ id: 'slot-holds', projectId: 'crumb', name: 'slot-holds', phase: 'code', color: 'orange', preview: 'An Apple Pay retry takes up to 4 minutes; the hold runs out at 5. Which hold length?',
+  ws({ id: 'slot-holds', projectId: 'crumb', name: 'slot-holds', phase: 'review', color: 'orange', preview: 'An Apple Pay retry takes up to 4 minutes; the hold runs out at 5. Which hold length?',
     goal: { title: 'Hold a pickup slot while the customer pays', emoji: null, requirements: { met: 3, total: 5 }, steps: ['Hold table and expiry job', 'Redis-backed hold', 'Release on payment or timeout', 'Countdown in the slot picker'], current: 2 },
     pulls: [pr(41, 'Hold a pickup slot during checkout', 'draft', 'failing')], activity: 'waiting on you · 14m', posted: true }),
   ws({ id: 'slot-picker-ui', projectId: 'crumb', name: 'slot-picker-ui', phase: 'code', color: 'green', preview: 'Greying out full slots in SlotPicker.tsx; 6 of 9 picker tests pass', stackedOn: 'slot-holds', parentAhead: 2,
@@ -236,7 +236,7 @@ export const WORKSPACES: readonly MockWorkspace[] = [
   ws({ id: 'pickup-reminders-sms', projectId: 'crumb', name: 'pickup-reminders-sms', phase: 'plan', color: 'dim', preview: 'Drafted the provider comparison; nothing running',
     goal: { title: 'Text customers 30 minutes before pickup', emoji: '☎', requirements: { met: 0, total: 3 }, steps: ['Send through the SMS provider', 'Schedule from the slot time', 'Opt-out link'], current: 1 },
     activity: 'idle 4 d' }),
-  ws({ id: 'deps-week-48', projectId: 'crumb', name: 'deps-week-48', phase: 'code', color: 'green', preview: 'Bumped 7 packages; vitest 4.1 needs one config change. Proposing Review once the suite is green.',
+  ws({ id: 'deps-week-48', projectId: 'crumb', name: 'deps-week-48', phase: 'code', color: 'green', preview: 'Bumped 7 packages; vitest 4.1 needed one config change. The suite is green; moving into Review was refused for my role, so a person moves it.',
     goal: { title: 'Dependency updates · week 48', emoji: '⟳', requirements: { met: 2, total: 3 }, steps: ['Bump within ranges', 'Fix what breaks', 'Full test run'], current: 3 },
     pulls: [pr(46, 'Dependency updates · week 48', 'draft', 'pending')], activity: 'running tests · 1 min' }),
   ws({ id: 'invoice-pdf-export', projectId: 'ledger', name: 'invoice-pdf-export', phase: 'code', color: 'green', preview: 'Rendering line items with tax per row; 14 of 16 snapshot tests pass',
@@ -431,6 +431,16 @@ export const PROMPTS: readonly Prompt[] = [
   { id: 'p2', workspaceId: 'slot-holds', from: 'rina', minutesAgo: 64, text: 'Use the Redis we already run for sessions for the hold, with a TTL; no new table for the expiry.' },
   { id: 'p-deps-1', workspaceId: 'deps-week-48', from: 'deps-bot', client: 'Claude Code', minutesAgo: 180, text: 'Weekly dependency updates for Crumb: bump everything within its semver range, then the majors listed in `deps.toml`; keep the tests green.' },
   { id: 'p-deps-2', workspaceId: 'deps-week-48', from: 'deps-bot', client: 'Claude Code', minutesAgo: 40, text: 'vitest 4.1 renamed `poolOptions`; update `vitest.config.ts` and rerun the full suite.' },
+];
+
+/** Phase moves the agent made itself in a turn, oldest first. Each is checked against the project role of `by`, who
+ * started the turn (a bot's turn, against the bot's own role); a refused move leaves the workspace where it was. */
+export interface PhaseMove { id: string; workspaceId: string; to: Phase; by: string; minutesAgo: number }
+export const PHASE_MOVES: readonly PhaseMove[] = [
+  { id: 'pm-slot-review', workspaceId: 'slot-holds', to: 'review', by: 'maya', minutesAgo: 100 },
+  { id: 'pm-offline-review', workspaceId: 'offline-drafts', to: 'review', by: 'sam', minutesAgo: 50 },
+  { id: 'pm-deps-code', workspaceId: 'deps-week-48', to: 'code', by: 'deps-bot', minutesAgo: 170 },
+  { id: 'pm-deps-review', workspaceId: 'deps-week-48', to: 'review', by: 'deps-bot', minutesAgo: 30 },
 ];
 
 /** A resource and where it comes from. `state` is what the Environment shows next to it. */

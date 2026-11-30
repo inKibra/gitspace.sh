@@ -1,8 +1,8 @@
 // The workspace beside the list or the board, for the user looking: GitSpaceShell's top bar with the holders' chips,
 // the handle's actions and the Environment by scope; the conversation with every prompt labelled by its sender, which
-// credential paid each turn, the handle changes, a handle request arriving for the holders, the agent proposing a
-// phase move a permitted holder accepts, and the pull request's commits with their attribution; the composer for a
-// holder, or notes for everyone else, with the notes beside it.
+// credential paid each turn, the handle changes, a handle request arriving for the holders, the phase moves the agent
+// made itself (or was refused) as whoever started the turn, and the pull request's commits with their attribution;
+// the composer for a holder, or notes for everyone else, with the notes beside it.
 import { PhaseMenuItems } from '../AppSidebar.js';
 import { TranscriptItemView } from '../chat/TranscriptItemView.js';
 import { PHASE_LABEL, PHASES, workspaceStatusLabel } from '../GitSpaceShell.js';
@@ -13,14 +13,14 @@ import type { TranscriptItem } from '@gitspace/blocks';
 import { badgeColors, Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger, InputMessage, ScrollArea, SidebarInsetTopbar, Tooltip } from '@gitspace/ui';
 import { Attachment01, ChevronDown, ClipboardCheck, CpuChip01, DotsHorizontal, Expand06, GitBranch01, GitCommit, LayoutRight, MessageChatCircle, Pencil01, Send01, StickerSquare, Terminal, Trash01, XClose } from '@untitledui/icons';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { actorLabel, CARD_ITEMS, COMMITS, principalOf, PROJECTS, TEAM, userOf, WORKSPACES, type Note, type Phase, type Prompt } from './data.js';
+import { actorLabel, CARD_ITEMS, COMMITS, PHASE_MOVES, principalOf, PROJECTS, TEAM, userOf, WORKSPACES, type Note, type Phase, type PhaseMove, type Prompt } from './data.js';
 import { EnvironmentPopover, payerLine, payerOf } from './environment.js';
 import { HandleRequestRow, UNDO_MS, type Held } from './inbox.js';
 import { names, type Row } from './model.js';
 import { ResolvedRow } from './parts.js';
 import { ScriptTranscript } from './flows/scripts.js';
 import { AutofillEvents } from './flows/secret-rules.js';
-import { Avatar, HandleActions, membersOf } from './people.js';
+import { Avatar, HandleActions } from './people.js';
 import { projectRoleOf, useRoles, why } from './settings/roles.js';
 import { useMock } from './viewer.js';
 
@@ -102,32 +102,21 @@ export function CommitsCard({ workspaceId }: { workspaceId: string }) {
   </section>;
 }
 
-/** The agent (or the bot holding the handle) asks to move the workspace on: it can't move itself; a holder whose role
- * allows the target accepts. A bot's own project role is named when it refuses; with only a bot holding, any person
- * in the project whose role allows the move accepts. */
-function PhaseProposal({ row, to, onAccept }: { row: Row; to: Phase; onAccept(): void }) {
+/** A phase move the agent made itself in a turn, as a line in the conversation. It is checked against the project role
+ * of whoever started the turn (a bot's turn, against the bot's own role): "Moved to Review · by the agent, as Maya",
+ * "Moved to Code · by Deps bot", or, refused, "Can't move to Review: Sam’s project role in Field notes (Contributor)
+ * can't move into Review". A refused move leaves the phase where it was. */
+function PhaseMoveEvent({ move, projectId, viewer }: { move: PhaseMove; projectId: string; viewer: string }) {
   useRoles();
-  const api = useMock();
-  const me = api.viewer.id;
-  const projectId = row.workspace.projectId;
-  const bot = row.holders.map(principalOf).find((principal) => principal.kind === 'bot');
-  const people = bot ? membersOf(projectId) : row.holders;
-  const permitted = people.filter((id) => why(id, projectId, `phase.${to}`) === null);
-  const refusal = (!bot && !row.mine ? `Only a holder accepts · ${permitted.length ? names(permitted) : 'no holder'} can` : why(me, projectId, `phase.${to}`)) ?? null;
-  const proposer = bot ? actorLabel(bot.id) : 'The agent';
-  if (row.phase === to) return <div data-proposal="accepted" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />Moved to {PHASE_LABEL[to]} · accepted on {bot ? `${bot.name}’s` : 'the agent’s'} proposal by {api.viewer.first}</p></div>;
-  return <section data-proposal="" className="flex flex-col gap-2 rounded-2xl border border-border px-3.5 py-3" style={{ boxShadow: `inset 3px 0 0 color-mix(in oklab, ${badgeColors.violet} 70%, transparent)` }}>
-    <p className="flex items-center gap-2 text-[13px] text-foreground">{bot ? <Avatar userId={bot.id} size={16} /> : <ClipboardCheck width={15} height={15} strokeWidth={1.75} style={{ color: badgeColors.violet }} />}<span className="font-medium">{proposer} proposes moving to {PHASE_LABEL[to]}</span></p>
-    {bot ? <p data-bot-refusal="" className="text-[12.5px] leading-relaxed text-muted-foreground"><span className="text-foreground">{why(bot.id, projectId, `phase.${to}`) ?? `${bot.name} may move it itself`}.</span> The lockfile diff is in the pull request. A person whose project role may move into {PHASE_LABEL[to]} accepts{permitted.length ? ` (${names(permitted)})` : ''}; it’s recorded as theirs, on {bot.name}’s proposal.</p>
-      : <p className="text-[12.5px] leading-relaxed text-muted-foreground">Every requirement is met and the Change Guide is written. Agents act for the account and can’t change phase themselves; a holder whose role may move into {PHASE_LABEL[to]} accepts{permitted.length ? ` (${names(permitted)})` : ''}.</p>}
-    <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-      <Button variant="ghost" size="compact" onClick={() => api.say(`Not yet · ${bot ? bot.name : 'the agent'} keeps working in Code`)}>Not yet</Button>
-      <Tooltip content={refusal ?? `Moves ${row.name} to ${PHASE_LABEL[to]} · recorded as accepted by ${api.viewer.name}`} side="top">
-        <Button variant="primary" size="compact" aria-disabled={refusal ? true : undefined} className={refusal ? 'cursor-not-allowed opacity-45' : undefined}
-          onClick={() => { if (refusal) api.say(refusal); else onAccept(); }}>Accept · move to {PHASE_LABEL[to]}</Button>
-      </Tooltip>
-    </div>
-  </section>;
+  const by = principalOf(move.by);
+  const refusal = why(move.by, projectId, `phase.${move.to}`, viewer);
+  const who = by.kind === 'bot' ? `by ${by.name}` : `by the agent, as ${by.first}`;
+  return <p data-phase-move={refusal ? 'refused' : 'moved'} title={`${actorLabel(move.by)} started the turn`} className="flex items-center justify-center gap-1.5 text-center text-[11.5px] text-muted-foreground">
+    <span className="h-px w-8 shrink-0 bg-border" /><Avatar userId={move.by} size={14} />
+    {refusal ? <span><span style={{ color: badgeColors.orange }}>Can’t move to {PHASE_LABEL[move.to]}:</span> {refusal} · {who} · {clock(move.minutesAgo)}</span>
+      : <span><ClipboardCheck width={12} height={12} strokeWidth={1.75} className="-mt-0.5 mr-1 inline" /><span className="text-foreground/85">Moved to {PHASE_LABEL[move.to]}</span> · {who} · {clock(move.minutesAgo)}</span>}
+    <span className="h-px w-8 shrink-0 bg-border" />
+  </p>;
 }
 
 /** What the notes panel can do to a note: send it (it becomes the holder's prompt), dismiss it (the writer is told),
@@ -202,7 +191,7 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
   const joined = row.holders.filter((id) => !initialHolders.includes(id));
   const left = initialHolders.filter((id) => !row.holders.includes(id));
   const starter = turnStarter(prompts.filter((prompt) => prompt.minutesAgo > 0), row.holders);
-  // A bot holding the handle: it prompts over MCP, proposes phase moves and environment approvals a person accepts.
+  // A bot holding the handle: it prompts over MCP and moves phases itself within its own project role.
   const botHolder = row.holders.find((id) => principalOf(id).kind === 'bot');
   // Rina's prompt started the turn on her credential; it ran out mid-turn, so the rotation stuck with Maya's.
   const payer = payerOf(row.holders, row.id === 'slot-holds' ? 'maya' : starter);
@@ -211,6 +200,9 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
   const [first, ...later] = workspacePrompts;
   const earlier = later.filter((prompt) => prompt.minutesAgo > 0);
   const fresh = later.filter((prompt) => prompt.minutesAgo === 0);
+  const moves = PHASE_MOVES.filter((move) => move.workspaceId === row.id);
+  const history = [...earlier.map((prompt) => ({ at: prompt.minutesAgo, node: <LabelledPrompt key={prompt.id} prompt={prompt} viewer={me} /> })),
+    ...moves.map((move) => ({ at: move.minutesAgo, node: <PhaseMoveEvent key={move.id} move={move} projectId={row.workspace.projectId} viewer={me} /> }))].sort((a, b) => b.at - a.at);
   const tool = (id: string, command: string, at: number, ok: boolean): TranscriptItem => ({ id: `${row.id}-${id}`, type: 'tool-call', toolCallId: `${row.id}-call-${id}`, tool: 'bash', status: ok ? 'done' : 'error', target: command, args: { command }, startedAt: minutesAgo(at), endedAt: minutesAgo(at - 1),
     result: [{ id: `${row.id}-${id}-r`, type: 'code', language: 'text', text: ok ? ' Tests  22 passed (22)' : 'Machine profile iOS v2 #7c2e1b4 · setup on ec2-fleet failed\nxcodebuild -downloadPlatform iOS: the iOS 18 simulator runtime didn’t install\nexit 1' }] });
   const said: TranscriptItem = { id: `${row.id}-said`, type: 'message', role: 'assistant', at: minutesAgo(15), text: ask && (ask.kind === 'question' || ask.kind === 'plan') ? ask.said : row.workspace.preview };
@@ -293,8 +285,8 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
         <div className="mx-auto flex min-w-0 w-full max-w-3xl flex-col gap-5 px-6 pb-[calc(var(--composer-overlay-height,0px)+1.5rem)] pt-6">
           {first ? <LabelledPrompt prompt={first} viewer={me} /> : null}
           <TranscriptItemView item={{ id: `${row.id}-read`, type: 'tool-call', toolCallId: `${row.id}-call-read`, tool: 'read', status: 'done', target: 'src/', args: { path: 'src/' }, startedAt: minutesAgo(120), endedAt: minutesAgo(119) }} active={false} onAnswer={answer} />
-          {botHolder ? <HandleEvent userId={botHolder} text={`${actorLabel(botHolder)} claimed the handle over MCP and moved ${row.name} into Code · 11:00`} /> : null}
-          {earlier.map((prompt) => <LabelledPrompt key={prompt.id} prompt={prompt} viewer={me} />)}
+          {botHolder ? <HandleEvent userId={botHolder} text={`${actorLabel(botHolder)} claimed the handle over MCP · 11:00`} /> : null}
+          {history.map((entry) => entry.node)}
           <TranscriptItemView item={tool('test', 'pnpm test', 20, row.color !== 'red')} active={false} onAnswer={answer} />
           <CommitsCard workspaceId={row.id} />
           <div className="flex flex-col gap-1">
@@ -309,10 +301,9 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
           </div> : null}
           {heldAsk && heldEntry ? <ResolvedRow label={heldEntry.label} about="sends when the Undo runs out" secondsLeft={Math.max(1, Math.ceil((UNDO_MS - (now - heldEntry.at)) / 1000))} onUndo={() => onUndo(heldAsk.id)} /> : null}
           {row.answered ? <p className="flex items-center gap-2 text-caption text-muted-foreground"><span className="status-dot" data-pulse="" style={{ color: '#22c55e' }} />Working on the answer…</p> : null}
-          {row.id === 'slot-holds' || row.id === 'offline-drafts' ? <PhaseProposal row={row} to="review" onAccept={() => onMovePhase('review')} /> : row.phase === 'review' && !botHolder ? <div data-review-state="" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />In Review</p></div> : null}
+          {row.phase === 'review' && !moves.length ? <div data-review-state="" className="flex flex-col gap-1"><p className="flex items-center gap-1.5 text-caption text-muted-foreground"><ClipboardCheck width={13} height={13} strokeWidth={1.75} />In Review</p></div> : null}
           <ScriptTranscript workspaceId={row.id} />
           <AutofillEvents workspaceId={row.id} />
-          {botHolder ? <PhaseProposal row={row} to="review" onAccept={() => onMovePhase('review')} /> : null}
           {joined.map((id) => <HandleEvent key={`j-${id}`} userId={id} text={`${actorLabel(id)} now holds the handle · their resources joined`} />)}
           {left.map((id) => <HandleEvent key={`l-${id}`} userId={id} text={principalOf(id).kind === 'bot' ? `${actorLabel(id)} no longer holds it` : `${principalOf(id).first} let go · their machine detached, processes keep running; their cleared shells closed and secrets held only while holding dropped`} />)}
           {fresh.map((prompt) => <LabelledPrompt key={prompt.id} prompt={prompt} viewer={me} />)}

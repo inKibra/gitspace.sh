@@ -81,12 +81,9 @@ async function shot(page, name, caption) {
   await page.waitForTimeout(600);
   await page.locator('[data-prompt]').last().scrollIntoViewIfNeeded();
   await shot(page, '08-maya-sends-sams-note', 'Maya (holder) sends Sam’s note to the agent: it lands as Maya’s prompt marked “note from Sam”');
-  await page.locator('[data-proposal]').scrollIntoViewIfNeeded();
+  await page.locator('[data-phase-move]').first().scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
-  await shot(page, '09-agent-proposes-review', 'The agent proposes moving to Review; a holder whose role allows it accepts, once the pull request’s CI checks pass: #41’s fail, so Review waits');
-  await page.locator('[data-proposal]').getByRole('button', { name: /Accept/ }).click({ force: true });
-  await page.waitForTimeout(800);
-  await shot(page, '10-proposal-held-by-ci', 'Maya presses Accept: held, the toast says CI checks on #41 fail and Review waits until they pass');
+  await shot(page, '09-agent-moves-review', 'The agent moved slot-holds to Review itself, in a turn Maya started: “Moved to Review · by the agent, as Maya”, checked against Maya’s project role (Lead); no accept step');
   await page.locator('[data-commits]').scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await shot(page, '11-change-guide-commits-attribution', 'Change Guide PR card: author = turn starter, Co-authored-by the other holders who prompted, GitSpace committer, conversation trailer');
@@ -181,7 +178,7 @@ async function shot(page, name, caption) {
   await shot(page, '23-bot-held-workspace', 'deps-week-48 held by “Deps bot (sponsored by Maya)”: its prompts read “Deps bot (sponsored by Maya) via Claude Code”, “Turn started by Deps bot · using the team’s key · bots use team credentials only”, the claim event');
   await page.locator('[data-script-card="vitest-codemod"]').evaluate((element) => element.scrollIntoView({ block: 'start' }));
   await page.waitForTimeout(300);
-  await shot(page, '24-bot-proposals-maya-accepts', 'Deps bot submits a script (apply-vitest-codemod) for approval; bots never approve, Maya (Lead) can approve it for Crumb; and it proposes moving to Review, refused for the bot by its own role: “Deps bot’s project role in Crumb (Contributor) can’t move into Review”; Maya’s Accept waits for #46’s CI checks, still running');
+  await shot(page, '24-bot-script-and-refused-move', 'Deps bot submits a script (apply-vitest-codemod) for approval; bots never approve, Maya (Lead) can approve it for Crumb; earlier its turn tried to move into Review and was refused by its own role: “Can’t move to Review: Deps bot’s project role in Crumb (Contributor) can’t move into Review”');
   await page.locator('[data-environment]').click();
   await page.waitForTimeout(500);
   await page.locator('[data-environment-popup]').evaluate((element) => { element.scrollTop = 0; });
@@ -192,9 +189,8 @@ async function shot(page, name, caption) {
 {
   const { page, context } = await open('/?as=jules&open=deps-week-48&arrive=never', 'light');
   await page.locator('[data-script-card="vitest-codemod"]').evaluate((element) => element.scrollIntoView({ block: 'start' }));
-  await page.locator('[data-proposal]').getByRole('button', { name: /Accept/ }).hover();
-  await page.waitForTimeout(700);
-  await shot(page, '26-bot-workspace-jules-refused', 'Jules (Contributor) on the bot’s workspace: Accept refused by his own role; the script card routes approval to Crumb’s Leads; the header offers “Ask Maya (its sponsor)” because a bot answers no requests');
+  await page.waitForTimeout(300);
+  await shot(page, '26-bot-workspace-jules', 'Jules (Contributor) on the bot’s workspace: the script card routes approval to Crumb’s Leads; the header offers “Ask Maya (its sponsor)” because a bot answers no requests');
   await context.close();
 }
 {
@@ -290,7 +286,7 @@ async function shot(page, name, caption) {
   const { page, context } = await open('/?as=maya&open=slot-holds&arrive=never', 'light');
   await page.getByRole('button', { name: 'Dismiss Jules’s note' }).first().click();
   await page.waitForTimeout(400);
-  await page.locator('[data-past-toggle]').first().click();
+  await page.locator('[data-past-toggle]:visible').first().click();
   await page.waitForTimeout(400);
   await shot(page, '36-notes-holder-dismiss-past', 'Maya (holder) dismisses Jules’s note; Past notes lists sent and dismissed ones with who: “Sent by Maya”, “Dismissed by Rina”, “Dismissed by Maya”');
   await page.locator('[data-view-as="jules"]').click();

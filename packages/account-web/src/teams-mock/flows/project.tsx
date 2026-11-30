@@ -194,7 +194,7 @@ export function ChangeRoleDialog({ project, userId, to, onClose }: { project: st
     footer={done ? <Button variant="primary" onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={refused !== null} onClick={confirm}>Change role</Button></>}>
     {done ? <FlowSuccess title={`${who} is now ${roleName(to)} in ${name}`}>It applies to their next action; handles they hold stay theirs. The audit log records the change under {viewer.first}.</FlowSuccess> : <>
       <Summary rows={[['Who', who], ['Project role', `${roleName(from)} → ${roleName(to)}`], ['Gains', delta.gains.length ? delta.gains.join(', ') : 'Nothing'], ['Loses', delta.loses.length ? delta.loses.join(', ') : 'Nothing']]} />
-      {refused ? <FlowError>{refused}.</FlowError> : <Hint>If they lose a phase move, workspaces they hold stay where they are; their next move in that phase is proposed instead.</Hint>}
+      {refused ? <FlowError>{refused}.</FlowError> : <Hint>If they lose a phase move, workspaces they hold stay where they are, and the agent can’t make that move in turns they start.</Hint>}
     </>}
   </FlowDialog>;
 }

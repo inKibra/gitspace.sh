@@ -300,7 +300,7 @@ function RolesTab({ accountRoles, bots }: { accountRoles: AccountRoles; bots: re
           ...group.rows.map((row) => <tr key={row.action} data-permission={row.action} className="border-t border-border/60"><td className="px-3 py-1.5 text-body text-foreground">{row.label}</td>{roles.map((role) => cell(role, row.action))}</tr>),
         ])}
       </MatrixFrame>
-      <Note>Agents act for the account. A phase move or an approval is checked against the project role of whoever approves it or started the turn; otherwise the agent proposes and a person whose project role allows it accepts. A bot is checked against its own project role, and never approves environment requests or steps up credentials.</Note>
+      <Note>The agent moves its workspace’s phase itself, as whoever started the turn: the move is checked against that person’s project role, and a bot’s turn against the bot’s own. An approval is checked against the project role of whoever approves it. A bot never approves environment requests or steps up credentials.</Note>
     </Section>
     {creating ? <NewRoleFlow onClose={() => setCreating(false)} /> : null}
     {deleting ? <DeleteRoleDialog role={deleting} onClose={() => setDeleting(null)} /> : null}
