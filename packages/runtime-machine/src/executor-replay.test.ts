@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
 import { MachineExecutor } from './executor.js';
 import { ExecutorJournal } from './journal.js';
 
@@ -17,10 +17,10 @@ async function fixture() {
   const secret = Buffer.from('s'.repeat(32)).toString('base64url');
   // Two workspaces' checkouts on one machine.
   for (const name of ['a', 'b']) journal.installAttachment({
-    attachment: {
+    attachment: RuntimeAttachmentSchema.parse({
       projectId: 'project-a', workspaceId: `workspace-${name}`, attachmentId: `attachment-${name}`, machineId: 'machine-a', generation: 1,
       checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true, failure: null,
-    },
+    }),
     rootPath: root, executionSecret: secret, prerequisitesComplete: true,
   });
   let runs = 0;
@@ -53,7 +53,7 @@ test('a command sent again after its reply was lost runs once and answers with i
   const resent = send(body);
   release.resolve();
   const [original, again] = await Promise.all([first, resent]);
-  const expected = { requestId: 'request-a', attemptId: 'attempt-a', status: 'completed', content: [{ type: 'text', text: 'Exit code: 0\nrun 1' }] };
+  const expected = RuntimeToolResultSchema.parse({ requestId: 'request-a', attemptId: 'attempt-a', status: 'completed', content: [{ type: 'text', text: 'Exit code: 0\nrun 1' }] });
   expect(RuntimeToolResultSchema.parse(await original.json())).toEqual(expected);
   expect(RuntimeToolResultSchema.parse(await again.json())).toEqual(expected);
   // Sent once more after it finished: the stored result, not a second run.
@@ -74,7 +74,7 @@ test('a command outlives the request that sent it: sent again, it answers with t
   request.abort();
   const resent = send(body);
   release.resolve();
-  const expected = { requestId: 'request-a', attemptId: 'attempt-long', status: 'completed', content: [{ type: 'text', text: 'Exit code: 0\nrun 1' }] };
+  const expected = RuntimeToolResultSchema.parse({ requestId: 'request-a', attemptId: 'attempt-long', status: 'completed', content: [{ type: 'text', text: 'Exit code: 0\nrun 1' }] });
   expect(RuntimeToolResultSchema.parse(await (await resent).json())).toEqual(expected);
   expect(RuntimeToolResultSchema.parse(await (await first).json())).toEqual(expected);
   expect(runs()).toBe(1);
