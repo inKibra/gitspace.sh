@@ -40,7 +40,7 @@ describe('objects left on older code by a release', () => {
   }
   const account = env.ACCOUNT_ID;
   const accountObjects = [
-    `AccountStateDO ${account}`, 'AccountStateDO account', `CredentialVaultDO ${account}`, `FleetCatalogDO ${account}`, `GitHubAppDO ${account}`,
+    `AccountAuditDO ${account}`, `AccountStateDO ${account}`, 'AccountStateDO account', `CredentialVaultDO ${account}`, `FleetCatalogDO ${account}`, `GitHubAppDO ${account}`,
     `ProjectAuthorityDO ${account}:${project.id}`, `ProjectAutomationsDO ${account}:${project.id}`, `ProjectChatterDO ${account}:${project.id}`, `ProjectSecretsDO ${account}`,
     `SpaceAuthorityDO ${account}:${workspace.id}`, `UserProjectIndexDO ${account}`, `UserRelayDO ${env.RELAY_NAME}`, `UserStorageDO ${account}`,
   ];

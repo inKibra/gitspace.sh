@@ -567,7 +567,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // flag; the machine's own commits are not in the cloud, so keeping them is the machine's move.
     if (repoPath === 'HEAD') {
       if (keep === 'machine') throw new Error('The machine\'s commits the branch did not take are not in the cloud. On that machine, merge or cherry-pick them onto the branch\'s current head and commit: the branch moving that way clears the HEAD conflict.');
-      const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}`;
+      // The id keeps backups apart: a Durable Object's clock does not advance between I/O, so two resolves can read the
+      // same `Date.now()`, and a shared ref and row would keep only the later backup.
+      const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}-${crypto.randomUUID()}`;
       await code.copyCommit(repository, repository, checkpointRef, cloud.worktreeCommit, null);
       const result = await runtime.cloudFiles.execute({ ...input, requestId: `${input.requestId}:resolve:1`, attemptId: `${input.attemptId}:resolve:1`, tool: 'resolve_head', args: key ? { repoId: key } : {} }, input.signal);
       if (result.status !== 'completed') throw new Error(result.status === 'failed' ? result.error.message : 'Resolving HEAD was interrupted; check sync status before retrying');
@@ -587,7 +589,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         ? `${path} is a binary conflict. On the machine, move ${siblingPath} over ${path} to keep the machine's version, or delete ${siblingPath} to keep the cloud's; the conflict clears on the next sync.`
         : `${path} has no conflict markers or machine copy left; edit it directly to clear the conflict.`);
     }
-    const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}`;
+    const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}-${crypto.randomUUID()}`;
     await code.copyCommit(repository, repository, checkpointRef, cloud.worktreeCommit, null);
     const message = `Resolve conflict in ${path}: keep ${keep}`;
     const mutate = async (step: number, tool: 'write' | 'apply_patch', args: z.infer<typeof RuntimeJsonSchema>) => {
