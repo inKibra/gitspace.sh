@@ -8,7 +8,8 @@ import { PI_ENTRY_ORDINALS, piMessageRowId, piSessionId, turnRowId, userRowId } 
 import { automationMessage } from '@gitspace/protocol/automations-contract';
 import { createRuntimeHarness } from './harness.js';
 import { CommentLookupDoc, StagedCommentsDoc } from './documents.js';
-import { commentLookup, rebuildCommentLookup } from './comments.js';
+import { commentLookup } from './comments.js';
+import { rebuildCommentLookup } from './entry-follow-up.js';
 import { createSessionControls } from './session-controls.js';
 import { createAutomationRequests } from './automation-requests.js';
 

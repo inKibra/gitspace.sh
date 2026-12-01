@@ -49,19 +49,20 @@ export type McpAsked = { state: 'live' | 'paused'; call: string | null; inputId:
 export type McpCall = { conversationId: string; callId: string; at: string; event: string; connectionId: string; connection: string; tool: string; args: JsonValue; task: RuntimeMcpTaskReference | null; waits: string[]; replay: McpReplay[]; secrets: string[]; state: 'waiting' | 'continuing' | 'delivered'; result?: string };
 /** Never shown: answers (secret-looking ones too) and arguments stay here, not in the questions. */
 export const McpElicitationsDoc = defineDoc<{ asked: Record<string, McpAsked>; calls: Record<string, McpCall> }>({ kind: 'gitspace.mcp-elicitations', version: 1, scope: 'session', initial: () => ({ asked: {}, calls: {} }), checkpointWhen: boundedReplay });
-/** The newest entry whose replies' required block asks are posted as questions (`repairBlockAsks`), session-wide; null
- * until the workspace's first open sets it to its newest entry. `replied`: by conversation, the newest entry it held when
- * the person last wrote to it (`closeRepliedQuestions`); a block ask in a reply up to that entry was replied to before
- * its question was posted, so it is posted closed. */
+/** The newest entry followed up (`followStoredEntries`): its replies' required block asks, and those of every entry
+ * before it, are posted as questions; session-wide, null until the workspace's first open sets it to its newest entry.
+ * `replied`: by conversation, the newest entry it held when the person last wrote to it (`closeRepliedQuestions`); a
+ * block ask in a reply up to that entry was replied to before its question was posted, so it is posted closed. */
 export const BlockAsksDoc = defineDoc<{ through: number | null; replied?: Record<string, number> }>({ kind: 'gitspace.block-asks', version: 1, scope: 'session', initial: () => ({ through: null }), checkpointWhen: boundedReplay });
 /** What people staged for their next message, oldest first (comments.ts): comments, and answers to open questions (one
  * per question). Documents from before staged answers have no `answers`. */
 export const StagedCommentsDoc = defineDoc<{ items: StagedComment[]; answers?: StagedAnswer[] }>({ kind: 'gitspace.staged-comments', version: 1, scope: 'session', initial: () => ({ items: [], answers: [] }), checkpointWhen: boundedReplay });
 /**
- * The comment lookup, derived from the transcript and written only by `repairCommentLookup`: each sent comment's anchor
- * and the person's message row carrying it, and each agent message row with Reply blocks and the comments they answer.
- * `through`: the newest entry read; null until the first scan, which reads every entry. `revision` moves when a
- * comment or a reply joins.
+ * The comment lookup, derived from the transcript and written only by `followStoredEntries` (and cleared by
+ * `rebuildCommentLookup`): each sent comment's anchor and the person's message row carrying it, and each agent message
+ * row with Reply blocks and the comments they answer.
+ * `through`: the newest entry followed up; null until the workspace's first open sets it, and after a rebuild clears
+ * the lookup until the follow-up that reads every entry. `revision` moves when a comment or a reply joins.
  */
 export const CommentLookupDoc = defineDoc<{ through: number | null; revision: number; comments: Record<string, { conversationId: string; message: string; anchor: CommentAnchor }>; replies: Record<string, string[]> }>({ kind: 'gitspace.comment-lookup', version: 1, scope: 'session', initial: () => ({ through: null, revision: 0, comments: {}, replies: {} }), checkpointWhen: boundedReplay });
 export const EnvironmentDoc = defineDoc<{ profile: string | null; runs: JsonValue[] }>({ kind: 'gitspace.environment', version: 1, scope: 'session', initial: () => ({ profile: null, runs: [] }), checkpointWhen: boundedReplay });

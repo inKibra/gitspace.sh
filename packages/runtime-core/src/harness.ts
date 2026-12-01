@@ -1,4 +1,4 @@
-import { Harness, createRegistry, defineExtension, hook, AssistantEntry, GenerationTask, CompactionTask, LiveDoc, AgentDoc, type HarnessSettings, type ModelRef, type Storage, type ConversationId, type Cursor, type ToolRegistration, type Wake } from '@earendil-works/pi-durable';
+import { Harness, createRegistry, defineExtension, hook, GenerationTask, CompactionTask, LiveDoc, AgentDoc, type HarnessSettings, type ModelRef, type Storage, type ConversationId, type Cursor, type ToolRegistration, type Wake } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Message, Models } from '@earendil-works/pi-ai';
 import { utf8ByteLength } from '@earendil-works/chord/output';
@@ -6,9 +6,8 @@ import { BROWSER_TOOL_NAME, CODE_ONLY_TOOLS, SERVICE_TOOLS, createRuntimeTools, 
 import { createOperationalTasks, type OperationalServices } from './tasks.js';
 import { BlockAsksDoc, CommentLookupDoc, MediaPinsDoc, QuestionsDoc, WorkspaceDoc } from './documents.js';
 import { embeddedDriveMedia } from './media-pins.js';
-import { expireLegacyQuestions, repairBlockAsks } from './questions.js';
-import { requiredBlockAsks } from '@gitspace/protocol/gitspace-ui';
-import { carriesComments, repairCommentLookup } from './comments.js';
+import { expireLegacyQuestions } from './questions.js';
+import { followStoredEntries, needsFollowUp, type StoredEntries } from './entry-follow-up.js';
 import { createBlockFixes, fixBlockTool } from './block-fixes.js';
 import { sessionControlsExtension, SessionControlsDoc } from './session-controls.js';
 import { createBackgroundAgentTask, createSubagentReplyExtension } from './background-agents.js';
@@ -336,26 +335,46 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     // An idle conversation's parsed context (8 MB for a 250k-token conversation with screenshots) is dropped at once:
     // a workspace object holds many conversations, and re-reading one costs tens of milliseconds.
     contextRetentionMs: 0 }, onReport: report => options.onReport(report.error, 'task' in report && report.task ? report.task.kind : report.kind === 'host_error' ? `host ${report.callback}` : report.kind.replaceAll('_', ' ')), ...(options.onWake ? { onWake: options.onWake } : {}) }, BACKGROUND_CONTEXT);
-  // A stored reply's required block asks become questions in the commit after the one that stored it, and again on
-  // open for any a reset between the two commits left unposted (`repairBlockAsks`). Repairs run one at a time.
-  let blockAsks = Promise.resolve();
-  const repairAsks = (): Promise<void> => {
-    blockAsks = blockAsks.then(() => repairBlockAsks(harness, options.storage)).catch((error: unknown) => options.onReport(error, 'block asks'));
-    return blockAsks;
-  };
-  // A stored message with comments or replies joins the comment lookup in the commit after the one that stored it, and
-  // again on open for any a reset between the two left out (`repairCommentLookup`). Repairs run one at a time.
-  let lookup = Promise.resolve();
-  const repairLookup = (): Promise<void> => {
-    lookup = lookup.then(() => repairCommentLookup(harness, options.storage)).catch((error: unknown) => options.onReport(error, 'comment lookup'));
-    return lookup;
+  // Every commit that stores entries is followed by one that posts their block asks' questions and adds their comments
+  // to the lookup (`followStoredEntries`); the open follows up what a reset or a close between the two left out.
+  // Follow-ups run one at a time, and one waiting to run takes the entries of every commit stored before it starts.
+  // After a failed follow-up, the next reads the entries it left from storage.
+  let following = Promise.resolve();
+  let waiting: StoredEntries | null = null;
+  let failed = false;
+  let closing = false;
+  harness.subscribeClose(() => { closing = true; });
+  const follow = (stored: StoredEntries | null): Promise<void> => {
+    if (stored && waiting) {
+      waiting.newest = Math.max(waiting.newest, stored.newest);
+      waiting.entries.push(...stored.entries);
+      return following;
+    }
+    if (stored) waiting = stored;
+    following = following.then(async () => {
+      const observed = waiting;
+      waiting = null;
+      if (closing) return;
+      if (stored === null || failed) {
+        failed = false;
+        await followStoredEntries(harness, options.storage);
+      } else if (observed) await followStoredEntries(harness, options.storage, observed);
+    }).catch((error: unknown) => {
+      failed = true;
+      if (!closing) options.onReport(error, 'entry follow-up');
+    });
+    return following;
   };
   harness.observeCommits({ end() {}, advance(publication) {
-    for (const change of publication.changes) if (change.type === 'entry') blockFixes.noteReply(change.value);
-    const asking = publication.changes.some(change => change.type === 'entry' && AssistantEntry.is(change.value)
-      && (change.value.model ?? []).some(message => message.role === 'assistant' && message.content.some(part => part.type === 'text' && requiredBlockAsks(part.text).length > 0)));
-    if (asking) void repairAsks();
-    if (publication.changes.some(change => change.type === 'entry' && carriesComments(change.value))) void repairLookup();
+    let stored: StoredEntries | null = null;
+    for (const change of publication.changes) {
+      if (change.type !== 'entry') continue;
+      blockFixes.noteReply(change.value);
+      stored ??= { newest: 0, entries: [] };
+      stored.newest = Math.max(stored.newest, Number(change.value.id));
+      if (needsFollowUp(change.value)) stored.entries.push(change.value);
+    }
+    if (stored) void follow(stored);
   } });
   const modelTools = (model?: ModelRef) => tools.filter(tool => tool.name !== ((!model || options.editTool(model) === 'edit') ? 'apply_patch' : 'edit'));
   // A main conversation's model reaches the code-only tools through codemode; a subagent, which has no codemode, is
@@ -421,7 +440,6 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     comments.through ??= newest;
   }, BACKGROUND_CONTEXT);
   await expireLegacyQuestions(harness);
-  await repairAsks();
-  await repairLookup();
+  await follow(null);
   return { harness, storage: options.storage, root, registry, configureModel, lifecycle, backgroundAgentTask, mediaVersions };
 }

@@ -6,8 +6,9 @@ import { RuntimeIdentitySchema, questionState } from '@gitspace/protocol-runtime
 import { piMessageRowId } from '@gitspace/blocks';
 import { blockAskQuestionId } from '@gitspace/protocol/gitspace-ui';
 import { createRuntimeHarness } from './harness.js';
-import { BlockAsksDoc, QuestionsDoc } from './documents.js';
-import { closeRepliedQuestions, repairBlockAsks } from './questions.js';
+import { BlockAsksDoc, CommentLookupDoc, QuestionsDoc } from './documents.js';
+import { closeRepliedQuestions } from './questions.js';
+import { followStoredEntries } from './entry-follow-up.js';
 import { createSessionControls } from './session-controls.js';
 
 const model: Model<Api> = { id: 'block-asks', name: 'Block asks', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 };
@@ -92,8 +93,9 @@ test('a required block ask in a stored reply posts one open question under its m
     expect(question).toMatchObject({ id, conversationId, kind: 'ask', prompt: 'Which cache?', choices: ['Workers KV', 'Durable Object'], answer: null });
     // Open: the workspace status counts it as Needs you.
     expect(question && questionState(question)).toBe('open');
-    // Scanning again finds its question.
-    await repairBlockAsks(f.harness, f.storage);
+    // Following up its reply again, from storage, finds its question.
+    await f.harness.commit(async tx => { (await tx.doc(BlockAsksDoc)).through = 0; }, context);
+    await followStoredEntries(f.harness, f.storage);
     expect((await f.questions()).map(item => item.id)).toEqual([id]);
     expect(f.requests).toHaveLength(1);
     await f.controls.execute(conversationId, { type: 'answerAsk', id, answers: [{ id: 'cache-choice', selectedOptions: ['Durable Object'], customInput: null }] });
@@ -133,7 +135,7 @@ test('an optional block ask posts no question', async () => {
   const f = await open(choiceBlock(false));
   try {
     await f.turn();
-    await repairBlockAsks(f.harness, f.storage);
+    await followStoredEntries(f.harness, f.storage);
     expect(await f.questions()).toEqual([]);
     expect(f.reports).toEqual([]);
   } finally { await f.harness.close(context); }
@@ -166,6 +168,32 @@ test('a reply stored with no scan after it (a reset between its commit and its q
   } finally { await f.harness.close(context); }
 });
 
+test('a turn that asks nothing moves the follow-up marks to its newest entry, and the next open reads none of its entries', async () => {
+  const storage = new MemoryStorage();
+  const f = await open('Use KV.', storage);
+  try {
+    await f.turn();
+    const newest = Number((await f.root.entries({}, 1, undefined, context)).items[0]?.id);
+    let committed = Promise.withResolvers<void>();
+    const observation = f.harness.observeCommits({ end() {}, advance() { const done = committed; committed = Promise.withResolvers(); done.resolve(); } });
+    try {
+      for (;;) {
+        const [asks, lookup] = await Promise.all([f.harness.snapshot(BlockAsksDoc, context), f.harness.snapshot(CommentLookupDoc, context)]);
+        if ((asks?.through ?? 0) >= newest && (lookup?.through ?? 0) >= newest) break;
+        await committed.promise;
+      }
+    } finally { observation.detach(); }
+    // The workspace object resets: the next open reads entries only after the marks.
+    let read = 0;
+    const scan = storage.scanEntries.bind(storage);
+    storage.scanEntries = async (query, limit, cursor, ctx) => { const page = await scan(query, limit, cursor, ctx); read += page.items.length; return page; };
+    const reopened = await open('Use KV.', storage);
+    expect(read).toBe(0);
+    expect(reopened.reports).toEqual([]);
+    expect(f.reports).toEqual([]);
+  } finally { await f.harness.close(context); }
+});
+
 test('a person\'s message taken before a reply\'s question is posted makes it post closed as replied; a later reply\'s question opens', async () => {
   const storage = new MemoryStorage();
   const plain = await Harness.open(storage, { registry: createRegistry(), models: createModels() }, context);
@@ -185,7 +213,7 @@ test('a person\'s message taken before a reply\'s question is posted makes it po
       await closeRepliedQuestions(tx, root.id);
       await root.submit(tx, { type: 'input', requestId: 'person', content: 'Use KV.' });
     }, context);
-    await repairBlockAsks(plain, storage);
+    await followStoredEntries(plain, storage);
     const id = blockAskQuestionId(piMessageRowId(conversationId, stored.input, stored.reply, 0, 0), 'cache-choice');
     const [question, ...others] = (await plain.snapshot(QuestionsDoc, context))?.items ?? [];
     expect(others).toEqual([]);
@@ -200,7 +228,7 @@ test('a person\'s message taken before a reply\'s question is posted makes it po
       const reply = await tx.appendEntry(root.id, { kind: AssistantEntry.kind, model: [{ role: 'assistant', content: [{ type: 'text', text: choiceBlock(true) }], api: model.api, provider: model.provider, model: model.id, stopReason: 'stop', timestamp: 4, usage }] });
       return { input: Number(input.id), reply: Number(reply.id) };
     }, context);
-    await repairBlockAsks(plain, storage);
+    await followStoredEntries(plain, storage);
     const reasked = (await plain.snapshot(QuestionsDoc, context))?.items.find(item => item.id !== id);
     expect(reasked && questionState(reasked)).toBe('open');
     expect(later.reply).toBeGreaterThan(stored.reply);

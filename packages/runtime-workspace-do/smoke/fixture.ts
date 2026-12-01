@@ -8,7 +8,7 @@ import { workspaceTurnReportSchema } from '@gitspace/blocks';
 import { createWorkspaceRuntime, type WorkspaceRuntimeOptions } from '../src/runtime.js';
 import { createRunningMarks } from '../src/running-marks.js';
 import { createReplicaStore } from '../src/replica-store.js';
-import { QuestionsDoc } from '../../runtime-core/src/documents.js';
+import { BlockAsksDoc, CommentLookupDoc, QuestionsDoc } from '../../runtime-core/src/documents.js';
 import { AgentDefinitionContextDoc } from '../../runtime-core/src/subagent-state.js';
 import { BackgroundAgentsDoc, createBackgroundAgentTask } from '../../runtime-core/src/background-agents.js';
 import { z } from 'zod';
@@ -271,9 +271,14 @@ export class RuntimeSmoke extends DurableObject<unknown> {
       }
       if (url.pathname === '/history-seed') {
         const root = await runtime.harness.root(BACKGROUND_CONTEXT);
+        // Each prompt a person's input placed (stopped before an answer): a user entry no input placed shows as a note.
         const ids = await root.commit(async tx => {
           const ids = [];
-          for (let i = 0; i < 620; i++) ids.push((await tx.appendEntry(root.id, { kind: 'smoke.history', model: [{ role: 'user', content: `history-${i} ${'x'.repeat(i === 619 ? 600000 : i % 2 ? 6000 : 800)}`, timestamp: Date.now() }] })).id);
+          for (let i = 0; i < 620; i++) {
+            const entry = await tx.appendEntry(root.id, { kind: 'smoke.history', model: [{ role: 'user', content: `history-${i} ${'x'.repeat(i === 619 ? 600000 : i % 2 ? 6000 : 800)}`, timestamp: Date.now() }] });
+            await tx.createSubmission({ conversationId: root.id, type: 'input', status: 'unanswered', entry: entry.id, reason: 'aborted' });
+            ids.push(entry.id);
+          }
           return ids;
         }, BACKGROUND_CONTEXT);
         const pivot = ids[20]!;
@@ -364,7 +369,9 @@ export class MemorySmoke extends DurableObject {
     const operations: OperationalServices = { execute: async input => ({ requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: receiptText }] }), reconcile: async () => null, cancel: unsupported, jobScope: () => identity, controlJob: unsupported, observeProcess: unsupported, stopProcess: unsupported, wakeAt: timestamp => this.ctx.storage.setAlarm(timestamp) };
     const models = createModels();
     models.setProvider({ id: 'fixture', name: 'Smoke fixture', auth: { apiKey: { name: 'Fixture only', async resolve() { return { auth: { apiKey: 'not-a-real-key' } }; } } }, getModels: () => [{ ...model, contextWindow: 10_000_000 }], stream, streamSimple: stream });
-    const runtime = await openSmokeRuntime(this.ctx, this.ctx.storage, operations, { models });
+    // Every rebuild reads the browsers document once: this counts them.
+    let rebuilds = 0;
+    const runtime = await openSmokeRuntime(this.ctx, this.ctx.storage, operations, { models, browsers: async () => { rebuilds++; return { chrome: [] }; } });
     /** Runs `step`, then waits for one more `phase` line; returns what `step` returned. */
     const logged = async <T>(phase: string, step: () => Promise<T>): Promise<T> => {
       const before = memoryLines.filter(line => line.phase === phase).length;
@@ -383,6 +390,23 @@ export class MemorySmoke extends DurableObject {
       for (let i = 0; i < 300; i++) await tx.appendEntry(root.id, { kind: 'smoke.history', model: [{ role: 'user', content: `memory-${i} ${'m'.repeat(10_000)}`, timestamp: Date.now() }] });
     }, BACKGROUND_CONTEXT);
     await logged('turn-end', () => runtime.submit({ ...identity, requestId: 'conversation-turn', text: 'conversation-turn' }));
+    // A commit that only moves the stored-entry follow-up marks (back one entry, then forward again) shows nothing new
+    // and rebuilds nothing; one that moves the comment lookup's revision rebuilds once, and the snapshot shows it.
+    const newest = Number((await root.entries({}, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id);
+    for (const deadline = Date.now() + 30_000; (await runtime.harness.snapshot(BlockAsksDoc, BACKGROUND_CONTEXT))?.through !== newest;) {
+      check(Date.now() < deadline, 'The turn\'s entries were never followed up');
+      const waited = Promise.withResolvers<void>();
+      setTimeout(waited.resolve, 20);
+      await waited.promise;
+    }
+    await runtime.snapshot();
+    const settled = rebuilds;
+    for (const through of [newest - 1, newest]) await root.commit(async tx => { (await tx.doc(BlockAsksDoc)).through = through; (await tx.doc(CommentLookupDoc)).through = through; }, BACKGROUND_CONTEXT);
+    await runtime.snapshot();
+    check(rebuilds === settled, `Commits that only moved the follow-up marks rebuilt ${rebuilds - settled} times`);
+    const revision = await root.commit(async tx => ++(await tx.doc(CommentLookupDoc)).revision, BACKGROUND_CONTEXT);
+    const shown = await runtime.snapshot();
+    check(rebuilds === settled + 1 && z.object({ lookupRevision: z.number() }).parse(shown.documents['gitspace.comments']).lookupRevision === revision, `A moved lookup revision rebuilt ${rebuilds - settled} times`);
     const operation = createOperationalTasks(operations).find(task => task.definition.name === 'gitspace.Checkpoint');
     check(operation, 'Missing checkpoint task definition');
     const ids = await root.commit(async tx => {

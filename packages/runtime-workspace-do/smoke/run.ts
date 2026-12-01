@@ -28,7 +28,10 @@ try {
   async function request(path: string, body?: unknown, expectedFailure = false): Promise<unknown> {
     assert(worker);
     const response = await fetch(new URL(path, await worker.ready), body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const value: unknown = await response.json();
+    const text = await response.text();
+    // A fixture check that throws answers with workerd's error text, not JSON.
+    if (!response.ok && !expectedFailure && !/^[[{]/u.test(text)) assert.fail(`${path}: ${text.slice(0, 2000)}`);
+    const value: unknown = JSON.parse(text);
     if (expectedFailure) assert(!response.ok, `${path} unexpectedly accepted ${JSON.stringify(body)}`);
     else assert(response.ok, `${path}: ${JSON.stringify(value)}`);
     return value;

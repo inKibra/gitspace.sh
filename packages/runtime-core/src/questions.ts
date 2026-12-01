@@ -1,4 +1,4 @@
-import { AssistantEntry, type ConversationId, type Cursor, type Harness, type Storage, type ToolExecutionResult, type Tx } from '@earendil-works/pi-durable';
+import { AssistantEntry, type ConversationId, type Cursor, type EntryRecord, type Harness, type Storage, type ToolExecutionResult, type Tx } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { z } from 'zod';
@@ -67,68 +67,58 @@ export function replyQuestion(text: string): string | null {
   return requiredBlockAsks(text)[0]?.prompt ?? null;
 }
 
-/** Entries one scan for block asks reads. */
-const SCAN_ENTRIES = 64;
+/** Whether a stored entry is an agent's reply with a required block ask (`requiredBlockAsks`). */
+export function asksQuestions(entry: EntryRecord): boolean {
+  return AssistantEntry.is(entry) && (entry.model ?? []).some(message => message.role === 'assistant' && message.content.some(part => part.type === 'text' && requiredBlockAsks(part.text).length > 0));
+}
+
+/** A question a required block ask of a stored reply posts, and the reply's entry. */
+export type BlockAskPost = { entryId: number; question: Omit<Question, 'askedAt' | 'answer'> };
 
 /**
- * Posts the questions the required asks (`requiredBlockAsks`) of stored replies make, for every reply stored after
- * `BlockAsksDoc.through`, and moves `through` to the newest entry it read, in one commit. A reply is stored in pi's own
- * commit, so this runs after it (from the harness's commit observer) and again when the workspace opens: a reset
- * between the two commits is repaired on the next open. Each question is posted once per message row and element id
- * (`blockAskQuestionId`), under the ID the transcript reader gives that row (`piMessageRowId`), and posting again
- * finds it (`postQuestion`). A failed or aborted reply, and a reply before its conversation's first input (whose row ID
- * depends on the page it is read in), post nothing. The workspace's first open sets `through` to its newest entry.
+ * The questions the required asks (`requiredBlockAsks`) of the stored replies among `entries` post: one per message row
+ * and element id (`blockAskQuestionId`), under the ID the transcript reader gives that row (`piMessageRowId`). A failed
+ * or aborted reply, and a reply before its conversation's first input (whose row ID depends on the page it is read in),
+ * post nothing.
  */
-export async function repairBlockAsks(harness: Harness, storage: Storage): Promise<void> {
-  const through = (await harness.snapshot(BlockAsksDoc, BACKGROUND_CONTEXT))?.through ?? 0;
-  let newest = through;
-  const posts: { entryId: number; question: Omit<Question, 'askedAt' | 'answer'> }[] = [];
-  let conversations: Cursor | undefined;
-  do {
-    const page = await storage.scanConversations({}, SCAN_ENTRIES, conversations, BACKGROUND_CONTEXT);
-    for (const conversation of page.items) {
-      const conversationId = String(conversation.id);
-      let openers: readonly number[] | undefined;
-      let cursor: Cursor | undefined;
-      scan: do {
-        const entries = await storage.scanEntries({ conversationId: conversation.id }, SCAN_ENTRIES, cursor, BACKGROUND_CONTEXT);
-        for (const entry of entries.items) {
-          const entryId = Number(entry.id);
-          // Newest first: an entry at or below the last scan ends this conversation's scan.
-          if (entryId <= through) break scan;
-          newest = Math.max(newest, entryId);
-          if (String(entry.conversationId) !== conversationId || !AssistantEntry.is(entry)) continue;
-          for (const [index, message] of (entry.model ?? []).entries()) {
-            if (message.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') continue;
-            for (const [part, content] of message.content.entries()) {
-              if (content.type !== 'text') continue;
-              const asks = requiredBlockAsks(content.text);
-              if (asks.length === 0) continue;
-              openers ??= await turnOpeners(storage, conversation.id, BACKGROUND_CONTEXT);
-              const opener = openerAt(openers, entryId);
-              if (opener === undefined) continue;
-              const row = piMessageRowId(conversationId, opener, entryId, index, part);
-              for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices } });
-            }
-          }
-        }
-        cursor = entries.next;
-      } while (cursor);
+export async function blockAskPosts(storage: Storage, entries: readonly EntryRecord[]): Promise<BlockAskPost[]> {
+  const posts: BlockAskPost[] = [];
+  const openers = new Map<ConversationId, readonly number[]>();
+  for (const entry of entries) {
+    if (!AssistantEntry.is(entry)) continue;
+    const entryId = Number(entry.id);
+    const conversationId = String(entry.conversationId);
+    for (const [index, message] of (entry.model ?? []).entries()) {
+      if (message.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') continue;
+      for (const [part, content] of message.content.entries()) {
+        if (content.type !== 'text') continue;
+        const asks = requiredBlockAsks(content.text);
+        if (asks.length === 0) continue;
+        const inputs = openers.get(entry.conversationId) ?? await turnOpeners(storage, entry.conversationId, BACKGROUND_CONTEXT);
+        openers.set(entry.conversationId, inputs);
+        const opener = openerAt(inputs, entryId);
+        if (opener === undefined) continue;
+        const row = piMessageRowId(conversationId, opener, entryId, index, part);
+        for (const ask of asks) posts.push({ entryId, question: { id: blockAskQuestionId(row, ask.id), conversationId, kind: 'ask', prompt: ask.prompt, choices: ask.choices } });
+      }
     }
-    conversations = page.next;
-  } while (conversations);
-  if (newest === through) return;
-  // The posts and the check whether the person wrote after each reply share one commit: a reply the person already
-  // wrote after (`BlockAsksDoc.replied`) posts its question closed as replied, never open.
-  await harness.commit(async tx => {
-    const doc = await tx.doc(BlockAsksDoc);
-    const at = new Date().toISOString();
-    for (const { entryId, question } of posts) {
-      const replied = doc.replied?.[question.conversationId];
-      await postQuestion(tx, replied !== undefined && entryId <= replied ? { ...question, closed: { reason: 'replied', at } } : question);
-    }
-    doc.through = Math.max(doc.through ?? 0, newest);
-  }, BACKGROUND_CONTEXT);
+  }
+  return posts;
+}
+
+/**
+ * Posts `posts` in `tx` and moves `BlockAsksDoc.through` to entry `newest`. Posting again finds a question
+ * (`postQuestion`). The posts and the check whether the person wrote after each reply share the commit: a reply the
+ * person already wrote after (`BlockAsksDoc.replied`) posts its question closed as replied, never open.
+ */
+export async function postBlockAsks(tx: Tx, posts: readonly BlockAskPost[], newest: number): Promise<void> {
+  const doc = await tx.doc(BlockAsksDoc);
+  const at = new Date().toISOString();
+  for (const { entryId, question } of posts) {
+    const replied = doc.replied?.[question.conversationId];
+    await postQuestion(tx, replied !== undefined && entryId <= replied ? { ...question, closed: { reason: 'replied', at } } : question);
+  }
+  doc.through = Math.max(doc.through ?? 0, newest);
 }
 
 function shownPrompt(prompt: string): string {
@@ -244,7 +234,7 @@ export async function closeConversationQuestions(tx: Tx, conversations: Readonly
  * nothing: a proposed plan stays proposed and unapproved for the agent to revise or propose again, and a lifecycle
  * approval or take-over card is declined. A take-over card whose tab the person holds stays open: their handback ends
  * it. The conversation's newest entry is recorded (`BlockAsksDoc.replied`): a block ask in a reply up to it whose
- * question is not posted yet is posted closed (`repairBlockAsks`). Reads before it writes, so it runs before the input
+ * question is not posted yet is posted closed (`postBlockAsks`). Reads before it writes, so it runs before the input
  * is admitted in `tx`.
  */
 export async function closeRepliedQuestions(tx: Tx, conversationId: ConversationId, answered: readonly string[] = []): Promise<void> {

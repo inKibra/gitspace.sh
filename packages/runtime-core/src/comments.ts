@@ -2,7 +2,7 @@
 // message, and the lookup derived from the transcript. A sent comment lives in the person's message only (its line and
 // data, `commentsMessage`), and a reply in the agent's message (a Reply block); the lookup holds pointers to them, is
 // updated after each commit that stores either, and can be rebuilt from the transcript at any time.
-import { AssistantEntry, LiveDoc, UserEntry, type Conversation, type ConversationId, type ConversationRecord, type Cursor, type EntryRecord, type Harness, type Storage, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { AssistantEntry, LiveDoc, UserEntry, type Conversation, type ConversationId, type ConversationRecord, type Cursor, type EntryRecord, type Harness, type Storage, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import { PI_ENTRY_ORDINALS, openerAt, parseConversationEvents, piMessageRowId, piSessionId, turnRowId, userRowId } from '@gitspace/blocks';
 import { blockReplies } from '@gitspace/protocol/gitspace-ui';
@@ -152,77 +152,55 @@ export async function unstageAnswer(harness: Harness, questionId: string): Promi
   }, BACKGROUND_CONTEXT);
 }
 
+/** What stored entries add to the comment lookup: each sent comment, by id, with its anchor and the person's message row
+ * carrying it, and each agent message row with Reply blocks and the comments they answer. */
+export type CommentLookupAdditions = { comments: Record<string, { conversationId: string; message: string; anchor: CommentAnchor }>; replies: Record<string, string[]> };
+
 /**
- * Adds to the lookup every comment and reply stored after `CommentLookupDoc.through` (every one when it is null), moves
- * `through` to the newest entry read, and drops the sent comments from the staged ones, in one commit. A person's
- * message row is `userRowId` of the turn its input opened; an agent message row is `piMessageRowId`, as the transcript
- * reader names them. A failed or aborted reply, and a reply before its conversation's first input, answer nothing.
+ * What the comments and replies among the stored entries `entries` add to the lookup. A person's message row is
+ * `userRowId` of the turn its input opened; an agent message row is `piMessageRowId`, as the transcript reader names
+ * them. A failed or aborted reply, and a reply before its conversation's first input, answer nothing.
  */
-export async function repairCommentLookup(harness: Harness, storage: Storage): Promise<void> {
-  const through = (await harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT))?.through ?? null;
-  let newest = through ?? 0;
-  const comments: Record<string, { conversationId: string; message: string; anchor: CommentAnchor }> = {};
-  const replies: Record<string, string[]> = {};
-  let conversations: Cursor | undefined;
-  do {
-    const page = await storage.scanConversations({}, SCAN_ENTRIES, conversations, BACKGROUND_CONTEXT);
-    for (const conversation of page.items) {
-      const conversationId = String(conversation.id);
-      let openers: readonly number[] | undefined;
-      let cursor: Cursor | undefined;
-      scan: do {
-        const entries = await storage.scanEntries({ conversationId: conversation.id }, SCAN_ENTRIES, cursor, BACKGROUND_CONTEXT);
-        for (const entry of entries.items) {
-          const entryId = Number(entry.id);
-          // Newest first: an entry at or below the last scan ends this conversation's scan.
-          if (through !== null && entryId <= through) break scan;
-          newest = Math.max(newest, entryId);
-          if (String(entry.conversationId) !== conversationId || !carriesComments(entry)) continue;
-          openers ??= await turnOpeners(storage, conversation.id, BACKGROUND_CONTEXT);
-          const opener = openerAt(openers, entryId);
-          if (opener === undefined) continue;
-          const turn = turnRowId(piSessionId(conversationId), opener * PI_ENTRY_ORDINALS);
-          if (UserEntry.is(entry)) {
-            for (const comment of messageComments(inputText(entry))) comments[comment.id] = { conversationId, message: userRowId(turn), anchor: comment.anchor };
-            continue;
-          }
-          for (const [index, message] of (entry.model ?? []).entries()) {
-            if (message.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') continue;
-            for (const [part, content] of message.content.entries()) {
-              const answered = content.type === 'text' ? blockReplies(content.text).map(reply => reply.comment) : [];
-              if (answered.length > 0) replies[piMessageRowId(conversationId, opener, entryId, index, part)] = answered;
-            }
-          }
-        }
-        cursor = entries.next;
-      } while (cursor);
+export async function commentLookupAdditions(storage: Storage, entries: readonly EntryRecord[]): Promise<CommentLookupAdditions> {
+  const additions: CommentLookupAdditions = { comments: {}, replies: {} };
+  const openers = new Map<ConversationId, readonly number[]>();
+  for (const entry of entries) {
+    if (!carriesComments(entry)) continue;
+    const entryId = Number(entry.id);
+    const conversationId = String(entry.conversationId);
+    const inputs = openers.get(entry.conversationId) ?? await turnOpeners(storage, entry.conversationId, BACKGROUND_CONTEXT);
+    openers.set(entry.conversationId, inputs);
+    const opener = openerAt(inputs, entryId);
+    if (opener === undefined) continue;
+    const turn = turnRowId(piSessionId(conversationId), opener * PI_ENTRY_ORDINALS);
+    if (UserEntry.is(entry)) {
+      for (const comment of messageComments(inputText(entry))) additions.comments[comment.id] = { conversationId, message: userRowId(turn), anchor: comment.anchor };
+      continue;
     }
-    conversations = page.next;
-  } while (conversations);
-  if (through !== null && newest === through) return;
-  const sent = Object.keys(comments);
-  await harness.commit(async tx => {
-    const lookup = await tx.doc(CommentLookupDoc);
-    if (sent.length > 0 || Object.keys(replies).length > 0) lookup.revision++;
-    Object.assign(lookup.comments, comments);
-    Object.assign(lookup.replies, replies);
-    lookup.through = Math.max(lookup.through ?? 0, newest);
-    if (sent.length > 0) {
-      const staged = await tx.doc(StagedCommentsDoc);
-      staged.items = staged.items.filter(item => !sent.includes(item.id));
+    for (const [index, message] of (entry.model ?? []).entries()) {
+      if (message.role !== 'assistant' || message.stopReason === 'error' || message.stopReason === 'aborted') continue;
+      for (const [part, content] of message.content.entries()) {
+        const answered = content.type === 'text' ? blockReplies(content.text).map(reply => reply.comment) : [];
+        if (answered.length > 0) additions.replies[piMessageRowId(conversationId, opener, entryId, index, part)] = answered;
+      }
     }
-  }, BACKGROUND_CONTEXT);
+  }
+  return additions;
 }
 
-/** Rebuilds the lookup from the whole transcript. */
-export async function rebuildCommentLookup(harness: Harness, storage: Storage): Promise<void> {
-  await harness.commit(async tx => {
-    const lookup = await tx.doc(CommentLookupDoc);
-    lookup.through = null;
-    lookup.comments = {};
-    lookup.replies = {};
-  }, BACKGROUND_CONTEXT);
-  await repairCommentLookup(harness, storage);
+/** Adds `additions` to the lookup in `tx`, moves its `through` to entry `newest`, and drops the sent comments from the
+ * staged ones. */
+export async function addToCommentLookup(tx: Tx, additions: CommentLookupAdditions, newest: number): Promise<void> {
+  const lookup = await tx.doc(CommentLookupDoc);
+  const sent = Object.keys(additions.comments);
+  if (sent.length > 0 || Object.keys(additions.replies).length > 0) lookup.revision++;
+  Object.assign(lookup.comments, additions.comments);
+  Object.assign(lookup.replies, additions.replies);
+  lookup.through = Math.max(lookup.through ?? 0, newest);
+  if (sent.length > 0) {
+    const staged = await tx.doc(StagedCommentsDoc);
+    staged.items = staged.items.filter(item => !sent.includes(item.id));
+  }
 }
 
 /** The lookup's comments on the turns `turnIds` and on every revision of the open documents `documents` (the Goal, the

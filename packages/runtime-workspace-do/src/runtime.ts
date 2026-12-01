@@ -6,7 +6,7 @@ import { AssistantEntry, GenerationTask, LiveDoc, ToolResultEntry, UserEntry } f
 import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { diffRevisions } from '@earendil-works/chord/delta';
-import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
+import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
 import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
@@ -384,6 +384,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   options.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attach_notices(attachment_id TEXT NOT NULL, generation INTEGER NOT NULL, conversation_id TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(attachment_id, generation, conversation_id))');
   let line = Promise.resolve();
   let publicationPending = false;
+  /** The comment lookup's revision the newest rebuild read: a lookup change that leaves it shows nothing new. */
+  let lookupRevision = 0;
   // The snapshot is rebuilt from current state at startup (below), from an empty placeholder at the stored cursor so
   // watchers see a newer revision. The delta from that placeholder is not offered to readers: a reader at the stored
   // cursor holds the real snapshot, not the placeholder, so it receives a reset instead.
@@ -576,7 +578,8 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     // The staged comments and answers, the lookup's revision (a reader asks the lookup again, `commentLookup`, when it
     // moves) and where the main conversation's comment window starts.
     const [staged, lookup, commentTurns] = await Promise.all([harness.snapshot(StagedCommentsDoc, BACKGROUND_CONTEXT), harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT), commentWindow(harness, storage, runtime.root.id)]);
-    const comments: CommentsDocument = { staged: staged?.items ?? [], answers: staged?.answers ?? [], lookupRevision: lookup?.revision ?? 0, window: commentTurns[0] ?? null };
+    lookupRevision = lookup?.revision ?? 0;
+    const comments: CommentsDocument = { staged: staged?.items ?? [], answers: staged?.answers ?? [], lookupRevision, window: commentTurns[0] ?? null };
     const next = RuntimeSnapshotSchema.parse({ version: 1, ...options.identity, cursor: snapshot.cursor + 1, conversations, tasks, attachments: attachments.list(), questions: questions?.items ?? [], documents: { 'gitspace.workspace': workspace ?? null, 'gitspace.agents': subagents, 'gitspace.code': committedCode ?? null, 'gitspace.status': status, 'gitspace.draft': drafts.snapshot(), 'gitspace.comments': comments, 'gitspace.browsers': options.browsers ? await options.browsers() : null } });
     const ops = diffRevisions(snapshot, next);
     // An unchanged projection publishes nothing: no replica rewrite, no cursor advance, no browser notice.
@@ -698,7 +701,9 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         if (recording) options.waitUntil(recording.catch(unrecordedDecisions));
       }
     }
-    publish();
+    // A stored-entry follow-up that posted nothing and left the comment lookup's revision (`followStoredEntries` moves
+    // the marks after every commit that stores entries) changes nothing the snapshot shows: no rebuild.
+    if (publication.changes.some(change => change.type !== 'document' || change.kind !== 'change' || !(change.record.kind === BlockAsksDoc.definition.kind || (change.record.kind === CommentLookupDoc.definition.kind && change.value.revision === lookupRevision)))) publish();
     // Measured once the publication that shows the ended turn is built.
     if (ended !== undefined) {
       const conversationId = ended;
