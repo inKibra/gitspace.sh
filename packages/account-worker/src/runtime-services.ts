@@ -46,7 +46,7 @@ import { fetchInternalService, isHostedServiceHostname } from './service-access.
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { principalRefusal, turnCommitCredits } from './turn-starters.js';
-import { actingFor } from './acting-person.js';
+import { actingFor, personalPrincipals } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { COMMIT_ATTRIBUTION_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
@@ -142,7 +142,6 @@ const SHOWING_FILES = 'Showing files: refer to a file in the drive by its addres
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {
   const { ctx, env, identity } = options;
   const baseWorkspaceId: string = identity.projectId;
-  const mcp = createCloudRuntimeMcp(env, identity);
   const codemode = createCloudCodemode({ loader: env.CODEMODE_LOADER, storage: ctx.storage, model: options.model, images: ctx.exports.ImageReader({ props: { workspaceId: identity.workspaceId } }) });
   // A stub per call: one that saw an error, such as the project object resetting for a release, stays broken.
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
@@ -227,15 +226,20 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_events');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_fts');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_indexed');
-  async function enabledSkills() {
-    // A cloud runtime session names no person, so skills are the owner's (the account id); step 2's session principal names whose.
-    const skills = await principalObject(env.USER_SKILLS, env.ACCOUNT_ID).list();
+  /** The skills on in this workspace for a conversation: its actor's own (TEAMS-DESIGN §7), then the team's (the account
+   * id's); a skill on for both is the actor's. A system turn has the team's only. */
+  async function enabledSkills(conversationId: string) {
+    const actor = await actingFor(ctx.storage, conversationId);
+    const lists = await Promise.all([...new Set([...actor.system ? [] : [actor.principalId], env.ACCOUNT_ID])].map(principalId => principalObject(env.USER_SKILLS, principalId).list()));
     const base = identity.workspaceId === baseWorkspaceId;
-    return skills.filter(skill => {
+    const enabled = lists.map(skills => skills.filter(skill => {
       if (!skill.enabled || skill.exceptions.includes(identity.projectId)) return false;
       const assignment = skill.assignments.find(item => item.projectId === identity.projectId);
       return assignment ? (base ? assignment.projectSpaceEnabled : assignment.workspacesEnabled) : skill.scope === 'all' || skill.scope === (base ? 'project' : 'workspaces');
-    });
+    }));
+    const byId = new Map<string, (typeof enabled)[number][number]>();
+    for (const skill of enabled.flat()) if (!byId.has(skill.id)) byId.set(skill.id, skill);
+    return [...byId.values()];
   }
   // These are request envelopes, not a second lifecycle/job authority(). The executor and
   // existing project ledgers remain the owners of effect outcomes and claim tokens.
@@ -325,16 +329,18 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
-      // The owner's default machine (the account id): a cloud runtime session names no person until step 2's session principal.
-      const defaultId = (await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get('runtime')).defaults.machineId;
-      const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => Number(right.id === defaultId) - Number(left.id === defaultId));
+      // The default machine of the actor, then of the other holders, oldest hold first, then the team's (the account id's).
+      const people = [...new Set([...await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId)), env.ACCOUNT_ID])];
+      const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
+      const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
+      const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => preference(left.id) - preference(right.id));
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
         if (needs.length && fleet.some(machine => machine.state === 'online')) {
           const online = fleet.filter(machine => machine.state === 'online').map(machine => `${machine.label} (${reports[machine.id]?.platform ?? 'platform not reported'})`).sort();
           throw new Error(`No online machine offers ${needs.join(', ')}. Online: ${online.join(', ')}.`);
         }
-        const known = fleet.find(machine => machine.id === defaultId) ?? fleet.find(machine => machine.kind === 'physical') ?? fleet[0];
+        const known = fleet.find(machine => defaults.includes(machine.id)) ?? fleet.find(machine => machine.kind === 'physical') ?? fleet[0];
         throw new Error(known ? `No machine is online. Start GitSpace on ${known.label} or attach a machine.` : 'No machine is online. Add a machine in Settings → Machines.');
       }
     }
@@ -852,6 +858,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
+        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId));
         if (typeof args.connectionId === 'string' && await mcp.isStdio(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
@@ -863,7 +870,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (typeof args.path === 'string' && /^(?:skill|rule):\/\//u.test(args.path)) {
           const uri = new URL(args.path);
           if (uri.protocol === 'skill:' && DEFAULT_SKILLS[uri.hostname] !== undefined) {
-            if (!(await enabledSkills()).some(skill => skill.id === uri.hostname)) throw new Error('Skill is not enabled for this workspace');
+            if (!(await enabledSkills(input.conversationId)).some(skill => skill.id === uri.hostname)) throw new Error('Skill is not enabled for this workspace');
             if (uri.pathname && uri.pathname !== '/') throw new Error('Bundled skill has no resource at that path');
             return completed(input, DEFAULT_SKILLS[uri.hostname]);
           }
@@ -1222,7 +1229,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await mcp.isStdio(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId)).isStdio(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.
@@ -1251,14 +1258,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       });
       const main = (await options.runtime().browserConversation(conversationId)).root;
       if (!main) {
-        const [repository, skills] = await Promise.all([committed, enabledSkills()]);
+        const [repository, skills] = await Promise.all([committed, enabledSkills(conversationId)]);
         const ui = skills.some(skill => skill.id === 'gitspace-ui');
         return [repository, ui ? UI_BLOCK_BRIEF : '', serviceSummary, skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')].filter(Boolean).join('\n\n');
       }
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
       const [repository, skills, goal, workflow, rubric] = await Promise.all([
-        committed, enabledSkills(), context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned),
+        committed, enabledSkills(conversationId), context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned),
       ]);
       const ui = skills.some(skill => skill.id === 'gitspace-ui');
       const skillSummary = skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n');

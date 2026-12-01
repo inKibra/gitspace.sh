@@ -5,6 +5,7 @@
 // kept their actor) runs as the system.
 import { z } from 'zod';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { accountObject } from './account-objects.js';
 
 /** Who an admission runs as: `turnId` is the request id of the turn they started. */
 export const AdmissionActorSchema = z.object({ principalId: z.string(), via: z.string().nullable(), deviceId: z.string().nullable(), turnId: z.string() });
@@ -41,4 +42,13 @@ export async function actingFor(storage: DurableObjectStorage, conversationId: s
   const actor = stored === undefined ? undefined : ActiveAdmissionSchema.parse(stored).actor;
   if (actor === undefined) return { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
   return { ...actor, system: actor.principalId === SYSTEM_ACTOR };
+}
+
+/** Whose personal skills, default machines and plugin connections a conversation acting as `actor` in `workspaceId`
+ * uses (TEAMS-DESIGN §7), first preferred: the actor, then the workspace's other handle holders, oldest hold first.
+ * None for the system, which uses team resources only. The team's are the account id's, which are also the Owner's. */
+export async function personalPrincipals(env: Env, workspaceId: string, actor: ActingPerson): Promise<string[]> {
+  if (actor.system) return [];
+  const handle = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' });
+  return [...new Set([actor.principalId, ...handle?.holders ?? []])];
 }

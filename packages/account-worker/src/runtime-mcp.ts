@@ -1,3 +1,5 @@
+import type { McpConnection as PluginConnection } from '@gitspace/protocol';
+import { personalPrincipals, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
 import { z } from 'zod';
@@ -18,16 +20,33 @@ function redacted(value: unknown, secrets: string[]): RuntimeJson {
   return RuntimeJsonSchema.parse(JSON.parse(text));
 }
 
-/** All credentials are resolved inside the account Worker; none enter tool arguments. */
-export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
+/** The service a connection reaches, so two people's connections of one service clash: its Composio toolkit, its
+ * server's URL, or its stdio command. */
+function service(connection: PluginConnection): string {
+  const { transport } = connection;
+  if (transport.type === 'composio') return `composio:${transport.toolkit}`;
+  if (transport.type === 'stdio') return `stdio:${JSON.stringify([transport.command, ...transport.args])}`;
+  return `url:${transport.url}`;
+}
+
+/** All credentials are resolved inside the account Worker; none enter tool arguments. A conversation acting as `actor`
+ * uses its personal connections (`personalPrincipals`: the actor's, then the other holders') and the team's (the
+ * account id's). Where two of them reach one service, the first wins: the actor's, so the turn's starter, then the
+ * holder who has held longest, then the team. */
+export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
-  // A cloud runtime session names no person: connections and their audit are the owner's (the account id). Step 2's
-  // session principal names whose connections a session uses.
-  const connections = () => principalObject(env.USER_MCP_CONNECTIONS, env.ACCOUNT_ID);
+  const connections = (principalId: string) => principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
+  // Whose connections it uses, read once: a runtime makes one of these per tool call.
+  const owners = personalPrincipals(env, identity.workspaceId, actor).then(principals => [...new Set([...principals, env.ACCOUNT_ID])]);
   async function admitted(connectionId: string) {
-    const [connection, grant, workspace] = await Promise.all([connections().get(env.ACCOUNT_ID, connectionId), authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
+    const [principals, grant, workspace] = await Promise.all([owners, authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
     if (!workspace) throw new Error('MCP workspace is unavailable');
+    let connection: PluginConnection | null = null;
+    for (const principalId of principals) {
+      connection = await connections(principalId).get(principalId, connectionId);
+      if (connection) break;
+    }
     const scope = workspace.kind === 'base' ? null : identity.workspaceId;
     if (!connection?.enabled || !grant?.enabled || (scope === null ? !grant.projectSpaceEnabled : !grant.workspacesEnabled)) throw new Error('MCP connection is not granted to this workspace');
     return { connection, scope, workspace };
@@ -46,7 +65,7 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     if (connection.transport.type === 'composio') {
       const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
       const gateway = new ComposioPluginGateway(env, await vault.getProviderSecret('composio'));
-      const materialized = await gateway.materialize(env.ACCOUNT_ID, connection.transport);
+      const materialized = await gateway.materialize(connection.principalId, connection.transport);
       ({ headers, url, type } = materialized);
       timeout = materialized.timeoutMs;
     } else {
@@ -63,16 +82,15 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     const secrets = Object.values(headers);
     // Composio materializes its own credential; custom servers may answer with an OAuth challenge.
     const authProvider = connection.transport.type === 'composio' ? undefined : await mcpBackgroundAuth(env, connection.id);
-    // The audit's actor is the owner: a tool call reaches here with `RuntimeIdentity` (project and workspace) only, and
-    // no turn or session principal; step 2's session principal replaces it. A finished call also writes one `mcp.call`
-    // row to the account's audit log, best effort (Q-A6): a row that cannot be written is logged and the call's
-    // outcome stands.
+    // The connection's own audit is kept in its owner's store under its owner. A finished call also writes one `mcp.call`
+    // row to the account's audit log naming the actor, the person the conversation acts as (the system for a turn no
+    // person started), best effort (Q-A6): a row that cannot be written is logged and the call's outcome stands.
     const audit = async (outcome: 'started' | 'succeeded' | 'failed' | 'canceled') => {
-      await connections().appendAudit({ principalId: env.ACCOUNT_ID, projectId: identity.projectId, connectionId: connection.id, machineId: null, type: 'tool-invocation', toolName: invocation?.name ?? null, outcome, message: null });
+      await connections(connection.principalId).appendAudit({ principalId: connection.principalId, projectId: identity.projectId, connectionId: connection.id, machineId: null, type: 'tool-invocation', toolName: invocation?.name ?? null, outcome, message: null });
       if (outcome === 'started') return;
       try {
         await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).appendAccountAudit({
-          actor: env.ACCOUNT_ID, action: 'mcp.call', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId,
+          actor: actor.principalId, via: actor.via, viaDevice: actor.deviceId, action: 'mcp.call', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId,
           detail: { connectionId: connection.id, connection: connection.label, tool: invocation?.name ?? null, outcome },
         });
       } catch (error) {
@@ -82,7 +100,7 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     let observedRevision = connection.revision;
     const observe = async (status: 'ready' | 'failed' | 'sign-in-required', message: string | null, serverVersion: string | null = null) => {
       try {
-        const updated = await connections().recordStatus({ principalId: env.ACCOUNT_ID, connectionId: connection.id, observedRevision, status, message, serverVersion });
+        const updated = await connections(connection.principalId).recordStatus({ principalId: connection.principalId, connectionId: connection.id, observedRevision, status, message, serverVersion });
         observedRevision = updated.revision;
       } catch {
         // A concurrent configuration revision wins over this transport observation.
@@ -130,9 +148,18 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     async discover(args: RuntimeJson, signal?: AbortSignal): Promise<RuntimeJson> {
       const parsed = RuntimeMcpDiscoverArgumentsSchema.parse(args);
       if ('connectionId' in parsed) return (await execute(parsed, false, signal)).value;
-      const [all, grants, workspace] = await Promise.all([connections().list(env.ACCOUNT_ID), authority().listMcpGrants(), authority().getWorkspace(identity.workspaceId)]);
+      const [principals, grants, workspace] = await Promise.all([owners, authority().listMcpGrants(), authority().getWorkspace(identity.workspaceId)]);
       if (!workspace) throw new Error('MCP workspace is unavailable');
-      return RuntimeJsonSchema.parse(all.filter(connection => connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && (workspace.kind === 'base' ? grant.projectSpaceEnabled : grant.workspacesEnabled))).map(connection => ({ connectionId: connection.id, label: connection.label, transport: connection.transport.type, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null })));
+      const lists = await Promise.all(principals.map(principalId => connections(principalId).list(principalId)));
+      const taken = new Set<string>();
+      const listed: PluginConnection[] = [];
+      for (const connection of lists.flat()) {
+        if (!connection.enabled || !grants.some(grant => grant.connectionId === connection.id && grant.enabled && (workspace.kind === 'base' ? grant.projectSpaceEnabled : grant.workspacesEnabled))) continue;
+        if (taken.has(connection.id) || taken.has(service(connection))) continue;
+        taken.add(connection.id).add(service(connection));
+        listed.push(connection);
+      }
+      return RuntimeJsonSchema.parse(listed.map(connection => ({ connectionId: connection.id, label: connection.label, transport: connection.transport.type, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null })));
     },
     invoke: (args: RuntimeJson, signal?: AbortSignal, mcp?: { elicit?: RuntimeMcpElicit; task?: RuntimeMcpTaskReference }) => execute(args, true, signal, mcp),
   };

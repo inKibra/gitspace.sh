@@ -2014,6 +2014,18 @@ describe('the account policy by account role', () => {
     expect((await owner.vault.ensureInference()).profiles.map((profile) => profile.name)).toEqual(['Default', 'Gated', 'Gated']);
   });
 
+  it('keeps a Member\'s skills their own: a change of theirs leaves the Owner\'s as they were', async () => {
+    const owner = await account();
+    const member = await person('member');
+    const skill = async (fixture: { request: (envelope: unknown) => Request }) => z.object({ status: z.literal('ok'), value: z.array(z.object({ id: z.string(), enabled: z.boolean(), revision: z.number() })) })
+      .parse(parse((await call(fixture, 'skills.list')).text)).value.find((entry) => entry.id === 'workspace-services')!;
+    const before = await skill(owner);
+    const mine = await skill(member);
+    expect(parse((await call(member, 'skills.update', { update: { id: mine.id, expectedRevision: mine.revision, enabled: !mine.enabled, scope: 'all', exceptions: [], assignments: [] } })).text)).toMatchObject({ status: 'ok' });
+    expect(await skill(member)).toEqual({ id: mine.id, enabled: !mine.enabled, revision: mine.revision + 1 });
+    expect(await skill(owner)).toEqual(before);
+  });
+
   it('refuses a Member\'s API client as it refuses the Member, and an account client without account.admin by its device', async () => {
     const memberClient = await person('member', ['rpc.read', 'rpc.write', 'account.admin'], 'client');
     expect(await call(memberClient, 'inference.create', { name: 'Gated', sourceProfileId: null })).toEqual(refusal('Your account role (Member) can\'t edit inference profiles'));

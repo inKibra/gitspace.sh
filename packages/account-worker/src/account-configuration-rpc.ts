@@ -87,7 +87,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const secrets = accountObject(env.PROJECT_SECRETS, userId);
-  const skills = principalObject(env.USER_SKILLS, userId);
+  const skills = principalObject(env.USER_SKILLS, principalId);
   const connections = principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const vault = accountObject(env.CREDENTIALS, userId);
   const project = async (projectId: string) => {
