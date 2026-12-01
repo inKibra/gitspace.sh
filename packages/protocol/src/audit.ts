@@ -38,6 +38,7 @@ const DIRECT_ACTIONS = {
   'device.revoke': 'team',
   'mcp-token.create': 'team',
   'mcp-oauth.grant': 'team',
+  'mcp-client.slice': 'team',
   'browser-invite.create': 'team',
   /** A refused passkey step-up: the only refused attempt the log keeps (TEAMS-DESIGN step 4, Q-A7). */
   'step-up.failed': 'team',
@@ -550,6 +551,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'device.revoke': said = `Signed out ${text(detail, 'label') || 'a device'}`; break;
     case 'mcp-token.create': said = `Created an MCP token${text(detail, 'label') ? ` for ${text(detail, 'label')}` : ''}`; break;
     case 'mcp-oauth.grant': said = `Connected ${text(detail, 'label') || 'an MCP client'}`; break;
+    case 'mcp-client.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${text(detail, 'label') || 'an MCP client'}`; break;
     case 'browser-invite.create': said = 'Created a browser invitation'; break;
     case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
     case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;

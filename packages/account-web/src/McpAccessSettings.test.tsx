@@ -63,14 +63,39 @@ function switchDisabled(label: string): boolean {
   if (!found) throw new Error(`Missing switch ${label}`);
   return found.getAttribute('aria-disabled') === 'true';
 }
-async function render() {
+async function mount() {
   await act(async () => root.render(<McpAccessSettings projects={[]} canManageMcp canCreateMcp onMcpStatus={async () => status}
-    onMcpCreate={async (_revision, draft) => { drafts.push(draft); return { ...status, revision: 4 }; }} onMcpRotate={async () => status} onMcpDisable={async () => status} />));
+    onMcpCreate={async (_revision, draft) => { drafts.push(draft); return { ...status, revision: 4 }; }} onMcpRotate={async () => status} onMcpDisable={async () => status}
+    onMcpRegrant={async (_revision, _connectionId, draft) => { drafts.push(draft); return status; }} />));
   await settle();
+}
+async function render() {
+  await mount();
   await press(button('Add connection'));
   await type(document.body.querySelector<HTMLInputElement>('input[placeholder="Laptop, CI, Claude Desktop"]')!, 'Agent');
   await settle();
 }
+
+it('edits a connection: narrowing saves without a passkey and keeps the expiry; widening asks for an mcp-client.slice step-up naming the new invitation', async () => {
+  const expiresAt = Date.now() + 7 * 86_400_000;
+  status = { ...fallback, connections: [{ connectionId: 'c-1', label: 'Desk', active: true, deviceId: 'd-1', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null }] };
+  await mount();
+  await press(button('Edit'));
+  await toggle('Write');
+  expect(stepUps.requested).toEqual([]);
+  await press(button('Save'));
+  expect(drafts).toEqual([expect.objectContaining({ label: 'Desk', scope: { kind: 'user' }, capabilities: ['rpc.read'], stepUp: null })]);
+  const kept = drafts[0]?.ttlMs ?? 0;
+  expect(Date.now() + kept).toBeLessThanOrEqual(expiresAt);
+  expect(Date.now() + kept).toBeGreaterThan(expiresAt - 5 * 60_000);
+
+  await press(button('Edit'));
+  await toggle('Device management');
+  expect(stepUps.requested).toEqual([{ purpose: 'mcp-client.slice', targets: [expect.any(String)] }]);
+  expect(document.body.textContent).toContain('This widens the client’s access');
+  await press(button('Widen access'));
+  expect(drafts.at(-1)).toMatchObject({ capabilities: ['rpc.read', 'rpc.write', 'devices.manage'], inviteId: stepUps.requested[0]?.targets[0], stepUp: 'mcp-client.slice:passkey' });
+});
 
 it('adds a connection with ordinary permissions without asking for a passkey; a server with no ceiling keeps "until revoked"', async () => {
   await render();

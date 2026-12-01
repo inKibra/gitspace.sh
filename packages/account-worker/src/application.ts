@@ -32,9 +32,9 @@ import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
-import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
+import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
-import { mcpGrantRefusal, sliceProjectIds, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
+import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
 import { GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot } from '@gitspace/protocol-workspace';
 import {
@@ -1960,12 +1960,28 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return accountObject(this.env.USER_PROJECTS, config.user_id).sliceCeiling({ principalId, accountRole });
   }
 
+  /** Why `invite` cannot make or reissue one of `principalId`'s MCP clients, or null: it must be a non-delegating client
+   * invitation from the asking browser, within the person's ceiling. */
+  private async mcpClientInviteRefusal(invite: SignedDeviceInvite, browserDeviceId: string, principalId: string): Promise<McpAccessResult | null> {
+    const issuer = this.currentDeviceGrant(browserDeviceId);
+    if (!issuer?.canDelegate || invite.issuer.kind !== 'device' || invite.issuer.deviceId !== issuer.deviceId
+      || invite.invite.userId !== this.env.ACCOUNT_ID || invite.invite.kind !== 'client' || invite.invite.canDelegate) {
+      return publicError('RPC_FORBIDDEN', 'MCP requires a non-delegating client invitation from this browser');
+    }
+    const ceiling = await this.mcpSliceCeiling(principalId);
+    const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
+    return refused ? publicError('MCP_SLICE_REFUSED', refused) : null;
+  }
+
   /** Browser-only setup; no signing material is ever returned to the caller. Every change advances one revision, and is
    * refused when the browser read an older one. Creating a connection with a powerful permission spends an
-   * `mcp-token.create` step-up naming its invitation; rotating keeps the connection's grant, so it needs none. */
+   * `mcp-token.create` step-up naming its invitation; rotating keeps the connection's grant, so it needs none. Editing a
+   * slice (`regrant`) reissues the client device under the same connection and revokes the old one; a slice that widens
+   * spends an `mcp-client.slice` step-up naming the new invitation, one that narrows needs none (Q-M4). */
   async mcpAccessRequest(input: { operation: McpAccessOperation; header: string | null; stepUp: string | null; target: string; body: Uint8Array }): Promise<McpAccessResult> {
     const raw: unknown = JSON.parse(new TextDecoder().decode(input.body));
-    const parsed = input.operation === 'create' ? mcpAccessCreateRequestSchema.safeParse(raw) : input.operation === 'status' ? mcpAccessStatusRequestSchema.safeParse(raw) : mcpAccessConnectionRequestSchema.safeParse(raw);
+    const parsed = input.operation === 'create' ? mcpAccessCreateRequestSchema.safeParse(raw) : input.operation === 'status' ? mcpAccessStatusRequestSchema.safeParse(raw)
+      : input.operation === 'regrant' ? mcpAccessRegrantRequestSchema.safeParse(raw) : mcpAccessConnectionRequestSchema.safeParse(raw);
     const config = this.config();
     if (!parsed.success || !config || parsed.data.userId !== config.user_id || config.user_id !== this.env.ACCOUNT_ID || config.root_public_key !== this.env.AUTH_PUBLIC_KEY) {
       return publicError('INVALID_MCP_ACCESS', 'MCP setup belongs to another account or is invalid');
@@ -1979,21 +1995,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     // The body passed its operation's schema above; each branch reads it typed.
     const create = input.operation === 'create' ? mcpAccessCreateRequestSchema.parse(raw) : null;
-    const change = input.operation === 'create' ? null : mcpAccessConnectionRequestSchema.parse(raw);
+    const regrant = input.operation === 'regrant' ? mcpAccessRegrantRequestSchema.parse(raw) : null;
+    const change = create ? null : regrant ?? mcpAccessConnectionRequestSchema.parse(raw);
     const revision = this.mcpAccessRevision();
     const conflict = publicError('MCP_ACCESS_CONFLICT', 'MCP access changed; reload before trying again');
     if (revision !== (create ?? change)?.expectedRevision) return conflict;
     const newToken = () => credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
     if (create) {
       const { invite, label } = create;
-      const issuer = this.currentDeviceGrant(authorized.value.deviceId);
-      if (!issuer?.canDelegate || invite.issuer.kind !== 'device' || invite.issuer.deviceId !== issuer.deviceId
-        || invite.invite.userId !== config.user_id || invite.invite.kind !== 'client' || invite.invite.canDelegate) {
-        return publicError('RPC_FORBIDDEN', 'MCP requires a non-delegating client invitation from this browser');
-      }
-      const ceiling = await this.mcpSliceCeiling(authorized.value.principalId);
-      const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
-      if (refused) return publicError('MCP_SLICE_REFUSED', refused);
+      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, authorized.value.principalId);
+      if (refused) return refused;
       const { binding, sealedKey } = await this.mintMcpClient(invite, label, config.vault_key);
       const token = newToken();
       const tokenHash = await this.mcpTokenHash(token);
@@ -2015,9 +2026,48 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     }
     if (!change) return publicError('INVALID_MCP_ACCESS', 'MCP access request is invalid');
-    const row = this.ctx.storage.sql.exec<{ id: string; device_id: string; oauth_json: string | null }>('SELECT id, device_id, oauth_json FROM mcp_connections WHERE id = ? AND principal_id = ?', change.connectionId, authorized.value.principalId).toArray()[0];
+    const row = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; oauth_json: string | null }>('SELECT id, label, device_id, oauth_json FROM mcp_connections WHERE id = ? AND principal_id = ?', change.connectionId, authorized.value.principalId).toArray()[0];
     // Another person's connection reads as missing: Owners and Admins revoke it through People.
     if (!row) return publicError('MCP_NOT_FOUND', 'That MCP connection no longer exists; reload');
+    if (regrant) {
+      const current = this.deviceGrant(row.device_id);
+      if (!current || !this.currentDeviceGrant(row.device_id)) return publicError('MCP_NOT_ACTIVE', 'This connection\'s grant was revoked or expired: remove it and add a new connection');
+      const { invite } = regrant;
+      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, authorized.value.principalId);
+      if (refused) return refused;
+      const grant = invite.invite;
+      // The new grant's expiry counts from when the browser signed it, so the request's own latency is no widening.
+      const widened = sliceWidens(
+        { scope: current.invite.invite.scope, capabilities: current.invite.invite.capabilities, expiresAt: deviceGrantExpiresAt(current) },
+        { scope: grant.scope, capabilities: grant.capabilities, expiresAt: grant.grantTtlMs === null ? null : grant.issuedAt + grant.grantTtlMs },
+      );
+      const { binding, sealedKey } = await this.mintMcpClient(invite, row.label, config.vault_key);
+      const oauth = row.oauth_json === null ? null : await this.mcpAuthorization();
+      const revalidated = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
+      if (revalidated.status === 'error') return revalidated;
+      if (this.mcpAccessRevision() !== revision) return conflict;
+      const result = this.ctx.storage.transactionSync((): McpAccessResult => {
+        let confirmedWith: string | null = null;
+        if (widened) {
+          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'mcp-client.slice', targets: [grant.inviteId] }, proof: input.stepUp });
+          if (stepped.status === 'error') return stepped;
+          confirmedWith = stepUpConfirmation(stepped.value);
+        }
+        const enrolled = this.enrollDevice({ invite, binding });
+        if (enrolled.status === 'error') return enrolled;
+        this.ctx.storage.sql.exec('UPDATE mcp_connections SET device_id = ?, sealed_key = ?, updated_at = ? WHERE id = ?', binding.deviceId, sealedKey, new Date().toISOString(), row.id);
+        this.recordDeviceRevocation(row.device_id);
+        oauth?.rebind(row.id, deviceGrantExpiresAt({ invite, binding }));
+        this.advanceMcpAccessRevision();
+        this.audit({
+          actor: authorized.value.principalId, action: 'mcp-client.slice', subject: authorized.value.principalId, confirmedWith,
+          detail: { connectionId: row.id, deviceId: binding.deviceId, previousDeviceId: row.device_id, label: row.label, change: widened ? 'widen' : 'narrow', projectIds: sliceProjectIds(grant.scope), capabilities: [...grant.capabilities] },
+        });
+        return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
+      });
+      if (result.status === 'ok') await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(row.device_id);
+      return result;
+    }
     if (input.operation === 'rotate') {
       if (row.oauth_json !== null) return publicError('MCP_OAUTH_CONNECTION', 'This connection signs in with OAuth and has no token to rotate: remove it, then connect the client again');
       if (!this.currentDeviceGrant(row.device_id)) return publicError('MCP_NOT_ACTIVE', 'This connection\'s grant was revoked or expired: disable it and add a new connection');
@@ -4679,7 +4729,7 @@ const worker = {
       return denied ?? serveGuideShare(request, env, url);
     }
 
-    const mcpAccessRoute = /^\/v1\/mcp-access\/(status|create|rotate|disable)$/u.exec(url.pathname);
+    const mcpAccessRoute = /^\/v1\/mcp-access\/(status|create|rotate|disable|regrant)$/u.exec(url.pathname);
     if (mcpAccessRoute) {
       const headers = {
         'access-control-allow-origin': '*',

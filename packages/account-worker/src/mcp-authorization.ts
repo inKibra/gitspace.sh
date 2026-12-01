@@ -476,6 +476,15 @@ export class McpAuthorizationVault {
     this.host.storage.sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', connectionId);
   }
 
+  /** A connection's slice was edited and its client device reissued (`regrant`): its tokens stay with the connection and
+   * now act as the new device, so refresh tokens live until the new grant expires and no access token outlives it.
+   * Inside the regrant's transaction. */
+  rebind(connectionId: string, expiresAt: number | null): void {
+    const sql = this.host.storage.sql;
+    sql.exec("UPDATE mcp_oauth_tokens SET expires_at = ? WHERE connection_id = ? AND kind = 'refresh'", expiresAt, connectionId);
+    if (expiresAt !== null) sql.exec("UPDATE mcp_oauth_tokens SET expires_at = MIN(expires_at, ?) WHERE connection_id = ? AND kind = 'access'", expiresAt, connectionId);
+  }
+
   /** A new access and refresh token for a connection whose grant is current. Inside the exchange's transaction. */
   private issue(connectionId: string, tokens: { access: string; accessHash: string; refresh: string; refreshHash: string }, now: number): OAuthReply {
     const sql = this.host.storage.sql;

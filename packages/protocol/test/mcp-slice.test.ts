@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { MCP_GRANT_TTL, mcpGrantRefusal, sliceCeiling, sliceCeilingSchema, sliceRefusal } from '../src/mcp-slice.js';
+import { MCP_GRANT_TTL, mcpGrantRefusal, sliceCeiling, sliceCeilingSchema, sliceRefusal, sliceWidens } from '../src/mcp-slice.js';
 import { DEFAULT_PROJECT_ROLES } from '../src/teams.js';
 import type { DeviceCapability, DeviceScope } from '../src/device-grant.js';
 
@@ -58,5 +58,20 @@ describe('MCP slice ceiling', () => {
     expect(mcpGrantRefusal({ ...grant, scope: { kind: 'workspace', workspaceId: 'crumb-1' } }, ceiling)).toBe('An MCP client grant covers the account or its projects, not one workspace');
     expect(mcpGrantRefusal({ ...grant, scope: { kind: 'user' } }, ceiling)).toBe("Your account role (Member) can't grant the whole account: pick projects");
     expect(sliceCeilingSchema.parse(JSON.parse(JSON.stringify(ceiling)))).toEqual(ceiling);
+  });
+});
+
+describe('sliceWidens', () => {
+  const current = { scope: { kind: 'projects', projectIds: ['crumb', 'loaf'] } satisfies DeviceScope, capabilities: ['rpc.read', 'rpc.write'] satisfies DeviceCapability[], expiresAt: 1_000 };
+  it('narrows to fewer projects, fewer capabilities or a sooner expiry', () => {
+    expect(sliceWidens(current, { scope: { kind: 'project', projectId: 'crumb' }, capabilities: ['rpc.read'], expiresAt: 500 })).toBe(false);
+    expect(sliceWidens(current, current)).toBe(false);
+  });
+  it('widens with a project, a capability or a later expiry it lacked, and with no expiry', () => {
+    expect(sliceWidens(current, { ...current, scope: { kind: 'user' } })).toBe(true);
+    expect(sliceWidens(current, { ...current, capabilities: ['rpc.read', 'session.prompt'] })).toBe(true);
+    expect(sliceWidens(current, { ...current, expiresAt: 1_001 })).toBe(true);
+    expect(sliceWidens(current, { ...current, expiresAt: null })).toBe(true);
+    expect(sliceWidens({ ...current, expiresAt: null }, { ...current, expiresAt: 5 })).toBe(false);
   });
 });

@@ -421,6 +421,8 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'mcp-oauth.grant',
   /** Create a token MCP connection with powerful permissions in Settings; target: its client invitation id. */
   'mcp-token.create',
+  /** Widen an MCP connection's slice in Settings (narrowing needs none); target: its new client invitation id. */
+  'mcp-client.slice',
   /** Change a person's account role (a promotion, or any Owner's change); targets: their principal id, the new role. */
   'team.account-role.set',
   /** Remove an Owner from the account; target: their principal id. */

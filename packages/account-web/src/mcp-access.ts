@@ -4,14 +4,16 @@ import { currentDevice } from './device-session.js';
 import { accountHandleFromUrl } from './browser-enrollment.js';
 import { prepareApiClientInvite, signDeviceRequest, type ApiClientDraft } from './device.js';
 
-/** A token connection to create. `inviteId` names its client invitation, which an `mcp-token.create` step-up targets;
- * `stepUp` is that step-up's proof, needed when a capability is in `MCP_STEP_UP_CAPABILITIES`. */
+/** A token connection to create, or a connection's new slice. `inviteId` names its client invitation, which an
+ * `mcp-token.create` (create) or `mcp-client.slice` (a slice that widens) step-up targets; `stepUp` is that step-up's
+ * proof, needed when a created connection has a capability in `MCP_STEP_UP_CAPABILITIES` or an edit widens. */
 export type McpAccessDraft = Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'> & { inviteId: string; stepUp: string | null };
 export type McpAccessValue = Extract<McpAccessResult, { status: 'ok' }>['value'];
 export type McpAccessRequest =
   | { operation: 'status' }
   | { operation: 'create'; expectedRevision: number; draft: McpAccessDraft }
-  | { operation: 'rotate' | 'disable'; expectedRevision: number; connectionId: string };
+  | { operation: 'rotate' | 'disable'; expectedRevision: number; connectionId: string }
+  | { operation: 'regrant'; expectedRevision: number; connectionId: string; draft: McpAccessDraft };
 export interface McpAccessActions {
   canManageMcp: boolean;
   canCreateMcp: boolean;
@@ -19,6 +21,8 @@ export interface McpAccessActions {
   onMcpCreate: (expectedRevision: number, draft: McpAccessDraft) => Promise<McpAccessValue>;
   onMcpRotate: (expectedRevision: number, connectionId: string) => Promise<McpAccessValue>;
   onMcpDisable: (expectedRevision: number, connectionId: string) => Promise<McpAccessValue>;
+  /** Reissues the connection's client with `draft`'s slice; its token or OAuth sign-in keeps working. */
+  onMcpRegrant: (expectedRevision: number, connectionId: string, draft: McpAccessDraft) => Promise<McpAccessValue>;
 }
 
 export async function requestMcpAccess(request: McpAccessRequest): Promise<McpAccessValue> {
@@ -28,9 +32,10 @@ export async function requestMcpAccess(request: McpAccessRequest): Promise<McpAc
   const url = new URL(`/v1/mcp-access/${request.operation}`, accountHandleFromUrl(pageUrl) ? pageUrl.origin : device.enrollUrl);
   const body = JSON.stringify(request.operation === 'status' ? { userId: device.userId }
     : request.operation === 'create' ? { userId: device.userId, expectedRevision: request.expectedRevision, label: request.draft.label, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId) }
+    : request.operation === 'regrant' ? { userId: device.userId, expectedRevision: request.expectedRevision, connectionId: request.connectionId, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId) }
     : { userId: device.userId, expectedRevision: request.expectedRevision, connectionId: request.connectionId });
   const signature = await signDeviceRequest(device, { method: 'POST', path: url.pathname, body: new TextEncoder().encode(body) });
-  const stepUp = request.operation === 'create' ? request.draft.stepUp : null;
+  const stepUp = request.operation === 'create' || request.operation === 'regrant' ? request.draft.stepUp : null;
   const response = await fetch(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-gitspace-user': device.userId, [RPC_DEVICE_HEADER]: signature, ...(stepUp ? { [STEP_UP_HEADER]: stepUp } : {}) }, body });
   const result = mcpAccessResultSchema.parse(await response.json());
   if (result.status === 'error') throw new Error(result.error.message);

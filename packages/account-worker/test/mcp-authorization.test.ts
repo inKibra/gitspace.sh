@@ -3,7 +3,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { auth, Client, extractWWWAuthenticateParams, StreamableHTTPClientTransport, type OAuthClientInformationMixed, type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type OAuthTokens } from '@modelcontextprotocol/client';
 import {
   createSignedRpcFetch, credentialProtocolBase64, encodeBase64Url, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER,
-  type DeviceCapability, type DeviceScope,
+  type DeviceCapability, type DeviceScope, type SignedDeviceInvite,
 } from '@gitspace/protocol';
 import { createBrowserClient } from 'result-rpc/client';
 import { MCP_OAUTH_CONSENT_API, mcpOAuthConsentViewSchema } from '@gitspace/protocol/mcp-authorization';
@@ -128,13 +128,46 @@ async function consentedCode(laptop: TestBrowser, capabilities: DeviceCapability
 }
 
 /** `POST /v1/mcp-access/<operation>` from Settings in `from`. */
-async function settings(from: TestBrowser, operation: 'status' | 'disable', payload: object = {}) {
+async function settings(from: TestBrowser, operation: 'status' | 'create' | 'disable', payload: object = {}) {
   const path = `/v1/mcp-access/${operation}`;
   const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, ...payload }));
   const response = await call(`${ORIGIN}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.key, method: 'POST', path, body }) } });
   const result = mcpAccessResultSchema.parse(await response.json());
   if (result.status === 'error') throw new Error(result.error.message);
   return result.value;
+}
+
+const DAY_MS = 86_400_000;
+
+/** A client invitation `from` signs in Settings › MCP. */
+function settingsInvite(from: TestBrowser, scope: DeviceScope, capabilities: DeviceCapability[], grantTtlMs: number | null) {
+  return signDeviceInvite({
+    version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Desk', scope, capabilities, canDelegate: false,
+    issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs, enrollUrl: env.ACCOUNT_URL,
+  }, from.key, { kind: 'device', deviceId: from.deviceId });
+}
+
+/** `POST /v1/mcp-access/regrant` from Settings in `from`: the connection's slice becomes `invite`'s. */
+async function regrant(from: TestBrowser, payload: { expectedRevision: number; connectionId: string; invite: SignedDeviceInvite }, stepUp: string | null = null) {
+  const path = '/v1/mcp-access/regrant';
+  const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, ...payload }));
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.key, method: 'POST', path, body }) };
+  if (stepUp) headers[STEP_UP_HEADER] = stepUp;
+  const response = await call(`${ORIGIN}${path}`, { method: 'POST', body, headers });
+  return { status: response.status, json: answerSchema.parse(await response.json()) };
+}
+
+/** The tool names `/mcp` lists for a bearer token. */
+async function toolNames(bearer: string): Promise<string[]> {
+  const client = new Client({ name: 'desk', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(MCP), { fetch: call, requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
+  try {
+    return (await client.listTools()).tools.map(tool => tool.name);
+  } finally { await client.close(); }
+}
+
+async function revokedAt(deviceId: string): Promise<number | null> {
+  return runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ revoked_at: number | null }>('SELECT revoked_at FROM device_grants WHERE device_id = ?', deviceId).toArray()[0]?.revoked_at ?? null);
 }
 
 describe('OAuth for /mcp', () => {
@@ -433,5 +466,62 @@ describe('OAuth for /mcp', () => {
     expect(await create({ kind: 'project', projectId: orchard }, ['lifecycle.control'], 7 * 86_400_000)).toEqual(refused('(Designer)'));
     expect(await create({ kind: 'project', projectId: orchard }, ['rpc.read'], null)).toEqual(refused('needs an expiry, at most 1 year away'));
     expect((await create({ kind: 'project', projectId: orchard }, ['rpc.read'], 7 * 86_400_000)).status).toBe(200);
+  }, 60_000);
+});
+
+describe('Editing an MCP client\'s slice', () => {
+  it('narrows without a passkey and widens with one, within the ceiling, reissuing the device while the token keeps working', async () => {
+    const laptop = await signedIn();
+    const created = await settings(laptop, 'create', { expectedRevision: (await settings(laptop, 'status')).revision, label: 'Desk', invite: settingsInvite(laptop, { kind: 'user' }, ['rpc.read', 'rpc.write'], 7 * DAY_MS) });
+    const bearer = z.string().parse(created.token);
+    const original = created.connections[0];
+    if (!original) throw new Error('The connection is not listed');
+    expect(await toolNames(bearer)).toContain('gitspace_configuration_values_put');
+    const yubikey = await softwareAuthenticator();
+    expect((await enrollPasskey(laptop, yubikey)).status).toBe(200);
+
+    // Narrowing (fewer capabilities, a sooner expiry) takes no passkey.
+    expect((await regrant(laptop, { expectedRevision: created.revision, connectionId: original.connectionId, invite: settingsInvite(laptop, { kind: 'user' }, ['rpc.read'], DAY_MS) })).status).toBe(200);
+    const narrowed = await settings(laptop, 'status');
+    const reissued = narrowed.connections[0];
+    expect(reissued).toMatchObject({ connectionId: original.connectionId, label: 'Desk', active: true, capabilities: ['rpc.read'] });
+    expect(reissued?.deviceId).not.toBe(original.deviceId);
+    expect(await revokedAt(original.deviceId)).toEqual(expect.any(Number));
+    const readOnly = await toolNames(bearer);
+    expect(readOnly).toContain('gitspace_configuration_values_get');
+    expect(readOnly).not.toContain('gitspace_configuration_values_put');
+
+    // Widening back takes the passkey, naming the new invitation.
+    const wide = settingsInvite(laptop, { kind: 'user' }, ['rpc.read', 'rpc.write'], DAY_MS);
+    expect(await regrant(laptop, { expectedRevision: narrowed.revision, connectionId: original.connectionId, invite: wide })).toMatchObject({ status: 403, json: { error: { code: 'STEP_UP_REQUIRED' } } });
+    expect((await regrant(laptop, { expectedRevision: narrowed.revision, connectionId: original.connectionId, invite: wide }, await passkeyProof(laptop, yubikey, { purpose: 'mcp-client.slice', targets: [wide.invite.inviteId] }))).status).toBe(200);
+    expect(await toolNames(bearer)).toContain('gitspace_configuration_values_put');
+
+    // Above the ceiling is refused, passkey or not.
+    const forever = settingsInvite(laptop, { kind: 'user' }, ['rpc.read'], null);
+    expect(await regrant(laptop, { expectedRevision: (await settings(laptop, 'status')).revision, connectionId: original.connectionId, invite: forever }, await passkeyProof(laptop, yubikey, { purpose: 'mcp-client.slice', targets: [forever.invite.inviteId] })))
+      .toMatchObject({ status: 403, json: { error: { code: 'MCP_SLICE_REFUSED', message: expect.stringContaining('needs an expiry') } } });
+
+    expect((await auditOutbox()).filter((row) => row.action === 'mcp-client.slice')).toEqual([
+      { action: 'mcp-client.slice', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ connectionId: original.connectionId, previousDeviceId: original.deviceId, label: 'Desk', change: 'narrow', projectIds: null, capabilities: ['rpc.read'] }), confirmedWith: null },
+      { action: 'mcp-client.slice', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ connectionId: original.connectionId, change: 'widen', capabilities: ['rpc.read', 'rpc.write'] }), confirmedWith: yubikey.credentialId },
+    ]);
+  }, 60_000);
+
+  it('keeps an OAuth connection\'s tokens, re-bound to the new grant: they act with its slice and expire with it', async () => {
+    const laptop = await signedIn();
+    const granted = await consentedCode(laptop, ['rpc.read', 'rpc.write']);
+    const issued = tokenSchema.parse((await token({ grant_type: 'authorization_code', code: granted.code, client_id: granted.clientId, redirect_uri: 'https://app.example/cb', code_verifier: granted.verifier })).json);
+    const status = await settings(laptop, 'status');
+    const connection = status.connections[0];
+    if (!connection) throw new Error('The OAuth connection is not listed');
+
+    expect((await regrant(laptop, { expectedRevision: status.revision, connectionId: connection.connectionId, invite: settingsInvite(laptop, { kind: 'user' }, ['rpc.read'], DAY_MS) })).status).toBe(200);
+    expect(await revokedAt(connection.deviceId)).toEqual(expect.any(Number));
+    expect(await listTools(issued.access_token)).toBe(200);
+    const refreshExpiry = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ expires_at: number | null }>("SELECT expires_at FROM mcp_oauth_tokens WHERE connection_id = ? AND kind = 'refresh'", connection.connectionId).toArray()[0]?.expires_at ?? null);
+    expect(refreshExpiry).toBeLessThanOrEqual(Date.now() + DAY_MS);
+    const refreshed = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token, client_id: granted.clientId });
+    expect(refreshed).toMatchObject({ status: 200, json: { scope: 'rpc.read' } });
   }, 60_000);
 });

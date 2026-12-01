@@ -8,8 +8,10 @@ import { sliceCeilingSchema } from './mcp-slice.js';
 export const mcpAccessStatusRequestSchema = z.object({ userId: z.string().min(1) }).strict();
 const mcpAccessChangeSchema = mcpAccessStatusRequestSchema.extend({ expectedRevision: z.number().int().nonnegative() }).strict();
 export const mcpAccessCreateRequestSchema = mcpAccessChangeSchema.extend({ label: z.string().trim().min(1).max(80), invite: signedDeviceInviteSchema }).strict();
-/** Rotate or disable one connection. */
+/** Rotate, disable or edit one connection. */
 export const mcpAccessConnectionRequestSchema = mcpAccessChangeSchema.extend({ connectionId: z.string().min(1) }).strict();
+/** Edit a connection's slice: `invite` is the new client grant, issued to a new device under the same connection. */
+export const mcpAccessRegrantRequestSchema = mcpAccessConnectionRequestSchema.extend({ invite: signedDeviceInviteSchema }).strict();
 export const mcpConnectionViewSchema = z.object({
   connectionId: z.string(),
   label: z.string(),
@@ -41,4 +43,4 @@ export const mcpAccessResultSchema = z.discriminatedUnion('status', [
 export type McpConnectionView = z.infer<typeof mcpConnectionViewSchema>;
 export type McpAccessView = z.infer<typeof mcpAccessViewSchema>;
 export type McpAccessResult = z.infer<typeof mcpAccessResultSchema>;
-export type McpAccessOperation = 'status' | 'create' | 'rotate' | 'disable';
+export type McpAccessOperation = 'status' | 'create' | 'rotate' | 'disable' | 'regrant';

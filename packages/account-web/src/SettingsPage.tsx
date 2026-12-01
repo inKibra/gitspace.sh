@@ -7,13 +7,14 @@ import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { MachineDiscardConfirmation, MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import type { ApiClientDraft } from './device.js';
 import { API_CLIENT_CAPABILITIES, API_CLIENT_TTLS, MCP_GRANT_TTLS, sliceCapabilityRefusals } from './api-client-options.js';
-import type { SliceCeiling } from '@gitspace/protocol/mcp-slice';
+import { sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
+import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import type { McpAccessView, McpConnectionView } from '@gitspace/protocol/mcp-access';
 import type { GitHubAppManifestForm, GitHubAppOwner, GitHubAppView, GitHubInstallationView, GitHubInstallRequestView, GitHubPerson, GitHubState } from '@gitspace/protocol/github';
 import { GITHUB_REMOVED_KEPT, GitHubLoginSchema } from '@gitspace/protocol/github';
 import { CopyStepsButton, OwnerSteps, githubInstallationUrl, githubInstallationsUrl, githubTime, ownerStepsText, rememberGitHubInstall, takeGitHubInstall } from './GitHubAccess.js';
 import { formatRelativeTime } from './relative-time.js';
-import type { McpAccessActions } from './mcp-access.js';
+import type { McpAccessActions, McpAccessDraft } from './mcp-access.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { rpcClient } from './rpc-client.js';
 import {
@@ -467,7 +468,7 @@ export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPa
 /** The scope, capabilities and lifetime of a new client. With `ceiling` (an MCP grant from a server that sends one):
  * only the projects the person is in, with their role there, the whole account only when their account role allows it,
  * capabilities in `refusals` disabled with the reason, and an expiry within a year. */
-function ApiClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, id, ceiling, refusals }: {
+function ApiClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, ttls, id, ceiling, refusals }: {
   projects: ReadonlyArray<{ id: string; name: string }>;
   projectId: string;
   setProjectId: (value: string) => void;
@@ -475,6 +476,7 @@ function ApiClientPermissions({ projects, projectId, setProjectId, capabilities,
   setCapabilities: (value: DeviceCapability[]) => void;
   ttl: string;
   setTtl: (value: string) => void;
+  ttls: ReadonlyArray<{ value: string; label: string }>;
   id: string;
   ceiling: SliceCeiling | null;
   refusals: ReadonlyMap<DeviceCapability, string>;
@@ -493,7 +495,7 @@ function ApiClientPermissions({ projects, projectId, setProjectId, capabilities,
       </SettingRow>;
     })}
     <SettingRow title="Expires" description="Expired access stops working without a revoke.">
-      <Select value={ttl} onValueChange={(value) => { if (value) setTtl(value); }}><SelectTrigger aria-label="Expires" id={`${id}-ttl`} />{selectOptions(ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS)}</Select>
+      <Select value={ttl} onValueChange={(value) => { if (value) setTtl(value); }}><SelectTrigger aria-label="Expires" id={`${id}-ttl`} />{selectOptions(ttls)}</Select>
     </SettingRow>
   </SettingRows>;
 }
@@ -535,7 +537,7 @@ function ApiClientDialog({ open, onOpenChange, projects, onCreate }: { open: boo
         ? <InputCopy label="API key" value={key} />
         : <form id="api-client-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
             <InputGroup className="w-full"><InputField index={0} label="Label" value={label} placeholder="CI deploy bot" onChange={setLabel} autoFocus required /></InputGroup>
-            <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} id="api-client" ceiling={null} refusals={new Map()} />
+            <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={API_CLIENT_TTLS} id="api-client" ceiling={null} refusals={new Map()} />
             {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
           </form>}
       <DialogFooter>
@@ -600,8 +602,9 @@ function DeviceRows({ devices, kind, onRevokeDevice, onSignOut }: Pick<SettingsP
 }
 
 /** One-time bearer values live only in this mounted Connections section. */
-export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpStatus, onMcpCreate, onMcpRotate, onMcpDisable }: McpAccessActions & { projects: ReadonlyArray<{ id: string; name: string }> }) {
+export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpStatus, onMcpCreate, onMcpRotate, onMcpDisable, onMcpRegrant }: McpAccessActions & { projects: ReadonlyArray<{ id: string; name: string }> }) {
   const [view, setView] = useState<McpAccessView | null>(null);
+  const [editing, setEditing] = useState<McpConnectionView | null>(null);
   const [action, setAction] = useState<{ kind: 'create'; inviteId: string } | { kind: 'rotate' | 'disable'; connection: McpConnectionView } | null>(null);
   const [secret, setSecret] = useState<{ token: string; endpoint: string; label: string } | null>(null);
   const [pending, setPending] = useState(false);
@@ -673,6 +676,20 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
       if (alive.current) { await refresh(); setPending(false); }
     }
   };
+  const regrant = async (connection: McpConnectionView, draft: Omit<McpAccessDraft, 'stepUp'>, proof: Promise<string | null>): Promise<void> => {
+    if (!view || pending) return;
+    setPending(true);
+    setError(null);
+    try {
+      const { token: _token, connectionId: _connectionId, ...next } = await onMcpRegrant(view.revision, connection.connectionId, { ...draft, stepUp: await proof });
+      if (alive.current) setView(next);
+    } catch (failure) {
+      if (alive.current) setError(stepUpErrorMessage(failure, 'Could not change the connection’s access.'));
+    } finally {
+      // Reconcile once, including ambiguous failures; never retry a mutation.
+      if (alive.current) { setEditing(null); await refresh(); setPending(false); }
+    }
+  };
   const open = (next: NonNullable<typeof action>): void => {
     setError(null);
     setSecret(null);
@@ -699,6 +716,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
         return <SettingRow key={connection.connectionId} title={<>{connection.label}<Badge color={connection.active ? 'green' : 'amber'}>{connection.active ? 'Active' : 'Inactive grant'}</Badge>{oauth ? <Badge color="blue">OAuth</Badge> : null}</>}
           description={<>{oauth ? <span className="mb-1 block">{oauth.client.registration === 'metadata-document' ? `Connected through OAuth by ${oauth.client.host ?? oauth.client.clientId}` : `Connected through OAuth by an app that registered itself${oauth.client.host ? ` and names ${oauth.client.host}` : ''}`} · returns to {oauth.redirectHost}</span> : null}{scopeText}<span className="mt-1 block">{connection.capabilities.join(', ')}</span><span className="mt-1 block">{connection.expiresAt ? `Expires ${new Date(connection.expiresAt).toLocaleString()}` : 'Until revoked'}</span>{connection.active ? null : <span className="mt-1 block">Its grant was revoked or expired. {oauth ? 'Revoke it to remove it, then connect the app again.' : 'Disable it and add a new connection.'}</span>}</>}>
           {canManageMcp ? <div className="flex gap-2">
+            <Button variant="ghost" size="compact" disabled={pending || loading || !connection.active || !canCreateMcp} onClick={() => { setError(null); setSecret(null); setEditing(connection); }}>Edit</Button>
             {oauth ? null : <Button variant="ghost" size="compact" disabled={pending || loading || !connection.active} onClick={() => open({ kind: 'rotate', connection })}>Rotate token</Button>}
             <Button variant="ghost" size="compact" disabled={pending || loading} onClick={() => open({ kind: 'disable', connection })}>{oauth ? 'Revoke' : 'Disable'}</Button>
           </div> : null}
@@ -726,7 +744,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
           <p className="text-caption text-muted-foreground">Choose Streamable HTTP in your client and send the token in the Authorization header, not the URL. Clients may use different configuration formats.</p>
         </div> : action?.kind === 'create' ? <fieldset disabled={pending} className="flex min-w-0 flex-col gap-4">
           <InputGroup className="w-full"><InputField index={0} label="Label" value={label} placeholder="Laptop, CI, Claude Desktop" onChange={setLabel} autoFocus required /></InputGroup>
-          <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} id="mcp-client" ceiling={ceiling} refusals={refusals} />
+          <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-client" ceiling={ceiling} refusals={refusals} />
           {powerful ? <section aria-label="Confirm" className="flex flex-col gap-3">
             <p className="text-body text-foreground [text-wrap:pretty]">{challenge?.passkeyAvailable === false ? 'These permissions need a confirmation. This account has no passkey yet, so confirm with your recovery key.' : 'These permissions need your passkey: Add connection asks for it.'}</p>
             {confirming.error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{confirming.error}</p> : null}
@@ -740,7 +758,71 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {editing ? <McpEditFlow connection={editing} ceiling={ceiling} projects={projects} pending={pending} onCancel={() => { if (!pending) setEditing(null); }} onSave={(draft, proof) => void regrant(editing, draft, proof)} /> : null}
   </Group>;
+}
+
+/** Edits one MCP connection's slice with the slice picker. The vault reissues the client's grant under the same
+ * connection and revokes the old one, so its token or OAuth sign-in keeps working. A slice that only narrows needs no
+ * passkey; one that widens (a project or capability it lacks, or a later expiry) asks for an `mcp-client.slice` step-up
+ * naming the new invitation (Q-M4). */
+export function McpEditFlow({ connection, ceiling, projects, pending, onSave, onCancel }: {
+  connection: McpConnectionView;
+  ceiling: SliceCeiling | null;
+  projects: ReadonlyArray<{ id: string; name: string }>;
+  pending: boolean;
+  onSave: (draft: Omit<McpAccessDraft, 'stepUp'>, stepUp: Promise<string | null>) => void;
+  onCancel: () => void;
+}) {
+  const { scope, expiresAt } = connection;
+  const [inviteId] = useState(() => crypto.randomUUID());
+  const [projectId, setProjectId] = useState(scope?.kind === 'project' ? scope.projectId : scope?.kind === 'projects' ? scope.projectIds[0] ?? '' : '');
+  const [capabilities, setCapabilities] = useState<DeviceCapability[]>([...connection.capabilities]);
+  const [ttl, setTtl] = useState(expiresAt !== null ? 'keep' : ceiling ? '30d' : 'never');
+  const [recovery, setRecovery] = useState<{ stepUp: StepUp; proof: string | null } | null>(null);
+  const ttls = [...(expiresAt !== null ? [{ value: 'keep', label: `Keep: until ${new Date(expiresAt).toLocaleString()}` }] : []), ...(ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS)];
+  const refusals = ceiling ? sliceCapabilityRefusals(ceiling, projectId ? [projectId] : ceiling.wholeAccount === null ? null : []) : new Map<DeviceCapability, string>();
+  const granted = capabilities.filter(capability => !refusals.has(capability));
+  const nextScope: DeviceScope = projectId ? { kind: 'project', projectId } : { kind: 'user' };
+  const ttlMs = (): number | null => ttl === 'keep' && expiresAt !== null
+    // A minute short of the current expiry: the new grant counts from when the browser signs it, a moment later.
+    ? expiresAt - Date.now() - 60_000
+    : (ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS).find(option => option.value === ttl)?.ms ?? null;
+  const nextMs = ttl === 'keep' ? null : ttlMs();
+  const widens = scope === null || sliceWidens({ scope, capabilities: connection.capabilities, expiresAt },
+    { scope: nextScope, capabilities: granted, expiresAt: ttl === 'keep' ? expiresAt : nextMs === null ? null : Date.now() + nextMs });
+  const confirming = useStepUp(widens ? { purpose: 'mcp-client.slice', targets: [inviteId] } : null);
+  const challenge = confirming.value;
+  const recovered = recovery && recovery.stepUp === challenge ? recovery : null;
+  const confirmed = !widens || (challenge !== null && (recovered !== null || challenge.passkeyAvailable));
+  const reached = scope?.kind === 'projects' && scope.projectIds.length > 1 ? scope.projectIds.length : 0;
+  const save = (): void => {
+    // The passkey runs first in the click: Safari runs WebAuthn only inside a gesture.
+    const stepUp = widens && challenge ? (recovered ? Promise.resolve(recovered.proof) : challenge.withPasskey()) : Promise.resolve(null);
+    onSave({ label: connection.label, scope: nextScope, capabilities: granted, ttlMs: ttlMs(), inviteId }, stepUp);
+  };
+  return <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
+    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>Edit {connection.label}</DialogTitle>
+        <DialogDescription>Choose what this client may reach. Its {connection.oauth ? 'sign-in' : 'token'} keeps working: GitSpace reissues its grant and revokes the old one. Narrowing applies straight away; widening asks for your passkey.</DialogDescription>
+      </DialogHeader>
+      <fieldset disabled={pending} className="flex min-w-0 flex-col gap-4">
+        {reached ? <p className="text-caption text-muted-foreground">This client reaches {reached} projects; saving keeps only the one you pick.</p> : null}
+        <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-edit" ceiling={ceiling} refusals={refusals} />
+        {widens ? <section aria-label="Confirm" className="flex flex-col gap-3">
+          <p className="text-body text-foreground [text-wrap:pretty]">{challenge?.passkeyAvailable === false ? 'This widens the client’s access. This account has no passkey yet, so confirm with your recovery key.' : 'This widens the client’s access: Widen access asks for your passkey.'}</p>
+          {confirming.error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{confirming.error}</p> : null}
+          {recovered ? <p role="status" className="text-caption text-foreground">Recovery key accepted. Widen access to finish.</p> : null}
+          {challenge && !recovered ? <StepUpPrompt stepUp={challenge} recoveryOnly onProof={proof => setRecovery({ stepUp: challenge, proof })} /> : null}
+        </section> : null}
+      </fieldset>
+      <DialogFooter>
+        <Button variant="secondary" disabled={pending} onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" loading={pending} disabled={pending || granted.length === 0 || (Boolean(ceiling?.wholeAccount) && !projectId) || !confirmed} onClick={save}>{widens ? 'Widen access' : 'Save'}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
 }
 
 const SECURITY_KEY_TRANSPORTS: Readonly<Record<string, true>> = { usb: true, nfc: true, ble: true };

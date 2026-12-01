@@ -1157,6 +1157,7 @@ function GitSpaceProduct() {
     onMcpCreate: (expectedRevision, draft) => requestMcpAccess({ operation: 'create', expectedRevision, draft }),
     onMcpRotate: (expectedRevision, connectionId) => requestMcpAccess({ operation: 'rotate', expectedRevision, connectionId }),
     onMcpDisable: (expectedRevision, connectionId) => requestMcpAccess({ operation: 'disable', expectedRevision, connectionId }),
+    onMcpRegrant: (expectedRevision, connectionId, draft) => requestMcpAccess({ operation: 'regrant', expectedRevision, connectionId, draft }),
     canConnectBrowser: canConnectBrowser(browserDevice, currentBrowserView),
     onPrepareBrowserInvitation: () => prepareBrowserInvitation(new URL(window.location.origin), currentBrowserView),
     onCreateBrowserInvitation: (prepared, stepUpProof) => createBrowserInvitation(new URL(window.location.origin), prepared, stepUpProof),

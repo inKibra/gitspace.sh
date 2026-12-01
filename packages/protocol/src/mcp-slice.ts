@@ -2,7 +2,7 @@
 // so its slice never exceeds that person's roles: projects they reach, and capabilities their roles make useful. Pure:
 // the vault refuses a grant above the ceiling and the consent page renders the same ceiling.
 import { z } from 'zod';
-import { deviceCapabilitySchema, type DeviceCapability, type DeviceScope } from './device-grant.js';
+import { deviceCapabilitySchema, scopeContains, type DeviceCapability, type DeviceScope } from './device-grant.js';
 import { ACCOUNT_ROLES, accountRoleName, whyAccount, whyProject, type AccountRole, type ProjectAction, type ProjectRole } from './teams.js';
 
 /** A project the person reaches, with their role there (Lead for an Owner, who leads every project). */
@@ -116,4 +116,19 @@ export function mcpGrantRefusal(grant: { scope: DeviceScope; capabilities: reado
 /** A grant's projects: null for the whole account, none for a workspace scope. */
 export function sliceProjectIds(scope: DeviceScope): readonly string[] | null {
   return scope.kind === 'user' ? null : scope.kind === 'project' ? [scope.projectId] : scope.kind === 'projects' ? scope.projectIds : [];
+}
+
+/** A client grant as an edit compares it: `expiresAt` null is until revoked. */
+export interface SliceGrant {
+  readonly scope: DeviceScope;
+  readonly capabilities: readonly DeviceCapability[];
+  readonly expiresAt: number | null;
+}
+
+/** Whether editing a client's slice from `current` to `next` grants more: a project or capability it did not have, or a
+ * later expiry. Widening needs a passkey; narrowing does not (Q-M4). */
+export function sliceWidens(current: SliceGrant, next: SliceGrant): boolean {
+  if (!scopeContains(current.scope, next.scope)) return true;
+  if (next.capabilities.some((capability) => !current.capabilities.includes(capability))) return true;
+  return current.expiresAt !== null && (next.expiresAt === null || next.expiresAt > current.expiresAt);
 }
