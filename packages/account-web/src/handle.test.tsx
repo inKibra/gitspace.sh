@@ -35,6 +35,7 @@ function api(principalId: string, calls: Partial<Pick<HandleApi, 'claim' | 'rele
   return {
     principalId,
     nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone',
+    mayAssign: () => true,
     claim: calls.claim ?? (async () => [principalId]),
     release: calls.release ?? (async () => []),
   };
@@ -95,7 +96,7 @@ it('a Viewer sees Claim disabled with why; a held workspace names its holder', a
 
 it('Mine keeps the workspaces the viewer holds and Free those no one holds, with their counts', async () => {
   const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ id, projectId: 'project-a', name: id, branch: id, closedAt: null, summary: { closedAt: null, holder: { kind: 'cloud' }, handleHolders } });
-  const items = [workspace('mine', ['principal-me', 'principal-rina']), workspace('theirs', ['principal-rina']), workspace('free', [])].map((entry) => rowItem(entry, undefined, 'principal-me'));
+  const items = [workspace('mine', ['principal-me', 'principal-rina']), workspace('theirs', ['principal-rina']), workspace('free', [])].map((entry) => rowItem(entry, undefined, api('principal-me')));
   expect(items.filter((entry) => matches(entry, 'mine')).map((entry) => entry.id)).toEqual(['mine']);
   expect(items.filter((entry) => matches(entry, 'free')).map((entry) => entry.id)).toEqual(['free']);
   const onFilter = vi.fn();

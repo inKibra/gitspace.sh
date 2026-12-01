@@ -2,6 +2,7 @@ import { stackTree, type WorkspaceStatusColor } from '@gitspace/protocol-workspa
 import { sidebarWorkspaceSummary, type SidebarSpaceSummary, type SidebarWorkspace } from '../AppSidebar.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, workspaceStatusColor, type WorkspaceView } from '../GitSpaceShell.js';
 import type { ProjectGraph } from './project-graph.js';
+import type { HandleApi } from '../handle.js';
 import type { ChainWorkspace } from './StackChain.js';
 
 export type SidebarFilter = 'all' | 'needs-you' | 'running' | 'mine' | 'free' | 'review' | 'ship';
@@ -21,19 +22,25 @@ export const GROUP_BYS: readonly { id: SidebarGroupBy; label: string }[] = [{ id
 /** An open workspace as its row, the board's card, the stack chain and the phase rule read it: its relations, as the
  * account directory holds them (`known` once listed there), and its branch's position against its parent and whether it
  * is ahead of that parent, as the project view last published them. `handleHolders`: who holds its handle (none: free);
- * `mine`: the viewer is one of them. */
-export interface RowItem extends ChainWorkspace { workspace: SidebarWorkspace; summary: SidebarSpaceSummary | undefined; state: RowState; phase: WorkspaceView['phase'] | null; relatedTo: readonly string[]; aheadOfParent: string | null; known: boolean; handleHolders: readonly string[]; mine: boolean }
+ * `mine`: the viewer is one of them. `waitingOn`: whom an agent's wait is addressed to when not to the viewer, as the
+ * Inbox addresses it (carried Q7, Q-H13): its holders, or none for a free workspace the viewer's role may not assign
+ * ("Waiting on a Lead"); null when it is the viewer's. Such a row waits rather than needs the viewer. */
+export interface RowItem extends ChainWorkspace { workspace: SidebarWorkspace; summary: SidebarSpaceSummary | undefined; state: RowState; phase: WorkspaceView['phase'] | null; relatedTo: readonly string[]; aheadOfParent: string | null; known: boolean; handleHolders: readonly string[]; mine: boolean; waitingOn: readonly string[] | null }
 
-/** `viewer`: the principal looking, null before it is known (then nothing is theirs). */
-export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undefined, viewer: string | null): RowItem {
+/** `viewer`: the person looking, null before it is known (then nothing is theirs and every row is addressed to them). */
+export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undefined, viewer: HandleApi | null): RowItem {
   const summary = sidebarWorkspaceSummary(workspace);
   const relations = graph?.relations[workspace.id];
   const handleHolders = summary?.handleHolders ?? [];
+  const mine = viewer !== null && handleHolders.includes(viewer.principalId);
+  const state = STATE_OF[summary ? workspaceStatusColor(summary) : 'dim'];
+  const addressed = viewer === null || mine || (handleHolders.length === 0 && viewer.mayAssign(workspace.projectId));
+  const waitingOn = state === 'needs-you' && !addressed ? handleHolders : null;
   return {
     id: workspace.id, name: workspace.name, branch: workspace.branch, dependsOn: relations?.dependsOn ?? [], relatedTo: relations?.relatedTo ?? [], stackedOn: relations?.stackedOn ?? null,
     position: relations?.position ?? null, aheadOfParent: relations?.aheadOfParent ?? null, known: relations !== undefined,
-    status: summary, workspace, summary, state: STATE_OF[summary ? workspaceStatusColor(summary) : 'dim'], phase: workspace.definition?.phase ?? workspace.phase ?? null,
-    handleHolders, mine: viewer !== null && handleHolders.includes(viewer),
+    status: summary, workspace, summary, state: waitingOn ? 'waiting' : state, phase: workspace.definition?.phase ?? workspace.phase ?? null,
+    handleHolders, mine, waitingOn,
   };
 }
 

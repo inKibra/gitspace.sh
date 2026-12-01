@@ -198,7 +198,7 @@ it('shows a machine-held workspace by its status row and updates it when the row
 });
 
 it('a holder set by a status row shows on the sidebar row and in the header alike, and leaves both together', async () => {
-  const handle: HandleApi = { principalId: 'principal-me', nameOf: (id) => id === 'principal-rina' ? 'Rina Okafor' : 'Someone', claim: async () => [], release: async () => [] };
+  const handle: HandleApi = { principalId: 'principal-me', nameOf: (id) => id === 'principal-rina' ? 'Rina Okafor' : 'Someone', mayAssign: () => true, claim: async () => [], release: async () => [] };
   function Header() {
     return <header data-header=""><HandleChips holders={useHandleHolders('a-work', statuses)} label /></header>;
   }

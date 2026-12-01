@@ -13,10 +13,12 @@ import { useStackToast } from './sidebar/stack-toast.js';
 import { useViewer } from './SynchronizationProvider.js';
 import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.js';
 
-/** The person looking, how holders are named, and the handle's calls; each call resolves to the holders after it. */
+/** The person looking, how holders are named, whether their role in a project may assign holders (true when the
+ * directory sends no role: the server alone decides), and the handle's calls; each call resolves to the holders after it. */
 export interface HandleApi {
   principalId: string;
   nameOf(principalId: string): string;
+  mayAssign(projectId: string): boolean;
   claim(workspaceId: string): Promise<readonly string[]>;
   release(workspaceId: string): Promise<readonly string[]>;
 }
@@ -34,6 +36,7 @@ async function holdersAfter(request: Promise<{ status: 'ok'; value: { holders: r
 /** Gives the account's views the handle: the viewer from settings, names from the account's people (read once). */
 export function HandleProvider({ children }: { children: ReactNode }) {
   const viewer = useViewer();
+  const projects = useAccountDirectorySnapshot().value?.projects;
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
     if (!viewer) return;
@@ -46,9 +49,10 @@ export function HandleProvider({ children }: { children: ReactNode }) {
   const api = useMemo((): HandleApi | null => viewer ? {
     principalId: viewer.principalId,
     nameOf: (principalId) => principalId === viewer.principalId ? 'You' : names.get(principalId) ?? 'Someone',
+    mayAssign: (projectId) => projects?.find((project) => project.id === projectId)?.viewerRole?.allowed.includes('workspace.assign') ?? true,
     claim: (workspaceId) => holdersAfter(rpcClient.workspace.handle.claim({ workspaceId })),
     release: (workspaceId) => holdersAfter(rpcClient.workspace.handle.release({ workspaceId })),
-  } : null, [viewer?.principalId, names]);
+  } : null, [viewer?.principalId, names, projects]);
   return <HandleContext.Provider value={api}>{children}</HandleContext.Provider>;
 }
 

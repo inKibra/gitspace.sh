@@ -48,7 +48,7 @@ import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
 import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
-import { projectRefusal } from './runtime-access.js';
+import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
@@ -528,10 +528,24 @@ async function procedurePolicyRefusal(env: Env, userId: string, items: readonly 
 /** The project half of the policy: each call's project actions (`projectActionsFor`) in every project its input names,
  * by `projectId` or by a workspace id (`workspaceId`, `spaceId`) the index places; a base workspace's id is its
  * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
- * every project and is not checked. A project the caller is not in passes here: each handler refuses a project its
- * caller does not see, in its own words. */
+ * every project and is not role-checked. A project the caller is not in passes here: each handler refuses a project
+ * its caller does not see, in its own words. Then a call that drives a workspace's agent (`drive`) needs its handle,
+ * an Owner's included (`handleRefusal`). */
 async function projectPolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
-  if (caller.accountRole === 'owner') return null;
+  const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
+  if (caller.accountRole !== 'owner') {
+    const refused = await projectRoleRefusal(env, userId, items, viewer);
+    if (refused !== null) return refused;
+  }
+  const driven = new Set(items.flatMap((item) => policyByPath[item.path]?.drive === true ? namedTargets(item.input).workspaces : []));
+  for (const workspaceId of driven) {
+    const why = await handleRefusal(env, userId, viewer, workspaceId);
+    if (why !== null) return { code: 'HANDLE_NOT_HELD', message: why };
+  }
+  return null;
+}
+
+async function projectRoleRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], viewer: ProjectViewer): Promise<Refusal | null> {
   const calls = items.flatMap((item) => {
     const actions = isGitSpaceProcedurePath(item.path) ? projectActionsFor(item.path, item.input) : [];
     if (actions.length === 0) return [];
@@ -539,7 +553,6 @@ async function projectPolicyRefusal(env: Env, userId: string, items: readonly { 
   });
   if (calls.length === 0) return null;
   const index = accountObject(env.USER_PROJECTS, userId);
-  const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
   const located = new Map(await Promise.all([...new Set(calls.flatMap((call) => call.workspaces))].map(async (id) => [id, await index.locateWorkspace(id, viewer) ?? id] as const)));
   const projectsOf = calls.map((call) => new Set([...call.projects, ...call.workspaces.map((id) => located.get(id) ?? id)]));
   const access = new Map(await Promise.all([...new Set(projectsOf.flatMap((projects) => [...projects]))].map(async (id) => [id, await index.projectAccess(viewer, id)] as const)));

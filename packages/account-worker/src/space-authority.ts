@@ -40,7 +40,7 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { cancelAutomationTurn, submitAutomationTurn } from './automation-turns.js';
-import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { addNote, closeOpenNotes, deleteNote, dismissNote, editNote, listNotes, markNoteSent, notePrompt, readNote, unmarkNoteSent } from './workspace-notes.js';
 import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
 import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
@@ -1125,6 +1125,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.auditPrompt(audit, input);
     return result;
   }
+  /** The people who started this workspace's turns since `since` (epoch ms), as `handleSeed` reads them. */
+  recentPrompters(since: number): { principalId: string; at: number }[] {
+    return turnStartersSince(this.ctx.storage, since);
+  }
   /** This workspace's notes, oldest first (workspace-notes.ts). */
   async workspaceNotes(raw: unknown): Promise<WorkspaceNote[]> {
     await this.runtimeAccess(raw, false);
@@ -1191,7 +1195,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * Approving a lifecycle approval card approves its scripts at the chosen scope as the answering person, who needs
    * lifecycle control, before the card records the answer and the agent hears it. Approving the batch card of the project
    * agent or a stack's head (`project-answers.ts`) sends each of its answers, as that agent's for this person, before the
-   * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. */
+   * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. A
+   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6). */
   async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean }) {
     const input = RuntimeAnswerInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
@@ -1201,8 +1206,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const person = actor.kind !== 'machine';
     if (open && asked.kind === 'lifecycle-approval' && asked.lifecycle) {
       const choice = RuntimeLifecycleApprovalAnswerSchema.parse(input.answer);
-      if (choice !== 'not-now') await approveExecutionsAsPerson(this, input, { executionHashes: asked.lifecycle.scripts.map(script => script.hash), scope: choice, person: { deviceId: actor.deviceId, principalId: actor.principalId, kind: actor.kind, lifecycleControl: actor.lifecycleControl } });
-      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
+      if (choice === 'not-now') return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
+      const hashes = asked.lifecycle.scripts.map(script => script.hash);
+      await approveExecutionsAsPerson(this, input, { executionHashes: hashes, scope: choice, person: { deviceId: actor.deviceId, principalId: actor.principalId, kind: actor.kind, lifecycleControl: actor.lifecycleControl } });
+      const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
+      this.auditPrompt({ actor: actor.principalId, action: 'approval.lifecycle', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { executions: hashes, scope: choice } }, input);
+      return result;
     }
     if (open && asked.tool?.name === 'space_workspace') {
       if (!actor.canApprove) throw new Error('Human approval capability required');
@@ -1214,6 +1223,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, text);
     }
     const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person });
+    // A proposed plan is an approval question with no tool; deciding it is recorded once the runtime took the answer.
+    const plan = open && asked.kind === 'approval' && asked.tool === undefined ? RuntimeApprovalAnswerSchema.safeParse(input.answer) : null;
+    if (plan?.success) this.auditPrompt({ actor: actor.principalId, action: 'approval.plan', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { question: asked?.id ?? null, decision: plan.data.approved ? 'approved' : 'rejected' } }, input);
     if (!input.questionId.startsWith('machine-attach:') || RuntimeApprovalAnswerSchema.safeParse(input.answer).data?.approved !== true) return result;
     const question = (await runtime.snapshot()).questions.find(item => item.id === input.questionId);
     if (question?.tool?.name !== 'machines') return result;

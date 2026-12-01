@@ -70,6 +70,12 @@ export async function currentTurnStarter(storage: DurableObjectStorage, runtime:
   return await recentStarter(storage, runtime, state => state !== 'queued') ?? { ...SYSTEM_TURN_ACTOR, requestId: null };
 }
 
+/** The people who started turns since `since` (epoch ms), oldest first; system turns are left out. */
+export function turnStartersSince(storage: DurableObjectStorage, since: number): { principalId: string; at: number }[] {
+  return storage.sql.exec<{ principal_id: string; at: number }>('SELECT principal_id, at FROM turn_starters WHERE at >= ? AND principal_id <> ? ORDER BY at', since, SYSTEM_ACTOR).toArray()
+    .map((row) => ({ principalId: row.principal_id, at: row.at }));
+}
+
 /** Most co-authors a turn's commits name (`RuntimeToolDispatchSchema`). */
 const CO_AUTHORS = 64;
 

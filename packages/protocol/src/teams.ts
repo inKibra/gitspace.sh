@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
+import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 export type { AuditGroup } from './audit.js';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
@@ -250,6 +251,30 @@ export function handleSeed(input: { activePeople: number; seeded: boolean; promp
   return recent.reduce<{ principalId: string; at: number } | null>((latest, prompt) => latest === null || prompt.at > latest.at ? prompt : latest, null)?.principalId ?? null;
 }
 
+/** How a `runtime.session` command is gated. `read`: any member, with a reading device. `workspace`: the role that may
+ * hold workspaces, with no handle (browser views and share links, Q-H12). `comment`: the role that may comment (Q-H7,
+ * Q-H14). `drive`: the handle (`driveRefusal`). `phase`: the target phase's action, and the handle or `workspace.assign`
+ * (carried Q3). `settings`: `project.settings`. `instructions`: `environment.approve`. */
+export type SessionCommandClass = 'read' | 'workspace' | 'comment' | 'drive' | 'phase' | 'settings' | 'instructions';
+/** Each session command's gate; a new command does not compile until it has one. */
+export const SESSION_COMMAND_CLASS = {
+  control: 'read', agentSetup: 'read', historyAnchorId: 'read', historyPage: 'read', transcriptPage: 'read', transcriptContent: 'read', usage: 'read', run: 'read',
+  browserStatus: 'workspace', browserOverview: 'workspace', browserPreview: 'workspace', browserCaptures: 'workspace', browserCaptureShares: 'workspace',
+  browserShares: 'workspace', browserComments: 'workspace', commentLookup: 'workspace', browserArtifact: 'workspace',
+  browserShareCreate: 'workspace', browserShareRevoke: 'workspace', browserCaptureShareCreate: 'workspace', browserCaptureShareRevoke: 'workspace',
+  stageComment: 'comment', editComment: 'comment', unstageComment: 'comment',
+  browserCommentAdd: 'comment', browserCommentReply: 'comment', browserCommentResolve: 'comment', browserCommentShow: 'comment',
+  prompt: 'drive', stageAnswer: 'drive', unstageAnswer: 'drive', answerAsk: 'drive', dismissQuestion: 'drive', navigateTree: 'drive',
+  setModel: 'drive', setThinking: 'drive', setFast: 'drive', setGoal: 'drive', cycleRole: 'drive', compact: 'drive',
+  removeQueuedMessage: 'drive', promoteQueuedMessage: 'drive', clearQueue: 'drive', persist: 'drive', handoff: 'drive', resume: 'drive', continue: 'drive', stop: 'drive',
+  browserTakeOver: 'drive', browserResume: 'drive', browserStop: 'drive', browserCloseTab: 'drive', browserFocusTab: 'drive', browserTabGroup: 'drive',
+  browserEverything: 'drive', browserShareConnect: 'drive', browserCaptureStart: 'drive', browserCaptureStop: 'drive',
+  browserRevoke: 'drive', browserReconcile: 'drive', browserDiscard: 'drive',
+  setWorkspacePhase: 'phase',
+  saveAgentDefinition: 'settings', reloadSettings: 'settings', inferenceChanged: 'settings',
+  instructionsChanged: 'instructions',
+} as const satisfies Readonly<Record<RuntimeSessionCommand['type'], SessionCommandClass>>;
+
 /** The last active Owner can't be demoted or removed. `activeOwners` counts active Owners including the subject. */
 export function lastOwnerRefusal(change: { activeOwners: number; current: AccountRole; next: AccountRole | 'removed' }): string | null {
   if (change.current !== 'owner' || change.next === 'owner' || change.activeOwners > 1) return null;
@@ -320,17 +345,24 @@ export function inviteEmailRefusal(email: string, allowed: readonly string[]): s
 }
 
 /** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
- * in the procedure's project, or `'visible'` (membership only). An empty policy is personal or self-scoped: any
- * principal, with the handler scoping data to the caller (devices, settings, personal connections). */
+ * in the procedure's project, or `'visible'` (membership only). `drive`: the call drives a workspace's agent, so the
+ * caller also holds the workspace's handle while the handle is enforced (`driveRefusal`; an Owner too). An empty
+ * policy is personal or self-scoped: any principal, with the handler scoping data to the caller (devices, settings,
+ * personal connections). */
 export interface ProcedurePolicy {
   readonly account?: AccountAction;
   readonly project?: ProjectAction | 'visible';
+  readonly drive?: true;
 }
 
 const personal = {} as const satisfies ProcedurePolicy;
 const view = { account: 'account.view' } as const satisfies ProcedurePolicy;
 const visible = { project: 'visible' } as const satisfies ProcedurePolicy;
-const prompt = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
+/** Prompting, steering, answering and stopping the agent, and the Inspector, drive and environment writes it works
+ * with: a holder whose role may hold workspaces (Q-H11, Q-H12). */
+const drive = { project: 'workspace.claim', drive: true } as const satisfies ProcedurePolicy;
+/** Organizing writes (renames, relations, share links): the role alone, with no handle (Q-H12). */
+const workspaceWrite = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
 const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
 const inference = { account: 'account.inference' } as const satisfies ProcedurePolicy;
 const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
@@ -339,21 +371,21 @@ const environment = { project: 'environment.approve' } as const satisfies Proced
 const propose = { project: 'automations.propose' } as const satisfies ProcedurePolicy;
 const enable = { project: 'automations.enable' } as const satisfies ProcedurePolicy;
 
-/** Every public procedure has one policy; adding a contract requires a decision here. Until handles exist (step 5),
- * `workspace.claim` stands in for "may drive the agent" on prompts and workspace writes. */
+/** Every public procedure has one policy; adding a contract requires a decision here. Machines, automations and the
+ * project agent reach a workspace object directly, never through this policy, so the handle does not bind them. */
 export const PROCEDURE_POLICY = {
   'runtime.snapshot': visible,
   'runtime.draft': visible,
-  'runtime.submit': prompt,
-  'runtime.cancel': prompt,
-  'runtime.answer': prompt,
+  'runtime.submit': drive,
+  'runtime.cancel': drive,
+  'runtime.answer': drive,
   'runtime.browserTrust': resources,
   'runtime.watch': visible,
   'runtime.session': visible,
   'runtime.services': visible,
   'runtime.sync': visible,
   'runtime.attachment.cache.request': visible,
-  'runtime.attachment.detach': prompt,
+  'runtime.attachment.detach': drive,
   'machines': view,
   'machine.updateNotes': resources,
   'machine.updateAgentAttach': resources,
@@ -422,8 +454,8 @@ export const PROCEDURE_POLICY = {
   'environment.deleteValue': environment,
   'environment.approve': environment,
   'environment.revokeApproval': environment,
-  'environment.runChecks': prompt,
-  'environment.runPhase': prompt,
+  'environment.runChecks': drive,
+  'environment.runPhase': drive,
   'environment.cancelRun': environment,
   'environment.runLog': visible,
   'environment.serviceTokens': visible,
@@ -506,30 +538,30 @@ export const PROCEDURE_POLICY = {
   'inspector.transcriptContent': visible,
   'inspector.availability': visible,
   'inspector.overview': visible,
-  'inspector.goal.put': prompt,
-  'inspector.goal.attachEvidence': prompt,
-  'inspector.requirement.setAcceptance': prompt,
-  'inspector.workflow.put': prompt,
+  'inspector.goal.put': drive,
+  'inspector.goal.attachEvidence': drive,
+  'inspector.requirement.setAcceptance': drive,
+  'inspector.workflow.put': drive,
   'inspector.workflow.waiveGate': settings,
-  'inspector.rubric.put': prompt,
-  'inspector.rubric.appendJudgment': prompt,
+  'inspector.rubric.put': drive,
+  'inspector.rubric.appendJudgment': drive,
   'inspector.journal.list': visible,
-  'inspector.journal.startPhase': prompt,
-  'inspector.journal.endPhase': prompt,
-  'inspector.journal.append': prompt,
-  'inspector.guide.put': prompt,
-  'inspector.guide.putSection': prompt,
-  'inspector.guide.removeSection': prompt,
-  'inspector.guide.moveSection': prompt,
-  'inspector.guide.analyze': prompt,
-  'inspector.guide.submit': prompt,
+  'inspector.journal.startPhase': drive,
+  'inspector.journal.endPhase': drive,
+  'inspector.journal.append': drive,
+  'inspector.guide.put': drive,
+  'inspector.guide.putSection': drive,
+  'inspector.guide.removeSection': drive,
+  'inspector.guide.moveSection': drive,
+  'inspector.guide.analyze': drive,
+  'inspector.guide.submit': drive,
   'inspector.guide.markSectionRead': visible,
   'inspector.guide.setApproval': { project: 'phase.ship' },
   'inspector.guide.diff': visible,
   'inspector.guide.revisions': visible,
   'inspector.guide.get': visible,
   'inspector.guide.shares.list': visible,
-  'inspector.guide.shares.create': prompt,
+  'inspector.guide.shares.create': workspaceWrite,
   'inspector.guide.shares.revoke': visible,
   'inspector.review.list': visible,
   'inspector.repository.tree': visible,
@@ -540,23 +572,23 @@ export const PROCEDURE_POLICY = {
   'inspector.resources.read': visible,
   'inspector.resources.readPage': visible,
   'inspector.artifacts.read': visible,
-  'inspector.artifacts.write': prompt,
-  'inspector.artifacts.import': prompt,
-  'inspector.artifacts.uploadBegin': prompt,
-  'inspector.artifacts.uploadChunk': prompt,
-  'inspector.artifacts.uploadCommit': prompt,
-  'inspector.artifacts.uploadAbort': prompt,
+  'inspector.artifacts.write': drive,
+  'inspector.artifacts.import': drive,
+  'inspector.artifacts.uploadBegin': drive,
+  'inspector.artifacts.uploadChunk': drive,
+  'inspector.artifacts.uploadCommit': drive,
+  'inspector.artifacts.uploadAbort': drive,
   'inspector.artifacts.readPage': visible,
   'inspector.artifacts.file': visible,
   'inspector.artifacts.list': visible,
-  'inspector.artifacts.copyToProject': prompt,
-  'inspector.artifacts.delete': prompt,
+  'inspector.artifacts.copyToProject': drive,
+  'inspector.artifacts.delete': drive,
   'inspector.artifacts.shares.list': visible,
-  'inspector.artifacts.shares.create': prompt,
+  'inspector.artifacts.shares.create': workspaceWrite,
   'inspector.artifacts.shares.revoke': visible,
   'inspector.services.list': visible,
-  'inspector.services.start': prompt,
-  'inspector.services.stop': prompt,
+  'inspector.services.start': drive,
+  'inspector.services.stop': drive,
   'project.list': personal,
   'project.create': { account: 'account.team' },
   'project.ensureGitSpace': personal,
@@ -581,8 +613,8 @@ export const PROCEDURE_POLICY = {
   'workspace.archive': { project: 'workspace.archive' },
   'workspace.restore': { project: 'workspace.archive' },
   'workspace.delete': { project: 'workspace.delete' },
-  'workspace.setRelations': prompt,
-  'workspace.rename': prompt,
+  'workspace.setRelations': workspaceWrite,
+  'workspace.rename': workspaceWrite,
   'workspace.stackStatus': visible,
   'workspace.shipPlan': visible,
   // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their

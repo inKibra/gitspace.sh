@@ -46,7 +46,7 @@ afterEach(async () => {
 
 const NAMES: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor', 'principal-theo': 'Theo Lind' };
 const handleApi = (principalId: string): HandleApi => ({
-  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', claim: async () => [principalId], release: async () => [],
+  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', mayAssign: () => true, claim: async () => [principalId], release: async () => [],
 });
 const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
 const answered = (holders: readonly string[], requests: readonly HandleRequest[]) => ({ status: 'ok' as const, value: { workspaceId: 'w-review', projectId: 'p-crumb', holders: holders.map((principalId) => ({ principalId, since: '2026-12-01T00:00:00.000Z', via: 'claim' as const, by: null })), requests } });

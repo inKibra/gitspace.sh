@@ -87,7 +87,8 @@ const own = unrecorded('The caller’s own working state, seen by no one else');
 export const PROCEDURE_AUDIT = {
   'runtime.snapshot': null,
   'runtime.draft': own,
-  // Prompts carry their turn and excerpt from the workspace object (Q-A3); the session's prompt command too.
+  // Prompts carry their turn and excerpt from the workspace object (Q-A3); the session's prompt command too. An answer
+  // that approves a lifecycle run or decides a plan writes `approval.lifecycle` or `approval.plan`, naming its approver.
   'runtime.submit': handler('prompt'),
   'runtime.cancel': handler('prompt'),
   'runtime.answer': handler('prompt'),

@@ -11,7 +11,7 @@ import { accountAccessResponse, activeAccount } from './account-access.js';
 import { closeOpenSocket, SHARE_PROTOCOL } from './browser-share.js';
 import type { CdpBrowserShim, CdpEvent, CdpShimClient } from './browser-shim.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { requireVisibleWorkspace } from './runtime-access.js';
+import { handleRefusal, requireVisibleWorkspace } from './runtime-access.js';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 
 /**
@@ -91,8 +91,10 @@ export async function serveBrowserWatch(request: Request, env: Env): Promise<Res
   if (denied) return denied;
   let refusal: (action: ProjectAction) => string | null;
   try { ({ refusal } = await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
-  // A project's Leads take over and stop its browser tabs (TEAMS-DESIGN §4): taking over is their project role's.
-  const control = device.kind === 'browser' && deviceCanAdminister(device, 'account.admin') && device.capabilities.includes('session.prompt') && refusal('workspace.takeover') === null;
+  // A project's Leads take over and stop its browser tabs (TEAMS-DESIGN §4): taking over is their project role's, and
+  // steering the agent's browser is driving, so the watcher also holds the handle.
+  const control = device.kind === 'browser' && deviceCanAdminister(device, 'account.admin') && device.capabilities.includes('session.prompt') && refusal('workspace.takeover') === null
+    && await handleRefusal(env, env.ACCOUNT_ID, { principalId, accountRole }, workspaceId) === null;
   const viewer: WatchViewer = { deviceId: device.deviceId, control, protocol: offered.protocol, query: query.data };
   const headers = new Headers(request.headers);
   headers.set(BROWSER_WATCH_VIEWER_HEADER, JSON.stringify(viewer));

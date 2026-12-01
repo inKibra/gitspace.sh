@@ -523,6 +523,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         -- rewritten when it lapses. \`mode\`: what an accepting holder chose.
         CREATE TABLE IF NOT EXISTS handle_requests(request_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,requester TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('open','accepted','declined','cancelled')),decided_by TEXT,decided_at INTEGER,mode TEXT CHECK(mode IN ('add','hand-over')));
         CREATE INDEX IF NOT EXISTS handle_requests_workspace ON handle_requests(workspace_id,state);
+        -- Workspaces whose holder was seeded when the handle was first enforced on them (Q-H1); one row each, so a
+        -- workspace is seeded once even when no one was given it.
+        CREATE TABLE IF NOT EXISTS handle_seeds(workspace_id TEXT PRIMARY KEY,seeded_at INTEGER NOT NULL);
       `);
       for (const column of ['role TEXT', 'source_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
@@ -933,6 +936,30 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const projectId = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', workspaceId).toArray()[0]?.project_id;
     if (projectId === undefined) throw new Error(`Workspace ${workspaceId} is not in this account`);
     return projectId;
+  }
+
+  /** A workspace's handle as driving reads it: its project, the viewer's access there, its holders' ids and whether
+   * its holder was seeded. Null for a workspace the index does not place or one in a project the viewer is not in. */
+  drivingHandle(workspaceId: string, viewer: ProjectViewer): { projectId: string; access: ProjectAccess; holders: string[]; seeded: boolean } | null {
+    const projectId = this.locateWorkspace(workspaceId, viewer);
+    if (projectId === null) return null;
+    const seeded = this.ctx.storage.sql.exec('SELECT 1 FROM handle_seeds WHERE workspace_id=?', workspaceId).toArray().length > 0;
+    return { projectId, access: this.projectAccess(viewer, projectId), holders: this.handleHolders(workspaceId).map((holder) => holder.principalId), seeded };
+  }
+
+  /** Seeds a workspace's holder the first time the handle is enforced on it (Q-H1): `principalId`, its last person to
+   * prompt in the seed window, claims it when no one holds it; null leaves it free. A workspace already seeded is left
+   * as it is. Answers its holders' ids. */
+  seedHandle(input: { workspaceId: string; principalId: string | null }): string[] {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const claimed = this.ctx.storage.transactionSync(() => {
+      if (this.ctx.storage.sql.exec('INSERT INTO handle_seeds(workspace_id,seeded_at) VALUES(?,?) ON CONFLICT(workspace_id) DO NOTHING', input.workspaceId, Date.now()).rowsWritten === 0) return false;
+      if (input.principalId === null || this.handleHolders(input.workspaceId).length > 0) return false;
+      this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'claim',NULL)", input.workspaceId, projectId, input.principalId, Date.now());
+      return true;
+    });
+    if (claimed) this.sendStatus(input.workspaceId);
+    return this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
   }
 
   /** Gives `principalId` the handle of a free workspace (`via` `created`: they created it, Q-H2), and sends its status
@@ -1506,6 +1533,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,

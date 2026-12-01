@@ -459,7 +459,10 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
 }) {
   const { summary } = item;
   // Chips only where the account gives the handle (not in pickers and previews outside it).
-  const handled = useHandle() !== null;
+  const handle = useHandle();
+  const handled = handle !== null;
+  // An agent's wait addressed to others (carried Q7): the row says whom, before its preview.
+  const waitingOn = handle && item.waitingOn && !summary?.closedAt ? `Waiting on ${item.waitingOn.length ? new Intl.ListFormat('en', { type: 'conjunction' }).format(item.waitingOn.map((id) => handle.nameOf(id))) : 'a Lead'}` : null;
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const released = summary?.holder.kind === 'released';
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
@@ -483,7 +486,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
     {/* The second line is as tall as a pull request chip, its tallest part, whatever it holds: a preview never changes the
         row's height. It is clipped, so nothing on it runs under the row's actions. */}
     <span className="relative flex min-h-[18px] min-w-0 items-center gap-1.5 overflow-hidden pl-[22px] text-[11px] text-muted-foreground">
-      {override ?? <>{meta}{summary?.preview && !summary.closedAt ? <span data-workspace-preview="" className="min-w-0 flex-1 truncate text-muted-foreground/90">{summary.preview}</span> : null}</>}
+      {override ?? <>{meta}{waitingOn ? <span data-waiting-on="" className="shrink-0 text-foreground/80">{waitingOn}</span> : null}{summary?.preview && !summary.closedAt ? <span data-workspace-preview="" className="min-w-0 flex-1 truncate text-muted-foreground/90">{summary.preview}</span> : null}</>}
     </span>
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
   </>;
@@ -548,7 +551,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const { base, workspaces, graph } = project;
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const viewer = useHandle()?.principalId ?? null;
+  const viewer = useHandle();
   const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph, viewer));
   const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined, viewer));
   const baseSelected = selected?.workspaceId === null && selected.projectId === project.id;
@@ -739,7 +742,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
   const [filter, setFilter] = useState<SidebarFilter>('all');
-  const viewer = useHandle()?.principalId ?? null;
+  const viewer = useHandle();
   const [storedGroupBy, setStoredGroupBy] = useState(readGroupBy);
   const [storedPicked, setStoredPicked] = useState(readPicked);
   // A drag past the snap width shows the list as the board's columns before the board opens.

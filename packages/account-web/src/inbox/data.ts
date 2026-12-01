@@ -8,7 +8,7 @@ import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@git
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { rpcClient } from '../rpc-client.js';
 import { liveState } from '../live-notices.js';
-import { useAccountDirectorySnapshot, useSynchronizedResource } from '../SynchronizationProvider.js';
+import { useAccountDirectorySnapshot, useSynchronizedResource, useViewer } from '../SynchronizationProvider.js';
 import { workspaceStatuses } from '../workspace-statuses.js';
 import type { InboxSources } from './model.js';
 
@@ -58,9 +58,10 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   }), [resource]);
   const topics = useSynchronizedResource(resource, topicsSource).value;
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed, readDismissed);
+  const viewer = useViewer()?.principalId ?? null;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed,
-  }), [rows, directory, incidents, topics, dismissed]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer,
+  }), [rows, directory, incidents, topics, dismissed, viewer]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

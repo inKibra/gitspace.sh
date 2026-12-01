@@ -12,8 +12,8 @@ import { RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-c
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
-import { requireVisibleWorkspace } from './runtime-access.js';
-import type { ProjectAction } from '@gitspace/protocol/teams';
+import { handleRefusal, requireVisibleWorkspace } from './runtime-access.js';
+import { SESSION_COMMAND_CLASS, type ProjectAction } from '@gitspace/protocol/teams';
 import type { ProjectViewer } from './project-authority.js';
 import { observeRuntimeRequest } from './account-runtime-control.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
@@ -88,20 +88,23 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const session = server.implement(runtimeSessionContract).handler(observed('runtime.session', async ({ input, errors }) => {
     try {
-      const read = ['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'run'].includes(input.command.type);
-      const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, read ? 'rpc.read' : 'session.prompt');
-      if (['setWorkspacePhase', 'saveAgentDefinition', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'].includes(input.command.type)
-        && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires account administration');
-      // Until handles exist, `workspace.claim` stands in for driving the agent (TEAMS-DESIGN Q18). A phase move needs
-      // its target phase; the project's Instructions are the environment's; agents, settings and inference are the
-      // project's settings.
-      const command = input.command;
-      const action: ProjectAction | null = read ? null
+      const command = input.command, gate = SESSION_COMMAND_CLASS[command.type];
+      const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, gate === 'read' ? 'rpc.read' : 'session.prompt');
+      if ((gate === 'phase' || gate === 'settings' || gate === 'instructions') && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires account administration');
+      // A phase move needs its target phase; the project's Instructions are the environment's; agents, settings and
+      // inference are the project's settings; comments are the commenting role's.
+      const action: ProjectAction | null = gate === 'read' ? null
         : command.type === 'setWorkspacePhase' ? `phase.${command.phase}`
-          : command.type === 'instructionsChanged' ? 'environment.approve'
-            : ['saveAgentDefinition', 'reloadSettings', 'inferenceChanged'].includes(command.type) ? 'project.settings' : 'workspace.claim';
+          : gate === 'instructions' ? 'environment.approve'
+            : gate === 'settings' ? 'project.settings'
+              : gate === 'comment' ? 'chatter.post' : 'workspace.claim';
       const refused = action === null ? null : refusal(action);
       if (refused !== null) throw new Error(refused);
+      // Driving needs the handle; a phase move needs it unless the role assigns holders (carried Q3).
+      if (gate === 'drive' || (gate === 'phase' && refusal('workspace.assign') !== null)) {
+        const unheld = await handleRefusal(env, userId, viewer, input.workspaceId);
+        if (unheld !== null) throw new Error(unheld);
+      }
       // Only an API client (an MCP access's device) answers as an MCP client, and it always does: a person answers as
       // themselves only from their browser, which is what a question only a person may answer requires.
       if (input.command.type === 'answerAsk' && input.command.answeredBy === 'mcp-client' && device.kind !== 'client') throw new Error('Only an API client answers as an MCP client');

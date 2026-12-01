@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { CredentialVaultDO } from '../src/application.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
 import { actAs } from './principals.js';
@@ -37,6 +38,7 @@ import { QuestionsDoc } from '@gitspace/runtime-core';
 import { enrollPasskey, passkeyChallenge, passkeyProof } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import { principalObject } from '../src/account-objects.js';
+import { automationValue } from '../src/project-automations.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 afterEach(() => vi.restoreAllMocks());
@@ -321,22 +323,31 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       const root = await runtime.harness.root(BACKGROUND_CONTEXT);
       const anchor = await root.commit(tx => tx.appendEntry(root.id, { kind: 'test.anchor' }), BACKGROUND_CONTEXT);
       const other = await root.fork(anchor.id, { ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+      const planner = await root.fork(anchor.id, { ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
       const lifecycle: RuntimeLifecycleApprovalRequest = { phase: 'machine/prepare', scripts: [{ hash, kind: 'script', label: '10-install.sh', phase: 'machine/prepare', fileName: '10-install.sh', content: script, previous: null }] };
       await runtime.harness.commit(async tx => {
         for (const card of ['declined', 'approved']) (await tx.doc(QuestionsDoc)).items.push({ id: card, conversationId: String((card === 'declined' ? other : root).id), kind: 'lifecycle-approval', prompt: 'The agent wants to run machine/prepare.', choices: Object.values(LIFECYCLE_APPROVAL_CHOICES), answer: null, lifecycle: { ...lifecycle, callId: `${card}-call` } });
+        (await tx.doc(QuestionsDoc)).items.push({ id: 'plan', conversationId: String(planner.id), kind: 'approval', prompt: '## Install\n\nInstall the dependencies.', choices: ['Approve', 'Reject'], answer: null });
       }, BACKGROUND_CONTEXT);
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
     });
     const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl }); };
     const questions = async () => RuntimeSnapshotSchema.parse(await (await placement.runtimeSnapshot(identity)).json()).questions;
+    const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
     await answer('declined', 'not-now', false);
     await expect(answer('approved', scope, false)).rejects.toThrow('lifecycle control');
     expect((await placement.getLifecycleState(identity)).approvals).toEqual([]);
-    expect((await questions()).map(question => question.answer)).toEqual(['not-now', null]);
+    expect((await questions()).map(question => question.answer)).toEqual(['not-now', null, null]);
     await answer('approved', scope, true);
     expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.userId }]);
-    expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope]);
+    expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope, null]);
+    // The approver of a lifecycle run and the person who decides a plan are each recorded; declining a run is not.
+    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: true, lifecycleControl: true });
+    await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action.startsWith('approval.')).map(change => [change.action, change.actor, change.detail])).toEqual([
+      ['approval.lifecycle', fixture.userId, { executions: [hash], scope, workspace: expect.any(String) }],
+      ['approval.plan', fixture.userId, { question: 'plan', decision: 'rejected', workspace: expect.any(String) }],
+    ]));
   });
 
   it('derives the routes a checkpoint\'s services.json opens to signed callers as one execution to approve', async () => {
@@ -451,6 +462,8 @@ describe('the people the Inspector names', () => {
     const { owner, retired, member } = await people();
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     everyCommitInCloud();
+    // Two people drive the Inspector here, so both hold the handle.
+    for (const principalId of [owner.userId, 'member']) await env.USER_PROJECTS.getByName(owner.userId).assignHandle({ workspaceId: spaceId, principalId, by: owner.userId });
     const identity = { projectId, spaceId };
     const invoke = async (actor: typeof owner, path: string, input: unknown) => parse(await (await SELF.fetch(actor.request(single(path, { expectedGeneration: 0, input })))).text());
     const read = async (path: string) => parse(await (await SELF.fetch(owner.request(single(path, { spaceId, expectedGeneration: 0 })))).text());
@@ -2038,8 +2051,12 @@ describe('project actions by project role', () => {
     const principalId = `p-${crypto.randomUUID()}`;
     await actAs(fixture.deviceId, principalId, 'member');
     for (const [projectId, roleId] of roles) await env.USER_PROJECTS.getByName(fixture.userId).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: fixture.userId });
-    return fixture;
+    return { ...fixture, principalId };
   }
+  /** Gives each of `principalIds` the handle of `workspaceId`, so their calls reach past it to the role checks. */
+  const hold = async (workspaceId: string, principalIds: readonly string[]) => {
+    for (const principalId of principalIds) await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).assignHandle({ workspaceId, principalId, by: env.ACCOUNT_ID });
+  };
   const send = async (fixture: { request: (envelope: unknown) => Request }, envelope: unknown) => {
     const response = await SELF.fetch(fixture.request(envelope));
     return { status: response.status, text: await response.text() };
@@ -2097,16 +2114,27 @@ describe('project actions by project role', () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [designer, engineer] = await Promise.all(['designer', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    await hold(spaceId, [designer.principalId, engineer.principalId, owner.userId]);
     const answered = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAnswer').mockImplementation(() => Promise.reject(new Error('answered')));
     const answer = { projectId, workspaceId: spaceId, questionId: 'q-1', answer: { approved: true, note: null } };
     for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.answer', answer);
     expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
   });
 
+  it('approves a Change Guide only with a role that may move into Ship', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [contributor, engineer] = await Promise.all(['contributor', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    const approve = { projectId, spaceId, revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'ignored', decision: 'approved', note: null };
+    expect(await call(contributor, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Contributor) can't move into Ship`));
+    expect((await call(engineer, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
+  });
+
   it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Code', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [viewer, designer, engineer] = await Promise.all(['viewer', 'designer', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    await hold(spaceId, [designer.principalId, engineer.principalId, owner.userId]);
     const session = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSession').mockImplementation(() => Promise.reject(new Error('reached the session')));
     const command = (value: unknown) => ({ projectId, workspaceId: spaceId, command: value });
     const intoCode = command({ type: 'setWorkspacePhase', phase: 'code' });
@@ -2139,6 +2167,7 @@ describe('project actions by project role', () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [contributor, engineer] = await Promise.all(['contributor', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    await hold(spaceId, [contributor.principalId, engineer.principalId, owner.userId]);
     const destroy = { spaceId, machineId: 'no-such-machine', runId: 'destroy', phase: 'cloud/destroy', rerun: null };
     expect((await call(contributor, 'environment.runPhase', destroy)).text).toContain('Resource destruction requires lifecycle control authorization');
     for (const fixture of [engineer, owner]) expect((await call(fixture, 'environment.runPhase', destroy)).text).not.toContain('Resource destruction requires lifecycle control authorization');
@@ -3020,5 +3049,155 @@ describe('the workspace handle', () => {
         await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', 'system', engineer.principalId]));
       });
     });
+  });
+});
+
+describe('driving needs the handle', () => {
+  const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
+  type Fixture = { deviceId: string; request(envelope: unknown): Request; principalId: string };
+  /** A browser of a Member with `roleId` in `projectId`. */
+  async function member(projectId: string, roleId: string): Promise<Fixture> {
+    const fixture = await account(capabilities);
+    const principalId = `p-${roleId}-${crypto.randomUUID()}`;
+    await actAs(fixture.deviceId, principalId, 'member');
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    return { ...fixture, principalId };
+  }
+  /** An MCP client (an API client device) acting for `person`. */
+  async function clientOf(person: Fixture): Promise<Fixture> {
+    const fixture = await account(capabilities, 'client');
+    await actAs(fixture.deviceId, person.principalId, 'member');
+    return { ...fixture, principalId: person.principalId };
+  }
+  const call = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => {
+    const response = await SELF.fetch(fixture.request(single(path, input)));
+    return { status: response.status, text: await response.text() };
+  };
+  const unheld = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'HANDLE_NOT_HELD', message } }) });
+  const holders = async (workspaceId: string) => (await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders;
+  /** Every runtime call that gets past the gates stops at the workspace object. */
+  const reachRuntime = () => {
+    for (const method of ['runtimeSubmit', 'runtimeCancel', 'runtimeAnswer', 'runtimeSession'] as const) {
+      vi.spyOn(SpaceAuthorityDO.prototype, method).mockImplementation(() => Promise.reject(new Error('reached the workspace')));
+    }
+  };
+  const drives = (projectId: string, spaceId: string): Array<[path: string, input: unknown]> => [
+    ['runtime.submit', { projectId, workspaceId: spaceId, requestId: 'r-1', text: 'Ship it' }],
+    ['runtime.cancel', { projectId, workspaceId: spaceId, conversationId: 'root' }],
+    ['runtime.answer', { projectId, workspaceId: spaceId, questionId: 'q-1', answer: { approved: true, note: null } }],
+    ['inspector.goal.put', { expectedGeneration: 0, input: { projectId, spaceId, expectedRevision: 0, goal: { id: 'goal', title: 'Goal', summary: '', phase: 'review', updatedBy: 'author', requirements: [] } } }],
+  ];
+  const session = (projectId: string, spaceId: string, command: unknown) => ({ projectId, workspaceId: spaceId, command });
+  const driveCommands: unknown[] = [
+    { type: 'prompt', text: 'Go' }, { type: 'setModel', provider: 'anthropic', model: 'claude' }, { type: 'answerAsk', id: 'ask-1', answers: [] },
+    { type: 'browserTakeOver', groupId: crypto.randomUUID(), targetId: 'tab-1' }, { type: 'stop' },
+  ];
+
+  it('refuses a non-holder each drive, naming the holder, lets the holder drive, and leaves organizing, reading and commenting to the role', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [rina, theo] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'engineer')]);
+    expect(parse((await call(rina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+    reachRuntime();
+    const refused = unheld(`${rina.principalId} holds Review: ask for the handle`);
+    for (const [path, input] of drives(projectId, spaceId)) {
+      expect(await call(theo, path, input), path).toEqual(refused);
+      expect((await call(rina, path, input)).text, path).not.toContain('HANDLE_NOT_HELD');
+    }
+    for (const command of driveCommands) {
+      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain(`${rina.principalId} holds Review: ask for the handle`);
+      expect((await call(rina, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain('reached the workspace');
+    }
+    // A rename, a browser view and a comment take the role alone (Q-H7, Q-H12).
+    expect((await call(theo, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).text).not.toContain('HANDLE_NOT_HELD');
+    for (const command of [{ type: 'commentLookup', turnIds: [] }, { type: 'browserCommentResolve', threadId: crypto.randomUUID() }]) {
+      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, command.type).toContain('reached the workspace');
+    }
+  });
+
+  it('refuses a free workspace until it is claimed, an Owner included, and lets a phase move through for a role that assigns holders', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [engineer, lead] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'lead')]);
+    reachRuntime();
+    const [submit] = drives(projectId, spaceId);
+    if (!submit) throw new Error('No submit');
+    expect(await call(owner, ...submit)).toEqual(unheld('Review is free: claim it to prompt'));
+    expect(await call(engineer, ...submit)).toEqual(unheld('Review is free: claim it to prompt'));
+    expect(parse((await call(owner, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+    expect((await call(owner, ...submit)).text).toContain('reached the workspace');
+    expect((await call(engineer, ...submit)).text).toContain('holds Review: ask for the handle');
+    // Carried Q3: a phase move takes the handle, or a role that assigns holders.
+    const intoCode = session(projectId, spaceId, { type: 'setWorkspacePhase', phase: 'code' });
+    expect((await call(engineer, 'runtime.session', intoCode)).text).toContain('holds Review: ask for the handle');
+    expect((await call(lead, 'runtime.session', intoCode)).text).toContain('reached the workspace');
+  });
+
+  it('lets an MCP client drive as its person holds, and refuses another person\'s client', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [rina, theo] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'engineer')]);
+    const [rinaClient, theoClient] = await Promise.all([clientOf(rina), clientOf(theo)]);
+    expect(parse((await call(rina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+    reachRuntime();
+    const [submit] = drives(projectId, spaceId);
+    if (!submit) throw new Error('No submit');
+    expect((await call(rinaClient, ...submit)).text).toContain('reached the workspace');
+    expect(await call(theoClient, ...submit)).toEqual(unheld(`${rina.principalId} holds Review: ask for the handle`));
+  });
+
+  it('leaves a solo account driving as before, without reading the handle', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    reachRuntime();
+    const reads = vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle');
+    for (const [path, input] of drives(projectId, spaceId)) expect((await call(owner, path, input)).text, path).not.toContain('HANDLE_NOT_HELD');
+    for (const command of driveCommands) expect((await call(owner, 'runtime.session', session(projectId, spaceId, command))).text).toContain('reached the workspace');
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
+    expect(await holders(spaceId)).toEqual([]);
+  });
+
+  it('seeds the holder from the last week\'s prompts when a second person becomes active, and leaves a workspace prompted earlier free', async () => {
+    const owner = await account(capabilities);
+    const recent = await inspectorWorkspace(owner.userId);
+    const stale = await inspectorWorkspace(owner.userId);
+    const now = Date.now(), day = 24 * 60 * 60_000;
+    const prompted = async (placement: typeof recent.placement, rows: Array<[principalId: string, at: number]>) => runInDurableObject(placement, (_instance, state) => {
+      for (const [principalId, at] of rows) state.storage.sql.exec('INSERT INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, NULL, NULL, ?)', crypto.randomUUID(), principalId, at);
+    });
+    // The owner prompted an hour ago; an automation's turn since is the system's and seeds no one.
+    await prompted(recent.placement, [[owner.userId, now - 2 * day], [owner.userId, now - 60 * 60_000], ['system', now - 60_000]]);
+    await prompted(stale.placement, [[owner.userId, now - 8 * day]]);
+    reachRuntime();
+    const [submit] = drives(recent.projectId, recent.spaceId);
+    if (!submit) throw new Error('No submit');
+    expect((await call(owner, ...submit)).text).toContain('reached the workspace');
+    expect(await holders(recent.spaceId)).toEqual([]);
+
+    const engineer = await member(recent.projectId, 'engineer');
+    expect((await call(engineer, ...submit)).text).toContain('holds Review: ask for the handle');
+    expect(await holders(recent.spaceId)).toEqual([owner.userId]);
+    expect((await call(owner, ...submit)).text).toContain('reached the workspace');
+    const [staleSubmit] = drives(stale.projectId, stale.spaceId);
+    if (!staleSubmit) throw new Error('No submit');
+    expect(await call(owner, ...staleSubmit)).toEqual(unheld('Review is free: claim it to prompt'));
+    expect(await holders(stale.spaceId)).toEqual([]);
+    // Seeding happens once: a workspace let go of after it stays free.
+    expect(parse((await call(owner, 'workspace.handle.release', { workspaceId: recent.spaceId })).text)).toMatchObject({ status: 'ok' });
+    expect(await call(owner, ...submit)).toEqual(unheld('Review is free: claim it to prompt'));
+  });
+
+  it('runs an automation in a workspace someone else holds', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const rina = await member(projectId, 'engineer');
+    expect(parse((await call(rina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
+    const automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+    const created = automationValue(await automations.create({ projectId, draft: { name: 'Audit', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: spaceId, instruction: 'Audit the dependencies.' }, enabled: true } }));
+    const run = automationValue(await automations.runNow({ projectId, automationId: created.id, requestedBy: 'Brad' }));
+    expect(run).toMatchObject({ state: 'running', workspaceId: spaceId });
+    await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: spaceId, requestId: `automation:${run.id}` })));
   });
 });

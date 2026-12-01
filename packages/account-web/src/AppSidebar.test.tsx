@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { verticalSliceFixture } from './App.js';
-import { AppSidebar, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject } from './AppSidebar.js';
+import { AppSidebar, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
+import { HandleContext, type HandleApi } from './handle.js';
+import { matches, rowItem } from './sidebar/rows.js';
 import type { GraphRelations } from './sidebar/project-graph.js';
 
 const base: AppSidebarProps = {
@@ -162,6 +164,28 @@ describe('AppSidebar selected status', () => {
     const previews = [...html.matchAll(/<span data-workspace-preview="" class="([^"]*)">([^<]*)<\/span>/gu)];
     expect(previews.map((match) => match[2])).toEqual(['The migration failed. · Timeline: Deploy', 'Tests pass. · Tradeoffs: Where do replies live?']);
     expect(previews.every((match) => match[1]?.includes('truncate'))).toBe(true);
+  });
+
+  it('says whom an agent waits on to a viewer it is not addressed to, a Lead on a free workspace their role may not assign; Needs you follows', () => {
+    const status = { ...verticalSliceFixture.baseSpace.status, primaryColor: 'orange' as const, agents: { ...verticalSliceFixture.baseSpace.status.agents, orange: 1 } };
+    const row = { projectId: 'active', branch: 'main', closedAt: null };
+    const names: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor', 'principal-theo': 'Theo Lind' };
+    const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ ...row, id, name: id, branch: id, summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', preview: `${id} asks`, handleHolders } });
+    const workspaces = [workspace('theirs', ['principal-rina', 'principal-theo']), workspace('mine', ['principal-me']), workspace('free', [])];
+    const sidebar = (mayAssign: boolean) => {
+      const handle: HandleApi = { principalId: 'principal-me', nameOf: (id) => id === 'principal-me' ? 'You' : names[id] ?? 'Someone', mayAssign: (projectId) => projectId !== 'active' || mayAssign, claim: async () => [], release: async () => [] };
+      const html = renderToStaticMarkup(<HandleContext.Provider value={handle}><SidebarProvider persist={false}><AppSidebar
+        {...base}
+        selected={null}
+        projects={[{ id: 'active', name: 'Active project', workspaces }]}
+        deployment={null}
+      /></SidebarProvider></HandleContext.Provider>);
+      const waits = [...html.matchAll(/data-workspace="([^"]+)"[\s\S]*?(?:data-waiting-on="" class="[^"]*">([^<]*)<|data-workspace-preview)/gu)].map((match) => [match[1], match[2] ?? null]);
+      return { waits, needsYou: workspaces.map((entry) => rowItem(entry, undefined, handle)).filter((item) => matches(item, 'needs-you')).map((item) => item.id) };
+    };
+    // A role that may assign (a Lead, or no role sent: a solo account, an older worker) is asked on a free workspace.
+    expect(sidebar(true)).toEqual({ waits: [['theirs', 'Waiting on Rina Okafor and Theo Lind'], ['mine', null], ['free', null]], needsYou: ['mine', 'free'] });
+    expect(sidebar(false)).toEqual({ waits: [['theirs', 'Waiting on Rina Okafor and Theo Lind'], ['mine', null], ['free', 'Waiting on a Lead']], needsYou: ['mine'] });
   });
 
   it('marks the projects and workspaces whose origin is ahead of their copy, apart from their status', () => {

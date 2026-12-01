@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { DEFAULT_PROJECT_ROLES, type ProjectRole } from '@gitspace/protocol/teams';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -7,7 +8,7 @@ import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
 import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
 import { UNDO_MS } from './held.js';
-import { inboxCount, type InboxSources } from './model.js';
+import { approvalGroups, inboxCount, needsYou, workspaceItems, type InboxSources } from './model.js';
 
 const rpc = vi.hoisted(() => ({
   session: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
@@ -34,7 +35,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -164,6 +165,42 @@ it('counts fresh rows that block work, each approval once; issues and rows older
   expect(inboxCount(value, new Set(['ledger']), () => false, NOW)).toBe(0);
 });
 
+/** Crumb with the viewer's role in it, as the directory sends it. */
+function asRole(value: InboxSources, viewer: string, role: ProjectRole): InboxSources {
+  return { ...value, viewer, directory: { ...value.directory!, projects: value.directory!.projects.map(project => ({ ...project, viewerRole: { id: role.id, name: role.name, allowed: [...role.allowed] } })) } };
+}
+function heldRow(workspaceId: string, holders: string[] | undefined, title: string): WorkspaceStatusRow {
+  return { ...row('crumb', workspaceId, [{ kind: 'ask', key: 'q', since: minutesAgo(5), title, characters: title.length, conversation: main, choices: [] }]), ...holders ? { holders } : {} };
+}
+
+it('an agent\'s question shows to its workspace\'s holders only, and on a free workspace to the roles that may assign; counts follow', () => {
+  const rows = [heldRow('theirs', ['principal-rina'], 'Rina\'s?'), heldRow('mine', ['principal-me', 'principal-rina'], 'Ours?'), heldRow('free', undefined, 'Anyone?')];
+  const asked = (value: InboxSources) => workspaceItems(value, null).map(entry => entry.item.title);
+  const contributor = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
+  expect(asked(contributor)).toEqual(['Ours?']);
+  expect(inboxCount(contributor, null, () => false, NOW)).toBe(1);
+  expect([...needsYou(contributor, () => false, NOW)]).toEqual(['mine']);
+  const lead = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.lead);
+  expect(asked(lead)).toEqual(['Ours?', 'Anyone?']);
+  expect(inboxCount(lead, null, () => false, NOW)).toBe(2);
+  // No holders on any row and no role sent (a solo account, an older worker): every question shows, as before teams.
+  expect(asked(sources([heldRow('a', undefined, 'One?'), heldRow('b', undefined, 'Two?')], { viewer: 'principal-me' }))).toEqual(['One?', 'Two?']);
+  // Rows for a workspace render only what is addressed to the viewer.
+  render(contributor, <InboxRows projectId="crumb" workspaceId="theirs" onOpen={() => {}} />);
+  expect(container.textContent).not.toContain('Rina\'s?');
+});
+
+it('a new holder inherits the open questions, and the holder who let go no longer sees them', () => {
+  const before = [heldRow('handed', ['principal-rina'], 'Which slot length?')];
+  const after = [heldRow('handed', ['principal-me'], 'Which slot length?')];
+  const me = (rows: WorkspaceStatusRow[]) => asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
+  const rina = (rows: WorkspaceStatusRow[]) => asRole(sources(rows), 'principal-rina', DEFAULT_PROJECT_ROLES.contributor);
+  expect(inboxCount(me(before), null, () => false, NOW)).toBe(0);
+  expect(inboxCount(rina(before), null, () => false, NOW)).toBe(1);
+  expect(workspaceItems(me(after), null).map(entry => entry.item.title)).toEqual(['Which slot length?']);
+  expect(inboxCount(rina(after), null, () => false, NOW)).toBe(0);
+});
+
 function incident(objectId: string, kind: 'quarantine' | 'alert', at: string, name: string | null, reason = 'rows written'): InboxSources['incidents'][number] {
   return { objectId, className: 'SpaceAuthorityDO', name, kind, reason, at, resolvedAt: null };
 }
@@ -237,4 +274,20 @@ it('names an issue\'s project, its posts, repeats and the workspaces GitSpace po
     { projectId: 'crumb', key: failure, action: { kind: 'state', state: 'dismissed', fixedIn: null } },
     { projectId: 'ledger', key: failure, action: { kind: 'state', state: 'dismissed', fixedIn: null } },
   ]);
+});
+
+it('an approval card shows only to a role that may approve environment requests, held workspace or not', () => {
+  const rows = [row('crumb', 'parser', [lifecycle('q-run', [{ hash: hash('a'), fileName: 'bundle.json' }])])];
+  const engineer = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.engineer);
+  const contributor = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
+  expect(approvalGroups(engineer, null).flatMap(group => group.entries.map(entry => entry.hash))).toEqual([hash('a')]);
+  expect(approvalGroups(contributor, null)).toEqual([]);
+  expect(inboxCount(contributor, null, () => false, NOW)).toBe(0);
+});
+
+it('a proposed plan shows to its holders only when their role may move into Code', () => {
+  const plan: WaitingItem = { kind: 'plan', key: 'q-plan', since: minutesAgo(5), title: 'Plan: stamps', characters: 12, conversation: main, choices: [] };
+  const rows = [{ ...row('crumb', 'mine', [plan]), holders: ['principal-me'] }];
+  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor), null).map(entry => entry.item.key)).toEqual(['q-plan']);
+  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.designer), null)).toEqual([]);
 });

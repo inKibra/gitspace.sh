@@ -4,6 +4,7 @@
 import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { StorageIncidentView } from '@gitspace/protocol/rpc-contract';
+import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
 /** A row waiting longer than this leaves the count; it stays listed. */
@@ -56,6 +57,8 @@ export interface InboxSources {
   topics: ReadonlyMap<string, readonly ChatterTopic[]>;
   /** Machines whose offline row the person dismissed, until they are online again. */
   dismissedMachines: ReadonlySet<string>;
+  /** The principal looking; null before it is known, and then every item is addressed to them. */
+  viewer: string | null;
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -76,11 +79,28 @@ function liveProjects(sources: InboxSources): ReadonlySet<string> | null {
   return new Set(sources.directory.projects.filter(project => project.archivedAt === null && project.lifecycle !== 'deleting').map(project => project.id));
 }
 
-/** Every open item of every live workspace in the scope, oldest first per workspace. */
+/** Whether the viewer's role in a project allows an action; a project without `viewerRole` (a worker before roles on
+ * the directory) allows it, and the server alone decides. */
+export function roleAllows(sources: InboxSources, projectId: string, action: ProjectAction): boolean {
+  const role = sources.directory?.projects.find(project => project.id === projectId)?.viewerRole;
+  return !role || role.allowed.includes(action);
+}
+
+/** Whether an open item is addressed to the viewer (TEAMS-DESIGN §6, Q-H11, Q-H13): an approval to every viewer here
+ * (`approvalGroups` addresses it by role); any other item to its workspace's holders, a plan only to those whose role
+ * may move it to code; on a free workspace to the roles that may assign holders. Addressing reads the live holders, so
+ * a new holder inherits the open items. */
+function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem): boolean {
+  if (item.kind === 'lifecycle-approval' || sources.viewer === null) return true;
+  if (item.kind === 'plan' && !roleAllows(sources, row.projectId, 'phase.code')) return false;
+  return row.holders ? row.holders.includes(sources.viewer) : roleAllows(sources, row.projectId, 'workspace.assign');
+}
+
+/** Every open item addressed to the viewer of every live workspace in the scope, oldest first per workspace. */
 export function workspaceItems(sources: InboxSources, scope: Scope): WorkspaceItem[] {
   const live = liveProjects(sources);
   return sources.rows.flatMap(row => live && !live.has(row.projectId) || !inScope(scope, row.projectId) ? []
-    : (row.waiting?.items ?? []).map(item => ({ key: `${row.workspaceId}:${item.key}`, projectId: row.projectId, workspaceId: row.workspaceId, item })));
+    : (row.waiting?.items ?? []).filter(item => addressed(sources, row, item)).map(item => ({ key: `${row.workspaceId}:${item.key}`, projectId: row.projectId, workspaceId: row.workspaceId, item })));
 }
 
 /** The approvals waiting in the scope, one entry per content hash and project, grouped by where they are declared: the
@@ -88,7 +108,7 @@ export function workspaceItems(sources: InboxSources, scope: Scope): WorkspaceIt
 export function approvalGroups(sources: InboxSources, scope: Scope): ApprovalGroup[] {
   const entries = new Map<string, { projectId: string; hash: string; label: string; fileName: string | null; phase: string | null; declaredIn: string[]; waiting: { workspaceId: string; questionId: string; since: string | null }[] }>();
   for (const { projectId, workspaceId, item } of workspaceItems(sources, scope)) {
-    if (item.kind !== 'lifecycle-approval') continue;
+    if (item.kind !== 'lifecycle-approval' || !roleAllows(sources, projectId, 'environment.approve')) continue;
     for (const script of item.scripts) {
       const key = `approval:${projectId}:${script.hash}`;
       const entry = entries.get(key) ?? { projectId, hash: script.hash, label: script.label, fileName: script.fileName, phase: script.phase, declaredIn: [], waiting: [] };

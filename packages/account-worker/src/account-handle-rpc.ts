@@ -3,7 +3,7 @@
 // rows. The procedure policy has checked each call's project action; the handlers apply the rules that depend on the
 // holders (`whyHandle`). The audit log records each claim, release, ask, decision, takeover and assignment from the RPC
 // layer (`PROCEDURE_AUDIT`, group `handle`, fail closed). A person who loses or is given the handle by someone else gets
-// a notice. Nothing is enforced here: driving does not yet read the handle.
+// a notice. Driving reads the handle in the procedure policy and the session handler (`handleRefusal`).
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
