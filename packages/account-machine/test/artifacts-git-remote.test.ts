@@ -272,7 +272,7 @@ it('acquires the assigned commit even after its checkpoint ref moved on', async 
   const directory = join(f.root, 'moved-ref');
   const acquired = await acquireCheckout({
     name: 'moved-ref', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit: assigned, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(assigned);
@@ -290,7 +290,7 @@ it('checks out a commit carrying gitlinks no .gitmodules declares, leaving them 
   const directory = join(f.root, 'stray-gitlink');
   const acquired = await acquireCheckout({
     name: 'stray-gitlink', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(commit);
@@ -313,7 +313,7 @@ it('materializes and restores a shallow checkpoint, preserves full caches, and c
   const cache = join(f.root, 'cold-cache');
   await acquireCheckout({
     name: 'cold-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {},
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, donor: null,
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });
@@ -380,7 +380,7 @@ it('materializes a checkpoint whose repository lost older history without record
   const cache = join(f.root, 'gap-cache');
   await acquireCheckout({
     name: 'gap-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });

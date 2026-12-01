@@ -1,8 +1,9 @@
 import { mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { resolve, dirname, basename, join } from 'node:path';
 import { RuntimeAttachResultSchema } from '@gitspace/protocol-runtime';
+import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import type { z } from 'zod';
-import type { ExecutorJournal, LocalAttachment } from './journal.js';
+import { checkpointRepository, type ExecutorJournal, type LocalAttachment } from './journal.js';
 import { runSupervisorCommand, type RunExecutorCommand } from './commands.js';
 import { acquireCheckout, CHECKOUT_ACQUIRING_MARKER } from './artifactfs.js';
 import type { ArtifactFsHost, CheckoutSource } from './artifactfs.js';
@@ -16,6 +17,8 @@ export type AttachmentPreparation = {
     requiresFiltersOrSubmodules: boolean;
     hydrateLfs(directory: string): Promise<void>;
     submoduleEnvironment(directory: string): Promise<Record<string, string>>;
+    /** This machine's cache of the project's origin (the `origin` repository), the last donor `findObjectDonor` picks. */
+    originCache?: string;
   } | null;
   /** The workspace's standard checkout path. */
   canonicalPath: string;
@@ -36,6 +39,32 @@ async function unfinishedAcquisition(rootPath: string, git: (args: string[]) => 
   if ((await git(['symbolic-ref', '-q', 'HEAD'])).exitCode === 0) return false;
   const branches = await git(['for-each-ref', '--count=1', 'refs/heads']);
   return branches.exitCode === 0 && branches.output.trim() === '';
+}
+
+/**
+ * The git directory on this machine a new checkout of `local`'s repository `repoId` borrows objects from: the
+ * repository's checkout in the project's base workspace (workspace id = project id; it holds the base branch), else in
+ * another live workspace of the project, else the origin cache (`originCache`, only for `origin`). Only a finished
+ * checkout lends: neither `local`'s own directory nor one still carrying the acquiring marker. Null: none.
+ */
+export async function findObjectDonor(journal: ExecutorJournal, local: LocalAttachment, repoId: string, originCache?: string): Promise<string | null> {
+  const { projectId } = local.attachment;
+  const baseWorkspace: string = projectId;
+  const candidates = journal.attachments()
+    .filter(other => other.attachment.projectId === projectId && other.prerequisitesComplete && other.rootPath !== local.rootPath
+      && (other.attachment.workspaceId === baseWorkspace || other.attachment.state !== 'detached'))
+    .toSorted((left, right) => Number(right.attachment.workspaceId === baseWorkspace) - Number(left.attachment.workspaceId === baseWorkspace))
+    .flatMap(other => {
+      const list = workspaceRepositories(other);
+      return list.some(repo => repo.repoId === repoId) ? [join(checkoutRootOf(list, other.rootPath, repoId), '.git')] : [];
+    });
+  if (originCache !== undefined && repoId === 'origin') candidates.push(originCache);
+  for (const candidate of candidates) {
+    if (!(await lstat(candidate).catch(() => null))?.isDirectory()) continue;
+    if (await lstat(join(candidate, CHECKOUT_ACQUIRING_MARKER)).then(() => true, () => false)) continue;
+    return candidate;
+  }
+  return null;
 }
 
 /** Each workspace has one checkout at its standard path. A checkout left by an earlier attachment is reused when it is on the workspace branch. */
@@ -69,7 +98,8 @@ export async function prepareMachineAttachment(journal: ExecutorJournal, options
     if (head.exitCode !== 0 || head.output.trim() !== attachment.checkout.branch) throw new Error(`The checkout at ${rootPath} is not on the workspace branch ${attachment.checkout.branch}${head.exitCode !== 0 ? ' (its HEAD is detached)' : ''}; switch it back or move it aside`);
   } else {
     if (!options.source) throw new Error('The cloud did not send a source for this workspace checkout');
-    await acquireCheckout({ name: basename(rootPath), directory: rootPath, source: options.source.repository, fixed: true, requiresFiltersOrSubmodules: options.source.requiresFiltersOrSubmodules, host: { ...options.source.host, root: dirname(rootPath) }, signal: options.signal, hydrateLfs: options.source.hydrateLfs, submoduleEnvironment: options.source.submoduleEnvironment });
+    await acquireCheckout({ name: basename(rootPath), directory: rootPath, source: options.source.repository, fixed: true, requiresFiltersOrSubmodules: options.source.requiresFiltersOrSubmodules, host: { ...options.source.host, root: dirname(rootPath) }, signal: options.signal, hydrateLfs: options.source.hydrateLfs, submoduleEnvironment: options.source.submoduleEnvironment,
+      donor: await findObjectDonor(journal, local, checkpointRepository(local).repo.repoId, options.source.originCache) });
     await run(['checkout', '-B', attachment.checkout.branch]);
   }
   await options.prerequisites(local, options.signal, !exists);

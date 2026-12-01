@@ -340,6 +340,11 @@ const ProjectCopyRecordSchema = z.object({
   updatedAt: z.string(),
 });
 
+/** The cache of a project's origin under a machine's data directory (`ProjectCopyOptions.root`). */
+export function originCachePath(root: string, projectId: string): string {
+  return join(root, 'origins', `${projectId}.git`);
+}
+
 type RunningCopy = { view: ProjectCopyOperation; controller: AbortController; stopping: boolean; recorded: Promise<void>; done: Promise<void> };
 
 /**
@@ -450,7 +455,7 @@ export class ProjectCopies {
   private launch(initial: ProjectCopyOperation, verify: boolean): RunningCopy {
     const { projectId } = initial;
     const path = join(this.origins, `${projectId}.copy.json`);
-    const cachePath = join(this.origins, `${projectId}.git`);
+    const cachePath = originCachePath(this.options.root, projectId);
     const controller = new AbortController();
     let lastProgress = Date.now();
     let written = 0;

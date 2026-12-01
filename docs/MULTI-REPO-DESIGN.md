@@ -66,7 +66,7 @@ row**, then read that commit from the repository's Artifacts ref.
 
 ## 7. New checkouts
 
-- **New checkouts share git objects with the base checkout on that machine** (`git clone --local`, or alternates).
+- **New checkouts share git objects with the base checkout on that machine.** Built for Git-mode checkouts (SIMPLIFICATION 380): the donor is a checkout of the same project and repository (the base one first) or the origin cache; its objects are hardlinked, not borrowed through alternates, so removing it breaks nothing. `git clone --local` is not used because it copies from a shallow donor, and machine checkouts are shallow. ArtifactFS checkouts don't share.
 - **Deferred:** copy-on-write working files and cloning dependencies.
 - **Rejected:** Twig (copy-on-write worktrees), because it needs APFS or XFS.
 

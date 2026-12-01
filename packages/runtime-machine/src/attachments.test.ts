@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
-import { ExecutorJournal } from './journal.js';
-import { prepareMachineAttachment } from './attachments.js';
+import { ExecutorJournal, type LocalAttachment } from './journal.js';
+import { findObjectDonor, prepareMachineAttachment } from './attachments.js';
 import { CHECKOUT_ACQUIRING_MARKER } from './artifactfs.js';
 import type { RunExecutorCommand } from './commands.js';
 
@@ -63,5 +63,123 @@ test('a finished checkout someone detached is kept and named, not removed', asyn
     await f.detached(true);
     await expect(f.prepare()).rejects.toThrow('not on the workspace branch feature (its HEAD is detached)');
     expect(existsSync(f.rootPath)).toBe(true);
+  } finally { await f.close(); }
+});
+
+const checkout = (projectId: string, workspaceId: string, rootPath: string, state: 'ready' | 'detached' = 'ready', repositories?: LocalAttachment['repositories']): LocalAttachment => ({
+  attachment: RuntimeAttachmentSchema.parse({ attachmentId: `${projectId}-${workspaceId}`, projectId, workspaceId, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: workspaceId }, state, capabilities: [], updatedAt: new Date().toISOString() }),
+  rootPath, executionSecret: 'secret', prerequisitesComplete: true, repositories,
+});
+
+test('a new checkout borrows objects from its project\'s base checkout first, then a live sibling, then the origin cache', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'donor-'));
+  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
+  try {
+    const root = (workspaceId: string) => join(directory, 'spaces', workspaceId);
+    for (const name of ['project', 'sibling', 'stopped', 'other', 'tools', 'new']) await mkdir(join(root(name), '.git'), { recursive: true });
+    const cache = join(directory, 'origins', 'project.git');
+    await mkdir(cache, { recursive: true });
+    journal.installAttachment(checkout('elsewhere', 'other', root('other')));
+    journal.installAttachment(checkout('project', 'tools', root('tools'), 'ready', [{ repoId: 'tools', path: '.' }]));
+    journal.installAttachment(checkout('project', 'stopped', root('stopped'), 'detached'));
+    journal.installAttachment(checkout('project', 'sibling', root('sibling')));
+    journal.installAttachment(checkout('project', 'project', root('project')));
+    const local = checkout('project', 'new', root('new'));
+    journal.installAttachment(local);
+    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(join(root('project'), '.git'));
+    // A base checkout still being acquired lends nothing.
+    await writeFile(join(root('project'), '.git', CHECKOUT_ACQUIRING_MARKER), '');
+    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(join(root('sibling'), '.git'));
+    await rm(join(root('sibling'), '.git'), { recursive: true });
+    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(cache);
+    // The cache holds the `origin` repository only.
+    expect(await findObjectDonor(journal, local, 'tools', cache)).toBe(join(root('tools'), '.git'));
+  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a checkout of another project never lends its objects', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'donor-'));
+  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
+  try {
+    await mkdir(join(directory, 'elsewhere', '.git'), { recursive: true });
+    journal.installAttachment(checkout('elsewhere', 'elsewhere', join(directory, 'elsewhere')));
+    const local = checkout('project', 'new', join(directory, 'new'));
+    journal.installAttachment(local);
+    expect(await findObjectDonor(journal, local, 'origin', join(directory, 'origins', 'project.git'))).toBeNull();
+  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+const output = (cwd: string, ...args: string[]) => {
+  const result = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
+};
+/** Links of every object file in a repository's `.git/objects`. */
+const objectLinks = async (repository: string) => {
+  const objects = join(repository, '.git', 'objects');
+  const files = (await readdir(objects, { recursive: true })).filter(name => /^(pack\/|[0-9a-f]{2}\/)/u.test(name));
+  return Promise.all(files.map(async name => (await stat(join(objects, name))).nlink));
+};
+
+/** A source repository behind the Artifacts remote, a shallow base checkout of its first commit (the donor), and a new
+ * workspace acquiring its second. */
+async function borrowing() {
+  const directory = await mkdtemp(join(tmpdir(), 'borrow-'));
+  const server = join(directory, 'server');
+  output(directory, 'init', '-q', '-b', 'main', server);
+  for (const [index, content] of ['one', 'two'].entries()) {
+    await writeFile(join(server, 'shared'), 'kept across commits\n'.repeat(500));
+    await writeFile(join(server, 'file'), content);
+    output(server, 'add', '.');
+    output(server, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `commit ${index}`);
+  }
+  const [second, first] = output(server, 'rev-list', 'main').split('\n');
+  const spaces = join(directory, 'spaces', 'project');
+  const base = join(spaces, 'project');
+  output(directory, 'init', '-q', base);
+  output(base, 'fetch', '-q', '--depth', '1', server, first!);
+  output(base, 'checkout', '-q', '-B', 'project', first!);
+  output(base, 'repack', '-q', '-a', '-d');
+  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
+  journal.installAttachment(checkout('project', 'project', base));
+  const rootPath = join(spaces, 'feature');
+  const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'feature', projectId: 'project', workspaceId: 'feature', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+  const prepare = () => prepareMachineAttachment(journal, {
+    enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal, prerequisites: async () => {},
+    source: {
+      repository: { remote: 'https://artifacts.invalid/repository', ref: 'refs/heads/main', commit: second!, layers: [] }, requiresFiltersOrSubmodules: false,
+      host: { root: spaces, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${server}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
+      hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+    },
+  }, runGit);
+  return { base, rootPath, second: second!, prepare, close: async () => { journal.close(); await rm(directory, { recursive: true, force: true }); } };
+}
+
+test('a checkout acquired beside another of its project shares its objects and is on its branch at the assigned commit', async () => {
+  const f = await borrowing();
+  try {
+    await f.prepare();
+    expect(output(f.rootPath, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
+    expect(output(f.rootPath, 'rev-parse', 'HEAD')).toBe(f.second);
+    expect(readFileSync(join(f.rootPath, 'file'), 'utf8')).toBe('two');
+    expect(output(f.rootPath, 'status', '--porcelain')).toBe('');
+    expect(output(f.rootPath, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/feature');
+    expect(Math.max(...await objectLinks(f.rootPath))).toBeGreaterThan(1);
+    // Hardlinks: the donor's removal leaves the checkout whole.
+    await rm(f.base, { recursive: true });
+    expect(output(f.rootPath, 'fsck', '--connectivity-only', '--no-dangling')).toBe('');
+  } finally { await f.close(); }
+});
+
+test('a donor whose objects cannot all be linked leaves the checkout fetching everything, as without one', async () => {
+  const f = await borrowing();
+  try {
+    // The pack links, then this entry does not.
+    await mkdir(join(f.base, '.git', 'objects', 'ff', 'unlinkable'), { recursive: true });
+    await f.prepare();
+    expect(output(f.rootPath, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
+    expect(output(f.rootPath, 'rev-parse', 'HEAD')).toBe(f.second);
+    expect(readFileSync(join(f.rootPath, 'file'), 'utf8')).toBe('two');
+    expect((await objectLinks(f.rootPath)).every(links => links === 1)).toBe(true);
   } finally { await f.close(); }
 });

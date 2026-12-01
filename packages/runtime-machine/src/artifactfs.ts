@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, link, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -16,11 +16,44 @@ export type ArtifactFsHost = {
   gitEnvironment(): Promise<Record<string, string>>;
 };
 
-async function execute(binary: string, args: string[], env: Record<string, string>, cwd: string | undefined, signal: AbortSignal): Promise<string> {
-  const child = Bun.spawn([binary, ...args], { cwd, signal, env: { ...Bun.env, ...env }, stdout: 'pipe', stderr: 'pipe' });
+async function execute(binary: string, args: string[], env: Record<string, string>, cwd: string | undefined, signal: AbortSignal, stdin?: string): Promise<string> {
+  const child = Bun.spawn([binary, ...args], { cwd, signal, env: { ...Bun.env, ...env }, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== 0) throw new Error(`${binary} ${args[0]} failed: ${stderr.trim()}`);
   return stdout.trim();
+}
+
+/** Refs a borrowing checkout holds at its donor's tips until its fetch ends. */
+const DONOR_REFS = 'refs/gitspace/donor/';
+
+/**
+ * Gives a new checkout's `.git` (`gitDirectory`) the objects of another repository on this machine (`donor`, a git
+ * directory) as hardlinks, its shallow boundaries, and refs under `DONOR_REFS` at its tips. The fetch that follows
+ * offers those tips as held, so the source sends only what the donor lacks. Returns the refs to delete after it.
+ * A hardlink, unlike an alternate, outlives the donor's removal and repacking. `git clone --local` links the same way,
+ * but ignores `--local` for a shallow donor, and every Git-mode checkout is shallow.
+ * Refuses a donor that borrows objects itself (alternates) or lacks some (a partial clone, as an ArtifactFS mount is),
+ * and fails on another filesystem (`EXDEV`).
+ */
+async function borrowObjects(donor: string, gitDirectory: string, git: (args: string[], stdin?: string) => Promise<string>): Promise<string[]> {
+  if (existsSync(join(donor, 'objects', 'info', 'alternates'))) throw new Error('The donor borrows its objects');
+  if (await git(['--git-dir', donor, 'config', '--get', 'extensions.partialClone']).then(() => true, () => false)) throw new Error('The donor is a partial clone');
+  const head = await git(['--git-dir', donor, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => '');
+  const tips = [...new Set([head, ...(await git(['--git-dir', donor, 'for-each-ref', '--format=%(objectname)'])).split('\n')].filter(Boolean))];
+  if (!tips.length) throw new Error('The donor holds no commits');
+  const pack = join(donor, 'objects', 'pack');
+  const packs = (await readdir(pack)).filter(name => !name.startsWith('tmp_') && !name.endsWith('.keep'));
+  if (packs.some(name => name.endsWith('.promisor'))) throw new Error('The donor is a partial clone');
+  for (const name of packs) await link(join(pack, name), join(gitDirectory, 'objects', 'pack', name));
+  for (const fanout of (await readdir(join(donor, 'objects'))).filter(name => /^[0-9a-f]{2}$/u.test(name))) {
+    await mkdir(join(gitDirectory, 'objects', fanout), { recursive: true });
+    for (const name of await readdir(join(donor, 'objects', fanout))) if (!name.startsWith('tmp_')) await link(join(donor, 'objects', fanout, name), join(gitDirectory, 'objects', fanout, name));
+  }
+  if (await lstat(join(donor, 'shallow')).then(() => true, () => false)) await copyFile(join(donor, 'shallow'), join(gitDirectory, 'shallow'));
+  const refs = tips.map((_, index) => `${DONOR_REFS}${index}`);
+  // `update-ref` refuses a tip whose object did not arrive (the donor repacked while it was read).
+  await git(['update-ref', '--stdin'], tips.map((tip, index) => `create ${refs[index]} ${tip}\n`).join(''));
+  return refs;
 }
 
 export async function artifactFsAvailable(binary: string): Promise<boolean> {
@@ -45,8 +78,10 @@ export async function acquireCheckout(input: {
   /** Submodules come from their own remotes (often GitHub over SSH), not Artifacts: they need the machine's origin
    * access, which the Artifacts credential environment does not carry. */
   submoduleEnvironment(directory: string): Promise<Record<string, string>>;
+  /** A git directory on this machine whose objects a Git-mode acquisition borrows (`borrowObjects`); null: none. */
+  donor: string | null;
 }): Promise<{ mode: 'artifactfs' | 'git'; directory: string; commit: string }> {
-  const command = (binary: string, args: string[], env: Record<string, string>, cwd?: string) => execute(binary, args, env, cwd, input.signal);
+  const command = (binary: string, args: string[], env: Record<string, string>, cwd?: string, stdin?: string) => execute(binary, args, env, cwd, input.signal, stdin);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(input.name)) throw new Error('Invalid checkout identity');
   if (!/^[0-9a-f]{40}$/u.test(input.source.commit) || input.source.layers?.some(layer => !/^[0-9a-f]{40}$/u.test(layer))) throw new Error('Checkout requires full source commits');
   if (!/^[0-9a-f]{40}$/u.test(input.source.ref) && (!/^refs\/[A-Za-z0-9._/-]+$/u.test(input.source.ref) || input.source.ref.includes('..'))) throw new Error('Checkout requires a canonical source ref or full commit');
@@ -55,9 +90,26 @@ export async function acquireCheckout(input: {
   input.signal.throwIfAborted();
   const env = await input.host.gitEnvironment();
   if (!input.host.binary || /^[0-9a-f]{40}$/u.test(input.source.ref) || input.requiresFiltersOrSubmodules || !await artifactFsAvailable(input.host.binary)) {
-    await mkdir(input.directory, { recursive: true });
-    await command('git', ['init', input.directory], env);
-    await writeFile(join(input.directory, '.git', CHECKOUT_ACQUIRING_MARKER), '');
+    const initialize = async () => {
+      await mkdir(input.directory, { recursive: true });
+      await command('git', ['init', input.directory], env);
+      await writeFile(join(input.directory, '.git', CHECKOUT_ACQUIRING_MARKER), '');
+    };
+    await initialize();
+    let borrowed: string[] = [];
+    if (input.donor) {
+      const started = Date.now();
+      try {
+        borrowed = await borrowObjects(input.donor, join(input.directory, '.git'), (args, stdin) => command('git', args, env, input.directory, stdin));
+        console.log(JSON.stringify({ event: 'checkout_objects_shared', directory: input.directory, donor: input.donor, ms: Date.now() - started }));
+      } catch (error) {
+        input.signal.throwIfAborted();
+        // The checkout starts again empty and fetches everything, as without a donor.
+        console.warn(JSON.stringify({ event: 'checkout_objects_not_shared', directory: input.directory, donor: input.donor, error: error instanceof Error ? error.message : String(error) }));
+        await rm(input.directory, { recursive: true, force: true });
+        await initialize();
+      }
+    }
     await command('git', ['config', 'remote.origin.url', input.source.remote], env, input.directory);
     await command('git', ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], env, input.directory);
     // Artifacts holds recent history only, and a boundary it never recorded makes a full fetch ask for objects it was
@@ -67,6 +119,7 @@ export async function acquireCheckout(input: {
     await command('git', ['fetch', '--depth', '1', '--update-shallow', '--no-tags', input.source.remote, input.source.commit, ...input.source.layers ?? []], { ...env, GIT_LFS_SKIP_SMUDGE: '1' }, input.directory);
     const acquired = await command('git', ['rev-parse', 'FETCH_HEAD^{commit}'], env, input.directory);
     if (acquired !== input.source.commit) throw new Error('Acquired source differs from assigned commit');
+    if (borrowed.length) await command('git', ['update-ref', '--stdin'], env, input.directory, borrowed.map(ref => `delete ${ref}\n`).join(''));
     const branch = input.source.ref.startsWith('refs/heads/') ? input.source.ref.slice('refs/heads/'.length) : input.source.ref;
     await command('git', input.fixed || /^[0-9a-f]{40}$/u.test(input.source.ref) ? ['checkout', '--detach', input.source.commit] : ['checkout', '-b', branch, input.source.commit], { ...env, GIT_LFS_SKIP_SMUDGE: '1' }, input.directory);
     await input.hydrateLfs(input.directory);

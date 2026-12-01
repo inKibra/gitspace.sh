@@ -19,6 +19,7 @@ import { daemonClientForProject } from '@gitspace/supervisor';
 import { checkoutGitLfs, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
+import { originCachePath } from './project-lifecycle.js';
 
 type RuntimeAssignment = z.infer<typeof RuntimeAssignmentSchema>;
 const PendingSnapshotSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, base: z.string().nullable() });
@@ -804,6 +805,7 @@ export async function createMachineExecutor(options: {
           await checkoutGitLfs(path, source.commit, undefined, signal);
         },
         submoduleEnvironment: (path: string) => options.originEnvironment({ ...grant, rootPath: path }),
+        originCache: originCachePath(options.environmentRoot, attachment.projectId),
       } : null,
       prerequisites: async (prepared, prepareSignal, acquired) => {
         await requireGitLfs();
