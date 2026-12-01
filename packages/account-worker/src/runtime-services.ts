@@ -12,7 +12,7 @@ import { CHATTER_PROJECT_STRIP, chatterDigestText, toolingChatterTopic, type Cha
 import { acrossRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
@@ -501,12 +501,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     throw new Error('Environment approval, recovery, secret access and protected I/O require human control');
   }
   ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_sync_backups (ref TEXT PRIMARY KEY, commit_id TEXT NOT NULL, base_id TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, paths TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS runtime_sync_backups_created ON runtime_sync_backups(created_at)');
-  /** Records a backup and writes `<ref>-base`, so a machine can fetch the base to restore against. Keeps the newest 20
-   * backups or the last 30 days, whichever keeps more; a pruned machine backup releases its LFS pin. Refs stay in the store. */
-  async function recordBackup(code: ArtifactsCodeStore, repository: string, backup: { checkpointRef: string; commit: string; base: string }, source: string, reason: string, paths: readonly { status: string; path: string }[]) {
+  // A backup's repository key (`repositoryKey`): NULL for the first repository and for rows from before the column.
+  if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_sync_backups)').toArray().some(column => column.name === 'repo')) ctx.storage.sql.exec('ALTER TABLE runtime_sync_backups ADD COLUMN repo TEXT');
+  /** Records a backup of the repository `key` names (`repositoryKey`, empty for the first) and writes `<ref>-base`, so a
+   * machine can fetch the base to restore against. Keeps the newest 20 backups or the last 30 days, whichever keeps
+   * more; a pruned machine backup releases its LFS pin. Refs stay in the store. */
+  async function recordBackup(code: ArtifactsCodeStore, repository: string, backup: { checkpointRef: string; commit: string; base: string }, source: string, reason: string, paths: readonly { status: string; path: string }[], key = '') {
     await code.copyCommit(repository, repository, `${backup.checkpointRef}-base`, backup.base, null);
     const now = Date.now();
-    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_sync_backups(ref,commit_id,base_id,source,reason,paths,created_at) VALUES(?,?,?,?,?,?,?)', backup.checkpointRef, backup.commit, backup.base, source, reason, JSON.stringify(paths), now);
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_sync_backups(ref,commit_id,base_id,source,reason,paths,created_at,repo) VALUES(?,?,?,?,?,?,?,?)', backup.checkpointRef, backup.commit, backup.base, source, reason, JSON.stringify(paths), now, key || null);
     const pruned = ctx.storage.sql.exec<{ ref: string; source: string }>('SELECT ref,source FROM runtime_sync_backups WHERE created_at < ? AND ref NOT IN (SELECT ref FROM runtime_sync_backups ORDER BY created_at DESC LIMIT 20)', now - 30 * 86_400_000).toArray();
     for (const row of pruned) {
       if (row.source !== 'cloud') await authority().lfsReleasePublication(row.ref);
@@ -540,34 +543,35 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       return { changes, truncated: total > changes.length };
     } finally { await reader.close(); }
   }
-  /** Settles one conflict with a cloud write. The conflicted version holds both sides, so it is kept under a backup ref first. */
-  async function resolveConflict(input: Invocation, path: string, keep: 'cloud' | 'machine', code: ArtifactsCodeStore, repository: string) {
+  /** Settles one conflict with a cloud write in the repository holding the workspace path `path`. The conflicted version
+   * holds both sides, so it is kept under a backup ref of that repository first. */
+  async function resolveConflict(input: Invocation, path: string, keep: 'cloud' | 'machine', code: ArtifactsCodeStore) {
     const runtime = options.runtime();
-    const cloud = await runtime.cloudFiles.initializeSnapshot();
-    if (!cloud) throw new Error('Cloud working copy is unavailable');
-    if (!(cloud.conflicts ?? []).includes(path)) throw new Error(`${path} is not in conflict. Current conflicts: ${(cloud.conflicts ?? []).join(', ') || 'none'}`);
+    const { repo, repoPath, repository, key, checkpoint: cloud } = await runtime.cloudFiles.checkoutAt(path);
+    const conflictsOf = async () => (await runtime.cloudFiles.conflicts()).flatMap(group => group.paths);
+    if (!(cloud.conflicts ?? []).includes(repoPath)) throw new Error(`${path} is not in conflict. Current conflicts: ${(await conflictsOf()).join(', ') || 'none'}`);
     // HEAD: the branch moved differently on a machine and in the cloud, and the cloud kept its head. Keeping it clears the
     // flag; the machine's own commits are not in the cloud, so keeping them is the machine's move.
-    if (path === 'HEAD') {
+    if (repoPath === 'HEAD') {
       if (keep === 'machine') throw new Error('The machine\'s commits the branch did not take are not in the cloud. On that machine, merge or cherry-pick them onto the branch\'s current head and commit: the branch moving that way clears the HEAD conflict.');
       const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}`;
       await code.copyCommit(repository, repository, checkpointRef, cloud.worktreeCommit, null);
-      const result = await runtime.cloudFiles.execute({ ...input, requestId: `${input.requestId}:resolve:1`, attemptId: `${input.attemptId}:resolve:1`, tool: 'resolve_head', args: {} }, input.signal);
+      const result = await runtime.cloudFiles.execute({ ...input, requestId: `${input.requestId}:resolve:1`, attemptId: `${input.attemptId}:resolve:1`, tool: 'resolve_head', args: key ? { repoId: key } : {} }, input.signal);
       if (result.status !== 'completed') throw new Error(result.status === 'failed' ? result.error.message : 'Resolving HEAD was interrupted; check sync status before retrying');
-      const resolved = await runtime.cloudFiles.snapshot();
-      await recordBackup(code, repository, { checkpointRef, commit: cloud.worktreeCommit, base: resolved?.worktreeCommit ?? cloud.worktreeCommit }, 'cloud', 'resolve HEAD: keep cloud', [{ status: 'C', path }]);
-      return { resolved: path, keep, backup: checkpointRef, conflicts: resolved?.conflicts ?? [] };
+      await recordBackup(code, repository, { checkpointRef, commit: cloud.worktreeCommit, base: (await runtime.cloudFiles.state()).repositories[repo.repoId]?.checkpoint.worktreeCommit ?? cloud.worktreeCommit }, 'cloud', 'resolve HEAD: keep cloud', [{ status: 'C', path }], key);
+      return { resolved: path, keep, backup: checkpointRef, conflicts: await conflictsOf() };
     }
     const reader = code.reader(repository);
     const entries = await snapshotEntries(reader, cloud.worktreeTree).finally(() => reader.close());
-    const sibling = [...entries.keys()].find(other => other.startsWith(`${path}.gitspace-machine-`)) ?? null;
+    const sibling = [...entries.keys()].find(other => other.startsWith(`${repoPath}.gitspace-machine-`)) ?? null;
     const textOf = async (target: string) => { const blob = await code.readFile(repository, cloud.worktreeCommit, target); return blob ? readSnapshotText(blob) : null; };
-    const current = entries.has(path) ? await textOf(path) : null;
+    const current = entries.has(repoPath) ? await textOf(repoPath) : null;
     const machineCopy = sibling ? await textOf(sibling) : null;
+    const siblingPath = sibling === null ? null : workspacePathOf(repo, sibling);
     const markers = current !== null && hasSnapshotConflictMarkers(current);
-    if (!markers && (!sibling || machineCopy === null || (entries.has(path) && current === null))) {
-      throw new Error(sibling
-        ? `${path} is a binary conflict. On the machine, move ${sibling} over ${path} to keep the machine's version, or delete ${sibling} to keep the cloud's; the conflict clears on the next sync.`
+    if (!markers && (!sibling || machineCopy === null || (entries.has(repoPath) && current === null))) {
+      throw new Error(siblingPath
+        ? `${path} is a binary conflict. On the machine, move ${siblingPath} over ${path} to keep the machine's version, or delete ${siblingPath} to keep the cloud's; the conflict clears on the next sync.`
         : `${path} has no conflict markers or machine copy left; edit it directly to clear the conflict.`);
     }
     const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}`;
@@ -581,12 +585,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     else {
       if (keep === 'machine' && machineCopy !== null) await mutate(1, 'write', { path, content: machineCopy, message });
       else if (current !== null) await mutate(1, 'write', { path, content: current, message });
-      await mutate(2, 'apply_patch', { patch: `*** Begin Patch\n*** Delete File: ${sibling}\n*** End Patch`, message });
+      await mutate(2, 'apply_patch', { patch: `*** Begin Patch\n*** Delete File: ${siblingPath}\n*** End Patch`, message });
     }
     // Restoring this backup re-applies the conflicted version on top of the resolution.
-    const resolved = await runtime.cloudFiles.snapshot();
-    await recordBackup(code, repository, { checkpointRef, commit: cloud.worktreeCommit, base: resolved?.worktreeCommit ?? cloud.worktreeCommit }, 'cloud', `resolve ${path}: keep ${keep}`, [{ status: 'C', path }]);
-    return { resolved: path, keep, backup: checkpointRef, conflicts: resolved?.conflicts ?? [] };
+    await recordBackup(code, repository, { checkpointRef, commit: cloud.worktreeCommit, base: (await runtime.cloudFiles.state()).repositories[repo.repoId]?.checkpoint.worktreeCommit ?? cloud.worktreeCommit }, 'cloud', `resolve ${path}: keep ${keep}`, [{ status: 'C', path }], key);
+    return { resolved: path, keep, backup: checkpointRef, conflicts: await conflictsOf() };
   }
   async function sync(input: Invocation) {
     const args = RuntimeSyncArgumentsSchema.parse(input.args);
@@ -596,12 +599,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const rows = ctx.storage.sql.exec<{ ref: string; commit_id: string; source: string; reason: string; paths: string; created_at: number }>('SELECT ref,commit_id,source,reason,paths,created_at FROM runtime_sync_backups ORDER BY created_at DESC').toArray();
       return completed(input, rows.map(row => ({ ref: row.ref, commit: row.commit_id, source: row.source, reason: row.reason, paths: JSON.parse(row.paths), createdAt: new Date(row.created_at).toISOString() })));
     }
-    if (args.method === 'resolve') return completed(input, await resolveConflict(input, args.path, args.keep, code, repository));
+    if (args.method === 'resolve') return completed(input, await resolveConflict(input, args.path, args.keep, code));
     if (args.method === 'now') return completed(input, await onMachine(input, { op: 'capture', on: args.on }, RuntimeSyncMachineCaptureSchema));
     if (args.method === 'restore') {
-      const row = ctx.storage.sql.exec<{ commit_id: string; base_id: string }>('SELECT commit_id,base_id FROM runtime_sync_backups WHERE ref=?', args.ref).toArray()[0];
+      const row = ctx.storage.sql.exec<{ commit_id: string; base_id: string; repo: string | null }>('SELECT commit_id,base_id,repo FROM runtime_sync_backups WHERE ref=?', args.ref).toArray()[0];
       if (!row) throw new Error(`Unknown backup ${args.ref}; list backups with {"method":"backups"}`);
-      return completed(input, await onMachine(input, { op: 'restore', on: args.on, checkpointRef: args.ref, commit: row.commit_id, baseRef: `${args.ref}-base`, base: row.base_id }, RuntimeSyncMachineRestoreSchema));
+      // A backup of a repository other than the first is restored into it.
+      return completed(input, await onMachine(input, { op: 'restore', on: args.on, ...(row.repo ? { repo: row.repo } : {}), checkpointRef: args.ref, commit: row.commit_id, baseRef: `${args.ref}-base`, base: row.base_id }, RuntimeSyncMachineRestoreSchema));
     }
     if (args.method === 'discard') {
       const result = await onMachine(input, { op: 'discard', on: args.on }, RuntimeSyncMachineDiscardSchema);
@@ -615,7 +619,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       : await onMachine(input, { op: 'status', on: args.on }, RuntimeSyncMachineStatusSchema);
     const cloud = await options.runtime().cloudFiles.snapshot();
     const behind = cloud && machine.base && machine.base !== cloud.worktreeCommit ? await cloudChangesSince(code, repository, machine.base, cloud.worktreeTree) : { changes: [], truncated: false };
-    return completed(input, { ...machine, cloudVersion: cloud?.worktreeCommit ?? null, conflicts: cloud?.conflicts ?? [], notOnMachine: behind.changes, notOnMachineTruncated: behind.truncated });
+    return completed(input, { ...machine, cloudVersion: cloud?.worktreeCommit ?? null, conflicts: (await options.runtime().cloudFiles.conflicts()).flatMap(group => group.paths), notOnMachine: behind.changes, notOnMachineTruncated: behind.truncated });
   }
   /** The project's Chatter; a stub per call, as for the project object. */
   const chatter = () => accountObject(env.PROJECT_CHATTER, `${env.ACCOUNT_ID}:${identity.projectId}`);

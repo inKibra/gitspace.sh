@@ -37,10 +37,11 @@ export class CloudFilesRepositoriesProof extends DurableObject {
       },
       changedSnapshotPaths: async () => null,
       mergeSnapshot: async (input: { repository: string; machine: typeof workspace }) => { merges.push(input.repository); return Result.ok(input.machine); },
-      writeSnapshot: async (input: WriteSnapshotInput) => { writes.push(input); return Result.ok({ ...input.previous, worktreeCommit: '9'.repeat(40) }); },
+      // Each write is a new commit; a write that settles conflicts leaves the list it names.
+      writeSnapshot: async (input: WriteSnapshotInput) => { writes.push(input); return Result.ok({ ...input.previous, worktreeCommit: writes.length.toString(16).padStart(40, '9'), ...(input.conflicts ? { conflicts: input.conflicts } : {}) }); },
     };
     const store = new CloudFileStore(this.ctx.storage, { list: () => [] }, code, 'cloud', () => {}, { has: async () => false, get: async () => null, put: async () => {} }, async () => {}, undefined, undefined, () => list);
-    const invoke = (tool: 'read' | 'write' | 'find', args: unknown) => { const id = crypto.randomUUID(); return store.execute({ tool, args, requestId: id, attemptId: id }); };
+    const invoke = (tool: 'read' | 'write' | 'find' | 'apply_patch' | 'resolve_head', args: unknown) => { const id = crypto.randomUUID(); return store.execute({ tool, args, requestId: id, attemptId: id }); };
     const text = (result: RuntimeToolResult) => result.content.map(part => part.type === 'text' ? part.text : '').join('');
     await this.ctx.storage.put('runtime.code', workspace);
 
@@ -92,15 +93,54 @@ export class CloudFilesRepositoriesProof extends DurableObject {
     assert.deepEqual(state.repositories.lib?.checkpoint, libraryNext);
     assert.deepEqual(state.repositories.origin?.checkpoint, workspace);
 
-    // A write reaches the first repository's checkpoint at the path in its repository; another repository refuses it.
-    const refused = await invoke('write', { path: 'vendor/lib/util.txt', content: 'changed' });
-    assert.equal(refused.status, 'failed');
-    assert.match(text(refused), /do not reach repository lib/u);
-    assert.equal((await invoke('write', { path: 'app/new.txt', content: 'new' })).status, 'completed');
-    assert.deepEqual(writes.map(write => [write.repository, write.mutations.map(mutation => mutation.path)]), [['workspace-cloud', ['new.txt']]]);
+    // A write reaches the repository holding its path, at the path in that repository, and moves only that repository's
+    // checkpoint by one version.
+    const libWrite = await invoke('write', { path: 'vendor/lib/util.txt', content: 'changed' });
+    assert.equal(libWrite.status, 'completed');
+    assert.equal(text(libWrite), 'Wrote vendor/lib/util.txt');
+    assert.deepEqual(writes.map(write => [write.repository, write.previous.worktreeCommit, write.mutations.map(mutation => mutation.path)]), [[libRepository, libraryNext.worktreeCommit, ['util.txt']]]);
     state = await store.state();
     assert.equal(state.version, 3);
-    assert.deepEqual(state.repositories.lib?.checkpoint, libraryNext);
+    const libWritten = state.repositories.lib?.checkpoint;
+    assert.equal(libWritten?.worktreeCommit, '9'.repeat(39) + '1');
+    assert.deepEqual(state.repositories.origin?.checkpoint, workspace);
+    assert.equal((await invoke('write', { path: 'app/new.txt', content: 'new' })).status, 'completed');
+    assert.deepEqual(writes.slice(1).map(write => [write.repository, write.mutations.map(mutation => mutation.path)]), [['workspace-cloud', ['new.txt']]]);
+    state = await store.state();
+    assert.equal(state.version, 4);
+    assert.deepEqual(state.repositories.lib?.checkpoint, libWritten);
+    // A patch is one commit, so it may not span repositories.
+    const spanning = await invoke('apply_patch', { patch: '*** Begin Patch\n*** Add File: app/a.txt\n+a\n*** Add File: vendor/lib/b.txt\n+b\n*** End Patch' });
+    assert.equal(spanning.status, 'failed');
+    assert.match(text(spanning), /A patch changes one repository/u);
+
+    // A conflicted publication of `lib` lists its conflicts under `lib`, as workspace paths.
+    if (!libWritten) throw new Error('lib has no checkpoint');
+    const libConflicted = RuntimeGitCheckpointSchema.parse({ ...library, checkpointRef: 'refs/gitspace/spaces/cache-m/checkpoints/3', worktreeCommit: '8'.repeat(40), conflicts: ['HEAD', 'util.txt'] });
+    await store.commitMachine(libConflicted, libWritten.worktreeCommit, 'machine', undefined, 'lib');
+    assert.equal((await store.state()).version, 5);
+    assert.deepEqual(await store.conflicts(), [{ repo: list[1], worktreeCommit: libConflicted.worktreeCommit, paths: ['vendor/lib/HEAD', 'vendor/lib/util.txt'] }]);
+    const located = await store.checkoutAt('vendor/lib/util.txt');
+    assert.deepEqual([located.key, located.repoPath, located.repository, located.checkpoint.conflicts], ['lib', 'util.txt', libRepository, ['HEAD', 'util.txt']]);
+    // The first repository syncs on, unaffected.
+    const origin = (await store.state()).repositories.origin?.checkpoint;
+    if (!origin) throw new Error('origin has no checkpoint');
+    const originNext = RuntimeGitCheckpointSchema.parse({ ...workspace, checkpointRef: 'refs/gitspace/spaces/cache-m/checkpoints/4', worktreeCommit: '0'.repeat(40) });
+    assert.deepEqual(await store.commitMachine(originNext, origin.worktreeCommit, 'machine'), originNext);
+    state = await store.state();
+    assert.equal(state.version, 6);
+    assert.equal(state.repositories.origin?.checkpoint.conflicts, undefined);
+    assert.deepEqual((await store.conflicts()).map(group => group.repo.repoId), ['lib']);
+    // Settling `lib`'s HEAD conflict writes `lib`'s checkpoint once and leaves the first repository's.
+    assert.equal((await invoke('resolve_head', {})).status, 'failed');
+    const resolved = await invoke('resolve_head', { repoId: 'lib' });
+    assert.equal(resolved.status, 'completed');
+    assert.deepEqual([writes.at(-1)?.repository, writes.at(-1)?.previous.worktreeCommit, writes.at(-1)?.conflicts], [libRepository, libConflicted.worktreeCommit, ['util.txt']]);
+    state = await store.state();
+    assert.equal(state.version, 7);
+    assert.deepEqual(state.repositories.lib?.checkpoint.conflicts, ['util.txt']);
+    assert.deepEqual(state.repositories.origin?.checkpoint, originNext);
+    assert.deepEqual((await store.conflicts()).flatMap(group => group.paths), ['vendor/lib/util.txt']);
     return Response.json({ passed: true });
   }
 }

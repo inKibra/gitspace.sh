@@ -133,13 +133,15 @@ export const RuntimeSyncArgumentsSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('resolve').describe('Settle one conflicted path.'), path: path.describe('The conflicted path.'), keep: z.enum(['cloud', 'machine']).describe('Version to keep; the other is backed up first.') }),
 ]);
 const commitId = z.string().regex(/^[0-9a-f]{40}$/u);
-/** The machine half of `sync`: what only the machine holding the checkout can do. */
+/** The machine half of `sync`: what only the machine holding the checkout can do. `repo` names the repository an op
+ * acts on; without it a diff's path picks it, else the first. */
+const syncRepository = RuntimeDispatchSelectionSchema.extend({ repo: z.string().min(1).optional() });
 export const RuntimeSyncMachineArgumentsSchema = z.discriminatedUnion('op', [
-  RuntimeDispatchSelectionSchema.extend({ op: z.literal('status') }),
-  RuntimeDispatchSelectionSchema.extend({ op: z.literal('capture') }),
-  RuntimeDispatchSelectionSchema.extend({ op: z.literal('diff'), path: path.optional() }),
-  RuntimeDispatchSelectionSchema.extend({ op: z.literal('discard') }),
-  RuntimeDispatchSelectionSchema.extend({ op: z.literal('restore'), checkpointRef: path, commit: commitId, baseRef: path, base: commitId }),
+  syncRepository.extend({ op: z.literal('status') }),
+  syncRepository.extend({ op: z.literal('capture') }),
+  syncRepository.extend({ op: z.literal('diff'), path: path.optional() }),
+  syncRepository.extend({ op: z.literal('discard') }),
+  syncRepository.extend({ op: z.literal('restore'), checkpointRef: path, commit: commitId, baseRef: path, base: commitId }),
 ]);
 export const RuntimeSyncChangeSchema = z.object({ status: z.string().min(1), path });
 export const RuntimeSyncMachineStatusSchema = z.object({

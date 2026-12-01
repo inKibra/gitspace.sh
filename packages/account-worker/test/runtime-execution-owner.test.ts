@@ -267,6 +267,49 @@ test('grep runs only on an attached machine and points at code_search without on
   });
 });
 
+test('sync resolve routes a conflicted workspace path to the repository holding it', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`resolve-route:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, text, checkpoint } = await ownerFixture(ctx);
+    // `vendor/lib` is a second repository with its own Artifacts repository; its checkpoint has two conflicts.
+    const lib = { repoId: 'lib', path: 'vendor/lib' };
+    const conflicted = RuntimeGitCheckpointSchema.parse({ ...checkpoint, worktreeCommit: 'e'.repeat(40), worktreeTree: 'f'.repeat(40), conflicts: ['HEAD', 'util.txt'] });
+    const located = vi.spyOn(runtime.cloudFiles, 'checkoutAt').mockImplementation(async path => ({ repo: lib, repoPath: path.slice('vendor/lib/'.length), repository: 'repo-lib', key: 'lib', checkpoint: conflicted }));
+    const conflicts = vi.spyOn(runtime.cloudFiles, 'conflicts').mockResolvedValue([]);
+    const writes: Array<{ tool: string; args: unknown }> = [];
+    const execute = vi.spyOn(runtime.cloudFiles, 'execute').mockImplementation(async input => { writes.push({ tool: input.tool, args: input.args }); return { status: 'completed', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text: 'done' }] }; });
+    const reads: string[] = [];
+    const reader = vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(repository => {
+      reads.push(repository);
+      return { readTree: async () => [{ name: 'util.txt', type: 'blob', mode: '100644', hash: '1'.repeat(40) }], readBlob: async () => null, readCommit: async () => null, log: async () => [], close: async () => {} };
+    });
+    const readFile = vi.spyOn(ArtifactsCodeStore.prototype, 'readFile').mockImplementation(async (repository, _commit, path) => {
+      reads.push(`${repository}:${path}`);
+      return new Blob(['<<<<<<< cloud\ncloud\n||||||| base\nbase\n=======\nmachine\n>>>>>>> machine\n']);
+    });
+    const copies: string[] = [];
+    const copy = vi.spyOn(ArtifactsCodeStore.prototype, 'copyCommit').mockImplementation(async (source, destination) => { copies.push(`${source}>${destination}`); });
+    try {
+      const file = await invoke('sync', { method: 'resolve', path: 'vendor/lib/util.txt', keep: 'machine' });
+      expect(file.status, text(file)).toBe('completed');
+      // The conflict is read, backed up and written in `lib`'s repository, at its workspace path.
+      expect(reads).toEqual(['repo-lib', 'repo-lib:util.txt']);
+      expect(copies).toEqual(['repo-lib>repo-lib', 'repo-lib>repo-lib']);
+      expect(writes).toEqual([{ tool: 'write', args: { path: 'vendor/lib/util.txt', content: 'machine\n', message: 'Resolve conflict in vendor/lib/util.txt: keep machine' } }]);
+      // `lib`'s HEAD conflict is settled in `lib`, and each backup restores into `lib`.
+      const head = await invoke('sync', { method: 'resolve', path: 'vendor/lib/HEAD', keep: 'cloud' });
+      expect(head.status, text(head)).toBe('completed');
+      expect(writes.at(-1)).toEqual({ tool: 'resolve_head', args: { repoId: 'lib' } });
+      expect(ctx.storage.sql.exec<{ repo: string | null }>('SELECT repo FROM runtime_sync_backups').toArray().map(row => row.repo)).toEqual(['lib', 'lib']);
+      // A path in no conflict is refused before anything is written.
+      await expect(invoke('sync', { method: 'resolve', path: 'vendor/lib/other.txt', keep: 'cloud' })).rejects.toThrow('vendor/lib/other.txt is not in conflict');
+      expect(writes).toHaveLength(2);
+    } finally {
+      for (const spy of [located, conflicts, execute, reader, readFile, copy]) spy.mockRestore();
+      await runtime.harness.close(BACKGROUND_CONTEXT);
+    }
+  });
+});
+
 test('a long tool output is kept in the workspace; read and grep page and search it with no machine', async () => {
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`kept-output:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const { runtime, services, root, invoke, text, calls, reports, identity } = await ownerFixture(ctx);

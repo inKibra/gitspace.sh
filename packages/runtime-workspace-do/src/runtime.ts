@@ -302,9 +302,11 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
    * attached machine except the one whose publication made it. */
   function codeChanged(source?: string) {
     publish(); options.waitUntil(codeSearch.changed());
-    options.waitUntil(cloudFiles.snapshot().then(async checkpoint => {
-      if (!checkpoint?.conflicts?.length) return;
-      await notice(`Sync conflict: ${checkpoint.conflicts.join(', ')} changed both here and on a machine. Resolve it with sync_machine (method resolve) before relying on these files.`, `conflicts:${checkpoint.worktreeCommit}`);
+    // Each repository's conflicts by workspace path; a repository mounted below the root is named.
+    options.waitUntil(cloudFiles.conflicts().then(async conflicts => {
+      if (!conflicts.length) return;
+      const listed = conflicts.map(({ repo, paths }) => repo.path === '.' ? paths.join(', ') : `${paths.join(', ')} (repository ${repo.repoId})`).join('; ');
+      await notice(`Sync conflict: ${listed} changed both here and on a machine. Resolve it with sync_machine (method resolve) before relying on these files.`, `conflicts:${conflicts.map(group => group.worktreeCommit).join(':')}`);
     }).catch(reporting('sync conflict notice')));
     options.snapshotChanged?.(attachments.list().filter(item => item.state !== 'detached' && item.machineId !== source).map(item => item.machineId));
   }

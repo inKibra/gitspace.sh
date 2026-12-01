@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { checkpointRepositories } from '@gitspace/runtime-machine';
+import { checkpointRepositories, ExecutorJournal } from '@gitspace/runtime-machine';
 import { CloudRuntimeClient } from '../src/cloud-runtime-client.js';
 import { ArtifactsGitRemote, repositoryBindingOf } from '../src/artifacts-git-remote.js';
 import type { GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
@@ -108,3 +108,73 @@ test('a checkout of two repositories names workspace-<id> for the first and repo
     { repoId: 'lib', root: '/spaces/workspace/lib', repository: expect.stringMatching(/^repo-[0-9a-f]{32}$/u) },
   ]);
 });
+
+test('a repository whose publication fails leaves another repository of the checkout syncing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runtime-repositories-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  // Attaching refuses a first repository not at `.` until acquisition clones each repository, so the checkout of `app`
+  // and `lib` is journaled as synced, each repository at its own commit.
+  const checkout = join(root, 'spaces', 'project', 'workspace');
+  const synced: GitIntermediateCheckpoint[] = [];
+  for (const [folder, file] of [['app', 'tracked.txt'], ['lib', 'util.txt']] as const) {
+    const repository = join(checkout, folder);
+    await mkdir(repository, { recursive: true });
+    await git(repository, 'init', '-b', 'main');
+    await writeFile(join(repository, file), `${folder}\n`);
+    await git(repository, 'add', '.');
+    await git(repository, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.invalid', 'commit', '-m', 'head');
+    const head = await git(repository, 'rev-parse', 'HEAD');
+    const tree = await git(repository, 'rev-parse', 'HEAD^{tree}');
+    synced.push({ checkpointRef: `refs/gitspace/spaces/workspace/checkpoints/${folder}`, branch: 'main', headCommit: head, indexCommit: head, trackedWorktreeCommit: head, worktreeCommit: head, indexTree: tree, worktreeTree: tree });
+  }
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 6, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['read', 'write', 'edit', 'checkpoint'], updatedAt: new Date().toISOString(), failure: null });
+  const directory = join(root, 'runtime', 'executor');
+  await mkdir(directory, { recursive: true });
+  const journal = new ExecutorJournal(join(directory, 'attempts.sqlite'));
+  journal.installAttachment({ attachment, rootPath: checkout, executionSecret: 'secret', prerequisitesComplete: true, repositories: TWO });
+  const seeded = new Database(join(directory, 'snapshots.sqlite'));
+  seeded.exec('CREATE TABLE snapshots (attachment TEXT PRIMARY KEY, revision INTEGER NOT NULL, pending TEXT, committed TEXT)');
+  for (const [key, checkpoint] of [['attachment:6', synced[0]], ['attachment:6:"lib"', synced[1]]] as const) seeded.query('INSERT INTO snapshots (attachment, revision, committed) VALUES (?, 1, ?)').run(key, JSON.stringify(checkpoint));
+  seeded.close();
+  const commits: Array<string | undefined> = [];
+  class LocalCloud extends CloudRuntimeClient {
+    override async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+      // The machine-wide read leaves the workspace to its own read, so the journaled checkout is not released.
+      if (operation === 'runtime.assignments') return schema.parse(payload.workspace ? { assignments: [{ grant: { attachment, executionSecret: 'secret' }, source: null, checkpoint: synced[0] }] } : { assignments: [], unavailable: ['workspace'] });
+      if (operation === 'runtime.heartbeat') return schema.parse({ attachment });
+      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
+      throw new Error(`Unexpected operation: ${operation}`);
+    }
+  }
+  class LocalGitRemote extends ArtifactsGitRemote {
+    override async publishCheckpoint() {}
+    override async fetchCheckpoint() {}
+  }
+  const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
+  const clock = new ManualWorktreeClock();
+  const runtime = await createMachineExecutor({
+    environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
+    cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    commitSnapshot: async (_local, candidate, _previous, _signal, repoId) => {
+      if (repoId === undefined) throw new Error('The cloud refused the first repository');
+      commits.push(repoId);
+      return candidate;
+    },
+    originEnvironment: async () => ({}),
+    checkpointClock: clock, checkpointEvents: () => () => {},
+  });
+  cleanups.unshift(() => runtime.close());
+  await clock.until(runtime.sync(), 20_000);
+
+  // Both repositories change; the first one's publication fails, and `lib`'s is sent all the same.
+  await writeFile(join(checkout, 'app', 'tracked.txt'), 'edited on the machine\n');
+  await writeFile(join(checkout, 'lib', 'util.txt'), 'lib edited on the machine\n');
+  await clock.until(runtime.refreshWorkspace('workspace').catch(() => undefined), 20_000);
+  expect(commits).toEqual(['lib']);
+  // The failure is counted against the first repository only.
+  const database = new Database(join(directory, 'snapshots.sqlite'), { readonly: true });
+  const failures = database.query('SELECT attachment, failures FROM sync_failures').all().map(row => z.object({ attachment: z.string(), failures: z.number() }).parse(row));
+  database.close();
+  expect(failures).toEqual([{ attachment: 'attachment:6', failures: 1 }]);
+}, 40_000);
