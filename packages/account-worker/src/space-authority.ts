@@ -547,6 +547,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const project = await authority.getProject();
     if (!project) throw new Error('Project is unavailable');
     const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
+    // The project's base branch and its project repository are the first repository's.
     const repository = artifactsWorkspaceRepository(identity.workspaceId);
     const source = artifactsProjectRepository(project.id);
     // Commit IDs are content addresses: the checkout's repository and the project's together hold both graphs.
@@ -632,6 +633,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeRepositoryState(raw: unknown, first: WorkspaceRepository): Promise<WorkspaceState> {
     await this.runtimeRepositoryCheckpoint(raw);
     return readWorkspaceState(this.ctx.storage, first).state;
+  }
+  /** The workspace state's repositories, `first` being the workspace's first repository, from stored state only: no
+   * runtime opens and no checkout is initialized. A workspace without a cloud copy has none. */
+  async runtimeCommittedState(raw: unknown, first: WorkspaceRepository): Promise<WorkspaceState['repositories']> {
+    await this.runtimeCodeCheckpoint(raw);
+    return readWorkspaceState(this.ctx.storage, first).state.repositories;
   }
   /** A cloud workspace's checkout lives in this DO's runtime; machines only attach as caches. */
   async hasCloudRuntime(): Promise<boolean> {
@@ -987,6 +994,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { identity, project } = await this.environmentReady(raw);
     const stored = this.environment.get(identity.projectId, identity.workspaceId, await project.environmentShared());
     if (!await this.hasCloudRuntime()) return stored;
+    // The environment is derived from root-level files, the first repository's, and keyed by its commit.
     const checkpoint = await this.runtimeRepositoryCheckpoint(identity);
     const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}`;
     if (this.environment.derivedFrom() === source(stored)) return stored;

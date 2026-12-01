@@ -48,7 +48,7 @@ import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { machineCapabilities } from './runtime-attachments.js';
-import { compareCloudHistory, readCloudBaseTip, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
+import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { QuestionsDoc, postQuestion } from '@gitspace/runtime-core';
 import { proposeProjectAnswers } from './project-answers.js';
@@ -389,6 +389,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (!dispatch) {
         const runtime = options.runtime();
         const selected = await selections.cache(input.args, undefined, input.tool === 'lifecycle');
+        // The dispatch's `snapshot` is the first repository's checkpoint: a machine grep materializes that repository
+        // only. The kept dispatch records every repository's entry.
         const snapshot = await runtime.cloudFiles.initializeSnapshot();
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
@@ -931,10 +933,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             const report = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspace.id}`).workspaceReport();
             // A cut reply says how long it is and the history_read call for the whole.
             const row = { id: workspace.id, name: workspace.name, branch: workspace.branch, lifecycle: workspace.lifecycle, report: report && { ...report, lastReply: report.lastReply === null ? null : cutForAgent(report.lastReply, REPLY_SHOWN, { workspaceId: workspace.id, source: report.lastReplySource }) } };
-            // Its position against the project base, walked in cloud history.
+            // Its position against the project base, walked in cloud history: the first repository's, whose head the
+            // stored report carries.
             const project = await authority().getProject();
             const head = row.report?.code?.headCommit ?? null;
-            const tip = project && head ? await readCloudBaseTip(env, env.ACCOUNT_ID, identity.projectId, project.baseBranch) : null;
+            const tip = project && head ? (await readCloudBaseTips(env, env.ACCOUNT_ID, project)).get('')?.tip ?? null : null;
             if (!project || !head || !tip) return completed(input, { ...row, base: null });
             const child = { head, repositories: [artifactsWorkspaceRepository(row.id)] };
             const code = new ArtifactsCodeStore(env.ARTIFACTS);
@@ -1203,6 +1206,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (input.tool !== 'environment' || savedDispatch(input.attemptId) || selections.load(input.attemptId)?.result) return null;
         const runtime = options.runtime();
         const [state, questions, checkpoint, approver] = await Promise.all([options.environment.currentLifecycleState(identity), runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT), runtime.cloudFiles.snapshot(), attributedPrincipals(env)]);
+        // The environment definition is a root-level file, read from the first repository's checkpoint.
         const reader = new ArtifactsCodeStore(env.ARTIFACTS).reader(artifactsWorkspaceRepository(identity.workspaceId));
         try {
           return await lifecycleApprovalRequest({ args: input.args, state, cards: questions?.items ?? [], history: checkpoint ? { reader, commit: checkpoint.worktreeCommit } : null, approver });

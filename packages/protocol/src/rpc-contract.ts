@@ -239,7 +239,23 @@ export const StackFindingCodec = wire.object({
   message: wire.string,
   workspaceId: wire.nullable(wire.string),
 });
-/** Git position of a stacked workspace relative to its `stackedOn` parent, computed from the workspaces' cloud history. */
+/** One repository's position in a stacked workspace against the same repository in its parent. */
+export const StackRepositoryPositionCodec = wire.object({
+  /** The repository's mount in the workspace. */
+  path: wire.string,
+  /** The parent's branch in this repository; null when the parent has no checkpoint of it. */
+  parentBranch: wire.nullable(wire.string),
+  /** The project base's head in this repository: the base workspace's checkpoint; null when the cloud holds none. */
+  baseTip: wire.nullable(wire.string),
+  mergeBase: wire.nullable(wire.string),
+  parentAhead: wire.number,
+  parentMerged: wire.enum(['merged', 'not-merged', 'unknown']),
+  baseRewritten: wire.boolean,
+  /** Why cloud history can't compare this repository; the position fields are then empty. */
+  unavailable: wire.nullable(wire.string),
+});
+/** Git position of a stacked workspace relative to its `stackedOn` parent, computed from the workspaces' cloud history.
+ * The top-level position is the first repository's. */
 export const StackStatusCodec = wire.object({
   parentId: wire.nullable(wire.string),
   parentBranch: wire.nullable(wire.string),
@@ -250,8 +266,10 @@ export const StackStatusCodec = wire.object({
   /** The parent's history no longer holds the commits this branch was built on (it was rewritten). */
   baseRewritten: wire.boolean,
   /** Information for the workspace's agent: what the parent has that this branch lacks and the optional command; null
-   * while this branch holds everything its parent has. */
+   * while this branch holds everything its parent has. A note about a repository other than the first names its mount. */
   instruction: wire.nullable(wire.string),
+  /** Every repository's position, keyed by `repoId`; absent for a workspace with one repository. */
+  repositories: wire.optional(wire.record(StackRepositoryPositionCodec)),
 });
 export type StackStatus = InputOf<typeof StackStatusCodec>;
 /** A workspace's relations as the project view reads them: its open waits-on and the open workspaces waiting on it

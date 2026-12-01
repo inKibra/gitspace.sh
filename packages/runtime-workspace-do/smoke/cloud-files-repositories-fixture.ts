@@ -4,6 +4,7 @@ import { Result } from 'better-result';
 import { RuntimeGitCheckpointSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { cloudCheckoutOf, CloudFileStore } from '../src/cloud-files.js';
+import { readAgentDefinitionFiles } from '../src/agent-definition-files.js';
 import type { WriteSnapshotInput } from '../src/artifacts.js';
 
 const workspace = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/cloud/checkpoints', branch: 'main', headCommit: '1'.repeat(40), indexCommit: '2'.repeat(40), trackedWorktreeCommit: '3'.repeat(40), worktreeCommit: '4'.repeat(40), indexTree: '5'.repeat(40), worktreeTree: '6'.repeat(40) });
@@ -79,6 +80,24 @@ export class CloudFilesRepositoriesProof extends DurableObject {
     assert.equal(text(await invoke('find', { path: '.', pattern: '**/*' })), 'app/main.txt\nvendor/lib/big.bin\nvendor/lib/util.txt');
     assert.equal(text(await invoke('find', { path: 'vendor', pattern: '**/*.txt' })), 'vendor/lib/util.txt');
     assert.deepEqual(listed, ['workspace-cloud', libRepository]);
+
+    // Agent definitions are read from each repository's root tree at its checkpoint, named under its mount.
+    const tree = (...entries: [string, string, 'tree' | 'blob'][]): ArtifactsTreeEntry[] => entries.map(([name, hash, type]) => ({ name, hash, type, mode: type === 'tree' ? '40000' : '100644' }));
+    const definitionTrees = new Map<string, ArtifactsTreeEntry[]>([
+      [`workspace-cloud:${workspace.worktreeTree}`, tree(['.agents', 'app-agents', 'tree'])], ['workspace-cloud:app-agents', tree(['agents', 'app-list', 'tree'])], ['workspace-cloud:app-list', tree(['review.md', 'app-review', 'blob'])],
+      [`${libRepository}:${library.worktreeTree}`, tree(['.omp', 'lib-omp', 'tree'])], [`${libRepository}:lib-omp`, tree(['agents', 'lib-list', 'tree'])], [`${libRepository}:lib-list`, tree(['scout.md', 'lib-scout', 'blob'], ['notes.txt', 'lib-notes', 'blob'])],
+    ]);
+    const definitionBlobs = new Map([['workspace-cloud:app-review', '---\nname: Review\n---\nApp.'], [`${libRepository}:lib-scout`, '---\nname: Scout\n---\nLib.']]);
+    const readers = { reader: (repository: string) => ({
+      readTree: async (oid: string) => definitionTrees.get(`${repository}:${oid}`) ?? null,
+      readBlob: async (oid: string) => { const content = definitionBlobs.get(`${repository}:${oid}`); return content === undefined ? null : new Blob([content]); },
+      close: async () => {},
+    }) };
+    assert.deepEqual((await store.checkouts()).map(({ repo, repository }) => [repo.repoId, repository]), [['origin', 'workspace-cloud'], ['lib', libRepository]]);
+    assert.deepEqual(await readAgentDefinitionFiles(readers, await store.checkouts()), [
+      { path: 'app/.agents/agents/review.md', content: '---\nname: Review\n---\nApp.' },
+      { path: 'vendor/lib/.omp/agents/scout.md', content: '---\nname: Scout\n---\nLib.' },
+    ]);
 
     // A stale predecessor for `lib` is refused: none, or a snapshot of another repository. Nothing moves.
     await assert.rejects(store.commitMachine(libraryNext, null, 'machine', undefined, 'lib'), /unknown predecessor/u);

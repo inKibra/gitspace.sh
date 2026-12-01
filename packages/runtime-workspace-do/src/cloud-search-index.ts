@@ -5,6 +5,7 @@ import type { ArtifactsRepositoryReader } from './artifacts.js';
 import type { RunningStep } from './running-marks.js';
 import { KEPT_PREDECESSORS } from './cloud-files.js';
 import { keyByRepository, singletonOf } from './workspace-state.js';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 /** The SQL surface the index uses: Durable Object storage, or a wrapper that observes each statement. */
 export type CodeSearchStorage = { sql: Pick<SqlStorage, 'exec'>; transactionSync<T>(closure: () => T): T };
@@ -144,14 +145,15 @@ export class CodeSearchIndex {
   private leaseUntil = 0;
   /** The first drive of an isolate checks whether the previous isolate was reset in the middle of a build step. */
   private checkedReset = false;
-  private ignores: { generation: number; rules: SearchIgnoreRules } | undefined;
+  private ignores: { generation: number; mount: string; rules: SearchIgnoreRules } | undefined;
   private readonly blobFailures = new Map<number, number>();
   private readonly now: () => number;
 
   /** `mark` records each step that reads the repository while it runs (running marks), so a reset names it and its sizes.
    * `repoKey`: the key (`repositoryKey`) of the repository whose index this is, in `code_search_state`; the blob, chunk,
-   * file and tree tables hold one index per workspace. */
-  constructor(private readonly options: { storage: CodeSearchStorage; source: CodeSearchSource; repository: string; repoKey: string; snapshots: CodeSearchSnapshots; schedule(timestamp: number): Promise<void>; report(error: unknown): void; log?(event: CodeSearchEvent): void; mark?(step: string, detail: string): RunningStep; limits?: Partial<CodeSearchLimits>; now?: () => number }) {
+   * file and tree tables hold one index per workspace. `repositories` reads the workspace's repositories: the index is
+   * the first's, at its mount. */
+  constructor(private readonly options: { storage: CodeSearchStorage; source: CodeSearchSource; repository: string; repoKey: string; repositories(): readonly WorkspaceRepository[]; snapshots: CodeSearchSnapshots; schedule(timestamp: number): Promise<void>; report(error: unknown): void; log?(event: CodeSearchEvent): void; mark?(step: string, detail: string): RunningStep; limits?: Partial<CodeSearchLimits>; now?: () => number }) {
     const sql = options.storage.sql;
     this.limits = { ...CODE_SEARCH_LIMITS, ...options.limits };
     this.now = options.now ?? Date.now;
@@ -297,8 +299,14 @@ export class CodeSearchIndex {
     else console.error(JSON.stringify(event));
   }
 
+  /** Searches the index of the first repository of `repositories()`, the one the index covers: `path` and the results
+   * are workspace paths, so a repository mounted below the root has its mount prepended. A path in no repository or
+   * another repository is refused, and with several repositories a note names the ones not indexed. */
   async search(input: SearchArguments): Promise<CodeSearchResult> {
     if (this.unavailable) throw new Error(`code_search is unavailable in this workspace (${this.unavailable}); use grep on an attached machine`);
+    const list = this.options.repositories();
+    const repo = list[0];
+    if (!repo) throw new Error('The workspace has no repositories');
     const current = await this.options.snapshots.current();
     const pending = this.state();
     // A snapshot published before this index existed has no alarm pending yet.
@@ -316,19 +324,27 @@ export class CodeSearchIndex {
     const sql = this.options.storage.sql;
     const { args, regex } = createSearchMatcher(input);
     try {
-      const root = searchRoot(args.path);
-      const accepts = searchPathFilter(args, args.gitignore ? this.ignoreRules(generation) : []);
+      const mounted = repo.path === '.' ? (path: string) => path : (path: string) => `${repo.path}/${path}`;
+      const selected = searchRoot(args.path);
+      let root = selected;
+      if (repo.path !== '.') {
+        if (selected === '' || selected === repo.path || repo.path.startsWith(`${selected}/`)) root = '';
+        else if (selected.startsWith(`${repo.path}/`)) root = selected.slice(repo.path.length + 1);
+        else throw new Error(`${args.path} is outside repository ${repo.repoId} at ${repo.path}, the only repository code_search indexes`);
+      }
+      const accepts = searchPathFilter(args, args.gitignore ? this.ignoreRules(generation, repo.path) : []);
       const query = searchTrigramQuery(regex.syntax());
       const candidates = query === null ? null : this.candidates(query);
       const matches: string[] = [];
       let matched = 0, truncated = false, verifiedFiles = 0, verifiedBytes = 0, skippedFiles = 0, stoppedAt: string | null = null;
       outer: for (const file of this.scope(root, generation)) {
-        if (!accepts(file.path) || file.state === BINARY) continue;
+        const path = mounted(file.path);
+        if (!accepts(path) || file.state === BINARY) continue;
         if (file.state !== TEXT) { skippedFiles++; continue; }
         // Multiline matches may cross chunk boundaries, so every chunk of a multi-chunk file is a candidate.
         const ordinals = candidates === null || (args.multiline && file.chunks > 1) ? null : candidates.get(file.blob_id);
         if (ordinals === undefined) continue;
-        if (verifiedFiles === this.limits.verifyFiles || verifiedBytes >= this.limits.verifyBytes) { stoppedAt = file.path; break; }
+        if (verifiedFiles === this.limits.verifyFiles || verifiedBytes >= this.limits.verifyBytes) { stoppedAt = path; break; }
         verifiedFiles++;
         const chunks = ordinals === null
           ? sql.exec<{ first_line: number; content: string }>('SELECT first_line, content FROM code_search_chunk WHERE blob_id=? ORDER BY ordinal', file.blob_id).toArray()
@@ -338,7 +354,7 @@ export class CodeSearchIndex {
           for (const { line, text } of searchMatchingLines(regex, args.multiline, chunk.content)) {
             if (matched++ < args.offset) continue;
             if (matches.length === args.limit) { truncated = true; break outer; }
-            matches.push(`${file.path}:${chunk.first_line + line + 1}:${text}`);
+            matches.push(`${path}:${chunk.first_line + line + 1}:${text}`);
           }
         }
       }
@@ -347,6 +363,7 @@ export class CodeSearchIndex {
       if (stoppedAt !== null) notes.push(`Verified ${verifiedFiles} files in path order and stopped before ${stoppedAt}${query === null ? ': the pattern has no 3-character literal to look up in the index' : candidates === null ? ': too many files contain the pattern\'s literals' : ''}. Narrow path, glob or pattern, or use grep on an attached machine for an exhaustive search.`);
       if (skippedFiles) notes.push(`${skippedFiles} files in scope are not indexed (over ${this.limits.blobBytes / 1024} KiB, a line over ${this.limits.chunkBytes / 1024} KiB, generated (minified, a source map or a lockfile), or unreadable); grep on an attached machine searches them.`);
       if (stale) notes.push(`The index is at ${commit}, ${behind === null ? 'an unknown number of' : behind} snapshot(s) behind the working copy; ${state.failures >= RETRY_ATTEMPTS ? 'indexing stopped after failed steps until the working copy changes' : 'newer changes are being indexed'}${state.target_commit === null ? '' : ` (${state.build_indexed} of ${state.build_queued} changed files done)`}${state.failure ? `; the last indexing step failed${state.failures >= RETRY_ATTEMPTS ? '' : ' and is retried'}: ${state.failure}` : ''}.`);
+      if (list.length > 1) notes.push(`code_search indexes repository ${repo.repoId} at ${repo.path} only; ${list.slice(1).map(other => `${other.repoId} at ${other.path}`).join(', ')} ${list.length === 2 ? 'is' : 'are'} not indexed.`);
       return { matches, truncated, partial: stoppedAt !== null, indexedCommit: commit, behind, verifiedFiles, skippedFiles, notes };
     } finally { regex.free(); }
   }
@@ -546,16 +563,17 @@ export class CodeSearchIndex {
     }
   }
 
-  /** .gitignore/.ignore rules are parsed once per generation, not per search. */
-  private ignoreRules(generation: number): SearchIgnoreRules {
-    if (this.ignores?.generation === generation) return this.ignores.rules;
+  /** .gitignore/.ignore rules are parsed once per generation, not per search, at workspace paths: under `mount`, the
+   * indexed repository's mount. */
+  private ignoreRules(generation: number, mount: string): SearchIgnoreRules {
+    if (this.ignores?.generation === generation && this.ignores.mount === mount) return this.ignores.rules;
     const sql = this.options.storage.sql;
     const files = sql.exec<{ path: string; blob_id: number; state: number }>('SELECT f.path, f.blob_id, b.state FROM code_search_file f JOIN code_search_blob b ON b.id=f.blob_id WHERE f.ignore_rules=1 AND f.since<=? AND (f.until IS NULL OR f.until>?)', generation, generation).toArray();
     const rules = compileSearchIgnores(files.filter(file => file.state === TEXT).map(file => ({
-      path: file.path,
+      path: mount === '.' ? file.path : `${mount}/${file.path}`,
       content: sql.exec<{ content: string }>('SELECT content FROM code_search_chunk WHERE blob_id=? ORDER BY ordinal', file.blob_id).toArray().map(chunk => chunk.content).join(''),
     })));
-    this.ignores = { generation, rules };
+    this.ignores = { generation, mount, rules };
     return rules;
   }
 }

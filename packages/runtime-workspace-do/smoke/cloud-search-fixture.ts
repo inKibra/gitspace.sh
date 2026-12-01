@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { searchSnapshotFiles, type SearchArguments } from '../../protocol-runtime/src/search.js';
 import { CODE_SEARCH_LIMITS, CodeSearchIndex, type CodeSearchEvent, type CodeSearchLimits, type CodeSearchSource, type CodeSearchStorage } from '../src/cloud-search-index.js';
 import { createRunningMarks, type RunningStep } from '../src/running-marks.js';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 type Commit = { worktreeCommit: string; worktreeTree: string };
 
@@ -132,9 +133,9 @@ export class CodeSearchProof extends DurableObject {
     return Response.json(latency ? await this.firstBuild(latency) : url.searchParams.has('benchmark') ? await this.benchmark() : url.searchParams.has('bounded') ? await this.boundedSteps() : await this.proof());
   }
 
-  private open(repository: Repository, snapshot: { current: Commit | null }, options: { limits?: Partial<CodeSearchLimits>; storage?: CodeSearchStorage; reports?: unknown[]; events?: CodeSearchEvent[]; mark?(step: string, detail: string): RunningStep } = {}) {
+  private open(repository: Repository, snapshot: { current: Commit | null }, options: { limits?: Partial<CodeSearchLimits>; storage?: CodeSearchStorage; reports?: unknown[]; events?: CodeSearchEvent[]; mark?(step: string, detail: string): RunningStep; repositories?: WorkspaceRepository[] } = {}) {
     return new CodeSearchIndex({
-      storage: options.storage ?? this.ctx.storage, source: repository.source, repository: 'workspace-proof', repoKey: '',
+      storage: options.storage ?? this.ctx.storage, source: repository.source, repository: 'workspace-proof', repoKey: '', repositories: () => options.repositories ?? [{ repoId: 'origin', path: '.' }],
       snapshots: {
         current: async () => snapshot.current,
         distance: (ancestor, descendant) => {
@@ -201,6 +202,24 @@ export class CodeSearchProof extends DurableObject {
       }
     };
     await parity(files);
+
+    // The first repository mounted at `app`, beside `lib`: paths in and out are workspace paths, and the same index
+    // answers what the reference finds in the files at their workspace paths; `lib` is not searched.
+    const mounted = this.open(repository, snapshot, { limits, repositories: [{ repoId: 'app', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }] });
+    const atApp = new Map([...files].map(([path, content]) => [`app/${path}`, content]));
+    const appReference = [...atApp].filter(([path]) => !skippedPaths.includes(path.slice('app/'.length))).map(([path, content]) => ({ path, content }));
+    for (const args of cases) {
+      const inWorkspace = { ...args, path: args.path === '.' ? '.' : `app/${args.path}` };
+      const expected = searchSnapshotFiles(appReference, inWorkspace), actual = await mounted.search(inWorkspace);
+      assert.equal(actual.matches.join('\n'), expected.text, JSON.stringify(inWorkspace));
+      assert.equal(actual.truncated, expected.truncated, JSON.stringify(inWorkspace));
+    }
+    const covered = await mounted.search({ pattern: 'needle', path: '.' });
+    assert.ok(covered.matches.every(match => match.startsWith('app/')) && covered.matches.length > 0, 'Matches carry the first repository\'s mount');
+    assert.ok(covered.notes.includes('code_search indexes repository app at app only; lib at vendor/lib is not indexed.'), covered.notes.join(' | '));
+    assert.deepEqual((await mounted.search({ pattern: 'needle = 1', path: 'app/src/a.ts' })).matches, ['app/src/a.ts:1:export const needle = 1;']);
+    await assert.rejects(mounted.search({ pattern: 'needle', path: 'vendor/lib' }), /vendor\/lib is outside repository app at app, the only repository code_search indexes/u);
+    assert.ok(!(await index.search({ pattern: 'needle', path: '.' })).notes.some(note => note.startsWith('code_search indexes')), 'One repository has no coverage note');
     const skipped = await index.search({ pattern: 'needle', path: '.' });
     assert.equal(skipped.skippedFiles, 2, 'The over-long line and the lockfile; the image is binary');
     assert.match(skipped.notes.join(' '), /not indexed/u);

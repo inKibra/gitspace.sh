@@ -1778,6 +1778,60 @@ describe('workspace environment edits and stack status with no machines', () => 
     expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject({ status: 'ok', value: { mergeBase: parentHead, parentAhead: 0 } });
   });
 
+  it('positions each repository of a stacked workspace against the same repository of its parent, with each repository\'s base tip', async () => {
+    const fixture = await account(['rpc.read', 'rpc.write']);
+    const { projectId, authority } = await inspectorWorkspace(fixture.userId);
+    const repositories = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }];
+    const [parentId, childId] = [`space-${crypto.randomUUID()}`, `space-${crypto.randomUUID()}`];
+    for (const [id, name, branch] of [[parentId, 'Parent', 'parent'], [childId, 'Child', 'child']]) {
+      await authority.putWorkspace({ id, projectId, kind: 'worktree', name, branch, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, repositories, expectedRevision: 0 });
+      await env.USER_PROJECTS.getByName(fixture.userId).putWorkspaceLocation(id, projectId);
+    }
+    const client = inspectorClient(fixture);
+    expect(await client.workspace.setRelations({ workspaceId: childId, dependsOn: [], relatedTo: [], stackedOn: parentId })).toMatchObject({ status: 'ok' });
+    const lib = (workspaceId: string) => artifactsRepositoryOf(repositories, workspaceId, 'lib');
+    const [projectRepository, baseRepository, parentRepository, childRepository] = [`project-${projectId}`, `workspace-${projectId}`, `workspace-${parentId}`, `workspace-${childId}`];
+    const history = artifactsHistory();
+    const main = history.commit([], projectRepository, baseRepository, parentRepository, childRepository);
+    const parentHead = history.commit([main], parentRepository);
+    // In lib the parent has two commits the child lacks, and the base workspace's lib is one past where they started.
+    const libRoot = history.commit([], lib(projectId), lib(parentId), lib(childId));
+    const libBase = history.commit([libRoot], lib(projectId));
+    const libParent = history.commit([history.commit([libRoot], lib(parentId))], lib(parentId));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (repository, ref) => repository === projectRepository && ref === 'refs/heads/main' ? main : null);
+    const seed = async (workspaceId: string, branch: string, head: string, libBranch: string, libHead: string) => {
+      const space = env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${workspaceId}`);
+      await seedCheckpoint(space, checkpointAt(workspaceId, branch, head));
+      await runInDurableObject(space, (_instance, state) => {
+        state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_workspace_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, repositories_json TEXT NOT NULL)');
+        state.storage.sql.exec('INSERT OR REPLACE INTO runtime_workspace_state(singleton,version,repositories_json) VALUES(1,1,?)', JSON.stringify({ lib: { path: 'vendor/lib', branch: libBranch, head: libHead, checkpoint: checkpointAt(workspaceId, libBranch, libHead) } }));
+      });
+    };
+    await seed(projectId, 'main', main, 'main', libBase);
+    await seed(parentId, 'parent', parentHead, 'parent-lib', libParent);
+    await seed(childId, 'child', main, 'child-lib', libRoot);
+    const position = { mergeBase: main, parentAhead: 1, parentMerged: 'not-merged', baseRewritten: false };
+    const expected = {
+      parentId, parentBranch: 'parent', baseBranch: 'main', ...position,
+      instruction: "You merge after Parent. Its branch has 1 commit yours doesn't. If you want to build on them: `git rebase parent`. Optional. In vendor/lib: You merge after Parent. Its branch has 2 commits yours doesn't. If you want to build on them: `git rebase parent-lib`. Optional.",
+      repositories: {
+        origin: { path: 'app', parentBranch: 'parent', baseTip: main, ...position, unavailable: null },
+        lib: { path: 'vendor/lib', parentBranch: 'parent-lib', baseTip: libBase, mergeBase: libRoot, parentAhead: 2, parentMerged: 'not-merged', baseRewritten: false, unavailable: null },
+      },
+    };
+    expect(await client.workspace.stackStatus({ workspaceId: childId })).toEqual({ status: 'ok', value: expected });
+    const view = await client.space.view({ projectId, workspaceId: null });
+    if (view.status === 'error') throw view.error;
+    expect(view.value.workspaces.find(workspace => workspace.id === childId)?.stack.position).toEqual(expected);
+
+    // lib history too shallow to compare leaves the first repository's position standing.
+    await seed(childId, 'child', main, 'child-lib', history.commit(['f'.repeat(40)], lib(childId)));
+    expect(await client.workspace.stackStatus({ workspaceId: childId })).toMatchObject({ status: 'ok', value: {
+      ...position, instruction: "You merge after Parent. Its branch has 1 commit yours doesn't. If you want to build on them: `git rebase parent`. Optional.",
+      repositories: { lib: { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', unavailable: 'Stack comparison is unavailable because cloud history is shallow or incomplete' } },
+    } });
+  });
+
   it('publishes each stacked workspace\'s state in the project view (behind, base rewritten, merged), and Restack after a merge unstacks it', async () => {
     const fixture = await account(['rpc.read', 'rpc.write']);
     const { projectId, spaceId: parentId, authority } = await inspectorWorkspace(fixture.userId);

@@ -123,7 +123,7 @@ export class CloudFileStore {
     return result;
   }
   /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`. */
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, private readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
@@ -161,6 +161,13 @@ export class CloudFileStore {
       const checkpoint = repositories[repo.repoId]?.checkpoint;
       return checkpoint?.conflicts?.length ? [{ repo, worktreeCommit: checkpoint.worktreeCommit, paths: checkpoint.conflicts.map(path => workspacePathOf(repo, path)) }] : [];
     });
+  }
+  /** Each repository with a cloud checkout, in list order: the Artifacts repository holding its commits and its
+   * checkpoint. */
+  async checkouts(): Promise<(CloudCheckout & { repo: WorkspaceRepository })[]> {
+    const { repositories } = await this.state();
+    const list = this.repositories();
+    return list.flatMap(repo => repositories[repo.repoId] ? [{ repo, ...cloudCheckoutOf(list, this.workspaceId)(repo, repositories) }] : []);
   }
   /** The cloud checkout holding a workspace path and its repository's key (`repositoryKey`), initializing the first
    * snapshot when there is none. */

@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
-import type { CloudWorkspaceDefinition, StackStatus } from '@gitspace/protocol';
+import type { CloudProjectSummary, CloudWorkspaceDefinition, StackStatus } from '@gitspace/protocol';
+import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { WorkspaceRelations } from '@gitspace/protocol-workspace';
 import type { WorkspaceBase } from '@gitspace/runtime-core';
@@ -165,6 +166,7 @@ type StackComparison = z.infer<typeof StackComparisonSchema>;
 /** What the project keeps per stacked workspace: its last comparison, or why the commits it last read cannot be compared
  * with the comparison before (`earlier`, which the next comparison starts from). */
 const StoredComparisonSchema = z.union([StackComparisonSchema, z.object({ unavailable: z.string(), earlier: StackComparisonSchema.nullable() })]);
+type StoredComparison = z.infer<typeof StoredComparisonSchema>;
 
 /** Cloud history that cannot answer a comparison for these commits (shallow, incomplete or too long): the same commits
  * give the same answer, so it is kept until one of them changes. */
@@ -177,21 +179,44 @@ export async function readProjectBranchTip(env: Env, projectId: string, branch: 
   return head === null ? null : { head, repositories: [repository] };
 }
 
-/** The project's base tip: the base workspace's checkpoint head, or the imported base branch before it has one. */
-export async function readCloudBaseTip(env: Env, userId: string, projectId: string, baseBranch: string): Promise<Tip | null> {
-  const saved = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
-  if (saved) return saved.headCommit === null ? null : { head: saved.headCommit, repositories: [artifactsWorkspaceRepository(projectId)] };
-  return readProjectBranchTip(env, projectId, baseBranch);
+/** One repository's tip, with its branch there. */
+type RepositoryTip = { branch: string; tip: Tip | null };
+/** A workspace's tips keyed by `repositoryKey`: the first repository's under `''`, so the first repositories of two
+ * workspaces pair whatever their ids. */
+type RepositoryTips = ReadonlyMap<string, RepositoryTip>;
+
+const tipOf = (head: string | null, repositories: readonly string[]): Tip | null => head === null ? null : { head, repositories };
+
+/**
+ * The project's base tip in each repository: the base workspace's checkpoint head of it, or for the first repository
+ * the imported base branch before it has one. The base workspace's repositories are the project's and any other its
+ * state holds; a repository's branch is the project's base branch for it, else its checkpoint's.
+ */
+export async function readCloudBaseTips(env: Env, userId: string, project: Pick<CloudProjectSummary, 'id' | 'baseBranch' | 'repositories'>): Promise<RepositoryTips> {
+  const listed = workspaceRepositories(project.repositories ? { repositories: project.repositories.map(({ id, path }) => ({ repoId: id, path })) } : {});
+  const first = listed[0]!;
+  // The base workspace's stored state only: no runtime opens.
+  const state = await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeCommittedState(RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: project.id }), first);
+  const list = [...listed, ...Object.entries(state).flatMap(([repoId, { path }]) => listed.some(repo => repo.repoId === repoId) ? [] : [{ repoId, path }])];
+  const tips = new Map<string, RepositoryTip>([['', {
+    branch: project.baseBranch,
+    tip: state[first.repoId] ? tipOf(state[first.repoId]!.head, [artifactsWorkspaceRepository(project.id)]) : await readProjectBranchTip(env, project.id, project.baseBranch),
+  }]]);
+  for (const repo of list.slice(1)) {
+    const entry = state[repo.repoId];
+    if (entry) tips.set(repo.repoId, { branch: project.repositories?.find(candidate => candidate.id === repo.repoId)?.baseBranch ?? entry.branch, tip: tipOf(entry.head, [artifactsRepositoryOf(list, project.id, repo.repoId)]) });
+  }
+  return tips;
 }
 
 /**
  * Whether the origin's head of a branch is missing from GitSpace's copy: the project repository's base branch
  * (`workspace` null), else the workspace's committed checkpoint or, before it has one, the commit it was created from.
  * A commit no local repository holds is missing, and so is one only shallow history could reach: neither is proven
- * contained.
+ * contained. The origin is the project's, so the first repository's checkpoint is the one compared.
  */
-export async function behindOrigin(env: Env, userId: string, projectId: string, branch: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit'> | null, head: string): Promise<boolean> {
-  const tip = workspace === null ? await readProjectBranchTip(env, projectId, branch) : await readCommittedTip(env, userId, projectId, workspace);
+export async function behindOrigin(env: Env, userId: string, projectId: string, branch: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit' | 'branch' | 'repositories'> | null, head: string): Promise<boolean> {
+  const tip = workspace === null ? await readProjectBranchTip(env, projectId, branch) : (await readCommittedTips(env, userId, projectId, workspace)).get('')?.tip ?? null;
   if (tip === null) return true;
   if (tip.head === head) return false;
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
@@ -204,13 +229,23 @@ export async function behindOrigin(env: Env, userId: string, projectId: string, 
   return (await forwardPosition(code, tip.repositories, tip.head, head)).kind !== 'holds';
 }
 
-/** A workspace's committed cloud head: its checkpoint, or before it has one the commit it was created from. Commit ids
- * are content addresses, so ancestors it forked from may be read from the project repository. Reads the workspace
- * object's stored checkpoint only; no runtime opens. */
-async function readCommittedTip(env: Env, userId: string, projectId: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit'>): Promise<Tip | null> {
-  const saved = await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }));
-  const head = saved ? saved.headCommit : workspace.sourceCommit;
-  return head === null ? null : { head, repositories: [artifactsWorkspaceRepository(workspace.id), artifactsProjectRepository(projectId)] };
+/**
+ * A workspace's committed cloud head of each repository in its list, from its state. The first repository's is its
+ * checkpoint, or before it has one the commit the workspace was created from; commit ids are content addresses, so
+ * ancestors it forked from may be read from the project repository. Another repository's is its state entry, read from
+ * its own cloud repository, and its branch is the entry's. Stored state only; no runtime opens.
+ */
+async function readCommittedTips(env: Env, userId: string, projectId: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit' | 'branch' | 'repositories'>): Promise<RepositoryTips> {
+  const list = workspaceRepositories(workspace);
+  const first = list[0]!;
+  const state = await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeCommittedState(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }), first);
+  const saved = state[first.repoId];
+  const tips = new Map<string, RepositoryTip>([['', { branch: workspace.branch, tip: tipOf(saved ? saved.head : workspace.sourceCommit, [artifactsWorkspaceRepository(workspace.id), artifactsProjectRepository(projectId)]) }]]);
+  for (const repo of list.slice(1)) {
+    const entry = state[repo.repoId];
+    if (entry) tips.set(repo.repoId, { branch: entry.branch, tip: tipOf(entry.head, [artifactsRepositoryOf(list, workspace.id, repo.repoId)]) });
+  }
+  return tips;
 }
 
 /** Compares a stacked workspace (`child`) with its parent and the parent with the base, from the stored comparison
@@ -252,40 +287,90 @@ function parentMerges(parent: Pick<CloudWorkspaceDefinition, 'branch' | 'sourceC
   return parent.branch !== baseBranch && head !== parent.sourceCommit;
 }
 
-/**
- * One stacked workspace's position against its `stackedOn` parent from heads already read: the stored comparison while
- * the commits and branches it compared are unchanged, else a new one, stored for next time. Without a child or parent
- * head (a checkout only on a machine) nothing is compared and the base is not read. `readBase` reads the base tip: the
- * base workspace's checkpoint, or the project's imported base branch before that workspace has one.
- */
-async function stackPosition(authority: DurableObjectStub<ProjectAuthorityDO>, code: HistoryReader, input: {
-  workspaceId: string; child: Tip | null; parent: Pick<CloudWorkspaceDefinition, 'id' | 'name' | 'branch' | 'sourceCommit'>; parentTip: Tip | null; readBase(): Promise<Tip | null>; baseBranch: string;
-  stored: { source: string; resultJson: string } | undefined;
-}): Promise<StackStatus> {
-  const { child, parent, parentTip, baseBranch } = input;
-  const status = (comparison: Omit<StackComparison, 'parentId'>): StackStatus => ({
-    parentId: parent.id, parentBranch: parent.branch, baseBranch, mergeBase: comparison.mergeBase, parentAhead: comparison.parentAhead, parentMerged: comparison.parentMerged,
-    baseRewritten: comparison.baseRewritten, instruction: stackPositionNote(parent, baseBranch, comparison),
-  });
-  if (!child || !parentTip) return status({ mergeBase: null, parentAhead: 0, parentMerged: parentTip ? 'not-merged' : 'unknown', builtOn: null, baseRewritten: false });
-  const base = await input.readBase();
-  const parsed = input.stored ? StoredComparisonSchema.safeParse(JSON.parse(input.stored.resultJson)) : null;
-  const stored = parsed?.success ? parsed.data : null;
-  const previous = stored && 'unavailable' in stored ? stored.earlier : stored;
+/** A repository's stored comparison and the commits and branches it compared (`source`). */
+type StoredEntry = { source: string; result: StoredComparison };
+/** The comparisons of a workspace's repositories other than the first, kept by `repoId` beside the first's in its row. */
+const StoredRepositoriesSchema = z.object({ repositories: z.record(z.string(), z.object({ source: z.string(), result: StoredComparisonSchema })) });
+/** A repository's reading in a stacked workspace: its comparison (null when not compared), what to store, and its
+ * position. */
+type RepositoryReading = {
+  repo: WorkspaceRepository; parentBranch: string | null; baseBranch: string; baseTip: string | null; result: StoredComparison | null; entry: StoredEntry | null;
+  position: Omit<StackComparison, 'parentId'> & { unavailable: string | null };
+};
+
+/** One repository's comparison from heads already read: the stored one while the commits and branches it compared are
+ * unchanged, else a new one; `entry` is what to store, null when the stored one stands. */
+async function repositoryComparison(code: HistoryReader, child: Tip, parentTip: Tip, base: Tip | null, parent: Pick<CloudWorkspaceDefinition, 'id' | 'branch' | 'sourceCommit'>, baseBranch: string, stored: StoredEntry | undefined): Promise<{ result: StoredComparison; entry: StoredEntry | null }> {
   // The comparison depends only on these commits and branches, so it is computed once per change of any of them.
   const source = JSON.stringify([child.head, parentTip.head, base?.head ?? null, parent.id, parent.branch, parent.sourceCommit, baseBranch]);
-  if (stored && input.stored?.source === source) {
-    if ('unavailable' in stored) throw new StackHistoryUnavailable(stored.unavailable);
-    return status(stored);
-  }
+  if (stored?.source === source) return { result: stored.result, entry: null };
+  const previous = stored ? 'unavailable' in stored.result ? stored.result.earlier : stored.result : null;
   try {
-    const comparison = await compareStack(code, child, parentTip, base, parent, baseBranch, previous);
-    await authority.putStackComparison(input.workspaceId, source, JSON.stringify(comparison));
-    return status(comparison);
+    const result = await compareStack(code, child, parentTip, base, parent, baseBranch, previous);
+    return { result, entry: { source, result } };
   } catch (error) {
-    if (error instanceof StackHistoryUnavailable) await authority.putStackComparison(input.workspaceId, source, JSON.stringify({ unavailable: error.message, earlier: previous }));
-    throw error;
+    if (!(error instanceof StackHistoryUnavailable)) throw error;
+    const result = { unavailable: error.message, earlier: previous };
+    return { result, entry: { source, result } };
   }
+}
+
+/**
+ * One stacked workspace's position against its `stackedOn` parent from heads already read, repository by repository:
+ * each repository of the workspace against the same repository of the parent, the first against the first. Each
+ * comparison is stored while its commits and branches are unchanged. A repository without a child or parent head (a
+ * checkout only on a machine) is not compared. `readBase` reads the base tips; with one repository it is read only for
+ * a comparison. The top-level fields are the first repository's, and history too shallow to compare it fails the
+ * whole position; another repository's reads as unavailable in `repositories`. Another repository has no
+ * `sourceCommit`, so a parent with no commits of its own in it may read as merged once the base holds its head.
+ */
+async function stackPosition(authority: DurableObjectStub<ProjectAuthorityDO>, code: HistoryReader, input: {
+  workspaceId: string; list: readonly WorkspaceRepository[]; child: RepositoryTips; parent: Pick<CloudWorkspaceDefinition, 'id' | 'name' | 'branch' | 'sourceCommit'>; parentTips: RepositoryTips;
+  readBase(): Promise<RepositoryTips>; baseBranch: string; stored: { source: string; resultJson: string } | undefined;
+}): Promise<StackStatus> {
+  const json: unknown = input.stored ? JSON.parse(input.stored.resultJson) : null;
+  const parsed = StoredComparisonSchema.safeParse(json);
+  const storedFirst = input.stored && parsed.success ? { source: input.stored.source, result: parsed.data } : undefined;
+  const storedOthers = StoredRepositoriesSchema.safeParse(json).data?.repositories ?? {};
+  const several = input.list.length > 1;
+  const positions = await Promise.all(input.list.map(async (repo, index): Promise<RepositoryReading> => {
+    const key = index === 0 ? '' : repo.repoId;
+    const child = input.child.get(key)?.tip ?? null;
+    const parentAt = input.parentTips.get(key);
+    const base = (child && parentAt?.tip) || several ? (await input.readBase()).get(key) : undefined;
+    const baseBranch = base?.branch ?? input.baseBranch;
+    const reading = { repo, parentBranch: parentAt?.branch ?? null, baseBranch, baseTip: base?.tip?.head ?? null };
+    if (!child || !parentAt?.tip) return { ...reading, result: null, entry: null, position: { mergeBase: null, parentAhead: 0, parentMerged: parentAt?.tip ? 'not-merged' : 'unknown', builtOn: null, baseRewritten: false, unavailable: null } };
+    const parent = { id: input.parent.id, branch: parentAt.branch, sourceCommit: index === 0 ? input.parent.sourceCommit : null };
+    const { result, entry } = await repositoryComparison(code, child, parentAt.tip, base?.tip ?? null, parent, baseBranch, index === 0 ? storedFirst : storedOthers[repo.repoId]);
+    const position: RepositoryReading['position'] = 'unavailable' in result
+      ? { mergeBase: null, parentAhead: 0, parentMerged: 'unknown', builtOn: null, baseRewritten: false, unavailable: result.unavailable }
+      : { ...result, unavailable: null };
+    return { ...reading, result, entry, position };
+  }));
+  const [first, ...others] = positions;
+  if (!first) throw new Error('The workspace has no repositories');
+  if (positions.some(reading => reading.entry)) {
+    // A row stores the first repository's comparison as before; one never compared stores a source no comparison has.
+    const head = first.entry ?? storedFirst ?? { source: '', result: { unavailable: 'Not compared', earlier: null } };
+    const repositories = Object.fromEntries(others.flatMap(reading => {
+      const kept = reading.entry ?? storedOthers[reading.repo.repoId];
+      return kept ? [[reading.repo.repoId, kept]] : [];
+    }));
+    await authority.putStackComparison(input.workspaceId, head.source, JSON.stringify(several ? { ...head.result, repositories } : head.result));
+  }
+  if (first.result && 'unavailable' in first.result) throw new StackHistoryUnavailable(first.result.unavailable);
+  const notes = positions.flatMap((reading, index) => {
+    const note = reading.parentBranch === null ? null : stackPositionNote({ name: input.parent.name, branch: reading.parentBranch }, reading.baseBranch, reading.position);
+    return note === null ? [] : [index === 0 ? note : `In ${reading.repo.path}: ${note}`];
+  });
+  const { mergeBase, parentAhead, parentMerged, baseRewritten } = first.position;
+  return {
+    parentId: input.parent.id, parentBranch: input.parent.branch, baseBranch: input.baseBranch, mergeBase, parentAhead, parentMerged, baseRewritten, instruction: notes.length ? notes.join(' ') : null,
+    ...(several ? { repositories: Object.fromEntries(positions.map(({ repo, parentBranch, baseTip, position }) => [repo.repoId, {
+      path: repo.path, parentBranch, baseTip, mergeBase: position.mergeBase, parentAhead: position.parentAhead, parentMerged: position.parentMerged, baseRewritten: position.baseRewritten, unavailable: position.unavailable,
+    }])) } : {}),
+  };
 }
 
 /** A stacked workspace's position against its `stackedOn` parent, from cloud checkpoints and Artifacts history. Null
@@ -300,17 +385,19 @@ export async function readCloudStackStatus(env: Env, userId: string, projectId: 
   const stackedOn = relations[workspaceId]?.stackedOn ?? null;
   const parent = workspaces.find(entry => entry.id === stackedOn && entry.lifecycle !== 'deleting');
   if (!parent) return { parentId: null, parentBranch: null, baseBranch, mergeBase: null, parentAhead: 0, parentMerged: 'unknown', baseRewritten: false, instruction: null };
-  const [child, parentTip] = await Promise.all([readCommittedTip(env, userId, projectId, workspace), readCommittedTip(env, userId, projectId, parent)]);
-  return stackPosition(authority, new ArtifactsCodeStore(env.ARTIFACTS), { workspaceId, child, parent, parentTip, readBase: () => readCloudBaseTip(env, userId, projectId, baseBranch), baseBranch, stored: stored[workspaceId] });
+  const [child, parentTips] = await Promise.all([readCommittedTips(env, userId, projectId, workspace), readCommittedTips(env, userId, projectId, parent)]);
+  let base: Promise<RepositoryTips> | undefined;
+  const readBase = () => base ??= readCloudBaseTips(env, userId, project);
+  return stackPosition(authority, new ArtifactsCodeStore(env.ARTIFACTS), { workspaceId, list: workspaceRepositories(workspace), child, parent, parentTips, readBase, baseBranch, stored: stored[workspaceId] });
 }
 
 /**
- * Every open stacked workspace's position against its parent, for the project view: the base tip and each workspace's
- * committed head read at most once (stored checkpoints only; no runtime opens and no machine is asked), and each
+ * Every open stacked workspace's position against its parent, for the project view: the base tips and each workspace's
+ * committed heads read at most once (stored checkpoints only; no runtime opens and no machine is asked), and each
  * comparison reused while its commits are unchanged. A workspace whose position can't be read (cloud history too
  * shallow, an object failing) is left out, and the others are still returned.
  */
-export async function readCloudStackPositions(env: Env, userId: string, project: { id: string; baseBranch: string }, worktrees: readonly CloudWorkspaceDefinition[], relations: Readonly<Record<string, WorkspaceRelations>>): Promise<Map<string, StackStatus>> {
+export async function readCloudStackPositions(env: Env, userId: string, project: Pick<CloudProjectSummary, 'id' | 'baseBranch' | 'repositories'>, worktrees: readonly CloudWorkspaceDefinition[], relations: Readonly<Record<string, WorkspaceRelations>>): Promise<Map<string, StackStatus>> {
   const byId = new Map(worktrees.map(definition => [definition.id, definition]));
   const stacked = worktrees.flatMap(definition => {
     const parent = byId.get(relations[definition.id]?.stackedOn ?? '');
@@ -319,19 +406,19 @@ export async function readCloudStackPositions(env: Env, userId: string, project:
   if (!stacked.length) return new Map();
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${project.id}`);
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
-  const heads = new Map<string, Promise<Tip | null>>();
-  const tip = (definition: CloudWorkspaceDefinition) => {
-    const read = heads.get(definition.id) ?? readCommittedTip(env, userId, project.id, definition);
+  const heads = new Map<string, Promise<RepositoryTips>>();
+  const tips = (definition: CloudWorkspaceDefinition) => {
+    const read = heads.get(definition.id) ?? readCommittedTips(env, userId, project.id, definition);
     heads.set(definition.id, read);
     return read;
   };
   const stored = authority.stackComparisons();
-  let base: Promise<Tip | null> | undefined;
-  const readBase = () => base ??= readCloudBaseTip(env, userId, project.id, project.baseBranch);
+  let base: Promise<RepositoryTips> | undefined;
+  const readBase = () => base ??= readCloudBaseTips(env, userId, project);
   const positions = await Promise.all(stacked.map(async ({ definition, parent }): Promise<[string, StackStatus] | null> => {
     try {
-      const [comparisons, child, parentTip] = await Promise.all([stored, tip(definition), tip(parent)]);
-      return [definition.id, await stackPosition(authority, code, { workspaceId: definition.id, child, parent, parentTip, readBase, baseBranch: project.baseBranch, stored: comparisons[definition.id] })];
+      const [comparisons, child, parentTips] = await Promise.all([stored, tips(definition), tips(parent)]);
+      return [definition.id, await stackPosition(authority, code, { workspaceId: definition.id, list: workspaceRepositories(definition), child, parent, parentTips, readBase, baseBranch: project.baseBranch, stored: comparisons[definition.id] })];
     } catch (error) {
       console.error('Stack position was not read', { workspaceId: definition.id, error: error instanceof Error ? error.message : String(error) });
       return null;
@@ -360,7 +447,8 @@ const BaseReadingSchema = z.object({ source: z.string(), merged: z.boolean(), su
  * the reading has no behind count or overlap. `overlapping` counts the files changed both on the branch and on the base
  * since their merge base, two tree comparisons that read only differing directories. The walks depend only on the
  * commits and branches read, so `storage` (the workspace's own) keeps the last reading and an unchanged one walks
- * nothing. Null when the workspace is not in the project.
+ * nothing. Null when the workspace is not in the project. A Base line names one branch and one head, so the reading is
+ * the first repository's: the parent's checkpoint, the base tip and `head` are each the first repository's.
  */
 export async function readCloudWorkspaceBase(env: Env, storage: DurableObjectStorage, userId: string, projectId: string, workspaceId: string, head: string | null): Promise<WorkspaceBase | null> {
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
@@ -372,7 +460,7 @@ export async function readCloudWorkspaceBase(env: Env, storage: DurableObjectSto
   const parent = workspaces.find(entry => entry.id === stackedOn && entry.lifecycle !== 'deleting');
   const [saved, base] = await Promise.all([
     parent ? accountObject(env.SPACE_AUTHORITY, `${userId}:${parent.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: parent.id })) : null,
-    readCloudBaseTip(env, userId, projectId, baseBranch),
+    readCloudBaseTips(env, userId, project).then(tips => tips.get('')?.tip ?? null),
   ]);
   // A parent whose checkout is only on a machine has no cloud head: nothing is read for it.
   const target = parent ? (saved?.headCommit ? { head: saved.headCommit, repositories: [artifactsWorkspaceRepository(parent.id)] } : null) : base;

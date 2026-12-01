@@ -39,7 +39,8 @@ export async function importRefThroughBaseMachine(runtime: MachineRuntime, ident
  * read. Each commit the repository lacks (a workspace copied in from its tip holds no history) is published by the
  * workspace's own ready machine checkout (`publish_commit`), which holds it or fetches it from its origin, and the
  * repository is read again. Without such a machine this fails, naming the commits and the machines that can publish
- * them; it never attaches a machine on its own. */
+ * them; it never attaches a machine on its own. The commits are the guide's legacy fields and the repository is the
+ * first repository's: a machine's `publish_commit` publishes into that repository only. */
 export async function ensureGuideCommits(input: {
   runtime: () => Promise<MachineRuntime>; code: Pick<ArtifactsCodeStore, 'readCommit'>; identity: z.infer<typeof RuntimeIdentitySchema>;
   baseCommit: string; headCommit: string; machineLabel: (machineId: string) => Promise<string>;
