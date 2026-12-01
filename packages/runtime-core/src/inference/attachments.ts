@@ -31,6 +31,11 @@ export function messageAttachments(messages: readonly Message[]): ChatAttachment
   return messages.flatMap(message => chatAttachments(userText(message)));
 }
 
+/** The characters of attachment text one request carries at most, for all its attachments, at `contextWindow` tokens. */
+export function attachmentTextBudget(contextWindow: number): number {
+  return Math.floor(contextWindow * ATTACHMENT_CONTEXT_SHARE * CHARACTERS_PER_TOKEN);
+}
+
 /**
  * The messages of one request with each person's message followed by its attachments' renditions: images as images
  * (sent within the model's image limits like any other, `fitRequestImages`), text inside the message within a quarter
@@ -38,7 +43,7 @@ export function messageAttachments(messages: readonly Message[]): ChatAttachment
  * is sent in part with where to read the rest, and older ones only name their link. Undefined when nothing is added.
  */
 export function withAttachmentRenditions(messages: readonly Message[], renditions: ReadonlyMap<string, AttachmentRendition>, contextWindow: number): Message[] | undefined {
-  let budget = Math.floor(contextWindow * ATTACHMENT_CONTEXT_SHARE * CHARACTERS_PER_TOKEN);
+  let budget = attachmentTextBudget(contextWindow);
   const added = new Map<number, Array<TextContent | ImageContent>>();
   for (let index = messages.length - 1; index >= 0; index--) {
     const named = chatAttachments(userText(messages[index]!));
