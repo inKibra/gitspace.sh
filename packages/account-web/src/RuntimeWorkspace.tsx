@@ -5,7 +5,7 @@ import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
 import { useResultQuery } from 'result-rpc/react';
 import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, SpaceView } from '@gitspace/protocol';
 import { InspectorViewCodec, rpcErrors, SpaceViewCodec } from '@gitspace/protocol/rpc-contract';
-import { questionState, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { Button, ThinkingIndicator } from '@gitspace/ui';
 import { EmptyState, GitSpaceShell, StatusDot, type GitSpaceShellProps, type SessionControlsProps } from './GitSpaceShell.js';
 import { useWorkspaceRuntime } from './useWorkspaceRuntime.js';
@@ -37,10 +37,10 @@ import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
-import { RepositoryAccessCard, rememberGitHubInstall, useRepositoryBridgeToasts } from './GitHubAccess.js';
+import { RepositoryAccessCard, useRepositoryBridgeToasts } from './GitHubAccess.js';
 import { useToasts } from './toasts.js';
 import { operationActive, OperationStatusLine } from './OperationProgress.js';
-import { copyProjectThroughMachine, updateProjectBase } from './project-origin.js';
+import { copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 
 export interface RuntimeInspectorContext {
   snapshot: RuntimeSnapshot;
@@ -191,18 +191,9 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     wasWalled.current = false;
     void session.run({ type: 'control' }).catch(() => {});
   }, [walled === null]);
-  const installApp = async () => {
-    const result = await rpcClient.github.install.start({ projectId: props.projectId });
-    if (result.status === 'error') throw result.error;
-    rememberGitHubInstall(props.projectId);
-    return result.value.url;
-  };
-  // The chosen machine copies the base branch in, then is attached to the base workspace to keep it in sync.
+  const installApp = () => startProjectGitHubInstall(props.projectId);
   const copyThroughMachine = async (machineId: string, progress: (copy: ProjectCopyOperation) => void) => {
-    await copyProjectThroughMachine(props.projectId, machineId, progress);
-    const base = RuntimeIdentitySchema.parse({ projectId: props.projectId, workspaceId: props.projectId });
-    const attached = await rpcClient.runtime.attachment.cache.request({ ...base, machineId: RuntimeMachineIdSchema.parse(machineId) });
-    if (attached.status === 'error') throw attached.error;
+    await copyProjectInAndAttach(props.projectId, machineId, progress);
     await accessQuery.refetch();
   };
   const [actionError, setActionError] = useState<string | null>(null);

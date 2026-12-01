@@ -1450,8 +1450,10 @@ function AccountWork() {
   const actions = useContext(AccountWorkActionsContext);
   const projectSettings = useContext(ProjectSettingsContext);
   const operations = useAccountOperations();
+  const machines = useRetainedQueryValue(useAccountMachines(), 'account-machines');
   if (!account || !actions || !projectSettings) throw new Error('Account work pages require the account directory, actions, and project settings');
-  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} settingsProjectId={projectSettings.projectId} onSettingsProjectChange={projectSettings.onChange} operations={operations} />;
+  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} settingsProjectId={projectSettings.projectId} onSettingsProjectChange={projectSettings.onChange} operations={operations}
+    machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} />;
 }
 
 function AccountConfiguration({ view }: { view: ConfigurationView }) {

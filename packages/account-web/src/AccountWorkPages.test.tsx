@@ -13,11 +13,15 @@ import { Toasts } from './toasts.js';
 const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
+  repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(),
 }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: {
-  github: { projectAccess: rpc.projectAccess },
+  github: { projectAccess: rpc.projectAccess, repositoryAccess: rpc.repositoryAccess, install: { start: rpc.installStart } },
   project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
+  runtime: { attachment: { cache: { request: rpc.attach } } },
 } }));
+/** `github.repositoryAccess`'s answer for a project with one repository. */
+const reach = (url: string | null, access: unknown = { state: 'ready' }) => ({ status: 'ok', value: [{ id: 'origin', url, access }] });
 
 const stamp = '2026-09-12T00:00:00.000Z';
 const projects: ProjectLifecycleView[] = [
@@ -134,7 +138,10 @@ it('changes a project base branch from Settings at its current revision, the Git
   const setBaseBranch = vi.fn();
   const source: ProjectLifecycleView = { ...projects[0]!, id: 'source', name: 'GitSpace', role: 'gitspace-source', baseBranch: 'develop', repositoryReference: 'https://github.com/inKibra/gitspace.sh.git' };
   const onSettingsProjectChange = vi.fn();
-  const open = (project: ProjectLifecycleView) => act(() => root.render(<Toasts><AccountWorkPages projects={[...projects, project]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{ onSetProjectBaseBranch: setBaseBranch }} settingsProjectId={project.id} onSettingsProjectChange={onSettingsProjectChange} /></Toasts>));
+  const open = (project: ProjectLifecycleView) => {
+    rpc.repositoryAccess.mockResolvedValue(reach(project.repositoryReference));
+    return act(() => root.render(<Toasts><AccountWorkPages projects={[...projects, project]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{ onSetProjectBaseBranch: setBaseBranch }} settingsProjectId={project.id} onSettingsProjectChange={onSettingsProjectChange} /></Toasts>));
+  };
   await open(source);
   expect(document.body.textContent).toContain('Published GitSpace releases launch as they are.');
   const row = [...document.body.querySelectorAll('span')].find((span) => span.textContent === 'Base branch')!.closest('div')!;
@@ -159,6 +166,7 @@ it('checks the origin, updates the base and retries a failed update in project S
   const bridged: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/acme/vault.git', remote: { head, checkedAt: '2026-10-17T12:00:00.000Z', behind: true } };
   const failed: CloudProjectOperation = { id: crypto.randomUUID(), projectId: 'alpha', workspaceId: null, kind: 'project.updateBase', state: 'failed', steps: [], error: 'Git discovery failed (401)', summary: 'main from origin', dismissedAt: null, restack: null, revision: 1, createdBy: 'account', createdAt: stamp, updatedAt: stamp };
   const access = { state: 'needs-app', repository: 'acme/vault', organization: 'acme', appName: null, bridge: { machineId: 'laptop', label: 'Laptop', online: true }, branches: ['main', 'feature/alpha-work'], awaitsCopy: false };
+  rpc.repositoryAccess.mockResolvedValue(reach(bridged.repositoryReference, access));
   const copied = { baseBranch: 'main', previous: 'b'.repeat(40), commit: head };
   rpc.projectAccess.mockResolvedValue({ status: 'ok', value: access });
   rpc.branches.mockResolvedValue({ status: 'ok', value: [{ branch: 'main', commit: head }] });
@@ -203,4 +211,52 @@ it('checks the origin, updates the base and retries a failed update in project S
   expect(rpc.branches).toHaveBeenCalledTimes(1);
   expect(rpc.refresh).toHaveBeenCalledTimes(1);
   rpc.projectAccess.mockResolvedValue({ status: 'ok', value: { state: 'ready' } });
+});
+
+/** Opens project Settings for `project`, whose one repository `github.repositoryAccess` answers with `access`, and
+ * resolves to its Repositories section once the repository is listed. */
+async function openRepositories(project: ProjectLifecycleView, access: unknown, machines: AccountWorkPagesProps['machines'] = []): Promise<HTMLElement> {
+  rpc.repositoryAccess.mockClear();
+  rpc.repositoryAccess.mockResolvedValue(reach(project.repositoryReference, access));
+  await act(() => root.render(<Toasts><AccountWorkPages projects={[project]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{}} machines={machines} settingsProjectId={project.id} onSettingsProjectChange={vi.fn()} /></Toasts>));
+  const section = document.body.querySelector<HTMLElement>('[aria-label="Repositories"]')!;
+  await vi.waitFor(() => expect(section.querySelector('[role="group"]')).not.toBeNull());
+  expect(rpc.repositoryAccess).toHaveBeenCalledWith({ projectId: project.id });
+  return section;
+}
+
+it('lists the project\'s one repository in Settings › Repositories with its address, base branch and how GitSpace reaches it, and no way to add another', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/acme/alpha.git', baseBranch: 'trunk' };
+  const section = await openRepositories(project, { state: 'ready' });
+  const rows = section.querySelectorAll('[role="group"]');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.getAttribute('aria-label')).toBe('https://github.com/acme/alpha.git');
+  expect(rows[0]!.textContent).toContain('https://github.com/acme/alpha.git');
+  expect(rows[0]!.textContent).toContain('trunk');
+  expect(rows[0]!.textContent).toContain('GitSpace Cloud');
+  expect(section.querySelector('[aria-label="Repository access"]')).toBeNull();
+  expect([...document.body.querySelectorAll('button')].some((button) => /add/i.test(button.textContent ?? ''))).toBe(false);
+});
+
+it('shows the GitHub App install for a private repository the App does not cover in Settings › Repositories', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/acme/vault.git' };
+  const section = await openRepositories(project, { state: 'needs-app', repository: 'acme/vault', organization: 'acme', appName: 'GitSpace App', bridge: null, branches: ['main'], awaitsCopy: false });
+  expect(section.textContent).toContain('Not reachable');
+  rpc.installStart.mockResolvedValue({ status: 'error', error: new Error('GitHub is unavailable') });
+  await act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === 'Install on acme')!.click(); });
+  expect(rpc.installStart).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha' });
+  await vi.waitFor(() => expect(section.querySelector('[role="alert"]')?.textContent).toContain('GitHub is unavailable'));
+});
+
+it('copies an SSH origin in through one of the account\'s machines from Settings › Repositories', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'git@git.example.org:acme/tools.git' };
+  const section = await openRepositories(project, { state: 'needs-machine', origin: 'git@git.example.org:acme/tools.git', bridge: null, branches: ['main'], awaitsCopy: true }, [{ id: 'laptop', label: 'Laptop' }]);
+  expect(section.textContent).toContain('Not reachable');
+  rpc.seed.mockClear();
+  rpc.seed.mockResolvedValue({ status: 'ok', value: { operationId: 'copy-1', projectId: 'alpha', state: 'moved', phase: null, progress: null, received: { objects: 0, bytes: 0 }, fresh: null, filledFrom: null, baseBranch: 'main', previous: null, commit: 'c'.repeat(40), error: null, then: null, updatedBase: null, startedAt: stamp, updatedAt: stamp } });
+  rpc.attach.mockResolvedValue({ status: 'ok', value: {} });
+  await act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === 'Copy through Laptop')!.click(); });
+  await vi.waitFor(() => expect(rpc.repositoryAccess).toHaveBeenCalledTimes(2));
+  expect(rpc.seed).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', machineId: 'laptop' });
+  expect(rpc.attach).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', workspaceId: 'alpha', machineId: 'laptop' });
 });

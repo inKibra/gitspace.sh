@@ -1,5 +1,25 @@
 import type { ProjectCopyOperation } from '@gitspace/protocol';
+import { RuntimeIdentitySchema, RuntimeMachineIdSchema } from '@gitspace/protocol-runtime';
+import { rememberGitHubInstall } from './GitHubAccess.js';
 import { rpcClient } from './rpc-client.js';
+
+/** Starts installing the account's GitHub App for a project's repository: resolves to the App's install page with the
+ * repository's owner chosen, and remembers in this browser what the install is for. */
+export async function startProjectGitHubInstall(projectId: string): Promise<string> {
+  const result = await rpcClient.github.install.start({ projectId });
+  if (result.status === 'error') throw result.error;
+  rememberGitHubInstall(projectId);
+  return result.value.url;
+}
+
+/** The way in for a repository the cloud could not import: `machineId` copies the base branch in
+ * (`copyProjectThroughMachine`), then is attached to the project's base workspace to keep it in sync. */
+export async function copyProjectInAndAttach(projectId: string, machineId: string, progress: (copy: ProjectCopyOperation) => void): Promise<void> {
+  await copyProjectThroughMachine(projectId, machineId, progress);
+  const base = RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId });
+  const attached = await rpcClient.runtime.attachment.cache.request({ ...base, machineId: RuntimeMachineIdSchema.parse(machineId) });
+  if (attached.status === 'error') throw attached.error;
+}
 
 /** How often a page reads a machine's copy while it runs. */
 const COPY_POLL_MS = 2_000;

@@ -14,7 +14,9 @@ import { useInference } from './InferenceContext.js';
 import { ProjectInferenceSelector } from './InferencePage.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
-import { checkProjectOrigin, updateProjectBase } from './project-origin.js';
+import { checkProjectOrigin, copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
+import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
+import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
 
 export interface AccountWorkPagesProps {
   projects: readonly ProjectLifecycleView[];
@@ -33,6 +35,8 @@ export interface AccountWorkPagesProps {
   onSettingsProjectChange?(projectId: string | null): void;
   /** Every project's operations its views show (the account directory's), newest first. */
   operations?: readonly CloudProjectOperation[];
+  /** The account's online machines, which can copy in a repository GitSpace cannot read itself. */
+  machines?: readonly CopyMachine[];
 }
 
 interface AccountWorkspace extends WorkspaceGraphItem {
@@ -97,7 +101,7 @@ function DirectoryCoverage({ projects, directory, loading, onRefresh }: Pick<Acc
 }
 
 export function AccountWorkPages(props: AccountWorkPagesProps) {
-  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, settingsProjectId, onSettingsProjectChange, operations = [] } = props;
+  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, settingsProjectId, onSettingsProjectChange, operations = [], machines = [] } = props;
   const accountSidebar = useContext(AccountSidebarContext);
   const current = useRef(props);
   current.current = props;
@@ -125,7 +129,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
   useLayoutEffect(() => () => { accountSidebar?.(null); }, [accountSidebar]);
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <DirectoryCoverage projects={projects} directory={directory} loading={loading} onRefresh={onRefresh} />
-    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions} settingsProjectId={settingsProjectId} onSettingsProjectChange={onSettingsProjectChange} />
+    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} machines={machines} onOpen={open} onOpenProject={onOpenProject} {...actions} settingsProjectId={settingsProjectId} onSettingsProjectChange={onSettingsProjectChange} />
     {actions.onCreateWorkspace && newWorkspaceProject ? <CreateWorkspaceDialog key={newWorkspaceProject} projectId={newWorkspaceProject} workspaces={workspaces} pending={pending} error={error} onOpenChange={(next) => { if (!next) clearCreate(); }} onSubmit={async (input) => {
       if (pendingRef.current) return;
       pendingRef.current = true; setPending(true); setError(null);
@@ -142,11 +146,12 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
     }} /> : null}
   </div>;
 }
-function ProjectsView({ projects, workspaces, directory, operations, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace, onSetProjectBaseBranch, settingsProjectId: requestedSettingsProjectId, onSettingsProjectChange }: {
+function ProjectsView({ projects, workspaces, directory, operations, machines, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace, onSetProjectBaseBranch, settingsProjectId: requestedSettingsProjectId, onSettingsProjectChange }: {
   projects: readonly ProjectLifecycleView[];
   workspaces: readonly AccountWorkspace[];
   directory: Directory;
   operations: readonly CloudProjectOperation[];
+  machines: readonly CopyMachine[];
   onOpen: (workspace: AccountWorkspace) => void;
   onOpenProject?: (projectId: string) => void;
   onReleaseMachines?: AccountWorkPagesProps['actions']['onReleaseMachines'];
@@ -264,10 +269,8 @@ function ProjectsView({ projects, workspaces, directory, operations, onOpen, onO
     <Dialog open={settingsProject !== null} onOpenChange={(open) => { if (!open) setSettingsProjectId(null); }}><DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto">
       <DialogHeader><DialogTitle>{settingsProject?.name} settings</DialogTitle><DialogDescription>Settings shared by every workspace in this project.</DialogDescription></DialogHeader>
       {settingsProject ? <div className="flex flex-col">
-        <ProjectRepositoryRow key={`repository-${settingsProject.id}`} project={settingsProject} />
-        <ProjectBaseBranchRow key={`branch-${settingsProject.id}`} project={settingsProject} operations={operations.filter((operation) => operation.projectId === settingsProject.id)} onSetBaseBranch={onSetProjectBaseBranch} />
-        <SettingRow label="Origin" hint={`Whether this project's copy of ${settingsProject.baseBranch} is behind origin/${settingsProject.baseBranch}.`} value={<ProjectOrigin project={settingsProject} operations={operations.filter((operation) => operation.projectId === settingsProject.id)} />} />
-        <ProjectOriginCheckRow key={`origin-check-${settingsProject.id}`} project={settingsProject} />
+        <ProjectRepositories key={`repositories-${settingsProject.id}`} project={settingsProject} operations={operations.filter((operation) => operation.projectId === settingsProject.id)} onSetBaseBranch={onSetProjectBaseBranch} machines={machines}
+          onAttachMachine={() => { setSettingsProjectId(null); onOpenProject?.(settingsProject.id); }} />
         {inference ? <SettingRow label="Inference" hint="The canonical inference profile for every workspace in this project. Running work keeps its admitted profile; new work uses the new assignment. Manage models, agents, and credentials under Navigate → Inference."
           value={<ProjectInferenceSelector key={settingsProject.id} projectId={settingsProject.id} projectName={settingsProject.name} />} /> : null}
         <SettingRow label="Browsers" value={<span className="text-caption text-muted-foreground">Which of your Chromes agents here may use</span>}
@@ -319,11 +322,61 @@ function useSettingChange(action: string) {
   return { editing, pending, error, open: () => { setError(null); setEditing(true); }, cancel: () => setEditing(false), save };
 }
 
-/** The project's origin address; changing it moves the project to a fork or a moved repository. For the GitSpace
- * project, one line says what its repository means for releases. */
-function ProjectRepositoryRow({ project }: { project: ProjectLifecycleView }) {
+/** Project settings › Repositories: each of the project's repositories (`github.repositoryAccess`; today the origin
+ * alone, and no way to add another) with its address, base branch and origin, and how GitSpace reaches it. One GitSpace
+ * cannot reach shows the ways in, the project page's access card; `onAttachMachine` opens the project's Environment. */
+function ProjectRepositories({ project, operations, onSetBaseBranch, machines, onAttachMachine }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[]; onSetBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch']; machines: readonly CopyMachine[]; onAttachMachine(): void }) {
+  const [repositories, setRepositories] = useState<readonly GitHubRepositoryReach[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void rpcClient.github.repositoryAccess({ projectId: project.id }).then((result) => {
+      if (!current) return;
+      if (result.status === 'error') setError(rpcErrorMessage(result.error, 'Read the project\'s repositories'));
+      else { setError(null); setRepositories(result.value); }
+    });
+    return () => { current = false; };
+  }, [project.id, project.repositoryReference, reads]);
+  const openGitHubSettings = () => {
+    const url = setProductRoute(new URL(window.location.href), 'settings');
+    url.searchParams.set('section', 'github');
+    navigateProductUrl(url);
+  };
+  return <section aria-label="Repositories" className="flex flex-col">
+    <h3 className="border-b border-border pb-2 text-body font-semibold text-foreground">Repositories</h3>
+    {error ? <p role="alert" className="py-3 text-caption text-destructive">{error}</p> : repositories === null ? <p className="py-3 text-caption text-muted-foreground">Loading repositories…</p> : null}
+    {(repositories ?? []).map((repository) => {
+      const access = repository.access;
+      const bridged = access.state !== 'ready' && access.state !== 'awaits-copy' && !access.awaitsCopy ? access.bridge : null;
+      // The project page's rule: what it walls off until there is a way in, this shows the ways in for.
+      const walled = access.state === 'ready' || bridged ? null : access.state !== 'needs-machine' || access.awaitsCopy ? access : null;
+      return <div key={repository.id} role="group" aria-label={repository.url ?? 'No origin'} className="flex flex-col border-b border-border last:border-b-0">
+        <ProjectRepositoryRow project={project} url={repository.url} />
+        <ProjectBaseBranchRow project={project} operations={operations} onSetBaseBranch={onSetBaseBranch} />
+        {repository.url === null ? null : <SettingRow label="Reached" hint="How GitSpace reads this repository: itself (public, or through your GitHub App), through one of your machines with the account SSH key, or not yet."
+          value={access.state === 'ready'
+            ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="green">GitSpace Cloud</Badge><span className="text-caption text-muted-foreground">Public, or through your GitHub App</span></span>
+            : bridged
+              ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color={bridged.online ? 'green' : 'amber'}>Through {bridged.label}</Badge><span className="text-caption text-muted-foreground">{bridged.online ? 'A machine with your account SSH key' : `Origin sync paused: ${bridged.label} is offline`}</span></span>
+              : walled
+                ? <Badge variant="dot" size="compact" color="amber">Not reachable</Badge>
+                : <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="amber">Needs a machine</Badge><span className="text-caption text-muted-foreground">Attach a machine with your account SSH key to sync its origin</span></span>}
+          actions={!walled && !bridged && access.state === 'needs-machine' ? <Button variant="ghost" size="compact" onClick={onAttachMachine}>Attach a machine</Button> : null} />}
+        {walled ? <div className="py-3"><RepositoryAccessCard access={walled} copy={{ machines, onCopy: async (machineId, progress) => { await copyProjectInAndAttach(project.id, machineId, progress); setReads((count) => count + 1); } }}
+          onInstall={() => startProjectGitHubInstall(project.id)} onOpenSettings={openGitHubSettings} onAttachMachine={onAttachMachine} /></div> : null}
+        <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
+        <ProjectOriginCheckRow project={project} />
+      </div>;
+    })}
+  </section>;
+}
+
+/** A repository's address; changing it moves the project to a fork or a moved repository. For the GitSpace project,
+ * one line says what its repository means for releases. */
+function ProjectRepositoryRow({ project, url }: { project: ProjectLifecycleView; url: string | null }) {
   const change = useSettingChange('Change repository');
-  const upstream = isGitSpaceSourceRepository(project.repositoryReference);
+  const upstream = isGitSpaceSourceRepository(url);
   return <SettingRow label="Repository"
     value={change.editing
       ? <SettingEditor label="New repository address" placeholder="https://github.com/owner/repository" help="For a fork or a moved repository: the repository's root URL, an SSH address, or owner/repository for GitHub. Workspaces keep their branches; the base space reads from the new origin." valid={(value) => value !== ''} pending={change.pending} error={change.error}
@@ -331,9 +384,9 @@ function ProjectRepositoryRow({ project }: { project: ProjectLifecycleView }) {
           const result = await rpcClient.project.setRepository({ projectId: project.id, expectedRevision: project.revision, repositoryUrl });
           if (result.status === 'error') throw result.error;
         })} onCancel={change.cancel} />
-      : <span className="truncate font-mono text-caption">{project.repositoryReference ?? 'No origin'}</span>}
+      : <span className="truncate font-mono text-caption">{url ?? 'No origin'}</span>}
     note={change.editing || project.role !== 'gitspace-source' ? undefined : upstream ? 'Published GitSpace releases launch as they are.' : 'GitSpace releases arrive as merges; launching builds on a machine.'}
-    actions={change.editing || project.lifecycle !== 'active' || project.repositoryReference === null ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />;
+    actions={change.editing || project.lifecycle !== 'active' || url === null ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />;
 }
 
 /** The base branch, and its switch while it runs: Save queues the switch, which shows here until it ends. */
