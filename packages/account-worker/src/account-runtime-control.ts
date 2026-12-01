@@ -67,9 +67,10 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
 /** How this machine's checkout reaches the origin of one of its workspace's repositories (`repoId`, else the first), and
  * the tokens it uses there. Authorized like a checkout's repository lease: this machine's current attachment at its
  * generation, never a detached one; pushing (`write`) needs a ready one. Without `attemptId`, an origin no installation
- * covers is the account SSH key's and gets no token. With `attemptId`, a command this attachment runs as its person
- * (`runtimeAttemptPerson`) gets that person's token for the GitHub origin git named (`repository`), else the one
- * `repoId` names (`GitHubAppDO.personRepositoryToken`). */
+ * covers is the account SSH key's and gets no token. With `attemptId`, a command this attachment runs with `github`
+ * (`runtimeAttemptPerson`) gets a token for the GitHub origin git named (`repository`), else the one `repoId` names: its
+ * person's, else the App's installation token, the only one for a command no person started
+ * (`GitHubAppDO.personRepositoryToken`). */
 async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different account');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;

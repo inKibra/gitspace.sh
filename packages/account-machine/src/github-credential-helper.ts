@@ -21,12 +21,14 @@ export interface GitHubCheckoutAccess {
   helper(attachment: CheckoutLease, repoId?: string): string;
 }
 
-/** A command's own GitHub (`github` on its dispatch): the credential helper command that asks for its person's token by
- * the dispatch's attempt, and that person's token for the checkout's first repository for `GH_TOKEN`, null when the
- * account answered with the App's installation token (they connected nothing that reaches it). */
-export interface PersonGitHub { helper: string; token: string | null }
+/** A command's GitHub (`github` on its dispatch): the credential helper command that asks for a token by the dispatch's
+ * attempt, and the token the account answered for the checkout's first repository, for `GH_TOKEN`: its person's own,
+ * else the App's installation token. */
+export interface PersonGitHub { helper: string; token: string }
 export interface GitHubAttemptAccess {
-  attempt(attachment: CheckoutLease, attemptId: string): Promise<PersonGitHub>;
+  /** Null when the account answered no token (nothing of the person's reaches the repository and no installation
+   * covers it, or it was unreachable): the command keeps its checkout's environment. */
+  attempt(attachment: CheckoutLease, attemptId: string): Promise<PersonGitHub | null>;
 }
 
 /** The grant a repository's helper command carries; the bridge answers only while that attachment generation is held,
@@ -99,12 +101,11 @@ export async function createGitHubCredentialHelper(root: string, cloud: Pick<Clo
     helper: (attachment, repoId) => `!"${helper.replaceAll('"', '\\"')}" ${grantOf(attachment, repoId)}`,
     async attempt(attachment, attemptId) {
       const grant = `${ATTEMPT_GRANT}${Buffer.from(JSON.stringify([attachment.attachmentId, attachment.generation, attemptId])).toString('base64url')}`;
-      // `GH_TOKEN` waits on the account; without an answer the command runs without it, and git asks again.
       const issued = await cloud.call('runtime.repository.githubToken', RuntimeGitHubTokenInputSchema.parse({ ...attachment, attemptId, access: 'read' }), GitHubAttemptTokenSchema).catch((error: unknown) => {
-        console.error(JSON.stringify({ event: 'github_person_token_failed', attemptId, message: error instanceof Error ? error.message : String(error) }));
+        console.error(JSON.stringify({ event: 'github_attempt_token_failed', attemptId, message: error instanceof Error ? error.message : String(error) }));
         return null;
       });
-      return { helper: `!"${helper.replaceAll('"', '\\"')}" ${grant}`, token: issued === null || issued.source === 'installation' || /[\r\n]/u.test(issued.token) ? null : issued.token };
+      return issued === null || /[\r\n]/u.test(issued.token) ? null : { helper: `!"${helper.replaceAll('"', '\\"')}" ${grant}`, token: issued.token };
     },
     async close(): Promise<void> {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

@@ -133,9 +133,11 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get shells() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
-    // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named).
+    // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named);
+    // for `uncovered`, the account answered no token.
     github: { async attempt(attachment, attemptId) {
       asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`);
+      if (attemptId === 'uncovered') return null;
       return { helper: '!f() { while read -r line && [ -n "$line" ]; do case $line in path=*) echo "path seen ${line#path=}" >&2;; esac; done; echo username=x-access-token; echo password=person-token; }; f', token: 'github_pat_person' };
     } },
   });
@@ -167,6 +169,11 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     expect(plain).toContain('token=none');
     expect(plain).toContain('password=installation-token');
     expect(asked).toEqual(['cache:1:as-person']);
+    // A dispatch with `github` the account answered no token for runs as one without it.
+    const uncovered = JSON.stringify(await run('uncovered', { github: { mode: 'person' } }));
+    expect(uncovered).toContain('token=none');
+    expect(uncovered).toContain('password=installation-token');
+    expect(asked).toEqual(['cache:1:as-person', 'cache:1:uncovered']);
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });

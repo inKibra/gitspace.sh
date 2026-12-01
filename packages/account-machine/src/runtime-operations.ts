@@ -116,7 +116,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       if ('command' in args) {
         const checkout = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
         const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
-        if (github?.token) delivered.add(github.token);
+        if (github) delivered.add(github.token);
         // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
         // never their values), so the next command starts without them.
         const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};

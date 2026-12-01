@@ -439,10 +439,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
         // A command commits as its turn's people on a machine that can (`COMMIT_ATTRIBUTION_FEATURE`).
         const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, await actingFor(ctx.storage, input.conversationId)) : {};
-        // It reaches GitHub as that person on a machine that can (`PERSON_GITHUB_FEATURE`), once they connected GitHub.
+        // A command reaches GitHub by its attempt on a machine that can (`PERSON_GITHUB_FEATURE`): as its turn's person
+        // with their own token, else as the team with the App's installation token (`runtimeAttemptPerson`).
         const person = credits.principal?.principalId;
-        const github = person !== undefined && selected.capabilities.includes(PERSON_GITHUB_FEATURE)
-          && (await acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).githubPersonTokens(person))).length > 0 ? { github: { mode: 'person' } } : {};
+        const github = tool === 'bash' && selected.capabilities.includes(PERSON_GITHUB_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? { github: { mode: 'person' } } : {};
         // It gets that person's cleared shells open here on a machine that can (`SECRET_SHELL_FEATURE`); the machine
         // asks for their values by the attempt, and the account checks each again then.
         const open = person !== undefined && selected.capabilities.includes(SECRET_SHELL_FEATURE)

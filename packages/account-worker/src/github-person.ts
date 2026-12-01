@@ -1,7 +1,8 @@
-// The GitHub token a person's agent command uses for one repository (TEAMS-DESIGN §11): their App user token where the
+// The GitHub token an agent command uses for one repository (TEAMS-DESIGN §11): its person's App user token where the
 // App covers the repository, then their fine-grained token, each only when it reaches the repository, then the App's
-// installation token. A person who connected GitHub is refused a write the installation token would make where their
-// own login can't write, so the App never pushes for someone GitHub would refuse.
+// installation token, the team's, which is also the only one for a command no person started. A person who connected
+// GitHub is refused a write the installation token would make where their own login can't write, so the App never
+// pushes for someone GitHub would refuse.
 import type { GitHubAttemptToken, GitHubRepositoryAccess, GitHubRepositoryToken } from '@gitspace/protocol/github';
 import type { GitHubPersonToken } from './application.js';
 

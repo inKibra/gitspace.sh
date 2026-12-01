@@ -208,7 +208,13 @@ async function coveredFixture() {
       // A workspace's `lib` repository has its own origin, which the App covers.
       if (operation === 'runtime.repository.originAccess' && payload.repoId === 'lib') return schema.parse({ kind: 'github-app', repository: 'Owner/Lib' });
       if (operation === 'runtime.repository.originAccess') return schema.parse(state.covered ? { kind: 'github-app', repository: 'Owner/Repo' } : { kind: 'ssh' });
-      if (operation === 'runtime.repository.githubToken') return schema.parse({ token: payload.attemptId === undefined ? TOKEN : PERSON_TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), source: payload.attemptId === undefined ? 'installation' : 'fine-grained' });
+      // By attempt: `attempt-team`'s holder connected nothing, so the account answers the installation token;
+      // `attempt-uncovered` has no token at all (the account refuses it); any other's holder has their own.
+      if (operation === 'runtime.repository.githubToken' && payload.attemptId === 'attempt-uncovered') throw new Error('A GitHub App token for someone/else needs the GitSpace App on someone');
+      if (operation === 'runtime.repository.githubToken') {
+        const own = payload.attemptId !== undefined && payload.attemptId !== 'attempt-team';
+        return schema.parse({ token: own ? PERSON_TOKEN : TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), source: own ? 'fine-grained' : 'installation' });
+      }
       throw new Error(`Unexpected control operation ${operation}`);
     },
   };
@@ -239,9 +245,10 @@ describe('checkout origin routes', () => {
     const [held] = f.state.held;
     if (!held) throw new Error('The fixture holds no checkout');
     const person = await f.github.attempt(held.attachment, 'attempt-7');
+    if (!person) throw new Error('The account answered no token');
     const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3 };
-    // GH_TOKEN: the person's token for the checkout's first repository.
-    expect(person.token).toBe(PERSON_TOKEN);
+    // GH_TOKEN: the holder's own token for the checkout's first repository.
+    expect(personGitHubEnvironment({}, person).GH_TOKEN).toBe(PERSON_TOKEN);
     expect(f.tokenRequests()).toEqual([{ ...lease, attemptId: 'attempt-7', access: 'read' }]);
     // Git, with the command's environment, asks the command's helper, which asks by the attempt for the path git named.
     const filled = await f.fill(f.repository, personGitHubEnvironment({}, person));
@@ -251,6 +258,18 @@ describe('checkout origin routes', () => {
     f.state.held = [];
     expect((await f.fill(f.repository, personGitHubEnvironment({}, person))).stdout).not.toContain('password=');
     expect(f.tokenRequests()).toHaveLength(2);
+  });
+
+  it('gives a command whose holder has no token of their own the installation token, and one with no token at all its checkout\'s environment', async () => {
+    const f = await coveredFixture();
+    await f.coordinator.apply(settings);
+    const [held] = f.state.held;
+    if (!held) throw new Error('The fixture holds no checkout');
+    const team = await f.github.attempt(held.attachment, 'attempt-team');
+    if (!team) throw new Error('The account answered no token');
+    expect(personGitHubEnvironment({}, team).GH_TOKEN).toBe(TOKEN);
+    expect((await f.fill(f.repository, personGitHubEnvironment({}, team))).stdout).toContain(`password=${TOKEN}\n`);
+    expect(await f.github.attempt(held.attachment, 'attempt-uncovered')).toBeNull();
   });
 
   it('reaches a covered origin only with installation tokens and an uncovered one only with the account SSH key', async () => {

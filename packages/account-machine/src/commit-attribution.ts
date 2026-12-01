@@ -3,8 +3,8 @@
 // `GitSpace-Conversation` trailer. The command's environment carries all of it: `GIT_AUTHOR_*` and `GIT_COMMITTER_*`,
 // and a `core.hooksPath` of wrapper hooks whose `prepare-commit-msg` adds the trailers. Git runs that hook even under
 // `--no-verify`. Every wrapper first runs the repository's own hook of its name, so the repository's hooks still run.
-// A command sent as its person (TEAMS-DESIGN §11) also reaches GitHub as them: `GH_TOKEN` and a github.com credential
-// helper that asks for their token by the command's attempt.
+// A command sent with `github` (TEAMS-DESIGN §11) reaches GitHub with its holder's token, else the team's installation
+// token: `GH_TOKEN` and a github.com credential helper that asks for a token by the command's attempt.
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RuntimeToolDispatch } from '@gitspace/protocol-runtime';
@@ -24,13 +24,13 @@ function withGitConfig(environment: Record<string, string>, entries: ReadonlyArr
 }
 
 /**
- * `environment` for a command that reaches GitHub as its person: `GH_TOKEN` when their own token reaches the
- * checkout's first repository (`gh` uses it), and, for git, a github.com credential helper that asks for their token by
- * the command's attempt for the repository git names. An empty helper value first drops every helper configured before
- * it, the checkout's installation-token helper and any keychain or `gh` helper included.
+ * `environment` for a command sent with `github`: `GH_TOKEN`, the token the account answered for the checkout's first
+ * repository (`gh` uses it), and, for git, a github.com credential helper that asks by the command's attempt for the
+ * repository git names. An empty helper value first drops every helper configured before it, the checkout's
+ * installation-token helper and any keychain or `gh` helper included.
  */
 export function personGitHubEnvironment(environment: Record<string, string>, github: PersonGitHub): Record<string, string> {
-  return withGitConfig({ ...environment, ...(github.token === null ? {} : { GH_TOKEN: github.token }) }, [[GITHUB_HELPER, ''], [GITHUB_HELPER, github.helper], [GITHUB_HTTP_PATH, 'true']]);
+  return withGitConfig({ ...environment, GH_TOKEN: github.token }, [[GITHUB_HELPER, ''], [GITHUB_HELPER, github.helper], [GITHUB_HTTP_PATH, 'true']]);
 }
 
 /** The committer of every attributed commit. */

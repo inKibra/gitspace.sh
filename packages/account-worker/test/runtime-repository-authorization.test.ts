@@ -6,6 +6,7 @@ import { ArtifactsCodeStore, AttachmentStore, type AttachmentServices } from '@g
 import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
+import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { runtimeMachineControl } from '../src/account-runtime-control.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
@@ -386,6 +387,28 @@ describe('signed checkout origin access', () => {
     await keep(f, 'attempt-bo', { principal: { principalId: 'bo', git: null }, github: { mode: 'person' } });
     expect(await (await f.token('read', { attemptId: 'attempt-bo' })).json()).toEqual({ status: 'ok', value: { ...installationToken, source: 'installation' } });
     expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+  });
+
+  it('gives a command no person started the installation token: the team\'s', async () => {
+    const f = await originFixture('https://github.com/Owner/Repo');
+    const people = vi.spyOn(CredentialVaultDO.prototype, 'openGitHubPersonTokens');
+    await keep(f, 'attempt-nightly', { github: { mode: 'person' } });
+    expect(await (await f.token('read', { attemptId: 'attempt-nightly' })).json()).toEqual({ status: 'ok', value: { ...installationToken, source: 'installation' } });
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect(people).not.toHaveBeenCalled();
+    people.mockRestore();
+  });
+
+  it('answers no token for an origin the App does not cover when the command\'s person has none of their own', async () => {
+    const f = await originFixture('https://github.com/someone/else');
+    // The real installation token route: no installation covers someone/else.
+    f.tokens.mockRestore();
+    await keep(f, 'attempt-bo', { principal: { principalId: 'bo', git: null }, github: { mode: 'person' } });
+    await keep(f, 'attempt-nightly', { github: { mode: 'person' } });
+    for (const attemptId of ['attempt-bo', 'attempt-nightly']) {
+      const refused = await f.token('read', { attemptId });
+      expect({ attemptId, status: refused.status, body: await refused.json() }).toMatchObject({ attemptId, status: 400, body: { status: 'error' } });
+    }
   });
 });
 

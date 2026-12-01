@@ -21,18 +21,18 @@ export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(
 /** A person a turn's commits credit; `git` is null when they have no complete personal Git identity. */
 export const RuntimeTurnPersonSchema = z.strictObject({ principalId: z.string().min(1), git: RuntimeGitIdentitySchema.nullable() });
 export type RuntimeTurnPerson = z.infer<typeof RuntimeTurnPersonSchema>;
-/** How a dispatch's command reaches GitHub (TEAMS-DESIGN §11). `person`: its turn's person connected GitHub of their
- * own, so the machine asks the account for a token by the dispatch's attempt; the account answers with the person's
- * App user token, else their fine-grained token, else the App's installation token. Only a mode: tokens are never in a
- * dispatch, which the workspace keeps. */
+/** How a dispatch's command reaches GitHub (TEAMS-DESIGN §11). `person`: the machine asks the account for a token by the
+ * dispatch's attempt; the account answers with its turn's person's App user token, else their fine-grained token, else
+ * the App's installation token, the team's, which is also the answer for a turn no person started. Only a mode: tokens
+ * are never in a dispatch, which the workspace keeps. */
 export const RuntimeDispatchGitHubSchema = z.strictObject({ mode: z.literal('person') });
 /** The most cleared shells a person keeps open in one workspace, and so in one dispatch's `shells`. */
 export const RUNTIME_DISPATCH_SHELLS_MAX = 32;
 /** `principal`: the person who started the dispatch's turn, the author of the commits it makes; `coAuthors`: the other
  * people who prompted that turn (TEAMS-DESIGN §9). Both are absent for a turn no person started, from a cloud older
  * than them, and to a machine that does not report `commit-attribution`; its commits keep the checkout's identity.
- * `github`: absent unless the turn's person connected GitHub and the machine reports `person-github`; without it a
- * command uses its checkout's credential helper. `shells`: the ids of the cleared shells its turn's person has open in
+ * `github`: on every command sent to a machine that reports `person-github`; without it a command uses its checkout's
+ * credential helper. `shells`: the ids of the cleared shells its turn's person has open in
  * the workspace (TEAMS-DESIGN §12), sent only to a machine that reports `secret-shell`; the machine asks the account for
  * their values by the dispatch's attempt (`runtime.dispatch.secrets`). Only ids: values are never in a dispatch, which
  * the workspace keeps. */

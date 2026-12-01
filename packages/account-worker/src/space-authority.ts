@@ -1296,17 +1296,18 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { algorithm, publicKey };
   }
 
-  /** The person a machine's command reaches GitHub as (`runtime.repository.githubToken` with `attemptId`): the
-   * `principal` of a dispatch this workspace keeps for that machine's attachment at its generation, sent with `github`. */
-  async runtimeAttemptPerson(raw: unknown): Promise<string> {
+  /** Whose GitHub a machine's command uses (`runtime.repository.githubToken` with `attemptId`), for a dispatch this
+   * workspace keeps for that machine's attachment at its generation, sent with `github`: its `principal`, or null for a
+   * turn no person started, which is the team's. */
+  async runtimeAttemptPerson(raw: unknown): Promise<string | null> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
     // Opening the runtime opens the kept dispatches.
     await this.getRuntime(input);
     const dispatch = savedToolDispatch(this.ctx.storage, input.attemptId);
-    if (!dispatch?.github || !dispatch.principal || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
-      throw new Error('This command was not sent to reach GitHub as its person');
+    if (!dispatch?.github || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
+      throw new Error('This command was not sent to reach GitHub by its attempt');
     }
-    return dispatch.principal.principalId;
+    return dispatch.principal?.principalId ?? null;
   }
 
   /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`): the `principal` and

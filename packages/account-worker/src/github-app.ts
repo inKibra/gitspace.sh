@@ -474,12 +474,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return this.setPerson(principalId, login);
   }
 
-  /** The token a person's agent command uses for `repository` (`personRepositoryToken`). */
-  async personRepositoryToken(principalId: string, repository: string, access: GitHubRepositoryAccess): Promise<GitHubAttemptToken> {
+  /** The token an agent command uses for `repository` (`personRepositoryToken`): its person's, else, and always for a
+   * command no person started (`principalId` null), the installation token. */
+  async personRepositoryToken(principalId: string | null, repository: string, access: GitHubRepositoryAccess): Promise<GitHubAttemptToken> {
     const clientId = this.app()?.client_id ?? null;
     return personRepositoryToken({
       repository, access, covered: this.coverage(repository) !== null,
-      tokens: () => acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId)),
+      tokens: async () => principalId === null ? [] : acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId)),
       reaches: token => this.reaches(repository, token.token),
       canWrite: login => this.canWrite(repository, login),
       installation: () => this.repositoryToken(repository, access),
