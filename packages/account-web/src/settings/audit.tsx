@@ -162,7 +162,8 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
         title={<span data-audit-row={entry.id} data-redacted={entry.redacted ? '' : undefined} className="inline-flex flex-wrap items-center gap-2">
           {entry.redacted ? <span className="text-muted-foreground">Hidden</span> : <UserName name={entry.actor} person={entry.actorId === null ? undefined : person.get(entry.actorId)} you={entry.actorId === viewerId} />}
           {entry.via ? <Pill tone="blue">MCP</Pill> : null}<Pill tone={entry.group === 'handle' ? 'violet' : 'gray'}>{KIND_LABEL[entry.group]}</Pill>
-          {entry.projectId ? <Pill>{projectName(entry.projectId)}</Pill> : null}{entry.confirmedWith ? <Pill tone="amber">Passkey</Pill> : null}
+          {entry.projectId ? <Pill>{projectName(entry.projectId)}</Pill> : null}
+          {entry.confirmedWith ? <Pill tone="amber">{entry.confirmedWith === 'passkey' ? 'Passkey' : 'Recovery key'}</Pill> : null}
           {entry.outcome === 'unknown' ? <span data-outcome="unknown"><Pill tone="amber">Outcome unknown</Pill></span> : null}
         </span>}
         description={entry.text}>

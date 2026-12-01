@@ -153,6 +153,11 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
     expect((await authority.listOperations()).find(operation => operation.workspaceId === workspaceId)?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
     expect(await index.locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBe(project.id);
+    // The person who created it holds its handle (Q-H2), and the log says so.
+    expect((await index.workspaceHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([{ principalId: env.ACCOUNT_ID, since: expect.any(String), via: 'created', by: null }]);
+    await env.CREDENTIALS.getByName(userId).forwardAudit();
+    const handleRows = await env.AUDIT_LOG.getByName(userId).list({ filter: { group: 'handle' }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+    expect(handleRows.rows.filter(row => row.workspaceId === workspaceId).map(row => [row.action, row.actor, row.projectId, row.detail])).toEqual([['handle.claim', env.ACCOUNT_ID, project.id, { workspace: 'Cloud feature', via: 'created' }]]);
     expect(artifacts.forks).toContainEqual({ workspaceId, source: `project-${project.id}`, start: commit('1') });
     expect(artifacts.setBranch).toHaveBeenCalledWith(`workspace-${workspaceId}`, 'feature/cloud', commit('1'));
     expect(await client.space.view({ projectId: project.id, workspaceId })).toMatchObject({ status: 'ok', value: { workspaces: [{ id: workspaceId, branch: 'feature/cloud', phase: 'plan' }] } });

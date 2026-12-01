@@ -168,6 +168,81 @@ export function whyMembers(actor: { accountRole: AccountRole; projectRole: Proje
   return whyProject(actor.projectRole, project, 'members.manage');
 }
 
+/** Someone holding a workspace's handle, named as refusals name them. */
+export interface HandleHolder {
+  readonly principalId: string;
+  readonly name: string;
+}
+/** What a person does to a workspace's handle (TEAMS-DESIGN §6). */
+export type HandleChange = 'claim' | 'release' | 'takeover' | 'assign' | 'ask';
+/** The project action each change needs. Letting go of one's own handle needs none; letting go for someone else needs
+ * `workspace.assign` (Q-H3). */
+const HANDLE_ACTION: Readonly<Record<HandleChange, ProjectAction>> = {
+  claim: 'workspace.claim', release: 'workspace.assign', takeover: 'workspace.takeover', assign: 'workspace.assign', ask: 'workspace.ask',
+};
+/** A handle change as its rules read it. `target`: whom `assign` adds, or whom `release` lets go for when not the
+ * actor; `role` is theirs in the project. */
+export interface HandleAttempt {
+  readonly change: HandleChange;
+  readonly actor: { readonly principalId: string; readonly role: ProjectRole | null };
+  readonly project: string;
+  readonly workspace: string;
+  readonly holders: readonly HandleHolder[];
+  readonly target?: HandleHolder & { readonly role: ProjectRole | null };
+}
+
+/** "Rina holds", "Rina and Theo hold", "Rina, Theo and Maya hold". */
+function holdersHold(holders: readonly HandleHolder[]): string {
+  const names = holders.map((holder) => holder.name);
+  const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
+  return `${listed} ${names.length > 1 ? 'hold' : 'holds'}`;
+}
+
+/** Null when the change may be made, else why not: "Rina holds slot-holds: ask for the handle". A person who is not
+ * a member is refused by role first. */
+export function whyHandle(attempt: HandleAttempt): string | null {
+  const { change, actor, project, workspace, holders, target } = attempt;
+  const holds = (principalId: string) => holders.some((holder) => holder.principalId === principalId);
+  if (change === 'release' && (target === undefined || target.principalId === actor.principalId)) {
+    if (actor.role === null) return whyProject(null, project, 'workspace.claim');
+    return holds(actor.principalId) ? null : `You don’t hold ${workspace}`;
+  }
+  const role = whyProject(actor.role, project, HANDLE_ACTION[change]);
+  if (role !== null) return role;
+  if (change === 'release') return target === undefined || holds(target.principalId) ? null : `${target.name} doesn’t hold ${workspace}`;
+  if (change === 'assign') {
+    if (target === undefined) return 'Choose whom to assign';
+    if (holds(target.principalId)) return `${target.name} already holds ${workspace}`;
+    return whyProject(target.role, project, 'workspace.claim', target.name);
+  }
+  if (holds(actor.principalId)) return `You already hold ${workspace}`;
+  if (change === 'claim') return holders.length === 0 ? null : `${holdersHold(holders)} ${workspace}: ask for the handle`;
+  return holders.length === 0 ? `${workspace} is free: claim it` : null;
+}
+
+/** Null when the actor may drive the workspace's agent (prompt, steer, answer, stop), else why not: their role may
+ * not hold workspaces, the workspace is free, or someone else holds it. */
+export function driveRefusal(attempt: Omit<HandleAttempt, 'change' | 'target'>): string | null {
+  const { actor, project, workspace, holders } = attempt;
+  const role = whyProject(actor.role, project, 'workspace.claim');
+  if (role !== null) return role;
+  if (holders.some((holder) => holder.principalId === actor.principalId)) return null;
+  return holders.length === 0 ? `${workspace} is free: claim it to prompt` : `${holdersHold(holders)} ${workspace}: ask for the handle`;
+}
+
+/** The handle is enforced only while the account has this many active people; a solo account drives as before (Q-H1). */
+export const HANDLE_ENFORCED_PEOPLE = 2;
+/** How far back a prompt seeds a holder when enforcement first applies (Q-H1). */
+export const HANDLE_SEED_WINDOW_MS = 7 * 24 * 60 * 60_000;
+/** Who holds a free workspace when enforcement first applies to it: its last person to prompt within the seed window,
+ * else no one. `prompts`: its people's prompts (turn starters), never automation turns; `at` in epoch ms. Null while
+ * enforcement does not apply (fewer than `HANDLE_ENFORCED_PEOPLE` active people) or the workspace was seeded. */
+export function handleSeed(input: { activePeople: number; seeded: boolean; prompts: readonly { principalId: string; at: number }[]; now: number }): string | null {
+  if (input.activePeople < HANDLE_ENFORCED_PEOPLE || input.seeded) return null;
+  const recent = input.prompts.filter((prompt) => prompt.at <= input.now && input.now - prompt.at <= HANDLE_SEED_WINDOW_MS);
+  return recent.reduce<{ principalId: string; at: number } | null>((latest, prompt) => latest === null || prompt.at > latest.at ? prompt : latest, null)?.principalId ?? null;
+}
+
 /** The last active Owner can't be demoted or removed. `activeOwners` counts active Owners including the subject. */
 export function lastOwnerRefusal(change: { activeOwners: number; current: AccountRole; next: AccountRole | 'removed' }): string | null {
   if (change.current !== 'owner' || change.next === 'owner' || change.activeOwners > 1) return null;
@@ -503,6 +578,10 @@ export const PROCEDURE_POLICY = {
   'workspace.rename': prompt,
   'workspace.stackStatus': visible,
   'workspace.shipPlan': visible,
+  // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`; anyone lets go of their own.
+  'workspace.handle.read': visible,
+  'workspace.handle.claim': { project: 'workspace.claim' },
+  'workspace.handle.release': visible,
   'terminals.events': resources,
   'terminals.live': resources,
   'terminals.list': resources,

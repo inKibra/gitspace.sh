@@ -2027,7 +2027,8 @@ export const AuditFilterCodec = wire.object({
 export type AuditFilter = InputOf<typeof AuditFilterCodec>;
 /** One row of the audit log, newest first. `actor` and `text` are its sentence (`auditSentence`) with names resolved:
  * removed people keep theirs. `redacted`: a row in a project the caller (an Admin) is not in; it keeps its time, group
- * and project and drops who and what. `confirmedWith`: the row's change took a passkey step-up. `outcome`: `done`, or
+ * and project and drops who and what. `confirmedWith`: what confirmed the row's change, a passkey or the recovery key;
+ * null when it took no step-up or none was due yet (bootstrap). `outcome`: `done`, or
  * `unknown` for a call recorded before it ran whose answer never confirmed it (the Worker stopped during the call). */
 export const AuditRowCodec = wire.object({
   id: wire.integer({ min: 1 }),
@@ -2040,7 +2041,7 @@ export const AuditRowCodec = wire.object({
   projectId: wire.nullable(wire.string),
   workspaceId: wire.nullable(wire.string),
   subject: wire.nullable(wire.string),
-  confirmedWith: wire.boolean,
+  confirmedWith: wire.nullable(wire.enum(['passkey', 'recovery-key'])),
   text: wire.string,
   redacted: wire.boolean,
   outcome: wire.enum(['done', 'unknown']),
@@ -2168,6 +2169,37 @@ export const renameWorkspaceContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string, name: wire.string }))
   .output(WorkspaceViewCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** One person holding a workspace's handle. `since`: ISO time. `via`: how they came to hold it (`created`: they
+ * created the workspace). `by`: who gave it to them, null when they took it themselves. */
+export const WorkspaceHandleHolderCodec = wire.object({
+  principalId: wire.string,
+  since: wire.string,
+  via: wire.enum(['claim', 'takeover', 'assign', 'accept', 'created']),
+  by: wire.nullable(wire.string),
+});
+/** Who holds a workspace's handle, oldest first; none: it is free. */
+export const WorkspaceHandleCodec = wire.object({ workspaceId: wire.string, projectId: wire.string, holders: wire.array(WorkspaceHandleHolderCodec) });
+export type WorkspaceHandle = InputOf<typeof WorkspaceHandleCodec>;
+export const readWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Takes the handle of a free workspace. */
+export const claimWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Lets go of the caller's own handle of a workspace. */
+export const releaseWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 export const stackStatusContract = gitspaceRpc
@@ -3411,6 +3443,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
     shipPlan: shipPlanContract,
+    handle: { read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract },
   },
   terminals: {
     events: terminalEventsContract,

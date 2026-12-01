@@ -419,6 +419,8 @@ test('agent workspace creation and phase changes run in the cloud with no machin
       expect(value).toMatchObject({ ready: true, initialized: ['goal'], workspace: { projectId, name: 'Agent child', branch: 'agent-child', phase: 'plan', lifecycle: 'active' }, operation: { kind: 'workspace.create', state: 'succeeded' } });
       expect(setBranch).toHaveBeenCalledWith(`workspace-${value.workspace.id}`, 'agent-child', source);
       expect(await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).locateWorkspace(value.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBe(projectId);
+      // An agent's workspace starts free: no person asked for it (Q-H2).
+      expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(value.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
       expect(await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, projectId, value.workspace.id])).getGoal({ projectId, spaceId: value.workspace.id })).toMatchObject({ title: 'Child task', revision: 1, updatedBy: expect.stringMatching(/^conversation:/u) });
 
       const phased = await invoke('space_phase', { phase: 'review' });

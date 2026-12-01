@@ -39,7 +39,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
   const create = server.implement(createWorkspaceContract).handler(async ({ input, errors }) => {
     try {
       await inProject(input.projectId);
-      const created = await createCloudWorkspace(env, userId, input);
+      const created = await createCloudWorkspace(env, userId, input, viewer.principalId);
       return ok({ workspace: await workspaceView(created.workspace), operation: operationView(created.operation) });
     } catch (error) {
       if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: error.id }));

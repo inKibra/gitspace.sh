@@ -51,12 +51,14 @@ export function auditCloudProcedures(env: Env, userId: string, viewer: { princip
   const row = (entry: AuditLogRow, names: AuditNames, projectName: (projectId: string) => string): AuditRow => {
     const at = new Date(entry.at).toISOString();
     if (entry.redacted) {
-      return { id: entry.id, at, actorId: null, actor: '', via: null, group: entry.group, action: entry.action, projectId: entry.projectId, workspaceId: null, subject: null, confirmedWith: false,
+      return { id: entry.id, at, actorId: null, actor: '', via: null, group: entry.group, action: entry.action, projectId: entry.projectId, workspaceId: null, subject: null, confirmedWith: null,
         text: `Activity in ${projectName(entry.projectId ?? '')}, a project you’re not in`, redacted: true, outcome: entry.outcome };
     }
     const sentence = auditSentence(entry, names);
+    // The log stores a passkey's credential id, `root` or `bootstrap` (`stepUpConfirmation`); a bootstrap confirmed nothing.
+    const confirmedWith = entry.confirmedWith === null || entry.confirmedWith === 'bootstrap' ? null : entry.confirmedWith === 'root' ? 'recovery-key' : 'passkey';
     return { id: entry.id, at, actorId: entry.actor, actor: sentence.actor, via: entry.via, group: entry.group, action: entry.action, projectId: entry.projectId, workspaceId: entry.workspaceId,
-      subject: entry.subject, confirmedWith: entry.confirmedWith !== null, text: sentence.text, redacted: false, outcome: entry.outcome };
+      subject: entry.subject, confirmedWith, text: sentence.text, redacted: false, outcome: entry.outcome };
   };
 
   const list = server.implement(listAuditContract).handler(async ({ input, errors }) => {

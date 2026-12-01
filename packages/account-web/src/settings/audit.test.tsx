@@ -22,7 +22,7 @@ const person = (principalId: string, displayName: string, accountRole: AccountRo
 const people = [person('ada', 'Ada Vance', 'owner'), person('ben', 'Ben Ortiz', 'admin'), person('cleo', 'Cleo Park', 'member', { status: 'removed' })];
 const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'docs', name: 'Docs' }];
 const row = (id: number, extra: Partial<AuditRow>): AuditRow => ({
-  id, at: stamp, actorId: 'ada', actor: 'Ada Vance', via: null, group: 'team', action: 'person.role', projectId: null, workspaceId: null, subject: null, confirmedWith: false, text: 'Changed something', redacted: false, outcome: 'done', ...extra,
+  id, at: stamp, actorId: 'ada', actor: 'Ada Vance', via: null, group: 'team', action: 'person.role', projectId: null, workspaceId: null, subject: null, confirmedWith: null, text: 'Changed something', redacted: false, outcome: 'done', ...extra,
 });
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 
@@ -116,6 +116,17 @@ it('names the viewer as you, and lists a removed person in the person filter', a
   expect(document.body.querySelector('[data-audit-row="3"] [data-user-name="ada"]')?.textContent).toBe('Ada Vance (you)');
   await click(trigger('Person'));
   expect(option('Cleo Park (removed)')).toBeDefined();
+});
+
+it('marks a change confirmed with a passkey or the recovery key, and nothing for one that took no step-up', async () => {
+  rpc.list.mockResolvedValue(ok({ entries: [row(3, { confirmedWith: 'passkey' }), row(2, { confirmedWith: 'recovery-key' }), row(1, {})], cursor: null }));
+  await open('ada', 'owner');
+  const text = (id: number) => document.body.querySelector(`[data-audit-row="${id}"]`)?.textContent ?? '';
+  expect(text(3)).toContain('Passkey');
+  expect(text(3)).not.toContain('Recovery key');
+  expect(text(2)).toContain('Recovery key');
+  expect(text(2)).not.toContain('Passkey');
+  expect(text(1)).not.toMatch(/Passkey|Recovery key/u);
 });
 
 it('tells a Member they cannot read the log and never asks for it', async () => {

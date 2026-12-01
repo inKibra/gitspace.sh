@@ -29,6 +29,7 @@ import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachment
 import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
+import { AccountAuditDO } from '../src/audit-log.js';
 import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
@@ -2685,7 +2686,7 @@ describe('team management', () => {
     const ExportSchema = z.object({ format: z.string(), body: z.string(), rows: z.number(), cursor: z.object({ after: z.number(), exported: z.number() }).nullable(), truncated: z.boolean() });
     const csv = ExportSchema.parse(await value(owner, 'audit.export', { filter: { from, group: 'team' }, format: 'csv' }));
     expect(csv).toMatchObject({ format: 'csv', rows: 3, cursor: null, truncated: false });
-    expect(csv.body.split('\r\n')).toEqual(['at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text,outcome', expect.stringContaining(',project.member.join,'), expect.stringContaining(`,domain.add,,,,false,Allowed invitations to @${domain},done`), expect.stringContaining(`,project.member.add,${projectId},`)]);
+    expect(csv.body.split('\r\n')).toEqual(['at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text,outcome', expect.stringContaining(',project.member.join,'), expect.stringContaining(`,domain.add,,,,,Allowed invitations to @${domain},done`), expect.stringContaining(`,project.member.add,${projectId},`)]);
     const json = ExportSchema.parse(await value(admin, 'audit.export', { filter: { from, actor: env.ACCOUNT_ID }, format: 'json' }));
     expect(z.array(z.object({ action: z.string() })).parse(JSON.parse(json.body))).toEqual([expect.objectContaining({ action: 'project.member.add' })]);
   });
@@ -2729,5 +2730,119 @@ describe('team management', () => {
       ['person.role', admin.principalId, member.principalId, yubikey.credentialId],
       ['device.revoke', admin.principalId, member.principalId, null],
     ]);
+  });
+
+  it('tells a reader whether a passkey or the recovery key confirmed a change, and nothing for a bootstrap', async () => {
+    const owner = await account(capabilities);
+    const admin = await person('admin', true);
+    const member = await person('member');
+    const adminBrowser = { deviceId: admin.deviceId, key: admin.signingPrivateKey };
+    const yubikey = await softwareAuthenticator();
+    expect((await enrollPasskey(adminBrowser, yubikey)).status).toBe(200);
+    await value(admin, 'people.setAccountRole', { principalId: member.principalId, accountRole: 'admin' }, await passkeyProof(adminBrowser, yubikey, { purpose: 'team.account-role.set', targets: [member.principalId, 'admin'] }));
+    await value(owner, 'people.setAccountRole', { principalId: member.principalId, accountRole: 'owner' }, await stepUp(owner, 'team.account-role.set', [member.principalId, 'owner']));
+    const listed = z.object({ entries: z.array(z.object({ action: z.string(), confirmedWith: z.string().nullable() })) }).parse(await value(owner, 'audit.list', { filter: {} }));
+    expect(listed.entries.toReversed().map((row) => [row.action, row.confirmedWith])).toEqual([['passkey.enroll', null], ['person.role', 'passkey'], ['person.role', 'recovery-key']]);
+    const csv = z.object({ body: z.string() }).parse(await value(owner, 'audit.export', { filter: {}, format: 'csv' }));
+    expect(csv.body.split('\r\n').slice(1).toReversed().map((line) => line.split(',')[8])).toEqual(['', 'passkey', 'recovery-key']);
+  });
+});
+
+describe('the workspace handle', () => {
+  const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write'];
+  interface Caller { deviceId: string; signingPrivateKey: Uint8Array; request(envelope: unknown): Request }
+  type Fixture = Caller & { principalId: string };
+  /** A browser of a Member with `roleId` in `projectId`, or in no project. */
+  async function member(projectId: string | null, roleId: string): Promise<Fixture> {
+    const fixture = await account(capabilities);
+    const principalId = `p-${roleId}-${crypto.randomUUID()}`;
+    await actAs(fixture.deviceId, principalId, 'member');
+    if (projectId !== null) await env.USER_PROJECTS.getByName(fixture.userId).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    return { ...fixture, principalId };
+  }
+  const call = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => {
+    const response = await SELF.fetch(fixture.request(single(path, input)));
+    return { status: response.status, text: await response.text() };
+  };
+  const Handle = z.object({ status: z.literal('ok'), value: z.object({ holders: z.array(z.object({ principalId: z.string(), via: z.string(), by: z.string().nullable() })) }) });
+  /** The holders a successful handle call answers, by principal id. */
+  const holders = async (fixture: { request: (envelope: unknown) => Request }, path: string, workspaceId: string) => {
+    const { text } = await call(fixture, path, { workspaceId });
+    const parsed = Handle.safeParse(parse(text));
+    if (!parsed.success) throw new Error(`${path}: ${text}`);
+    return parsed.data.value.holders.map((holder) => holder.principalId);
+  };
+  const auditRows = async (workspaceId: string) => {
+    const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { group: 'handle' }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+    return page.rows.filter((row) => row.workspaceId === workspaceId).toReversed().map((row) => [row.action, row.actor, row.projectId, row.outcome]);
+  };
+
+  it('claims a free workspace, refuses a held one naming its holder, lets only a holder go, and records each change', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [viewer, designer, engineer, outsider] = await Promise.all([member(projectId, 'viewer'), member(projectId, 'designer'), member(projectId, 'engineer'), member(null, 'engineer')]);
+
+    expect(await holders(viewer, 'workspace.handle.read', spaceId)).toEqual([]);
+    expect(await call(viewer, 'workspace.handle.claim', { workspaceId: spaceId })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Viewer) can't claim workspaces` } }) });
+    expect(await holders(designer, 'workspace.handle.claim', spaceId)).toEqual([designer.principalId]);
+    expect((await call(engineer, 'workspace.handle.claim', { workspaceId: spaceId })).text).toContain(`${designer.principalId} holds Review: ask for the handle`);
+    expect((await call(engineer, 'workspace.handle.release', { workspaceId: spaceId })).text).toContain('You don’t hold Review');
+    expect(await holders(viewer, 'workspace.handle.read', spaceId)).toEqual([designer.principalId]);
+    expect(await holders(designer, 'workspace.handle.release', spaceId)).toEqual([]);
+    expect(await holders(engineer, 'workspace.handle.claim', spaceId)).toEqual([engineer.principalId]);
+    // Someone outside the project does not see the workspace at all.
+    for (const path of ['workspace.handle.read', 'workspace.handle.claim', 'workspace.handle.release']) {
+      expect((await call(outsider, path, { workspaceId: spaceId })).text, path).toContain('workspace-not-found');
+    }
+    // One row per change, none for a refused call.
+    expect(await auditRows(spaceId)).toEqual([
+      ['workspace.handle.claim', designer.principalId, projectId, 'done'],
+      ['workspace.handle.release', designer.principalId, projectId, 'done'],
+      ['workspace.handle.claim', engineer.principalId, projectId, 'done'],
+    ]);
+  });
+
+  it('refuses a claim whose audit row cannot be written, leaving the workspace free', async () => {
+    const owner = await account(capabilities);
+    const { spaceId } = await inspectorWorkspace(owner.userId);
+    const append = vi.spyOn(AccountAuditDO.prototype, 'append').mockImplementation(() => Promise.reject(new Error('audit log unavailable')));
+    expect(await call(owner, 'workspace.handle.claim', { workspaceId: spaceId })).toMatchObject({ status: 503, text: expect.stringContaining('AUDIT_UNAVAILABLE') });
+    append.mockRestore();
+    expect(await holders(owner, 'workspace.handle.read', spaceId)).toEqual([]);
+  });
+
+  it('puts the holders on the workspace\'s status row, sent to the tabs of people who see its project', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const other = await inspectorWorkspace(owner.userId);
+    const [engineer, elsewhere] = await Promise.all([member(projectId, 'engineer'), member(other.projectId, 'engineer')]);
+    const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
+    await env.USER_PROJECTS.getByName(owner.userId).setWorkspaceStatus({ projectId, workspaceId: spaceId, status: idle, waiting: { items: [], more: 0 }, lastReply: null, cursor: 1 });
+    /** The status messages a person's tab receives about `spaceId`. */
+    const tab = async (fixture: Caller) => {
+      const path = '/v1/directory/events';
+      const auth = signRpcRequest({ deviceId: fixture.deviceId, signingPrivateKey: fixture.signingPrivateKey, method: 'GET', path, body: new Uint8Array() });
+      const response = await SELF.fetch(new Request(`${env.ACCOUNT_URL}${path}`, { headers: { origin: env.ACCOUNT_URL, upgrade: 'websocket', 'sec-websocket-protocol': `${DEVICE_SOCKET_PROTOCOL}${auth}` } }));
+      const socket = response.webSocket;
+      if (!socket) throw new Error('No directory socket');
+      const rows: Array<string[] | 'free'> = [];
+      socket.addEventListener('message', (event) => {
+        const parsed = workspaceStatusMessageSchema.safeParse(JSON.parse(String(event.data)));
+        if (!parsed.success) return;
+        const row = parsed.data.type === 'status' ? parsed.data : parsed.data.rows.find((candidate) => candidate.workspaceId === spaceId);
+        if (row?.workspaceId === spaceId) rows.push(row.holders ?? 'free');
+      });
+      socket.accept();
+      return { rows, socket };
+    };
+    const [ownerTab, outsideTab] = await Promise.all([tab(owner), tab(elsewhere)]);
+    await vi.waitFor(() => expect(ownerTab.rows).toEqual(['free']));
+    expect(await holders(engineer, 'workspace.handle.claim', spaceId)).toEqual([engineer.principalId]);
+    await vi.waitFor(() => expect(ownerTab.rows).toEqual(['free', [engineer.principalId]]));
+    expect(await holders(engineer, 'workspace.handle.release', spaceId)).toEqual([]);
+    await vi.waitFor(() => expect(ownerTab.rows).toEqual(['free', [engineer.principalId], 'free']));
+    expect(outsideTab.rows).toEqual([]);
+    ownerTab.socket.close();
+    outsideTab.socket.close();
   });
 });

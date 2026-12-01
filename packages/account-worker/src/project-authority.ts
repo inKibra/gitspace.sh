@@ -31,7 +31,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
-import type { PersonPresence, ProjectRoleView } from '@gitspace/protocol/rpc-contract';
+import type { PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -130,6 +130,7 @@ function isProjectAction(value: string): value is ProjectAction {
   return PROJECT_ACTIONS.has(value);
 }
 const DEFAULT_ROLES: ReadonlyMap<string, ProjectRole> = new Map(Object.values(DEFAULT_PROJECT_ROLES).map((role) => [role.id, role]));
+const HandleViaSchema = z.enum(['claim', 'takeover', 'assign', 'accept', 'created']);
 
 /** What one group of directory sockets sees. `projects`: the project ids shown, null for every project (an Owner).
  * `key` names the group: sockets whose people see the same projects share their slices. */
@@ -511,6 +512,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         -- Edited default roles and custom roles; an unedited default role has no row (DEFAULT_PROJECT_ROLES), and Lead,
         -- which is fixed, never has one.
         CREATE TABLE IF NOT EXISTS project_roles(role_id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,custom INTEGER NOT NULL,allowed_json TEXT NOT NULL);
+        -- Who holds each workspace's handle (TEAMS-DESIGN §6): a principal, never a device (Q-H18). A workspace with no
+        -- rows is free. \`via\`: how they came to hold it; \`by\`: who gave it, null when they took it.
+        CREATE TABLE IF NOT EXISTS workspace_handles(workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,since INTEGER NOT NULL,via TEXT NOT NULL CHECK(via IN ('claim','takeover','assign','accept','created')),by TEXT,PRIMARY KEY(workspace_id,principal_id));
+        CREATE INDEX IF NOT EXISTS workspace_handles_principal ON workspace_handles(principal_id);
       `);
       for (const column of ['role TEXT', 'source_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
@@ -833,12 +838,52 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** Status rows as the tabs read them, every row or one workspace's: the goal joins the plan step of its status. */
   private statusRows(workspaceId?: string): WorkspaceStatusRow[] {
     const filter = workspaceId === undefined ? '' : ' WHERE s.workspace_id=?';
-    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; goal_json: string | null }>(
-      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,g.goal_json FROM workspace_statuses s LEFT JOIN workspace_goals g ON g.workspace_id=s.workspace_id${filter}`, ...(workspaceId === undefined ? [] : [workspaceId])).toArray()
-      .map(row => workspaceStatusRowSchema.parse({
-        projectId: row.project_id, workspaceId: row.workspace_id, status: JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since,
-        goal: row.goal_json === null ? null : { ...JSON.parse(row.goal_json), step: JSON.parse(row.plan_step_json ?? 'null') },
-      }));
+    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; goal_json: string | null; holders_json: string }>(
+      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,g.goal_json,
+        (SELECT json_group_array(principal_id) FROM (SELECT h.principal_id FROM workspace_handles h WHERE h.workspace_id=s.workspace_id ORDER BY h.since,h.principal_id)) AS holders_json
+       FROM workspace_statuses s LEFT JOIN workspace_goals g ON g.workspace_id=s.workspace_id${filter}`, ...(workspaceId === undefined ? [] : [workspaceId])).toArray()
+      .map(row => {
+        const holders = z.array(z.string()).parse(JSON.parse(row.holders_json));
+        return workspaceStatusRowSchema.parse({
+          projectId: row.project_id, workspaceId: row.workspace_id, status: JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since,
+          goal: row.goal_json === null ? null : { ...JSON.parse(row.goal_json), step: JSON.parse(row.plan_step_json ?? 'null') },
+          ...(holders.length > 0 ? { holders } : {}),
+        });
+      });
+  }
+
+  /** A workspace's handle holders, oldest first. */
+  private handleHolders(workspaceId: string): WorkspaceHandle['holders'] {
+    return this.ctx.storage.sql.exec<{ principal_id: string; since: number; via: string; by: string | null }>('SELECT principal_id,since,via,by FROM workspace_handles WHERE workspace_id=? ORDER BY since,principal_id', workspaceId).toArray()
+      .map((row) => ({ principalId: row.principal_id, since: new Date(row.since).toISOString(), via: HandleViaSchema.parse(row.via), by: row.by }));
+  }
+
+  /** Who holds a workspace's handle; null for a workspace the directory does not place or one in a project `viewer`
+   * is not in. */
+  workspaceHandle(workspaceId: string, viewer: ProjectViewer): WorkspaceHandle | null {
+    const projectId = this.locateWorkspace(workspaceId, viewer);
+    return projectId === null ? null : { workspaceId, projectId, holders: this.handleHolders(workspaceId) };
+  }
+
+  /** Gives `principalId` the handle of a free workspace (`via` `created`: they created it, Q-H2), and sends its status
+   * row. A held workspace is left as it is and answered `held` with its holders. The caller has checked the role; free
+   * or held is decided in this one step, so two claims never both win. */
+  claimHandle(input: { workspaceId: string; principalId: string; via: 'claim' | 'created' }): { status: 'claimed' | 'held'; handle: WorkspaceHandle } {
+    const projectId = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', input.workspaceId).toArray()[0]?.project_id;
+    if (projectId === undefined) throw new Error(`Workspace ${input.workspaceId} is not in this account`);
+    const held = this.handleHolders(input.workspaceId);
+    if (held.length > 0) return { status: 'held', handle: { workspaceId: input.workspaceId, projectId, holders: held } };
+    this.ctx.storage.sql.exec('INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,?,NULL)', input.workspaceId, projectId, input.principalId, Date.now(), input.via);
+    this.sendStatus(input.workspaceId);
+    return { status: 'claimed', handle: { workspaceId: input.workspaceId, projectId, holders: this.handleHolders(input.workspaceId) } };
+  }
+
+  /** `principalId` lets go of a workspace's handle; `released` false when they did not hold it. Sends its status row
+   * when it changed. */
+  releaseHandle(input: { workspaceId: string; principalId: string }): { released: boolean; holders: WorkspaceHandle['holders'] } {
+    const released = this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=? RETURNING principal_id', input.workspaceId, input.principalId).toArray().length > 0;
+    if (released) this.sendStatus(input.workspaceId);
+    return { released, holders: this.handleHolders(input.workspaceId) };
   }
 
   /** Every status row of the projects one view shows. */
@@ -1306,6 +1351,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_statuses WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,

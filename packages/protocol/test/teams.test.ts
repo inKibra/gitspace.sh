@@ -3,14 +3,21 @@ import { ACCOUNT_RPC_AUTHORITY } from '../src/account-rpc.js';
 import {
   ACCOUNT_ROLES,
   DEFAULT_PROJECT_ROLES,
+  HANDLE_SEED_WINDOW_MS,
   PROCEDURE_POLICY,
+  driveRefusal,
+  handleSeed,
   isAccountRole,
   lastOwnerRefusal,
   projectActionsFor,
   whyAccount,
   whyChangeMemberRole,
+  whyHandle,
   whyMembers,
   whyProject,
+  type HandleAttempt,
+  type HandleChange,
+  type HandleHolder,
   type AccountAction,
   type AccountRole,
   type ProjectAction,
@@ -136,5 +143,69 @@ describe('procedure policy', () => {
     expect(projectActionsFor('workspace.create', { projectId: 'p' })).toEqual(['workspace.create']);
     expect(projectActionsFor('space.view', {})).toEqual([]);
     expect(projectActionsFor('secrets.put', {})).toEqual(['secrets.edit']);
+  });
+});
+
+describe('the handle', () => {
+  const rina = { principalId: 'rina', name: 'Rina' };
+  const theo = { principalId: 'theo', name: 'Theo' };
+  const maya = { principalId: 'maya', name: 'Maya' };
+  type Role = keyof typeof DEFAULT_PROJECT_ROLES | null;
+  const attempt = (change: HandleChange, role: Role, holders: readonly HandleHolder[], target?: { who: HandleHolder; role: Role }): HandleAttempt => ({
+    change, actor: { principalId: 'maya', role: role === null ? null : DEFAULT_PROJECT_ROLES[role] }, project: 'Crumb', workspace: 'slot-holds', holders,
+    ...(target === undefined ? {} : { target: { ...target.who, role: target.role === null ? null : DEFAULT_PROJECT_ROLES[target.role] } }),
+  });
+  const cases: ReadonlyArray<readonly [string, HandleAttempt, string | null]> = [
+    ['claims a free workspace', attempt('claim', 'contributor', []), null],
+    ['refuses a claim naming the holder', attempt('claim', 'engineer', [rina]), 'Rina holds slot-holds: ask for the handle'],
+    ['refuses a claim naming every holder', attempt('claim', 'lead', [rina, theo]), 'Rina and Theo hold slot-holds: ask for the handle'],
+    ['refuses a claim to a role that may not hold', attempt('claim', 'viewer', []), "Your project role in Crumb (Viewer) can't claim workspaces"],
+    ['refuses a claim by someone outside the project', attempt('claim', null, []), 'You’re not a member of Crumb'],
+    ['refuses a claim by a holder', attempt('claim', 'lead', [maya]), 'You already hold slot-holds'],
+    ['lets a holder go, whatever their role', attempt('release', 'viewer', [maya, rina]), null],
+    ['refuses letting go of a handle not held', attempt('release', 'lead', [rina]), 'You don’t hold slot-holds'],
+    ['refuses letting go to someone outside the project', attempt('release', null, []), 'You’re not a member of Crumb'],
+    ['lets someone who may assign release another holder', attempt('release', 'lead', [rina], { who: rina, role: 'engineer' }), null],
+    ['refuses releasing another holder without assign', attempt('release', 'engineer', [rina], { who: rina, role: 'engineer' }), "Your project role in Crumb (Engineer) can't assign holders"],
+    ['refuses releasing someone who does not hold it', attempt('release', 'lead', [rina], { who: theo, role: 'engineer' }), 'Theo doesn’t hold slot-holds'],
+    ['takes over a held workspace', attempt('takeover', 'lead', [rina]), null],
+    ['refuses a takeover without the action', attempt('takeover', 'engineer', [rina]), "Your project role in Crumb (Engineer) can't take over a held workspace"],
+    ['sends a takeover of a free workspace to claim', attempt('takeover', 'lead', []), 'slot-holds is free: claim it'],
+    ['asks a holder', attempt('ask', 'viewer', [rina]), null],
+    ['sends an ask of a free workspace to claim', attempt('ask', 'viewer', []), 'slot-holds is free: claim it'],
+    ['refuses an ask by a holder', attempt('ask', 'viewer', [maya, rina]), 'You already hold slot-holds'],
+    ['assigns a member who may hold', attempt('assign', 'lead', [rina], { who: theo, role: 'designer' }), null],
+    ['refuses assigning without the action', attempt('assign', 'contributor', [], { who: theo, role: 'designer' }), "Your project role in Crumb (Contributor) can't assign holders"],
+    ['refuses assigning a role that may not hold', attempt('assign', 'lead', [], { who: theo, role: 'viewer' }), "Theo’s project role in Crumb (Viewer) can't claim workspaces"],
+    ['refuses assigning someone outside the project', attempt('assign', 'lead', [], { who: theo, role: null }), 'Theo isn’t a member of Crumb'],
+    ['refuses assigning a holder', attempt('assign', 'lead', [rina], { who: rina, role: 'engineer' }), 'Rina already holds slot-holds'],
+  ];
+  it.each(cases)('%s', (_name, input, refusal) => {
+    expect(whyHandle(input)).toBe(refusal);
+  });
+
+  const drives: ReadonlyArray<readonly [Role, readonly HandleHolder[], string | null]> = [
+    ['contributor', [maya], null],
+    ['lead', [rina, maya], null],
+    ['lead', [], 'slot-holds is free: claim it to prompt'],
+    ['engineer', [rina, theo, { principalId: 'jules', name: 'Jules' }], 'Rina, Theo and Jules hold slot-holds: ask for the handle'],
+    ['viewer', [maya], "Your project role in Crumb (Viewer) can't claim workspaces"],
+  ];
+  it.each(drives)('a %s drives with holders %j: %p', (role, holders, refusal) => {
+    expect(driveRefusal({ actor: { principalId: 'maya', role: role === null ? null : DEFAULT_PROJECT_ROLES[role] }, project: 'Crumb', workspace: 'slot-holds', holders })).toBe(refusal);
+  });
+
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const day = 24 * 60 * 60_000;
+  type Seeding = { activePeople: number; seeded: boolean; prompts: readonly { principalId: string; at: number }[]; now: number };
+  const seeds: ReadonlyArray<readonly [string, Seeding, string | null]> = [
+    ['seeds the last prompter of the week', { activePeople: 2, seeded: false, prompts: [{ principalId: 'rina', at: now - 3 * day }, { principalId: 'theo', at: now - day }], now }, 'theo'],
+    ['seeds no one in a solo account', { activePeople: 1, seeded: false, prompts: [{ principalId: 'rina', at: now - day }], now }, null],
+    ['seeds once', { activePeople: 3, seeded: true, prompts: [{ principalId: 'rina', at: now - day }], now }, null],
+    ['ignores prompts older than seven days', { activePeople: 2, seeded: false, prompts: [{ principalId: 'rina', at: now - 8 * day }], now }, null],
+    ['keeps a prompt exactly seven days old', { activePeople: 2, seeded: false, prompts: [{ principalId: 'rina', at: now - HANDLE_SEED_WINDOW_MS }], now }, 'rina'],
+  ];
+  it.each(seeds)('%s', (_name, input, seed) => {
+    expect(handleSeed(input)).toBe(seed);
   });
 });

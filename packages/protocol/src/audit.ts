@@ -356,6 +356,9 @@ export const PROCEDURE_AUDIT = {
   'workspace.rename': setting,
   'workspace.stackStatus': null,
   'workspace.shipPlan': null,
+  'workspace.handle.read': null,
+  'workspace.handle.claim': rpc('handle'),
+  'workspace.handle.release': rpc('handle'),
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,
@@ -513,6 +516,9 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'prompt.answer': said = `Answered the agent in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'site-credential.use': said = `${text(detail, 'event') === 'saved' ? 'Saved a value' : 'Filled a value'} for ${text(detail, 'origin')} through secure input`; break;
     case 'mcp.call': said = `Called ${text(detail, 'tool')} on ${text(detail, 'connection') || 'an MCP connection'}${text(detail, 'outcome') === 'succeeded' ? '' : ` (${text(detail, 'outcome')})`}`; break;
+    case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
+    case 'workspace.handle.release': said = 'Let go of the handle of a workspace'; break;
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

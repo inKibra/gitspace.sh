@@ -1375,7 +1375,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     }
     const existing = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
     // The run sends its first turn next, so it waits for the creation to finish.
-    if (!existing) await completedOperation(this.env, (await createCloudWorkspace(this.env, this.env.ACCOUNT_ID, { id: workspaceId, projectId, name: start.name, branch: start.name, phase: start.mode, sourceKind: start.sourceKind, sourceRef: start.sourceRef })).operation);
+    if (!existing) await completedOperation(this.env, (await createCloudWorkspace(this.env, this.env.ACCOUNT_ID, { id: workspaceId, projectId, name: start.name, branch: start.name, phase: start.mode, sourceKind: start.sourceKind, sourceRef: start.sourceRef }, null)).operation);
     else if (existing.lifecycle === 'provisioning' || existing.lifecycle === 'failed') await completedOperation(this.env, (await retryCloudWorkspaceCreation(this.env, this.env.ACCOUNT_ID, workspaceId)).operation);
     else if (existing.lifecycle !== 'active') throw new Error(`Workspace ${existing.name} is ${existing.lifecycle}`);
     const now = Date.now();

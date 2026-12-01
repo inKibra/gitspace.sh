@@ -80,6 +80,8 @@ export const workspaceStatusRowSchema = z.object({
   waiting: WorkspaceWaitingSchema.nullable().default(null), goal: WorkspaceGoalSummarySchema.nullable().default(null),
   /** When its activity (the status color) or what it waits on last changed; null in rows stored or sent before it. */
   since: z.iso.datetime().nullable().default(null),
+  /** The principals holding its handle, oldest first; absent when it is free, and in rows sent before handles. */
+  holders: z.array(z.string().min(1)).min(1).optional(),
 });
 export type WorkspaceStatusRow = z.infer<typeof workspaceStatusRowSchema>;
 /** `statuses`: every row, once per socket open; `status`: one row that changed. */

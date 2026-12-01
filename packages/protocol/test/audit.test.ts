@@ -30,6 +30,9 @@ describe('PROCEDURE_AUDIT', () => {
     expect(isAuditAction('machines')).toBe(false);
     expect(auditGroup('person.role')).toBe('team');
     expect(auditGroup('phase.move')).toBe('phase');
+    expect(auditGroup('workspace.handle.claim')).toBe('handle');
+    expect(auditGroup('workspace.handle.release')).toBe('handle');
+    expect(isAuditAction('workspace.handle.read')).toBe(false);
   });
 });
 
@@ -51,6 +54,12 @@ describe('auditSentence', () => {
       { actor: 'Maya Chen', text: 'Called pick on Orchard (failed) in Ledger' }],
     ['a recorded procedure', { actor: 'theo', action: 'machine.sleep', subject: null, via: 'release-ci', detail: {} },
       { actor: 'Theo Park via release-ci', text: 'machine.sleep' }],
+    ['a creator holding their workspace', { actor: 'maya', action: 'handle.claim', subject: 'maya', projectId: 'crumb', workspaceId: 'w-1', detail: { workspace: 'slot-holds', via: 'created' } },
+      { actor: 'Maya Chen', text: 'Created slot-holds and holds its handle in Crumb' }],
+    ['a claim through an MCP client', { actor: 'maya', action: 'workspace.handle.claim', subject: null, via: 'Claude Code', projectId: 'crumb', workspaceId: 'w-1', detail: {} },
+      { actor: 'Maya Chen via Claude Code', text: 'Claimed the handle of a workspace in Crumb' }],
+    ['a release', { actor: 'theo', action: 'workspace.handle.release', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: {} },
+      { actor: 'Theo Park', text: 'Let go of the handle of a workspace in Crumb' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);

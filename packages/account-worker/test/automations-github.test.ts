@@ -219,6 +219,8 @@ describe('automations on GitHub events', () => {
     expect(triage).toMatchObject({ automationName: 'Triage labeled issues', state: 'skipped', outcome: 'Skipped: Issue #7 already has workspace plan-issue-7 starting' });
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: run?.workspaceId, text: expect.stringContaining('Work on https://github.com/inKibra/pantry/issues/7, labeled gitspace:plan.') })));
     expect(await authority.getWorkspace(run?.workspaceId ?? '')).toMatchObject({ name: 'plan-issue-7', phase: 'plan', sourceKind: 'base', sourceCommit: commit('1') });
+    // An automation's workspace starts free (Q-H2).
+    expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(run?.workspaceId ?? '', { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
     expect((await runs())[1]?.timeline.map(entry => entry.label)).toEqual(expect.arrayContaining(['Started workspace plan-issue-7 in Plan with model role Default', 'Linked to Issue #7']));
     expect((await automations.list(projectId)).links).toMatchObject([{ subject: { kind: 'issue', number: 7, title: 'Pantry search is slow' }, workspaceId: run?.workspaceId, source: 'started', detail: 'Start work from labels · gitspace:plan' }]);
   });

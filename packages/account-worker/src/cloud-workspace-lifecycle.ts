@@ -389,8 +389,9 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
 
 /** Records a workspace and queues its creation: the definition, relations and directory entry are written at once
  * (lifecycle `provisioning`), and the rest runs in the background (`runWorkspaceCreation`). Its runtime opens on first
- * use. Invalid names, branches, phases and malformed sources never enter the catalog. */
-export async function createCloudWorkspace(env: Env, userId: string, input: CloudWorkspaceRequest): Promise<{ workspace: CloudWorkspaceDefinition; operation: CloudProjectOperation }> {
+ * use. Invalid names, branches, phases and malformed sources never enter the catalog. `creator`: the person who asked
+ * for it, who holds its handle (Q-H2), with an audit row; null for automations and agents, whose workspaces start free. */
+export async function createCloudWorkspace(env: Env, userId: string, input: CloudWorkspaceRequest, creator: string | null): Promise<{ workspace: CloudWorkspaceDefinition; operation: CloudProjectOperation }> {
   const authority = await requireProject(env, userId, input.projectId);
   const name = input.name.trim();
   if (!name || name.length > 160) throw new Error('Enter a workspace name of at most 160 characters.');
@@ -417,7 +418,12 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     sourceKind: input.sourceKind, sourceRef, sourceCommit: null,
     lifecycle: 'provisioning', goalId: null, repositories, expectedRevision: 0,
   });
-  await accountObject(env.USER_PROJECTS, userId).putWorkspaceLocation(workspaceId, project.id);
+  const index = accountObject(env.USER_PROJECTS, userId);
+  await index.putWorkspaceLocation(workspaceId, project.id);
+  if (creator !== null) {
+    await index.claimHandle({ workspaceId, principalId: creator, via: 'created' });
+    await accountObject(env.CREDENTIALS, userId).appendAccountAudit({ actor: creator, action: 'handle.claim', subject: creator, detail: { workspace: name, via: 'created' }, projectId: project.id, workspaceId });
+  }
   if (dependsOn.length > 0 || sourceWorkspace) {
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
@@ -863,7 +869,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   if (request.method === 'create') {
     const { method: _method, workspaceId: _workspaceId, on: _on, goal, workflow, rubric, ...workspace } = request;
-    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId });
+    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId }, null);
     // An agent's tool call is not a browser request: it waits for the creation, so `ready` still means created.
     const operation = await settledOperation(authority, queued.operation.id);
     const created = { workspace: await authority.getWorkspace(queued.workspace.id) ?? queued.workspace, operation };
