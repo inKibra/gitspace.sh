@@ -57,7 +57,7 @@ import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serve
 import { BROWSER_COMMENT_PATH, BROWSER_WORKSPACES_PATH, type RuntimeBrowserCommentThread } from '@gitspace/protocol-runtime';
 import { BROWSER_SHARE_PATH, browserShareAccount, serveBrowserShare } from './browser-share.js';
 import { BROWSER_WATCH_INTERNAL_PATH, browserWatchDeviceActive, serveBrowserWatch } from './browser-watch.js';
-import { serveBrowserCaptureShare } from './browser-capture-share.js';
+import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-capture-share.js';
 import { serveSecureInput } from './secure-input.js';
 import { BROWSER_CAPTURE_SHARE_PATH, type RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
 import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH } from '@gitspace/protocol-runtime';
@@ -491,9 +491,9 @@ export class UserRelayDO extends BudgetedDurableObject {
   browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string) { return this.browserRelay.captureShareRevoke(workspace, captureShareId); }
   browserCaptureShareChrome(request: BrowserSignedRequest, body: unknown) { return this.browserRelay.captureShareRequest(request, body); }
   browserCaptureSharePreview(captureShareId: string, secret: string) { return this.browserRelay.captureSharePreview(captureShareId, secret); }
-  browserCaptureShareOpen(captureShareId: string, secret: string, viewer: { name: string; guest: boolean }) { return this.browserRelay.captureShareOpen(captureShareId, secret, viewer); }
+  browserCaptureShareOpen(captureShareId: string, secret: string, viewer: CaptureShareViewer) { return this.browserRelay.captureShareOpen(captureShareId, secret, viewer); }
   browserCaptureShareLive(captureShareId: string) { return this.browserRelay.captureShareLive(captureShareId); }
-  browserCaptureShareComment(captureShareId: string, viewer: { name: string; guest: boolean }, request: RuntimeBrowserCaptureShareComment) { return this.browserRelay.captureShareComment(captureShareId, viewer, request); }
+  browserCaptureShareComment(captureShareId: string, viewer: CaptureShareViewer, request: RuntimeBrowserCaptureShareComment) { return this.browserRelay.captureShareComment(captureShareId, viewer, request); }
 
   /** Each machine's presence passes, in order; a machine's entry is removed once its last pass ends. */
   private presenceLines = new Map<string, Promise<void>>();

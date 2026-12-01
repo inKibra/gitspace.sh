@@ -52,11 +52,13 @@ const CaptureShareRecord = z.object({
   createdAt: z.iso.datetime(), expiresAt: z.iso.datetime(), endedAt: z.iso.datetime().nullable(), endReason: RuntimeBrowserCaptureShareEndSchema.nullable(),
 });
 type CaptureShareRecord = z.infer<typeof CaptureShareRecord>;
-/** What an open's viewer token holds: comment requests present it. */
-const ViewerToken = z.object({ captureShareId: z.string().uuid(), name: RuntimeBrowserCommentNameSchema, guest: z.boolean(), expiresAt: z.number().int() });
+/** What an open's viewer token holds: comment requests present it. `principalId`: whom a signed-in device acts as, none
+ * for a guest. */
+const ViewerToken = z.object({ captureShareId: z.string().uuid(), name: RuntimeBrowserCommentNameSchema, guest: z.boolean(), principalId: z.string().optional(), expiresAt: z.number().int() });
 /** What a file token holds: one version of one file of the shared capture's folder. */
 const FileToken = z.object({ captureShareId: z.string().uuid(), grant: ArtifactFileGrantSchema, expiresAt: z.number().int() });
-type Viewer = { name: string; guest: boolean };
+/** Who comments on a shared capture; `principalId` is absent for a guest. */
+export type CaptureShareViewer = { name: string; guest: boolean; principalId?: string };
 type Reply = { ok: true; value: Record<string, unknown> } | BrowserRequestFailure;
 /** An open as the relay answers it; the route mints the tokens. */
 export type BrowserCaptureShareOpen =
@@ -126,12 +128,14 @@ export async function serveBrowserCaptureShare(request: Request, env: Env): Prom
     let viewer: z.infer<typeof ViewerToken>;
     try { viewer = ViewerToken.parse(await openToken(env, VIEWER_TOKEN, parsed.data.token)); } catch { return browserRouteReply(refusal(401, 'CAPTURE_SHARE_TOKEN', 'Open the capture again')); }
     if (viewer.captureShareId !== captureShareId || viewer.expiresAt <= Date.now()) return browserRouteReply(refusal(401, 'CAPTURE_SHARE_TOKEN', 'Open the capture again'));
-    return browserRouteReply(await relay.browserCaptureShareComment(captureShareId, { name: viewer.name, guest: viewer.guest }, parsed.data));
+    return browserRouteReply(await relay.browserCaptureShareComment(captureShareId, { name: viewer.name, guest: viewer.guest, ...(viewer.principalId ? { principalId: viewer.principalId } : {}) }, parsed.data));
   }
   const device = request.headers.get('x-gitspace-device');
+  let principalId: string | undefined;
   if (device !== null) {
     const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: device, method: 'POST', target: `${url.pathname}${url.search}`, body: bytes, capabilities: [], accountScope: true }, now));
     if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+    principalId = auth.value.principalId;
   }
   if (action === 'preview') {
     const secret = z.object({ secret: z.string().max(128) }).safeParse(body);
@@ -150,7 +154,7 @@ export async function serveBrowserCaptureShare(request: Request, env: Env): Prom
     const token = await sealToken(env, FILE_TOKEN, { captureShareId, grant: await drive.grant(`${folder}${entry}`), expiresAt } satisfies z.infer<typeof FileToken>);
     return [entry, new URL(`/api/capture-shares/${captureShareId}/files/${token}`, env.ACCOUNT_URL).href] as const;
   })));
-  const token = await sealToken(env, VIEWER_TOKEN, { captureShareId, name, guest, expiresAt } satisfies z.infer<typeof ViewerToken>);
+  const token = await sealToken(env, VIEWER_TOKEN, { captureShareId, name, guest, ...(principalId ? { principalId } : {}), expiresAt } satisfies z.infer<typeof ViewerToken>);
   return browserRouteReply({ ok: true, value: {
     token, name, guest, expiresAt: iso(expiresAt), sharer: opened.sharer, comment: opened.comment, shareExpiresAt: opened.expiresAt,
     capture: opened.capture, files, threads: opened.threads,
@@ -230,7 +234,7 @@ export class BrowserCaptureShares {
   }
 
   /** A viewer opens a live share: the capture as its workspace holds it now, with its threads. */
-  async open(captureShareId: string, secret: string, viewer: Viewer): Promise<BrowserCaptureShareOpen> {
+  async open(captureShareId: string, secret: string, viewer: CaptureShareViewer): Promise<BrowserCaptureShareOpen> {
     const record = await this.current(captureShareId);
     if (!record || !equalSecret(record.secret, secret)) return { status: 'unknown' };
     if (record.endedAt) return { status: 'ended' };
@@ -250,7 +254,7 @@ export class BrowserCaptureShares {
 
   /** A viewer's comment request: a comment at a moment of the recording, a reply, resolving (the owner only), or the
    * threads now. Each touches only the shared capture's threads. */
-  async comment(captureShareId: string, viewer: Viewer, request: RuntimeBrowserCaptureShareComment): Promise<Reply> {
+  async comment(captureShareId: string, viewer: CaptureShareViewer, request: RuntimeBrowserCaptureShareComment): Promise<Reply> {
     const record = await this.current(captureShareId);
     if (!record) return UNKNOWN;
     if (record.endedAt) return ENDED;
@@ -262,7 +266,7 @@ export class BrowserCaptureShares {
       : request.op === 'reply' ? { op: 'reply', threadId: request.threadId, text: request.text }
         : { op: 'resolve', threadId: request.threadId, ...(request.reopen === undefined ? {} : { reopen: request.reopen }) };
     let thread: RuntimeBrowserCommentThread;
-    try { thread = await this.host.write(record.workspace, write, { kind: 'person', name: viewer.name, guest: viewer.guest }, { captureId: record.captureId }); }
+    try { thread = await this.host.write(record.workspace, write, { kind: 'person', name: viewer.name, guest: viewer.guest, ...(viewer.principalId ? { principalId: viewer.principalId } : {}) }, { captureId: record.captureId }); }
     catch (error) { return refusal(409, 'CAPTURE_SHARE_COMMENT_REFUSED', `Your comment was not saved: ${described(error)}`.slice(0, 1024)); }
     const event: RuntimeBrowserCaptureShareAudit['event'] = request.op === 'comment' ? 'commented' : request.op === 'reply' ? 'replied' : request.reopen ? 'reopened' : 'resolved';
     await this.audit(captureShareId, event, viewer.name, viewer.guest, request.op === 'resolve' ? null : request.text);

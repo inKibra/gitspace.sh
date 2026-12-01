@@ -621,7 +621,8 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (command.action === 'comments') return commentViews(command);
     if (command.action === 'commentWrite') {
       if (!command.write) throw new Error('A comment change names what changes');
-      const written = await writeWorkspaceComment(storage, command.write, { kind: 'person', name: (await options.comments.ownerName()).slice(0, 60).trim() || 'You', guest: false });
+      // A session command names no person: the Browser tab comments as the owner (the account id) until step 2's session principal.
+      const written = await writeWorkspaceComment(storage, command.write, { kind: 'person', name: (await options.comments.ownerName()).slice(0, 60).trim() || 'You', guest: false, principalId: env.ACCOUNT_ID });
       await options.comments.announce(written);
       return written.thread;
     }

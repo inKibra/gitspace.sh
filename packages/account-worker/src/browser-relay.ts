@@ -16,7 +16,7 @@ import type { WorkspaceDrive } from './workspace-drive.js';
 import { DownloadList, StepDownloads, type DownloadOutcome, type ScriptDownload, type ScriptDownloads } from './browser-downloads.js';
 import { BrowserShareEventSchema, BrowserShareFrameSchema, BrowserShares, closeOpenSocket, equalSecret, type BrowserShareAccount } from './browser-share.js';
 import { BrowserWatches } from './browser-watch.js';
-import { BrowserCaptureShares } from './browser-capture-share.js';
+import { BrowserCaptureShares, type CaptureShareViewer } from './browser-capture-share.js';
 import type { RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
 // Browser powers and Everything (`browser-powers.ts`): approval powers in grants, Everything per workspace and Chrome.
 import { BROWSER_EVERYTHING_MS, BROWSER_POWERS_UPDATE, BrowserEverythingRequestSchema, BrowserEverythingSchema, browserEverythingActive, type BrowserEverything, type BrowserEverythingNotice, type BrowserEverythingRequest, type BrowserPower } from '@gitspace/protocol-runtime';
@@ -1220,7 +1220,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
         if (crop && cropFile) await this.drive(workspace).write(cropFile, 'image/jpeg', crop);
         write = { op: 'comment', source: input.capture ? { kind: 'capture', ...input.capture } : { kind: 'chrome', pairingId: signer.pairingId }, page: input.page, anchor: { ...input.anchor, ...(cropFile ? { cropFile } : {}) }, text: input.text };
       } else write = input.op === 'reply' ? { op: 'reply', threadId: input.threadId, text: input.text } : { op: 'resolve', threadId: input.threadId, ...(input.reopen === undefined ? {} : { reopen: input.reopen }) };
-      const thread = await space.browserCommentWrite(workspace, write, { kind: 'person', name, guest: false });
+      // A Chrome pairing names no person: its comments are the owner's (the account id).
+      const thread = await space.browserCommentWrite(workspace, write, { kind: 'person', name, guest: false, principalId: this.env.ACCOUNT_ID });
       await this.commentChanged(workspace, thread);
       return { ok: true, value: { thread } };
     } catch (error) { return { ok: false, status: 409, code: 'COMMENT_REFUSED', message: (error instanceof Error ? error.message : String(error)).slice(0, 1024) }; }
@@ -1317,9 +1318,9 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     return signer.ok ? this.captureShares.chromeRequest(signer.pairingId, body) : signer;
   }
   captureSharePreview(captureShareId: string, secret: string) { return this.captureShares.preview(captureShareId, secret); }
-  captureShareOpen(captureShareId: string, secret: string, viewer: { name: string; guest: boolean }) { return this.captureShares.open(captureShareId, secret, viewer); }
+  captureShareOpen(captureShareId: string, secret: string, viewer: CaptureShareViewer) { return this.captureShares.open(captureShareId, secret, viewer); }
   captureShareLive(captureShareId: string) { return this.captureShares.live(captureShareId); }
-  captureShareComment(captureShareId: string, viewer: { name: string; guest: boolean }, request: RuntimeBrowserCaptureShareComment) { return this.captureShares.comment(captureShareId, viewer, request); }
+  captureShareComment(captureShareId: string, viewer: CaptureShareViewer, request: RuntimeBrowserCaptureShareComment) { return this.captureShares.comment(captureShareId, viewer, request); }
   /** A workspace group that is neither revoked nor expired, on a Chrome, with that Chrome's pairing. */
   private async liveGroup(groupId: string) {
     const stored = await this.ctx.storage.get(`browser.account.group:${groupId}`);

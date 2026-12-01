@@ -682,7 +682,8 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
   const said = async (args: object, attemptId: string) => { const [part] = (await call(args, attemptId)).content; return part?.type === 'text' ? part.text : ''; };
   const started = await write({ op: 'comment', source, page, anchor, text: 'This price is wrong' });
   const threadId = started.root.id;
-  expect(started).toEqual({ root: { id: threadId, threadId, parentId: null, source, page, anchor, by: { kind: 'person', name: 'Brad', guest: false }, text: 'This price is wrong', createdAt: expect.any(String), resolved: null }, replies: [] });
+  // The Browser tab's session command names no person: the comment is the owner's (the fixture's account id).
+  expect(started).toEqual({ root: { id: threadId, threadId, parentId: null, source, page, anchor, by: { kind: 'person', name: 'Brad', guest: false, principalId: 'account' }, text: 'This price is wrong', createdAt: expect.any(String), resolved: null }, replies: [] });
   expect(await said({ action: 'commentReply', threadId, text: 'Fixed in the next commit' }, 'reply')).toBe(`Your reply is in thread ${threadId}; people see it from the agent on the page, in the Browser tab and in share viewers.`);
   // A subagent reads the threads but neither replies nor resolves; a guest never resolves.
   f.state.root = false;
@@ -699,7 +700,7 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
   expect(await said({ action: 'commentResolve', threadId }, 'resolve-again')).toBe(`Thread ${threadId} was already resolved.`);
   expect(JSON.parse(await said({ action: 'comments' }, 'open'))).toEqual([]);
   const all = RuntimeBrowserCommentThreadViewSchema.array().parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'comments', status: 'all' }));
-  expect(all.map(({ thread }) => [thread.root.resolved?.by, thread.replies.map(reply => [reply.by, reply.parentId, reply.anchor])])).toEqual([['agent', [[{ kind: 'agent', conversation: 'main' }, threadId, null], [{ kind: 'person', name: 'Brad', guest: false }, threadId, null]]]]);
+  expect(all.map(({ thread }) => [thread.root.resolved?.by, thread.replies.map(reply => [reply.by, reply.parentId, reply.anchor])])).toEqual([['agent', [[{ kind: 'agent', conversation: 'main' }, threadId, null], [{ kind: 'person', name: 'Brad', guest: false, principalId: 'account' }, threadId, null]]]]);
   // You reopen it.
   expect((await write({ op: 'resolve', threadId, reopen: true })).root.resolved).toBeNull();
   // The main conversation heard your comment and your reply, once each; not the agent's reply or the resolves.

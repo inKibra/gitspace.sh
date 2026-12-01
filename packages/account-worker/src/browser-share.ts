@@ -78,11 +78,12 @@ type Point = z.infer<typeof RuntimeBrowserSharePointSchema>;
 /** A broadcast sent at most once per `POINTERS_MS`: when it last went, and whether one waits for the time to be up. */
 type Throttle = { last: number; pending: boolean };
 /** A viewer socket's attachment: its id (per-socket state in memory is keyed by it: each event may hand over a new
- * object for the same socket), its share, and once it said hello its viewer, pointer and screen area. */
-const ViewerSocket = z.object({ socketId: z.string().uuid(), shareId: z.string().uuid(), deadline: z.number(), viewer: RuntimeBrowserShareViewerSchema.nullable(), at: RuntimeBrowserSharePointSchema.nullable(), size: Viewport.nullable() });
+ * object for the same socket), its share, and once it said hello its viewer, pointer and screen area, and the principal
+ * a signed-in viewer acts as (none for a guest). */
+const ViewerSocket = z.object({ socketId: z.string().uuid(), shareId: z.string().uuid(), deadline: z.number(), viewer: RuntimeBrowserShareViewerSchema.nullable(), principalId: z.string().optional(), at: RuntimeBrowserSharePointSchema.nullable(), size: Viewport.nullable() });
 type ViewerSocket = z.infer<typeof ViewerSocket>;
-/** What a join's sealed token holds. */
-const ShareViewerToken = z.object({ shareId: z.string().uuid(), viewerId: z.string().uuid(), name: RuntimeBrowserShareNameSchema, guest: z.boolean(), expiresAt: z.iso.datetime() });
+/** What a join's sealed token holds; `principalId`: whom a signed-in device acts as, none for a guest. */
+const ShareViewerToken = z.object({ shareId: z.string().uuid(), viewerId: z.string().uuid(), name: RuntimeBrowserShareNameSchema, guest: z.boolean(), principalId: z.string().optional(), expiresAt: z.iso.datetime() });
 type ShareViewerToken = z.infer<typeof ShareViewerToken>;
 /** The extension's answers. */
 const SharedTab = z.object({ url: z.string(), title: z.string(), groupId: z.string().uuid().nullable(), icon: PageIcon.optional() });
@@ -177,9 +178,11 @@ export async function serveBrowserShare(request: Request, env: Env): Promise<Res
     body = JSON.parse(new TextDecoder().decode(bytes));
   } catch { return browserRouteReply(refusal(400, 'SHARE_INVALID', `Send at most ${JOIN_BODY_BYTES} bytes of JSON`)); }
   const device = request.headers.get('x-gitspace-device');
+  let principalId: string | undefined;
   if (device !== null) {
     const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: device, method: 'POST', target: `${url.pathname}${url.search}`, body: bytes, capabilities: [], accountScope: true }, now));
     if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+    principalId = auth.value.principalId;
   }
   const owner = device !== null;
   if (action === 'preview') {
@@ -195,7 +198,7 @@ export async function serveBrowserShare(request: Request, env: Env): Promise<Res
     unknown, ended: refusal(410, 'SHARE_ENDED', 'This share has ended'), full: refusal(429, 'SHARE_FULL', `This share is full: ${BROWSER_SHARE_VIEWERS} people are watching`),
   };
   if (joined.status !== 'ok') return browserRouteReply(refused[joined.status]);
-  const viewer: ShareViewerToken = { shareId, viewerId: joined.viewerId, name, guest, expiresAt: joined.expiresAt };
+  const viewer: ShareViewerToken = { shareId, viewerId: joined.viewerId, name, guest, ...(principalId ? { principalId } : {}), expiresAt: joined.expiresAt };
   const token = await sealToken(env, SHARE_VIEWER, viewer);
   return browserRouteReply({ ok: true, value: { token, viewerId: viewer.viewerId, name, guest, expiresAt: viewer.expiresAt } });
 }
@@ -353,8 +356,9 @@ export class BrowserShares {
     if (message.type === 'size') { socket.serializeAttachment({ ...latest, size: { width: message.width, height: message.height } } satisfies ViewerSocket); return this.watch(record); }
     if (!record.comment) return this.send(socket, { type: 'error', message: VIEW_ONLY });
     if (message.type === 'hit') return this.hit(socket, socketId, record, message.at);
-    if (message.type === 'comment') return this.comment(socket, viewer, record, message);
-    return this.threadWrite(socket, viewer, record, message);
+    const by: RuntimeBrowserCommentAuthor = { kind: 'person', name: viewer.name, guest: viewer.guest, ...(state.principalId ? { principalId: state.principalId } : {}) };
+    if (message.type === 'comment') return this.comment(socket, viewer, by, record, message);
+    return this.threadWrite(socket, viewer, by, record, message);
   }
 
   /** A viewer's socket closed: they left. */
@@ -442,7 +446,7 @@ export class BrowserShares {
     if (others.some(({ viewer }) => viewer.viewerId === token.viewerId)) return closeOpenSocket(socket, 1008, 'This viewer is already watching');
     if (others.length >= BROWSER_SHARE_VIEWERS) return closeOpenSocket(socket, 1008, 'This share is full');
     const viewer: RuntimeBrowserShareViewer = { viewerId: token.viewerId, name: token.name, guest: token.guest, joinedAt: iso(Date.now()) };
-    socket.serializeAttachment({ ...state, viewer } satisfies ViewerSocket);
+    socket.serializeAttachment({ ...state, viewer, ...(token.principalId ? { principalId: token.principalId } : {}) } satisfies ViewerSocket);
     this.send(socket, { type: 'joined', viewerId: viewer.viewerId, share: await this.greeting(record, false), viewers: [...others.map(other => other.viewer), viewer], threads: await this.threads(record.shareId) });
     if (record.viewport) this.send(socket, { type: 'page', ...record.page, ...record.viewport });
     this.send(socket, { type: 'presence', online: this.host.online(record.pairingId) });
@@ -475,7 +479,7 @@ export class BrowserShares {
 
   /** A viewer's comment on a comment share, a new thread: the extension anchors it, its crop goes to the workspace's
    * drive and the thread to the workspace, and everyone watching sees it. */
-  private async comment(socket: WebSocket, viewer: RuntimeBrowserShareViewer, record: ShareRecord, message: Extract<RuntimeBrowserShareViewerMessage, { type: 'comment' }>): Promise<void> {
+  private async comment(socket: WebSocket, viewer: RuntimeBrowserShareViewer, by: RuntimeBrowserCommentAuthor, record: ShareRecord, message: Extract<RuntimeBrowserShareViewerMessage, { type: 'comment' }>): Promise<void> {
     const workspace = record.workspace;
     if (!workspace) return this.send(socket, { type: 'error', message: 'Comments need the tab in a workspace group' });
     if (!message.at && !message.region) return this.send(socket, { type: 'error', message: 'Point at something or drag over an area to comment on it' });
@@ -491,20 +495,20 @@ export class BrowserShares {
           role: target?.role ?? '', name: target?.name ?? '', selector: target?.selectors[0] ?? '', box: { x: region.x, y: region.y, w: region.width, h: region.height },
           ...(cropFile ? { cropFile } : {}), ...(message.region || !target ? { area: true } : {}), scroll: anchor.scroll, viewport: { w: anchor.viewport.width, h: anchor.viewport.height },
         },
-      }, { kind: 'person', name: viewer.name, guest: viewer.guest }, { shareId: record.shareId });
+      }, by, { shareId: record.shareId });
       await this.audit(record.shareId, 'commented', viewer.name, viewer.guest, message.text);
     } catch (error) { this.send(socket, { type: 'error', message: `Your comment was not saved: ${described(error)}`.slice(0, 1024) }); }
   }
 
   /** A viewer's reply in one of the share's threads, or their resolving (reopening) one, which only the account's owner
    * may do, never a guest. */
-  private async threadWrite(socket: WebSocket, viewer: RuntimeBrowserShareViewer, record: ShareRecord, message: Extract<RuntimeBrowserShareViewerMessage, { type: 'commentReply' | 'commentResolve' }>): Promise<void> {
+  private async threadWrite(socket: WebSocket, viewer: RuntimeBrowserShareViewer, by: RuntimeBrowserCommentAuthor, record: ShareRecord, message: Extract<RuntimeBrowserShareViewerMessage, { type: 'commentReply' | 'commentResolve' }>): Promise<void> {
     const workspace = record.workspace;
     if (!workspace) return this.send(socket, { type: 'error', message: 'Comments need the tab in a workspace group' });
     if (message.type === 'commentResolve' && viewer.guest) return this.send(socket, { type: 'error', message: 'Only the account’s owner resolves comments' });
     const write: RuntimeBrowserCommentWrite = message.type === 'commentReply' ? { op: 'reply', threadId: message.threadId, text: message.text } : { op: 'resolve', threadId: message.threadId, ...(message.reopen === undefined ? {} : { reopen: message.reopen }) };
     try {
-      await this.host.comment(workspace, write, { kind: 'person', name: viewer.name, guest: viewer.guest }, { shareId: record.shareId });
+      await this.host.comment(workspace, write, by, { shareId: record.shareId });
       if (message.type === 'commentReply') await this.audit(record.shareId, 'commented', viewer.name, viewer.guest, message.text);
     } catch (error) { this.send(socket, { type: 'error', message: `${message.type === 'commentReply' ? 'Your reply was not saved' : 'The thread did not change'}: ${described(error)}`.slice(0, 1024) }); }
   }

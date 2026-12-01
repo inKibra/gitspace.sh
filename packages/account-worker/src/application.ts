@@ -732,7 +732,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS site_credential_audit (
           id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL, origin TEXT NOT NULL,
           request_id TEXT NOT NULL, credential_id TEXT, device_id TEXT NOT NULL, project_id TEXT NOT NULL,
-          workspace_id TEXT NOT NULL, detail TEXT
+          workspace_id TEXT NOT NULL, detail TEXT, principal_id TEXT
         );
         CREATE TABLE IF NOT EXISTS principals (
           principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL,
@@ -772,8 +772,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!principalColumns.some(column => column.name === 'status')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN status TEXT CHECK (status IN ('invited','active','removed'))");
       if (!principalColumns.some(column => column.name === 'email')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN email TEXT');
       this.seedOwnerPrincipal();
-      // Passkeys and browser invitations name the principal they were registered for; older rows read as the owner.
-      for (const table of ['passkeys', 'browser_invitations']) {
+      // Passkeys, browser invitations and secure-input audit rows name a principal; older rows hold none (owner, or the device's).
+      for (const table of ['passkeys', 'browser_invitations', 'site_credential_audit']) {
         const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
         if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
       }
@@ -2340,13 +2340,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Seals a value a person typed on the secure-input page and chose to save (docs/APERTURE-DESIGN.md §10.1): owned by
    * them (`operator/<user>`), usable only for `origin` and `kind`, and audited. Returns its id. */
-  async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; requestId: string; projectId: string; workspaceId: string }): Promise<string> {
+  async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; principalId: string; requestId: string; projectId: string; workspaceId: string }): Promise<string> {
     const config = this.config();
     if (!config) throw new Error('This account has no credential vault');
     const id = crypto.randomUUID(), owner = `operator/${config.user_id}`, at = new Date().toISOString();
     const sealed = await sealVaultText(input.value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', id, owner, input.origin, input.kind]));
     this.ctx.storage.sql.exec('INSERT INTO site_credentials(id, owner, origin, kind, sealed_value, created_at, created_by, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, owner, input.origin, input.kind, sealed, at, input.deviceId, input.requestId);
-    this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: null });
+    this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId, detail: null });
     return id;
   }
 
@@ -2359,17 +2359,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return row ? openVaultText(row.sealed_value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', credentialId, owner, origin, kind])) : null;
   }
 
-  /** Every secure fill, refusal, decline and save, by request, origin, device and workspace; never the value. */
-  auditSiteCredential(entry: { event: 'filled' | 'refused' | 'declined' | 'saved'; origin: string; requestId: string; credentialId: string | null; deviceId: string; projectId: string; workspaceId: string; detail: string | null }): void {
-    this.ctx.storage.sql.exec('INSERT INTO site_credential_audit(at, event, origin, request_id, credential_id, device_id, project_id, workspace_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      new Date().toISOString(), entry.event, entry.origin, entry.requestId, entry.credentialId, entry.deviceId, entry.projectId, entry.workspaceId, entry.detail);
+  /** Every secure fill, refusal, decline and save, by request, origin, device, principal and workspace; never the value. */
+  auditSiteCredential(entry: { event: 'filled' | 'refused' | 'declined' | 'saved'; origin: string; requestId: string; credentialId: string | null; deviceId: string; principalId: string; projectId: string; workspaceId: string; detail: string | null }): void {
+    this.ctx.storage.sql.exec('INSERT INTO site_credential_audit(at, event, origin, request_id, credential_id, device_id, principal_id, project_id, workspace_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      new Date().toISOString(), entry.event, entry.origin, entry.requestId, entry.credentialId, entry.deviceId, entry.principalId, entry.projectId, entry.workspaceId, entry.detail);
   }
 
-  /** The newest audit entries, for the account's own review and tests. */
-  siteCredentialAudit(limit = 100): { at: string; event: string; origin: string; requestId: string; credentialId: string | null; deviceId: string; projectId: string; workspaceId: string; detail: string | null }[] {
-    return this.ctx.storage.sql.exec<{ at: string; event: string; origin: string; request_id: string; credential_id: string | null; device_id: string; project_id: string; workspace_id: string; detail: string | null }>(
-      'SELECT at, event, origin, request_id, credential_id, device_id, project_id, workspace_id, detail FROM site_credential_audit ORDER BY id DESC LIMIT ?', limit,
-    ).toArray().map(row => ({ at: row.at, event: row.event, origin: row.origin, requestId: row.request_id, credentialId: row.credential_id, deviceId: row.device_id, projectId: row.project_id, workspaceId: row.workspace_id, detail: row.detail }));
+  /** The newest audit entries, for the account's own review and tests. `principalId` is null on rows written before it was recorded. */
+  siteCredentialAudit(limit = 100): { at: string; event: string; origin: string; requestId: string; credentialId: string | null; deviceId: string; principalId: string | null; projectId: string; workspaceId: string; detail: string | null }[] {
+    return this.ctx.storage.sql.exec<{ at: string; event: string; origin: string; request_id: string; credential_id: string | null; device_id: string; principal_id: string | null; project_id: string; workspace_id: string; detail: string | null }>(
+      'SELECT at, event, origin, request_id, credential_id, device_id, principal_id, project_id, workspace_id, detail FROM site_credential_audit ORDER BY id DESC LIMIT ?', limit,
+    ).toArray().map(row => ({ at: row.at, event: row.event, origin: row.origin, requestId: row.request_id, credentialId: row.credential_id, deviceId: row.device_id, principalId: row.principal_id, projectId: row.project_id, workspaceId: row.workspace_id, detail: row.detail }));
   }
 
   /** One custom MCP connection's OAuth state (client registration, tokens, discovery) as JSON, sealed per revision. */

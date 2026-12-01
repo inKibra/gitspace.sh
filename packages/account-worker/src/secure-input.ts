@@ -37,28 +37,29 @@ export function secureInputField(request: Pick<RuntimeSecureInputQuestion, 'sele
  * The one check a secure-input page passes before it reads or answers a request: the request is signed by a browser
  * device of this account, signed in to GitSpace in that browser, that may write; and opening or answering it carries a
  * passkey step-up (`x-gitspace-step-up`) naming the request, spent once (`CredentialVaultDO.consumeStepUp`). Declining
- * needs no step-up: it reveals and provides nothing. Answers the device and the page's request, or the refusal to send.
+ * needs no step-up: it reveals and provides nothing. Answers the device, the principal it acts as and the page's request,
+ * or the refusal to send.
  */
-export async function secureInputAuthorized(env: Env, request: Request, body: Uint8Array): Promise<{ deviceId: string; page: RuntimeSecureInputPageRequest } | Response> {
+export async function secureInputAuthorized(env: Env, request: Request, body: Uint8Array): Promise<{ deviceId: string; principalId: string; page: RuntimeSecureInputPageRequest } | Response> {
   const url = new URL(request.url);
   const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
     header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body,
     capabilities: ['rpc.write'], browserOnly: true, accountScope: true,
   }, now));
   if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === 'RPC_FORBIDDEN' ? 403 : auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-  const deviceId = auth.value.device.deviceId;
+  const { device: { deviceId }, principalId } = auth.value;
   let raw: unknown = null;
   try { raw = JSON.parse(new TextDecoder().decode(body)); } catch { /* answered below as invalid */ }
   // The issues are not echoed: they could quote the value.
   const parsed = RuntimeSecureInputPageRequestSchema.safeParse(raw);
   if (!parsed.success) return failure(400, 'SECURE_INPUT_INVALID', 'Invalid secure-input request');
   const page = parsed.data;
-  if (page.op === 'decline') return { deviceId, page };
+  if (page.op === 'decline') return { deviceId, principalId, page };
   const stepped = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).consumeStepUp({
     deviceId, action: { purpose: page.op === 'view' ? 'secure-input.open' : 'secure-input.answer', targets: [page.id] }, proof: request.headers.get(STEP_UP_HEADER),
   });
   if (stepped.status === 'error') return failure(403, stepped.error.code, stepped.error.message);
-  return { deviceId, page };
+  return { deviceId, principalId, page };
 }
 
 /** What `secureFillTab` reaches: the workspace's cloud browser session, and the relay to your Chromes. */
@@ -134,7 +135,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
       saved: state === 'open' ? await vault.siteCredentials(asked.origin, asked.kind) : [] });
   }
   if (state !== 'open') return failure(REFUSED[state].status, REFUSED[state].code, REFUSED[state].message);
-  const audit = { origin: asked.origin, requestId: record.id, deviceId: signedIn.deviceId, projectId: record.projectId, workspaceId: record.workspaceId };
+  const audit = { origin: asked.origin, requestId: record.id, deviceId: signedIn.deviceId, principalId: signedIn.principalId, projectId: record.projectId, workspaceId: record.workspaceId };
   /** Takes the request for this answer, once; the refusal to send when another answer or the expiry came first. */
   const claim = async (): Promise<Response | null> => {
     const claimed = await vault.secureInputClaim(record.id, signedIn.deviceId);

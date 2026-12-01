@@ -16,6 +16,7 @@ import { browser, enrollPasskey, passkeyProof, type TestBrowser } from './fixtur
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import type { CredentialVaultDO } from '../src/application.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { actAs } from './principals.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -180,7 +181,7 @@ test('a submit fills once: a second answer, an expired request and a closed ques
   // Save was off: nothing is kept for the origin; the audit names the fill, never the value.
   expect(await person.vault.siteCredentials('https://accounts.example.com', 'password')).toEqual([]);
   const audit = await person.vault.siteCredentialAudit();
-  expect(audit[0]).toMatchObject({ event: 'filled', origin: 'https://accounts.example.com', requestId: asked.id, deviceId: person.deviceId, credentialId: null });
+  expect(audit[0]).toMatchObject({ event: 'filled', origin: 'https://accounts.example.com', requestId: asked.id, deviceId: person.deviceId, principalId: env.ACCOUNT_ID, credentialId: null });
   expect(JSON.stringify(audit)).not.toContain(TYPED);
   expect(submitted.text + again.text).not.toContain(TYPED);
   // Past its expiry a request takes nothing, and the page says it expired.
@@ -192,6 +193,15 @@ test('a submit fills once: a second answer, an expired request and a closed ques
   const closed = await request(person.vault);
   expect(await person.post({ op: 'submit', id: closed.id, value: TYPED, save: false })).toMatchObject({ status: 410, json: { error: { code: 'SECURE_INPUT_CLOSED' } } });
   expect(spaces.fill).toHaveBeenCalledOnce();
+});
+
+test('the audit names the principal a team member\'s device acts as, beside the device', async () => {
+  const person = await signedIn();
+  await actAs(person.deviceId, 'principal-member-ines', 'member');
+  workspace();
+  const declined = await request(person.vault);
+  expect((await person.post({ op: 'decline', id: declined.id })).status).toBe(200);
+  expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'declined', requestId: declined.id, deviceId: person.deviceId, principalId: 'principal-member-ines' });
 });
 
 test('a fill the browser refuses answers declined with why; Decline on the page declines the question', async () => {

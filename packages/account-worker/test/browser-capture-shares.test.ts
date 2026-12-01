@@ -2,11 +2,14 @@ import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
-import { credentialProtocolBase64 } from '@gitspace/protocol';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
 import { RuntimeBrowserCaptureShareOpenedSchema, RuntimeBrowserCaptureShareSchema, type RuntimeBrowserCapture } from '@gitspace/protocol-runtime';
 import { workspaceCommentThreads } from '../src/browser-comments.js';
 import type { UserRelayDO } from '../src/index.js';
 import { workspaceDrive, type WorkspaceDrive } from '../src/workspace-drive.js';
+import { actAs } from './principals.js';
+import { tenantRootPrivateKey } from './setup.js';
 
 const Reply = z.object({ status: z.string(), value: z.record(z.string(), z.unknown()).optional(), error: z.object({ code: z.string(), message: z.string() }).optional() });
 const origin = 'https://test.gitspace.sh', encoder = new TextEncoder();
@@ -96,6 +99,27 @@ test('a capture share greets only with its secret, serves that capture’s files
     expect((await file(opened.files['video.webm']!)).status).toBe(410);
     expect(await post(`/api/capture-shares/${id}/comments`, { op: 'list', token: opened.token })).toMatchObject({ status: 410, error: { code: 'CAPTURE_SHARE_ENDED' } });
     expect(await relay.browserCaptureShares(identity)).toEqual([second, revoked].map(share => expect.objectContaining({ captureShareId: share.captureShareId })));
+  });
+});
+
+test('a team member who opens a capture share from their device comments as their principal; a guest names none', async () => {
+  const { identity, drive } = await workspace();
+  const capture = await recording(drive, Uint8Array.from([1, 2, 3]));
+  const deviceKey = crypto.getRandomValues(new Uint8Array(32));
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: `${origin}/v1/devices/enroll` }, tenantRootPrivateKey);
+  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(deviceKey)), label: 'Omar’s laptop', boundAt: Date.now(), signingPrivateKey: deviceKey });
+  expect(await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
+  await actAs(binding.deviceId, 'principal-member-omar', 'member');
+  await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (relay: UserRelayDO) => {
+    const made = RuntimeBrowserCaptureShareSchema.parse(await relay.browserCaptureShareCreate(identity, { captureId: capture.captureId, comment: true, expiresInMinutes: 60 }));
+    const { id, secret } = parseLink(made.link);
+    const path = `/api/capture-shares/${id}/open`, body = JSON.stringify({ secret, name: 'typed name' });
+    const response = await exports.default.fetch(new Request(`${origin}${path}`, { method: 'POST', body, headers: { 'x-gitspace-device': signRpcRequest({ deviceId: binding.deviceId, signingPrivateKey: deviceKey, method: 'POST', path, body: encoder.encode(body) }) } }));
+    const omar = RuntimeBrowserCaptureShareOpenedSchema.parse(Reply.parse(await response.json()).value);
+    const ana = await open(id, secret, 'Ana');
+    const by = async (token: string) => z.object({ thread: z.object({ root: z.object({ by: z.unknown() }) }) }).parse((await post(`/api/capture-shares/${id}/comments`, { op: 'comment', token, atMs: 1_000, page, anchor, text: 'Here' })).value).thread.root.by;
+    expect(await by(omar.token)).toMatchObject({ kind: 'person', guest: false, principalId: 'principal-member-omar' });
+    expect(await by(ana.token)).toEqual({ kind: 'person', name: 'Ana', guest: true });
   });
 });
 

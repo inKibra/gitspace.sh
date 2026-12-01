@@ -10,6 +10,7 @@ import { BROWSER_UPLOAD_HEADER, browserSignedText, type BrowserSignedLabel } fro
 import type { UserRelayDO } from '../src/index.js';
 import { workspaceDrive } from '../src/workspace-drive.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { actAs } from './principals.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 const MessageSchema = z.object({ id: z.number().optional(), operation: z.string().optional() }).catchall(z.unknown());
@@ -304,7 +305,7 @@ test('a comment share: the latest hit is answered, a comment is anchored by the 
       // sees it; the page's threads (whatever its fragment) list it with the share's.
       const chromeComment = { op: 'comment', groupId, page: { url: `${page.url}#intro`, title: page.title }, anchor: { role: 'heading', name: 'Docs', selector: 'h1', box: { x: 0, y: 0, w: 0.5, h: 0.1 } }, crop: browserBase64(crop), text: 'Rename this page' };
       const mine = RuntimeBrowserCommentThreadSchema.parse((await signed(browser, chromeComment, commentRoute)).value?.thread);
-      expect(mine.root).toMatchObject({ source: { kind: 'chrome', pairingId: browser.pairingId }, by: { kind: 'person', name: 'test', guest: false }, anchor: { role: 'heading', name: 'Docs', selector: 'h1', cropFile: expect.stringMatching(/^browser\/comments\/[0-9a-f-]{36}\.jpg$/u) } });
+      expect(mine.root).toMatchObject({ source: { kind: 'chrome', pairingId: browser.pairingId }, by: { kind: 'person', name: 'test', guest: false, principalId: env.ACCOUNT_ID }, anchor: { role: 'heading', name: 'Docs', selector: 'h1', cropFile: expect.stringMatching(/^browser\/comments\/[0-9a-f-]{36}\.jpg$/u) } });
       expect(await drive.read(mine.root.anchor?.cropFile ?? '')).toEqual(crop);
       const listed = await signed(browser, { op: 'list', groupId, url: page.url }, commentRoute);
       expect(listed).toMatchObject({ status: 200, value: { name: 'test' } });
@@ -477,6 +478,42 @@ test('one of the account’s own devices joins under the account’s name, not a
       expect(await route(shareId, 'join', { secret, name: 'typed name' }, { 'x-gitspace-device': device })).toMatchObject({ status: 200, value: { name: 'Bradley', guest: false } });
       expect(await route(shareId, 'join', { secret, name: 'typed name' }, { 'x-gitspace-device': 'forged' })).toMatchObject({ status: 401 });
       expect(await route(shareId, 'join', { secret, name: 'typed name' })).toMatchObject({ status: 200, value: { name: 'typed name', guest: true } });
+    } finally { browser.socket.close(); }
+  });
+});
+
+test('a team member\'s comment on a share names their principal; a guest\'s names none', async () => {
+  const { projectId, workspaceId } = await workspace();
+  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID), deviceKey = crypto.getRandomValues(new Uint8Array(32));
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: `${origin}/v1/devices/enroll` }, tenantRootPrivateKey);
+  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(deviceKey)), label: 'Lena’s laptop', boundAt: Date.now(), signingPrivateKey: deviceKey });
+  expect(await vault.enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
+  await actAs(binding.deviceId, 'principal-member-lena', 'member');
+  const target = { box: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 }, role: 'button', name: 'Buy', text: 'Buy now', selectors: ['#buy'] };
+  let groupId = '';
+  await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (relay: UserRelayDO) => {
+    const root = await keys();
+    const browser = await chrome(relay, root, projectId, { protocol: 6, ip: '192.0.2.57' }, message => {
+      if (message.operation === 'shareTab') return { ...page, groupId };
+      if (message.operation === 'shareWatch') return { ...page, width: 1280, height: 800 };
+      if (message.operation === 'shareAnchor') return { page, target, region: target.box, viewport: { width: 1280, height: 800 }, scroll: { x: 0, y: 0 }, crop: null };
+      return {};
+    });
+    try {
+      groupId = await group(relay, root, browser, projectId, workspaceId);
+      const { shareId, secret } = await share(browser, { targetId: 'your-tab', comment: true, expiresInMinutes: 15 });
+      const path = `/api/shares/${shareId}/join`, body = { secret, name: 'typed name' };
+      const joined = await route(shareId, 'join', body, { 'x-gitspace-device': signRpcRequest({ deviceId: binding.deviceId, signingPrivateKey: deviceKey, method: 'POST', path, body: encoder.encode(JSON.stringify(body)) }) });
+      const lena = await socket(shareId);
+      lena.socket.send(JSON.stringify({ type: 'hello', token: Joined.parse(joined.value).token }));
+      await lena.next('joined');
+      lena.socket.send(JSON.stringify({ type: 'comment', at: { x: 0.2, y: 0.25 }, text: 'Bigger, please' }));
+      const { thread } = await lena.next('thread');
+      expect(thread.root.by).toMatchObject({ kind: 'person', guest: false, principalId: 'principal-member-lena' });
+      const guest = await watch(shareId, secret, 'Mia');
+      guest.socket.send(JSON.stringify({ type: 'commentReply', threadId: thread.root.id, text: 'Agreed' }));
+      const replied = RuntimeBrowserCommentThreadSchema.parse((await guest.next('thread')).thread);
+      expect(replied.replies.map(reply => reply.by)).toEqual([{ kind: 'person', name: 'Mia', guest: true }]);
     } finally { browser.socket.close(); }
   });
 });

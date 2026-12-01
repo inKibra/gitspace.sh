@@ -50,9 +50,10 @@ export const RuntimeBrowserCommentAnchorSchema = z.strictObject({
 export type RuntimeBrowserCommentAnchor = z.infer<typeof RuntimeBrowserCommentAnchorSchema>;
 
 /** Who wrote a comment: a person (`guest` unless the account's owner), or an agent of the workspace (`conversation`:
- * `main`, or a subagent's conversation id). */
+ * `main`, or a subagent's conversation id). A person of the account names their `principalId`; a guest names none, and
+ * comments written before principals were recorded name none and read by `name` alone. */
 export const RuntimeBrowserCommentAuthorSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('person'), name: RuntimeBrowserCommentNameSchema, guest: z.boolean() }),
+  z.strictObject({ kind: z.literal('person'), name: RuntimeBrowserCommentNameSchema, guest: z.boolean(), principalId: z.string().min(1).max(256).optional() }),
   z.strictObject({ kind: z.literal('agent'), conversation: z.string().min(1).max(256) }),
 ]);
 export type RuntimeBrowserCommentAuthor = z.infer<typeof RuntimeBrowserCommentAuthorSchema>;

@@ -63,6 +63,8 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     const secrets = Object.values(headers);
     // Composio materializes its own credential; custom servers may answer with an OAuth challenge.
     const authProvider = connection.transport.type === 'composio' ? undefined : await mcpBackgroundAuth(env, connection.id);
+    // The audit's actor is the owner: a tool call reaches here with `RuntimeIdentity` (project and workspace) only, and
+    // no turn or session principal; step 2's session principal replaces it.
     const audit = async (outcome: 'started' | 'succeeded' | 'failed' | 'canceled') => {
       await connections().appendAudit({ principalId: env.ACCOUNT_ID, projectId: identity.projectId, connectionId: connection.id, machineId: null, type: 'tool-invocation', toolName: invocation?.name ?? null, outcome, message: null });
     };
