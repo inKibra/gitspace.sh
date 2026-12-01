@@ -32,7 +32,7 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, Link03, Lock01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, Link03, Lock01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
@@ -59,6 +59,7 @@ import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readP
  * Settings), with Automations and Monitoring until their replacements exist. Settings opens the full-page Settings. */
 const NAV: ReadonlyArray<{ view: Exclude<ProductRoute, 'agent' | 'board'>; icon: IconComponent }> = [
   { view: 'projects', icon: glyph(FolderClosed) },
+  { view: 'people', icon: glyph(Users01) },
   { view: 'machines', icon: glyph(Server01) },
   { view: 'browsers', icon: glyph(Globe02) },
   { view: 'usage', icon: glyph(BarChart07) },

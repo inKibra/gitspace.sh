@@ -8,6 +8,7 @@ import { serverRpc } from 'result-rpc/server';
 import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
 import {
   listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract,
+  listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
   listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
@@ -15,6 +16,7 @@ import {
   type PersonView, type ProjectMember, type TeamInvite,
 } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
+import { ComposioPluginGateway } from './composio-plugins.js';
 import { accountObject, principalObject } from './account-objects.js';
 import type { CredentialVaultResult, InviteProject, TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -112,6 +114,58 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
     try { return ok(unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor }))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
+  });
+  /** Everyone on the account, as the caller may see them (`UserProjectIndexDO.presence`). */
+  const presence = server.implement(listPresenceContract).handler(async ({ errors }) => {
+    try {
+      const [people, lastSeen] = await Promise.all([vault.teamPeople(), vault.principalsLastSeen()]);
+      return ok(await index.presence(viewer, people.filter((entry) => entry.status === 'active'), lastSeen));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read presence', message: message(error) })); }
+  });
+  /** Anyone reads their own; another person's takes Manage the team. */
+  const connections = server.implement(getPersonConnectionsContract).handler(async ({ input, errors }) => {
+    try {
+      const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
+      if (why) throw new Error(why);
+      await person(input.principalId);
+      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId)]);
+      const signedIn = new Set(await vault.mcpSignedIn(plugins.filter((plugin) => plugin.transport.type === 'http' || plugin.transport.type === 'sse').map((plugin) => plugin.id)));
+      return ok({ ...held, pluginSignIns: plugins.flatMap((plugin) => {
+        const via: 'composio' | 'oauth' | null = plugin.transport.type === 'composio' ? 'composio' : signedIn.has(plugin.id) ? 'oauth' : null;
+        return via ? [{ connectionId: plugin.id, label: plugin.label, via, status: plugin.status }] : [];
+      }) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read connections', message: message(error) })); }
+  });
+  /** The vault decides and revokes a device, passkey or MCP client. A plugin sign-in lives in the person's connection
+   * store: once the vault allows it, a Composio plugin is disconnected and removed, and an OAuth plugin forgets its
+   * sign-in; then the vault records it. */
+  const revokeCredential = server.implement(revokePersonCredentialContract).handler(async ({ input, errors }) => {
+    try {
+      if (input.kind !== 'plugin') {
+        const revoked = unwrap(await vault.revokePrincipalCredential({ principalId: input.principalId, kind: input.kind, id: input.id, actor: vaultActor }));
+        return ok({ kind: input.kind, id: input.id, revokedAt: new Date(revoked.revokedAt).toISOString() });
+      }
+      const refusal = await vault.credentialRevokeRefusal(actor.principalId, input.principalId);
+      if (refusal) throw new Error(refusal);
+      const store = principalObject(env.USER_MCP_CONNECTIONS, input.principalId);
+      const plugin = await store.get(input.principalId, input.id);
+      const missing = new Error('No such plugin sign-in is connected for this person');
+      if (!plugin) throw missing;
+      if (plugin.transport.type === 'composio') {
+        await new ComposioPluginGateway(env, await vault.getProviderSecret('composio')).disconnect(plugin.transport.connectedAccountId);
+        await store.delete(input.principalId, input.id, plugin.revision);
+      } else {
+        if ((await vault.mcpSignedIn([input.id])).length === 0) throw missing;
+        await vault.deleteMcpOAuth(input.id);
+        await store.recordStatus({ principalId: input.principalId, connectionId: input.id, observedRevision: plugin.revision, status: 'sign-in-required', message: 'Sign in to connect' });
+      }
+      await vault.recordCredentialRevocation({ principalId: input.principalId, kind: 'plugin', id: input.id, label: plugin.label, actor: actor.principalId });
+      return ok({ kind: input.kind, id: input.id, revokedAt: new Date().toISOString() });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'revoke', message: message(error) })); }
+  });
+  const notices = server.implement(listPrincipalNoticesContract).handler(async ({ errors }) => {
+    try { return ok(await vault.principalNotices(actor.principalId)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
 
   /** The project's members, its Owners first as its implicit Leads; people removed from the account are left out. */
@@ -232,7 +286,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
 
   return {
-    people: { list, get, setAccountRole, remove },
+    people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
     team: { domains: { list: domains, add: addDomain, remove: removeDomain } },

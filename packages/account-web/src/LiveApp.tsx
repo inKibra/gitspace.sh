@@ -6,7 +6,7 @@ import { DEFAULT_INFERENCE_PROFILE_ID, inferenceSettingMetadata } from '@gitspac
 import type { ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
-import { rpcErrors } from '@gitspace/protocol/rpc-contract';
+import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
@@ -27,14 +27,14 @@ import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
-import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
-import { AccountConnectPage } from './AccountConnectPage.js';
+import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
+import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
 import { ServiceAccessApproval } from './ServiceAccessApproval.js';
 import { SecureInputPage } from './SecureInputPage.js';
 import { SECURE_INPUT_PAGE } from '@gitspace/protocol-runtime/secure-input';
@@ -59,7 +59,10 @@ import type { ResourceRequest } from './ResourceNavigation.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
-import { liveTicks, useLiveChanges } from './live-notices.js';
+import { liveNotices, liveTicks, useLiveChanges } from './live-notices.js';
+import { PeoplePage, PersonPage, type PersonProjectRole, type PlaceName } from './PeoplePage.js';
+import { RevokeCredentialDialog, type RevokeTarget } from './settings/team-flows.js';
+import { refusalOf } from './settings/team-kit.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
@@ -1181,7 +1184,9 @@ type DeviceGateState =
   | { status: 'enrolling' }
   | { status: 'enrolled' }
   | { status: 'unenrolled'; error: string | null }
-  | { status: 'unavailable'; error: string };
+  | { status: 'unavailable'; error: string }
+  /** A `#join=` team invitation link, read from the URL and removed from it. */
+  | { status: 'joining'; join: { token: string; inviteId: string } };
 
 /** Reads what this browser saved of the account's shell and of the workspace the URL opens, before the first enrolled
  * render, so both paint before any request answers. */
@@ -1275,7 +1280,23 @@ function DeviceGate({ children }: { children: ReactNode }) {
       const url = new URL(window.location.href);
       const token = new URLSearchParams(url.hash.slice(1)).get('enroll') ?? url.searchParams.get('enroll');
       if (token) void redeem(token);
-      else void check();
+      else {
+        const fragment = new URLSearchParams(url.hash.slice(1));
+        if (!fragment.has('join')) void check();
+        else {
+          // The link is a credential: it leaves the address bar before anything else runs.
+          fragment.delete('join');
+          const stripped = new URL(url);
+          stripped.hash = fragment.toString();
+          window.history.replaceState(null, '', stripped);
+          try {
+            const join = joinTokenFromLocation(url);
+            if (join) setState({ status: 'joining', join });
+          } catch (error) {
+            setState({ status: 'unenrolled', error: error instanceof Error ? error.message : 'This invitation link is damaged.' });
+          }
+        }
+      }
     }
     const onRejected = (event: Event): void => {
       const code = event instanceof CustomEvent ? String(event.detail?.code ?? '') : '';
@@ -1291,6 +1312,7 @@ function DeviceGate({ children }: { children: ReactNode }) {
   if (state.status === 'loading' || state.status === 'enrolling') {
     return <main className="flex h-dvh items-center justify-center bg-background"><EmptyState icon={<ThinkingIndicator />} title={state.status === 'enrolling' ? 'Connecting this browser…' : 'Checking this browser…'} description="This browser gets its own revocable key. No local machine is required." /></main>;
   }
+  if (state.status === 'joining') return <JoinTeamPage join={state.join} onJoined={device => { void signedIn(device); }} />;
   return <AccountConnectPage error={state.error} onRecover={(handle, key) => { void recover(handle, key); }} onEnroll={value => { void redeem(value); }} onPasskeySignIn={device => { void signedIn(device); }} />;
 }
 
@@ -1618,6 +1640,64 @@ function AccountBrowsers() {
   return <BrowsersPage status={status} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(browserPluginsUrl())} />;
 }
 
+/** A person's page as read: their record and projects, what they've connected, and (on the viewer's own page) notices. */
+interface PersonPageRead { personId: string; person: PersonView; projects: readonly PersonProjectRole[]; connections: PersonConnections; notices: readonly PrincipalNotice[] | null }
+
+/** The People page, or one person's (`?person=`). People and presence are read on open and again on every `people`
+ * notice, which the account sends when a tab opens, closes or reports its workspace. */
+function AccountPeople() {
+  const location = useProductLocation();
+  const viewer = useViewer();
+  const snapshot = useAccountDirectorySnapshot().value;
+  const personId = location.searchParams.get(PEOPLE_PERSON_PARAM);
+  const changes = useLiveChanges(accountLiveKey('people'));
+  const [people, setPeople] = useState<readonly PersonView[] | undefined>(undefined);
+  const [presence, setPresence] = useState<readonly PersonPresence[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState<PersonPageRead | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [revoking, setRevoking] = useState<RevokeTarget | null>(null);
+  useEffect(() => {
+    let current = true;
+    void Promise.all([rpcClient.people.list({}), rpcClient.people.presence({})]).then(([listed, seen]) => {
+      if (!current) return;
+      if (listed.status === 'error') setError(refusalOf(listed.error, 'Read people'));
+      else if (seen.status === 'error') setError(refusalOf(seen.error, 'Read presence'));
+      else { setError(null); setPeople(listed.value); setPresence(seen.value); }
+    });
+    return () => { current = false; };
+  }, [changes, round]);
+  useEffect(() => {
+    setPageError(null);
+    if (!personId || !viewer) return;
+    let current = true;
+    const own = personId === viewer.principalId;
+    void Promise.all([rpcClient.people.get({ principalId: personId }), rpcClient.people.connections({ principalId: personId }), own ? rpcClient.people.notices({}) : null]).then(([read, connected, notices]) => {
+      if (!current) return;
+      if (read.status === 'error') setPageError(refusalOf(read.error, 'Open this person'));
+      else if (connected.status === 'error') setPageError(refusalOf(connected.error, 'Read what they connected'));
+      else if (notices?.status === 'error') setPageError(refusalOf(notices.error, 'Read your notices'));
+      else setPage({ personId, person: read.value.person, projects: read.value.projects, connections: connected.value, notices: notices ? notices.value : null });
+    });
+    return () => { current = false; };
+  }, [personId, viewer?.principalId, round]);
+  const place: PlaceName = (where) => {
+    const workspace = snapshot?.workspaces.find((entry) => entry.id === where.workspaceId);
+    const project = snapshot?.projects.find((entry) => entry.id === where.projectId);
+    if (!project) return null;
+    return workspace && workspace.id !== project.id ? `${workspace.name} in ${project.name}` : project.name;
+  };
+  if (!viewer) return <PageCanvas><p className="text-body text-muted-foreground">Loading people…</p></PageCanvas>;
+  if (!personId) return <PeoplePage viewer={viewer} people={people} presence={presence} place={place} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(settingsUrl('people'))} onOpen={(id) => navigateProductUrl(peopleUrl(id))} />;
+  const shown = page?.personId === personId ? page : null;
+  return <>
+    <PersonPage viewer={viewer} person={shown?.person} projects={shown?.projects ?? []} presence={presence.find((entry) => entry.principalId === personId)} connections={shown?.connections}
+      notices={shown?.notices ?? null} place={place} error={pageError} now={Date.now()} onBack={() => navigateProductUrl(peopleUrl(null))} onConfigure={() => navigateProductUrl(settingsUrl('people'))} onRevoke={setRevoking} />
+    {revoking && shown ? <RevokeCredentialDialog person={shown.person} target={revoking} own={shown.person.principalId === viewer.principalId} onClose={() => setRevoking(null)} onChanged={() => setRound((value) => value + 1)} /> : null}
+  </>;
+}
+
 /** One profile's usage reads for the Usage page, or why one failed. */
 async function profileUsage(id: string, name: string): Promise<ProfileUsage> {
   try {
@@ -1670,9 +1750,13 @@ function AccountProductRoute() {
       ?? (isGlobalView(route) && !projectSettings && (location.searchParams.has('project') || location.searchParams.has('workspace')) ? setProductRoute(new URL(location), route) : null);
     if (canonical) navigateProductUrl(canonical, 'replace');
   }, [location.href, route]);
+  // The person's presence says which workspace this tab shows: a project's own space when no workspace is named.
+  const shownWorkspace = isGlobalView(route) ? null : location.searchParams.get('workspace') ?? (route === 'agent' ? location.searchParams.get('project') : null);
+  useEffect(() => liveNotices.reportWhere(shownWorkspace), [shownWorkspace]);
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} />
     : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
+      : route === 'people' ? <AccountPeople />
       : route === 'machines' ? <AccountMachines />
       : route === 'browsers' ? <AccountBrowsers />
       : route === 'usage' ? <AccountUsage />

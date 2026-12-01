@@ -195,6 +195,21 @@ export function accountChangeNeedsStepUp(change: { current: AccountRole; next: A
   return change.next !== 'removed' && ACCOUNT_RANK[change.next] > ACCOUNT_RANK[change.current];
 }
 
+/** What a person has connected that their page revokes: browsers, passkeys, MCP clients and plugin sign-ins. */
+export type PersonCredentialKind = 'device' | 'passkey' | 'mcp-client' | 'plugin';
+
+/** Who may revoke what a person connected: anyone their own; another person's takes Manage the team, and an Owner's
+ * takes an Owner (design question 19). */
+export function whyRevokeCredential(change: { actor: AccountRole; target: AccountRole; own: boolean }): string | null {
+  return change.own ? null : whyAccount(change.actor, change.target === 'owner' ? 'account.owners' : 'account.team');
+}
+
+/** A device or passkey revoked from a person's page takes the actor's passkey (design question 20); an MCP client or a
+ * plugin sign-in takes none. */
+export function credentialRevokeNeedsStepUp(kind: PersonCredentialKind): boolean {
+  return kind === 'device' || kind === 'passkey';
+}
+
 /** Free email providers: allowing one would let anyone with a free address be invited. */
 export const PUBLIC_EMAIL_DOMAINS: readonly string[] = ['gmail.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'icloud.com', 'proton.me'];
 const DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/u;
@@ -496,6 +511,12 @@ export const PROCEDURE_POLICY = {
   'terminals.stop': resources,
   'people.list': view,
   'people.get': personal,
+  // Presence is filtered per viewer. Connections and revocations are anyone's own; another person's take the handler's
+  // `whyRevokeCredential`. Notices are the caller's own.
+  'people.presence': view,
+  'people.connections': personal,
+  'people.revoke': personal,
+  'people.notices': personal,
   'people.setAccountRole': { account: 'account.team' },
   'people.remove': { account: 'account.team' },
   // Leads manage members, and Owners and Admins in projects they are in: the handler applies `whyMembers`.

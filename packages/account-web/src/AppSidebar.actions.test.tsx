@@ -363,17 +363,17 @@ it('working inside a stack fades nothing; hovering a related row fades only its 
   expect(['menu-redesign', 'billing-export', 'other-work'].map(faded)).toEqual([false, false, false]);
 });
 
-it('rails Machines, Browsers, Usage and Settings; Settings opens Settings, and Inference, Plugins, Skills and Secrets live only there', async () => {
+it('rails People, Machines, Browsers, Usage and Settings; Settings opens Settings, and Inference, Plugins, Skills and Secrets live only there', async () => {
   const onView = vi.fn<AppSidebarProps['onView']>();
   const onOpenSettings = vi.fn<NonNullable<AppSidebarProps['onOpenSettings']>>();
   await act(() => root.render(<SidebarProvider persist={false}><AppSidebar view="usage" onView={onView} onOpenSettings={onOpenSettings} selected={null}
     projects={[{ id: 'project', name: 'Project', workspaces: [saved] }]} machines={[]} onSelectWorkspace={() => undefined} /></SidebarProvider>));
   const rail = Array.from(container.querySelectorAll('nav[aria-label="Navigate"] button'), (button) => button.getAttribute('aria-label'));
-  expect(rail.slice(1)).toEqual(['Projects', 'Machines', 'Browsers', 'Usage', 'Automations', 'Monitoring', 'Settings']);
+  expect(rail.slice(1)).toEqual(['Projects', 'People', 'Machines', 'Browsers', 'Usage', 'Automations', 'Monitoring', 'Settings']);
   expect(Array.from(container.querySelectorAll('nav[aria-label="Navigate"] button[aria-current="page"]'), (button) => button.getAttribute('aria-label'))).toEqual(['Usage']);
   await act(() => container.querySelector<HTMLButtonElement>('nav[aria-label="Navigate"] button[aria-label="Settings"]')!.click());
   expect(onOpenSettings).toHaveBeenCalledWith();
-  for (const [label, view] of [['Machines', 'machines'], ['Browsers', 'browsers'], ['Usage', 'usage']] as const) {
+  for (const [label, view] of [['People', 'people'], ['Machines', 'machines'], ['Browsers', 'browsers'], ['Usage', 'usage']] as const) {
     await act(() => container.querySelector<HTMLButtonElement>(`nav[aria-label="Navigate"] button[aria-label="${label}"]`)!.click());
     expect(onView).toHaveBeenLastCalledWith(view);
   }

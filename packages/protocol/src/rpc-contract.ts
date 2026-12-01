@@ -1794,6 +1794,70 @@ export const removePersonContract = gitspaceRpc
   .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** A person's presence as the caller may see it (TEAMS-DESIGN question 22): online while a tab of theirs holds the
+ * account directory socket open. To the person themself and to anyone sharing a project with them (Owners are in every
+ * project) it is full: since when, the workspace their newest tab reports (only one in a project the caller sees),
+ * and when a tab of theirs last connected. To anyone else it is `limited`: online or offline only. */
+export const PersonPresenceCodec = wire.object({
+  principalId: wire.string,
+  online: wire.boolean,
+  limited: wire.boolean,
+  since: wire.nullable(wire.string),
+  where: wire.nullable(wire.object({ projectId: wire.string, workspaceId: wire.string })),
+  lastSeen: wire.nullable(wire.string),
+});
+export type PersonPresence = InputOf<typeof PersonPresenceCodec>;
+export const listPresenceContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(PersonPresenceCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+const PersonCredentialKindCodec = wire.enum(['device', 'passkey', 'mcp-client', 'plugin']);
+/** What a person has connected, each revocable from their page. `devices`: their active browsers and other device
+ * grants, `lastUsed` when a tab of theirs last connected, `current` for the device asking. `mcpClients`: their MCP
+ * connections (`oauth` when the client signed in through OAuth). `pluginSignIns`: their Composio plugins, and plugins
+ * holding an OAuth sign-in. */
+export const PersonConnectionsCodec = wire.object({
+  devices: wire.array(wire.object({ deviceId: wire.string, kind: wire.enum(['browser', 'client']), label: wire.string, boundAt: wire.string, lastUsed: wire.nullable(wire.string), current: wire.boolean })),
+  passkeys: wire.array(wire.object({ credentialId: wire.string, label: wire.string, createdAt: wire.string, lastUsedAt: wire.nullable(wire.string) })),
+  mcpClients: wire.array(wire.object({ connectionId: wire.string, label: wire.string, capabilities: wire.array(wire.string), createdAt: wire.string, expiresAt: wire.nullable(wire.string), oauth: wire.boolean })),
+  pluginSignIns: wire.array(wire.object({ connectionId: wire.string, label: wire.string, via: wire.enum(['composio', 'oauth']), status: wire.string })),
+});
+export type PersonConnections = InputOf<typeof PersonConnectionsCodec>;
+/** Anyone reads their own; another person's takes Manage the team. */
+export const getPersonConnectionsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(PersonConnectionsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Revokes one thing a person connected: a device grant, a passkey, an MCP connection (its client grant too) or a plugin
+ * sign-in (a Composio plugin is disconnected; an OAuth plugin forgets its sign-in). Anyone revokes their own; another
+ * person's takes Manage the team, and an Owner's an Owner. A device or passkey takes a `team.credential.revoke` step-up
+ * (targets: the principal id, the kind, the id). The device asking is never revoked here. Each revocation appends to
+ * the account audit and leaves the person a notice. */
+export const revokePersonCredentialContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, kind: PersonCredentialKindCodec, id: wire.string }))
+  .output(wire.object({ kind: PersonCredentialKindCodec, id: wire.string, revokedAt: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** What was done to something the caller connected, newest first. `actor`: who did it, by name, else email. */
+export const PrincipalNoticeCodec = wire.object({
+  id: wire.integer({ min: 1 }),
+  at: wire.string,
+  actor: wire.string,
+  kind: wire.literal('credential.revoked'),
+  credential: wire.object({ kind: PersonCredentialKindCodec, label: wire.string }),
+});
+export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
+export const listPrincipalNoticesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(PrincipalNoticeCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 /** A person's place in a project. Owners lead every project without a row: `joinedVia: 'owner'`, no `addedBy`. */
 export const ProjectMemberCodec = wire.object({
   principalId: wire.string,
@@ -3098,7 +3162,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     models: listAvailableModelsContract,
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
-  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract },
+  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },

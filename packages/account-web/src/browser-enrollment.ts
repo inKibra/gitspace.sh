@@ -7,6 +7,8 @@ import { sendSigned } from '@gitspace/protocol/server-clock';
 import { currentDevice, deviceRejected } from './device-session.js';
 import { requestStepUp, type StepUp } from './passkeys.js';
 import { parseRecoveryKey } from './recovery-key.js';
+import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { z } from 'zod';
 
 const INVITATION_TTL_MS = 5 * 60_000;
 const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/u;
@@ -84,12 +86,14 @@ export interface PreparedBrowserInvitation {
   stepUp: StepUp;
 }
 
-export async function prepareBrowserInvitation(accountUrl: URL, view: DeviceView | undefined): Promise<PreparedBrowserInvitation> {
+/** Signs a delegating, account-wide browser invitation with this browser's key, living `ttlMs` and never outliving the
+ * browser's own access (`view`). */
+async function signBrowserInvitation(accountUrl: URL, view: DeviceView | undefined, ttlMs: number): Promise<SignedDeviceInvite> {
   const device = await currentDevice();
   if (!device || !canConnectBrowser(device, view)) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot grant full account access. Use your recovery key to connect another browser.');
   assertEnrollmentOrigin(new URL(device.enrollUrl), accountUrl);
   const now = Date.now();
-  const expiresAt = now + INVITATION_TTL_MS;
+  const expiresAt = now + ttlMs;
   const grantTtlMs = view?.expiresAt ? Date.parse(view.expiresAt) - expiresAt : null;
   if (grantTtlMs !== null && (!Number.isFinite(grantTtlMs) || grantTtlMs <= 0)) throw new DeviceEnrollmentError('EXPIRING_DEVICE', 'This browser’s access expires too soon. Connect with your recovery key instead.');
   const invite: DeviceInvite = {
@@ -97,7 +101,55 @@ export async function prepareBrowserInvitation(accountUrl: URL, view: DeviceView
     capabilities: [...BROWSER_GRANT_CAPABILITIES], canDelegate: true, issuedAt: now, expiresAt, grantTtlMs, enrollUrl: device.enrollUrl,
   };
   const signature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, Uint8Array.from(deviceInvitePayload(invite)))));
-  return { invite: { invite, signature, issuer: { kind: 'device', deviceId: device.deviceId } }, stepUp: await requestStepUp({ purpose: 'browser-invitation.create', targets: [invite.inviteId] }) };
+  return { invite, signature, issuer: { kind: 'device', deviceId: device.deviceId } };
+}
+
+export async function prepareBrowserInvitation(accountUrl: URL, view: DeviceView | undefined): Promise<PreparedBrowserInvitation> {
+  const invite = await signBrowserInvitation(accountUrl, view, INVITATION_TTL_MS);
+  return { invite, stepUp: await requestStepUp({ purpose: 'browser-invitation.create', targets: [invite.invite.inviteId] }) };
+}
+
+/** A team invitation's link, signed by this browser and not yet sent: `token` goes to `invites.create` or
+ * `invites.resend` with a `team.invite.create` step-up naming `inviteId`. */
+export interface SignedTeamInvitation { inviteId: string; token: string }
+
+/** Signs a team invitation's link (map §4 step 1): a delegating browser invitation living `TEAM_INVITE_TTL_MS`, so the
+ * browser it admits can enroll its person's passkey. */
+export async function signTeamInvitation(accountUrl: URL, view: DeviceView | undefined): Promise<SignedTeamInvitation> {
+  const signed = await signBrowserInvitation(accountUrl, view, TEAM_INVITE_TTL_MS);
+  return { inviteId: signed.invite.inviteId, token: encodeDeviceInviteToken(signed) };
+}
+
+/** The team invitation a `#join=` link carries: its token and the invite id the join page reads. Null for a page with
+ * no `#join=`. */
+export function joinTokenFromLocation(pageUrl: URL): { token: string; inviteId: string } | null {
+  const token = new URLSearchParams(pageUrl.hash.slice(1)).get('join');
+  if (token === null) return null;
+  const invite = decodeDeviceInviteToken(token);
+  if (!invite || invite.invite.kind !== 'browser') throw new DeviceEnrollmentError('INVALID_TOKEN', 'This invitation link is damaged. Ask whoever invited you for a new one.');
+  return { token, inviteId: invite.invite.inviteId };
+}
+
+const teamInvitePreviewSchema = z.object({
+  status: z.literal('ok'),
+  value: z.object({
+    team: z.string(), email: z.string(), accountRole: z.enum(['owner', 'admin', 'member']), inviter: z.string().nullable(),
+    status: z.enum(['pending', 'accepted', 'revoked', 'expired']), expiresAt: z.string(),
+  }),
+});
+const refusalSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
+/** What a team invitation is for: `team`, the account handle it joins; `inviter`, its sender's name (null when unnamed). */
+export type TeamInvitePreview = z.infer<typeof teamInvitePreviewSchema>['value'];
+
+/** Reads the invitation `inviteId` from this account host (`GET /v1/team-invites/<id>`), signed in or not. */
+export async function teamInvitePreview(inviteId: string, pageUrl: URL): Promise<TeamInvitePreview> {
+  const response = await fetch(new URL(`/v1/team-invites/${encodeURIComponent(inviteId)}`, pageUrl.origin), { redirect: 'error', cache: 'no-store' });
+  const body: unknown = await response.json().catch(() => null);
+  const parsed = teamInvitePreviewSchema.safeParse(body);
+  if (parsed.success) return parsed.data.value;
+  const refused = refusalSchema.safeParse(body);
+  if (refused.success) throw new DeviceEnrollmentError(refused.data.error.code, refused.data.error.message);
+  throw new DeviceEnrollmentError('INVITATION_FAILED', `Could not read the invitation (HTTP ${response.status}).`);
 }
 
 /** Registers a prepared invitation with its step-up proof (null when none is due) and answers the single-use link. */

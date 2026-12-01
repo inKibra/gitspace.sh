@@ -427,6 +427,8 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'team.person.remove',
   /** Create or resend a team invitation, whose link admits a browser as a new person; target: the link's invite id. */
   'team.invite.create',
+  /** Revoke a person's device or passkey from their page; targets: their principal id, `device` or `passkey`, its id. */
+  'team.credential.revoke',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;
@@ -554,7 +556,7 @@ export function requiredCapability(procedurePath: string, kind: 'query' | 'mutat
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';
   if (procedurePath.startsWith('machine.') && kind === 'mutation') return 'fleet.control';
-  if (procedurePath.startsWith('devices.') && kind === 'mutation') return 'devices.manage';
+  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke') return 'devices.manage';
   if (procedurePath.startsWith('deployment.') && kind === 'mutation') return 'deployment.control';
   return kind === 'mutation' ? 'rpc.write' : 'rpc.read';
 }

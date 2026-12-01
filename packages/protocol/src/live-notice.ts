@@ -12,8 +12,12 @@ export type LiveNotice = z.infer<typeof liveNoticeSchema>;
 
 /** Keys one socket may watch at once. */
 export const MAX_LIVE_SUBSCRIPTIONS = 128;
-/** Tab → live object, on the account directory socket. */
-export const liveClientMessageSchema = z.object({ type: z.enum(['subscribe', 'unsubscribe']), keys: z.array(liveKeySchema).min(1).max(MAX_LIVE_SUBSCRIPTIONS) });
+/** Tab → live object, on the account directory socket: live subscriptions, and the workspace the tab shows (null on a
+ * page without one), which the person's presence reports as where they are. */
+export const liveClientMessageSchema = z.union([
+  z.object({ type: z.enum(['subscribe', 'unsubscribe']), keys: z.array(liveKeySchema).min(1).max(MAX_LIVE_SUBSCRIPTIONS) }),
+  z.object({ type: z.literal('presence'), workspace: scope.nullable() }),
+]);
 export type LiveClientMessage = z.infer<typeof liveClientMessageSchema>;
 /** Live object → tab, on the account directory socket beside directory events. */
 export const liveNoticeMessageSchema = liveNoticeSchema.extend({ type: z.literal('notice') });
@@ -25,7 +29,8 @@ export function liveKeyId(key: LiveKey): string {
   return `account:${key.resource}`;
 }
 
-/** Account-wide resources: `settings`, `inference`, `cloud-images`, `machines`, `projects`, `provider-login:<flowId>`. */
+/** Account-wide resources: `settings`, `inference`, `cloud-images`, `machines`, `projects`, `people` (presence),
+ * `provider-login:<flowId>`. */
 export function accountLiveKey(resource: string): LiveKey {
   return { project: null, workspace: null, resource };
 }

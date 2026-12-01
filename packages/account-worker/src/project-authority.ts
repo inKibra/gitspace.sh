@@ -26,12 +26,12 @@ import type { ExportedEnvironment, ExportedLogs, SharedEnvironment, SharedEnviro
 import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName } from '@gitspace/runtime-workspace-do';
 import { LifecycleMutationSchema, LifecycleStateSchema, type LifecycleState } from '@gitspace/protocol-environment';
 import { LiveChanges } from './live-changes.js';
-import { liveClientMessageSchema, liveKeyId, liveNoticeSchema, MAX_LIVE_SUBSCRIPTIONS, type LiveKey, type LiveNotice, type LiveNoticeMessage } from '@gitspace/protocol/live-notice';
+import { accountLiveKey, liveClientMessageSchema, liveKeyId, liveNoticeSchema, MAX_LIVE_SUBSCRIPTIONS, type LiveKey, type LiveNotice, type LiveNoticeMessage } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
-import type { ProjectRoleView } from '@gitspace/protocol/rpc-contract';
+import type { PersonPresence, ProjectRoleView } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -85,9 +85,16 @@ const directorySocketAttachmentSchema = z.object({
   accountRole: z.enum(ACCOUNT_ROLES).optional(),
   /** Hashes of the live keys this tab watches (`liveKeyHash`). */
   live: z.array(z.number()).default([]),
+  /** When the socket opened: its person has been online since their earliest open socket. Absent on sockets opened
+   * before presence existed. */
+  connectedAt: z.number().optional(),
+  /** The workspace the tab reports it shows (`presence` messages); null on a page without one. */
+  where: z.string().nullable().default(null),
 });
 type DirectorySocketAttachment = z.infer<typeof directorySocketAttachmentSchema>;
 const DIRECTORY_ATTACHMENT_VERSION = 3;
+/** A device's directory socket records the device's last use in the vault at most this often (TEAMS-DESIGN question 22). */
+const LAST_USE_INTERVAL_MS = 5 * 60_000;
 
 function directoryAttachment(socket: WebSocket): DirectorySocketAttachment | null {
   const parsed = directorySocketAttachmentSchema.safeParse(socket.deserializeAttachment());
@@ -993,7 +1000,16 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const { device, principalId, accountRole } = authorized.value;
-    server.serializeAttachment({ version: DIRECTORY_ATTACHMENT_VERSION, userId: this.env.ACCOUNT_ID, deviceId: device.deviceId, generation: device.generation, principalId, accountRole, live: [] } satisfies DirectorySocketAttachment);
+    const connectedAt = Date.now();
+    server.serializeAttachment({ version: DIRECTORY_ATTACHMENT_VERSION, userId: this.env.ACCOUNT_ID, deviceId: device.deviceId, generation: device.generation, principalId, accountRole, live: [], connectedAt, where: null } satisfies DirectorySocketAttachment);
+    this.presenceChanged();
+    // The device's last use, written at most every five minutes; an object woken from hibernation forgets when it last
+    // wrote, so it may write once more.
+    if (connectedAt - (this.lastUseWritten.get(device.deviceId) ?? 0) >= LAST_USE_INTERVAL_MS) {
+      this.lastUseWritten.set(device.deviceId, connectedAt);
+      this.ctx.waitUntil(accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).recordDeviceUse(device.deviceId, connectedAt)
+        .catch((failure: unknown) => console.error(JSON.stringify({ event: 'device_use_unrecorded', message: failure instanceof Error ? failure.message : String(failure) }))));
+    }
     const view = this.directoryView({ principalId, accountRole });
     const shown = visibleDirectory(this.directory.snapshot(this.list()), view);
     this.seedSlices(view, shown);
@@ -1008,12 +1024,17 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    // Client messages are live subscriptions; identity is server-owned.
+    // Client messages are live subscriptions and the workspace the tab shows; identity is server-owned.
     let decoded: unknown = null;
     try { if (typeof message === 'string') decoded = JSON.parse(message); } catch { /* Rejected below. */ }
     const request = liveClientMessageSchema.safeParse(decoded);
     const attachment = directoryAttachment(socket);
     if (!request.success || !attachment) { socket.close(1003, 'Unsupported directory message'); return; }
+    if (request.data.type === 'presence') {
+      socket.serializeAttachment({ ...attachment, where: request.data.workspace });
+      this.presenceChanged();
+      return;
+    }
     const live = new Set(attachment.live);
     for (const key of request.data.keys) {
       if (request.data.type === 'subscribe') live.add(liveKeyHash(key));
@@ -1023,8 +1044,55 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     socket.serializeAttachment({ ...attachment, live: [...live] });
   }
 
-  webSocketClose(socket: WebSocket): void { socket.close(); }
-  webSocketError(socket: WebSocket): void { socket.close(1011, 'Directory socket failed'); }
+  webSocketClose(socket: WebSocket): void {
+    socket.close();
+    this.presenceChanged();
+  }
+  webSocketError(socket: WebSocket): void {
+    socket.close(1011, 'Directory socket failed');
+    this.presenceChanged();
+  }
+
+  /** When each device's socket last recorded its use in the vault. */
+  private readonly lastUseWritten = new Map<string, number>();
+  /** Tabs watching `people` read presence again. */
+  private presenceChanged(): void {
+    this.liveNotices([{ ...accountLiveKey('people'), version: Date.now() }]);
+  }
+
+  /**
+   * The account's people's presence as `viewer` may see it (TEAMS-DESIGN question 22): a person is online while a
+   * directory socket of theirs is open. `viewer` sees full presence for themself and anyone they share a project with
+   * (an Owner is in every project): since when, the workspace their newest tab shows when `viewer` sees its project,
+   * and `lastSeen` (the vault's last use). Anyone else is limited to online or offline.
+   */
+  presence(viewer: ProjectViewer, people: readonly { principalId: string; accountRole: AccountRole }[], lastSeen: Readonly<Record<string, number>>): PersonPresence[] {
+    const tabs = new Map<string, { since: number; newest: number; where: string | null }>();
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = socket.readyState === WebSocket.OPEN ? directoryAttachment(socket) : null;
+      const principalId = attachment ? socketViewer(socket)?.principalId : undefined;
+      if (!attachment || principalId === undefined) continue;
+      const opened = attachment.connectedAt ?? 0;
+      const tab = tabs.get(principalId);
+      const newer = !tab || opened >= tab.newest;
+      tabs.set(principalId, { since: Math.min(tab?.since ?? opened, opened), newest: newer ? opened : tab.newest, where: newer ? attachment.where : tab.where });
+    }
+    const mine = viewer.accountRole === 'owner' ? null : new Set(this.memberships(viewer.principalId).keys());
+    return people.map((person) => {
+      const tab = tabs.get(person.principalId);
+      const shared = person.principalId === viewer.principalId || mine === null
+        || (person.accountRole === 'owner' ? mine.size > 0 : [...this.memberships(person.principalId).keys()].some((projectId) => mine.has(projectId)));
+      if (!shared) return { principalId: person.principalId, online: tab !== undefined, limited: true, since: null, where: null, lastSeen: null };
+      const projectId = tab?.where ? this.locateWorkspace(tab.where, viewer) : null;
+      const seen = lastSeen[person.principalId];
+      return {
+        principalId: person.principalId, online: tab !== undefined, limited: false,
+        since: tab && tab.since > 0 ? new Date(tab.since).toISOString() : null,
+        where: projectId !== null && tab?.where ? { projectId, workspaceId: tab.where } : null,
+        lastSeen: seen === undefined ? null : new Date(seen).toISOString(),
+      };
+    });
+  }
 
   /** The directory slices last sent to each group of sockets (`DirectoryView.key`), by slice key: a change sends a
    * group only the slices whose content differs. The Owner's are kept with no Owner's tab open, as they were before

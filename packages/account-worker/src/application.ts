@@ -144,8 +144,8 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { accountChangeNeedsStepUp, allowedDomainRefusal, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, type AccountRole } from '@gitspace/protocol/teams';
-import type { AllowedDomain, PersonView, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
+import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
@@ -344,10 +344,13 @@ export interface AccountAuditEntry {
   kind: 'person.role' | 'person.remove' | 'domain.add' | 'domain.remove'
     | 'project.member.add' | 'project.member.role' | 'project.member.remove' | 'project.member.join'
     | 'project-role.create' | 'project-role.update' | 'project-role.delete'
-    | 'invite.create' | 'invite.resend' | 'invite.revoke';
+    | 'invite.create' | 'invite.resend' | 'invite.revoke'
+    | 'credential.revoke';
   subject: string | null;
   detail: Readonly<Record<string, string | readonly string[] | null>>;
 }
+/** A `credential.revoked` notice's detail: what was revoked. */
+const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -744,6 +747,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor_principal TEXT NOT NULL, kind TEXT NOT NULL,
           subject_principal TEXT, detail_json TEXT NOT NULL
         );
+        -- What was done to something a principal connected, for them to read (TEAMS-DESIGN question 17).
+        CREATE TABLE IF NOT EXISTS principal_notices (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, principal_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+          actor_principal TEXT NOT NULL, detail_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS principal_notices_by_principal ON principal_notices(principal_id, id);
+        -- When a device's tab last opened the account directory socket, written at most every five minutes per device.
+        CREATE TABLE IF NOT EXISTS device_use (device_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
         -- A team invitation: the browser invitation of the same id holds its link's status, expiry and principal. A
         -- resend moves the row to its new link's id. memberships_applied: its projects and the person's onboarding were
         -- applied after they joined.
@@ -1263,6 +1274,137 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Records a team change made in another object (project members and roles, in the project index), after it. */
   appendAccountAudit(entry: AccountAuditEntry): void {
     this.audit(entry);
+  }
+
+  /** What `principalId` connected that the vault holds: their active device grants other than MCP clients, their
+   * active passkeys, and their MCP connections whose client grant is active. `askingDeviceId` is marked current. */
+  personConnections(principalId: string, askingDeviceId: string): Omit<PersonConnections, 'pluginSignIns'> {
+    const config = this.config();
+    if (!config) throw new Error('Vault is not configured');
+    const { sql } = this.ctx.storage;
+    const verifier = this.verifier();
+    const theirs = (deviceId: string) => this.currentDeviceGrant(deviceId) !== null && verifier.authorPrincipal(deviceId) === principalId;
+    const iso = (at: number | null) => at === null ? null : new Date(at).toISOString();
+    const connections = sql.exec<{ id: string; label: string; device_id: string; created_at: string; oauth_json: string | null }>('SELECT id, label, device_id, created_at, oauth_json FROM mcp_connections ORDER BY created_at, id').toArray();
+    const clients = new Set(connections.map((row) => row.device_id));
+    const used = new Map(sql.exec<{ device_id: string; last_used_at: number }>('SELECT device_id, last_used_at FROM device_use').toArray().map((row) => [row.device_id, row.last_used_at]));
+    return {
+      devices: this.listDeviceGrants().filter((record) => !clients.has(record.binding.deviceId) && theirs(record.binding.deviceId)).map((record) => ({
+        deviceId: record.binding.deviceId, kind: record.invite.invite.kind, label: record.binding.label, boundAt: new Date(record.binding.boundAt).toISOString(),
+        lastUsed: iso(used.get(record.binding.deviceId) ?? null), current: record.binding.deviceId === askingDeviceId,
+      })),
+      passkeys: this.passkeys.activeFor(config.user_id, principalId).map((passkey) => ({ credentialId: passkey.credentialId, label: passkey.label, createdAt: new Date(passkey.createdAt).toISOString(), lastUsedAt: iso(passkey.lastUsedAt) })),
+      mcpClients: connections.filter((row) => theirs(row.device_id)).flatMap((row) => {
+        const record = this.deviceGrant(row.device_id);
+        return record ? [{ connectionId: row.id, label: row.label, capabilities: [...record.invite.invite.capabilities], createdAt: row.created_at, expiresAt: iso(deviceGrantExpiresAt(record)), oauth: row.oauth_json !== null }] : [];
+      }),
+    };
+  }
+
+  /** Which of `connectionIds` (plugin connections) hold an OAuth sign-in. */
+  mcpSignedIn(connectionIds: readonly string[]): string[] {
+    return connectionIds.filter((connectionId) => this.mcpOAuthRow(connectionId) !== undefined);
+  }
+
+  /**
+   * Revokes one device grant, passkey or MCP connection of `principalId` as `actor`, decided and written in one
+   * transaction: the actor's role (read here) must allow it (`whyRevokeCredential`), the thing must be the person's,
+   * the device asking is never revoked, a device or passkey spends the actor's `team.credential.revoke` step-up, and
+   * the revocation is audited and noticed (`recordCredentialRevocation`). A device's sessions, and machines paired
+   * through it, end as `revokeDeviceGrant` ends them; an MCP connection's client grant is revoked with it.
+   */
+  async revokePrincipalCredential(input: { principalId: string; kind: Exclude<PersonCredentialKind, 'plugin'>; id: string; actor: TeamActor }): Promise<CredentialVaultResult<{ revokedAt: number }>> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const { sql } = this.ctx.storage;
+    const notFound = publicError('CREDENTIAL_NOT_FOUND', `No such ${input.kind === 'mcp-client' ? 'MCP client' : input.kind} is connected for this person`);
+    const verifier = this.verifier();
+    const theirs = (deviceId: string) => this.deviceGrant(deviceId)?.revokedAt === null && verifier.authorPrincipal(deviceId) === input.principalId;
+    const decided = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedAt: number; deviceId: string | null }> => {
+      const refusal = this.credentialRevokeRefusal(input.actor.principalId, input.principalId);
+      if (refusal) return publicError('ACCOUNT_ROLE_FORBIDDEN', refusal);
+      if (credentialRevokeNeedsStepUp(input.kind)) {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, proof: input.actor.stepUp, action: { purpose: 'team.credential.revoke', targets: [input.principalId, input.kind, input.id] } });
+        if (stepped.status === 'error') return stepped;
+      }
+      const revokedAt = Date.now();
+      if (input.kind === 'passkey') {
+        const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id);
+        if (label === null) return notFound;
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label });
+        return { status: 'ok', value: { revokedAt, deviceId: null } };
+      }
+      if (input.kind === 'device') {
+        if (input.id === input.actor.deviceId) return publicError('CURRENT_DEVICE', 'This is the browser you’re using: sign out here instead');
+        const record = this.deviceGrant(input.id);
+        if (!record || !theirs(input.id) || sql.exec('SELECT 1 FROM mcp_connections WHERE device_id = ?', input.id).toArray().length) return notFound;
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: record.binding.label });
+        return { status: 'ok', value: { revokedAt, deviceId: input.id } };
+      }
+      const row = sql.exec<{ label: string; device_id: string }>('SELECT label, device_id FROM mcp_connections WHERE id = ?', input.id).toArray()[0];
+      if (!row || !theirs(row.device_id)) return notFound;
+      this.recordDeviceRevocation(row.device_id);
+      sql.exec('DELETE FROM mcp_connections WHERE id = ?', input.id);
+      sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', input.id);
+      this.advanceMcpAccessRevision();
+      this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: row.label });
+      return { status: 'ok', value: { revokedAt, deviceId: row.device_id } };
+    });
+    if (decided.status === 'error') return decided;
+    // A device is revoked here, with nothing awaited since the decision, so `revokeDeviceGrant` still finds the machines
+    // paired through it.
+    if (input.kind === 'device' && decided.value.deviceId) {
+      const revoked = await this.revokeDeviceGrant(decided.value.deviceId);
+      if (revoked.status === 'error') return revoked;
+    } else if (decided.value.deviceId) await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(decided.value.deviceId);
+    return { status: 'ok', value: { revokedAt: decided.value.revokedAt } };
+  }
+
+  /** Why `actor` can't revoke what `principalId` connected (`whyRevokeCredential`), with both read here; null when they may. */
+  credentialRevokeRefusal(actor: string, principalId: string): string | null {
+    const actorRole = this.activeRole(actor);
+    if (!actorRole) return 'Not a user of this account';
+    const targetRole = this.activeRole(principalId);
+    if (!targetRole) return 'No such person is on this account';
+    return whyRevokeCredential({ actor: actorRole, target: targetRole, own: actor === principalId });
+  }
+
+  /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
+   * person's connection store, is recorded after it. */
+  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string }): void {
+    const at = Date.now();
+    const detail = { kind: input.kind, id: input.id, label: input.label };
+    this.audit({ actor: input.actor, kind: 'credential.revoke', subject: input.principalId, detail });
+    this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
+  }
+
+  /** `principalId`'s notices, newest first; the actor is named by display name, else email, else id. */
+  principalNotices(principalId: string): PrincipalNotice[] {
+    return this.ctx.storage.sql.exec<{ id: number; at: number; detail_json: string; actor: string }>(`
+      SELECT n.id, n.at, n.detail_json, COALESCE(p.display_name, p.email, n.actor_principal) AS actor
+      FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
+      WHERE n.principal_id = ? ORDER BY n.id DESC LIMIT 100
+    `, principalId).toArray().map((row) => {
+      const detail = credentialNoticeDetailSchema.parse(JSON.parse(row.detail_json));
+      return { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor, kind: 'credential.revoked', credential: { kind: detail.kind, label: detail.label } };
+    });
+  }
+
+  /** Records that `deviceId`'s tab opened the account directory socket at `at`. The project index calls it at most
+   * every five minutes per device (TEAMS-DESIGN question 22). */
+  recordDeviceUse(deviceId: string, at: number): void {
+    this.ctx.storage.sql.exec('INSERT INTO device_use(device_id, last_used_at) VALUES (?, ?) ON CONFLICT(device_id) DO UPDATE SET last_used_at = MAX(last_used_at, excluded.last_used_at)', deviceId, at);
+  }
+
+  /** When a device of each principal last opened the account directory socket. */
+  principalsLastSeen(): Record<string, number> {
+    const verifier = this.verifier();
+    const seen: Record<string, number> = {};
+    for (const row of this.ctx.storage.sql.exec<{ device_id: string; last_used_at: number }>('SELECT device_id, last_used_at FROM device_use').toArray()) {
+      const principalId = verifier.authorPrincipal(row.device_id);
+      seen[principalId] = Math.max(seen[principalId] ?? 0, row.last_used_at);
+    }
+    return seen;
   }
 
   allowedDomains(): AllowedDomain[] {

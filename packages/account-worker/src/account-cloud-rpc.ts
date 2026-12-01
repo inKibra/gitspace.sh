@@ -47,7 +47,7 @@ import { readCloudShipPlan } from './cloud-ship-plan.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
+import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 import { projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
@@ -427,10 +427,8 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   const revoke = server.implement(revokeDeviceContract).handler(async ({ input, errors }) => {
     try {
       const holder = (await currentView()).devicePrincipal(input.deviceId);
-      if (holder && holder.principalId !== principalId) {
-        const why = whyAccount(accountRole, holder.accountRole === 'owner' ? 'account.owners' : 'account.team');
-        if (why !== null) throw new Error(why);
-      }
+      const why = holder ? whyRevokeCredential({ actor: accountRole, target: holder.accountRole, own: holder.principalId === principalId }) : null;
+      if (why !== null) throw new Error(why);
       const result = await vault.revokeDeviceGrant(input.deviceId);
       if (result.status === 'error') throw new Error(result.error.message);
       return ok({ deviceId: result.value.deviceId, revokedAt: new Date(result.value.revokedAt).toISOString() });

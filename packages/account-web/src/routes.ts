@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
+const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'people', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
 export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
 export type AppView = Exclude<ProductRoute, 'settings'>;
 
@@ -8,6 +8,7 @@ export const PRODUCT_ROUTE_LABELS: Record<ProductRoute, string> = {
   agent: 'Workspace',
   board: 'Board',
   projects: 'Projects',
+  people: 'People',
   machines: 'Machines',
   browsers: 'Browsers',
   usage: 'Usage',
@@ -27,6 +28,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   board: '/board',
   projects: '/projects',
   machines: '/machines',
+  people: '/people',
   browsers: '/browsers',
   usage: '/usage',
   automations: '/automations',
@@ -81,6 +83,8 @@ export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string>
 export const AUTOMATIONS_PROJECT_PARAM = 'for';
 /** The run whose detail the Automations page opens. */
 export const AUTOMATIONS_RUN_PARAM = 'run';
+/** The person whose page the People page opens; absent, it lists everyone. */
+export const PEOPLE_PERSON_PARAM = 'person';
 /** How the board groups its columns: `state`, `phase` or `project`. */
 export const BOARD_GROUP_PARAM = 'group';
 /** The projects the board's Project filter picked, comma-separated; absent, this browser's last pick. */
@@ -124,6 +128,7 @@ export function setProductRoute(url: URL, route: ProductRoute): URL {
     for (const name of [SETTINGS_PAGE_PARAM, 'section', 'mode', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
   }
   if (route !== 'automations') { url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM); url.searchParams.delete(AUTOMATIONS_RUN_PARAM); }
+  if (route !== 'people') url.searchParams.delete(PEOPLE_PERSON_PARAM);
   if (route !== 'board') { url.searchParams.delete(BOARD_GROUP_PARAM); url.searchParams.delete(BOARD_PROJECTS_PARAM); url.searchParams.delete(BOARD_VIEW_PARAM); }
   if (isGlobalView(route)) {
     url.searchParams.delete('project');
@@ -179,6 +184,14 @@ export function browserPluginsUrl(pairFor?: string): URL {
   const url = settingsUrl('plugins');
   url.searchParams.set('tab', 'browsers');
   if (pairFor) url.searchParams.set('pair', pairFor);
+  return url;
+}
+
+/** The People page, or `principalId`'s page on it. */
+export function peopleUrl(principalId: string | null): URL {
+  const url = setProductRoute(new URL(window.location.href), 'people');
+  if (principalId) url.searchParams.set(PEOPLE_PERSON_PARAM, principalId);
+  else url.searchParams.delete(PEOPLE_PERSON_PARAM);
   return url;
 }
 

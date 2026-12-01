@@ -129,6 +129,20 @@ export class PasskeyVault {
     return this.host.storage.sql.exec<PasskeyRow>('SELECT * FROM passkeys WHERE COALESCE(principal_id, ?) = ? ORDER BY rowid', ownerId, principalId).toArray();
   }
 
+  /** `principalId`'s active passkeys; rows from before principals belong to the owner, `ownerId`. */
+  activeFor(ownerId: string, principalId: string): PasskeyView[] {
+    return this.principalPasskeys(ownerId, principalId).filter((row) => row.revoked_at === null).map((row) => this.view(row));
+  }
+
+  /** Revokes `principalId`'s active passkey `credentialId` and returns its label; null when they hold no such active
+   * passkey. Runs in the caller's transaction. */
+  revokeFor(ownerId: string, principalId: string, credentialId: string): string | null {
+    const row = this.passkey(credentialId);
+    if (!row || row.revoked_at !== null || (row.principal_id ?? ownerId) !== principalId) return null;
+    this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ? WHERE credential_id = ?', Date.now(), credentialId);
+    return this.registration(row).registration.label;
+  }
+
   private registration(row: PasskeyRow): SignedPasskeyRegistration {
     return signedPasskeyRegistrationSchema.parse(JSON.parse(row.registration_json));
   }

@@ -1,66 +1,83 @@
 // Settings › People & roles: the account's people with their account role, passkeys and last passkey use; the email
-// domains invitations may go to; and the role editor (fixed account roles; Lead fixed, the other project roles
-// editable, custom roles added). Every role sees the page; Owners and Admins change people and domains, Owners
-// change Owners, and a Member reads, each refused action saying which role refuses it.
+// domains invitations may go to and the open invitations; and the role editor (fixed account roles; Lead fixed, the
+// other project roles editable, custom roles added). Every role sees the page; Owners and Admins invite and change
+// people and domains, Owners change and invite Owners, and a Member reads, each refused action saying which role
+// refuses it.
 import { Badge, Button, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
-import { Check, Mail01, Plus, Trash01, UserPlus01, XClose } from '@untitledui/icons';
+import { Check, Mail01, Plus, RefreshCw01, Trash01, UserPlus01, XClose } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { AllowedDomain, PersonView, ProjectRoleView } from '@gitspace/protocol/rpc-contract';
+import type { DeviceView } from '@gitspace/protocol';
+import type { AllowedDomain, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import {
   ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountRoleName, isAccountRole, lastOwnerRefusal, whyAccount, whyChangeAccountRole, type AccountRole,
 } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { rpcClient } from '../rpc-client.js';
+import type { SettingsPageProps } from '../SettingsPage.js';
 import { useViewer } from '../SynchronizationProvider.js';
-import { AllowDomainDialog, DeleteRoleDialog, NewRoleFlow, RemoveDomainDialog, RemovePersonFlow, RoleChangeDialog, personName } from './team-flows.js';
+import { AllowDomainDialog, DeleteRoleDialog, InviteActionDialog, InviteFlow, NewRoleFlow, RemoveDomainDialog, RemovePersonFlow, RoleChangeDialog, personName, type InviteProject } from './team-flows.js';
 import { Act, FlowError, Note, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 const TABS = ['people', 'invites', 'roles'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABEL: Readonly<Record<Tab, string>> = { people: 'People', invites: 'Invites', roles: 'Roles' };
-/** Invitations arrive with their own release; until then the button stays, disabled, saying so. */
-const INVITES_PENDING = 'Inviting people isn’t available yet: it arrives in a later GitSpace release.';
+/** Sent on `window` when an invitation is made from the page header, so the page reads its invitations again. */
+const INVITES_CHANGED_EVENT = 'gitspace:team-invites-changed';
 
-/** Invite people, in the page header. */
-export function InvitePeopleAction() {
-  return <Act reason={INVITES_PENDING} variant="primary" leadingIcon={glyph(UserPlus01)}>Invite people</Act>;
+/** Invite people, in the page header: Owners and Admins; the link is signed by this browser (`devices`' current one). */
+export function InvitePeopleAction({ devices, projects }: Pick<SettingsPageProps, 'devices' | 'projects'>) {
+  const viewer = useViewer();
+  const [open, setOpen] = useState(false);
+  return <>
+    <Act reason={viewer ? whyAccount(viewer.accountRole, 'account.team') : 'Loading who you are…'} variant="primary" leadingIcon={glyph(UserPlus01)} onClick={() => setOpen(true)}>Invite people</Act>
+    {open && viewer ? <InviteFlow viewer={viewer} view={devices?.find((device) => device.current)} projects={projects} onClose={() => setOpen(false)}
+      onSent={() => window.dispatchEvent(new Event(INVITES_CHANGED_EVENT))} /> : null}
+  </>;
 }
 
-export function PeopleAndRolesPage() {
+export function PeopleAndRolesPage({ devices, projects }: Pick<SettingsPageProps, 'devices' | 'projects'>) {
   const viewer = useViewer();
   if (!viewer) return <Note>Loading people…</Note>;
-  return <PeopleAndRoles viewerId={viewer.principalId} role={viewer.accountRole} />;
+  return <PeopleAndRoles viewerId={viewer.principalId} role={viewer.accountRole} projects={projects} view={devices?.find((device) => device.current)} />;
 }
 
-interface TeamState { people: readonly PersonView[]; domains: readonly AllowedDomain[]; roles: readonly ProjectRoleView[] }
+/** `invites`: null for a viewer who can't manage the team, who doesn't read them. */
+interface TeamState { people: readonly PersonView[]; domains: readonly AllowedDomain[]; roles: readonly ProjectRoleView[]; invites: readonly TeamInvite[] | null }
 
-/** The page for the viewer `viewerId`, whose account role is `role`. */
-export function PeopleAndRoles({ viewerId, role }: { viewerId: string; role: AccountRole }) {
+/** The page for the viewer `viewerId`, whose account role is `role`; `projects`, the projects they see, and `view`, this
+ * browser's device, which signs a resent invitation's link. */
+export function PeopleAndRoles({ viewerId, role, projects, view }: { viewerId: string; role: AccountRole; projects: readonly InviteProject[]; view: DeviceView | undefined }) {
   const [tab, setTab] = useState<Tab>(() => TABS.find((entry) => entry === new URLSearchParams(window.location.search).get('tab')) ?? 'people');
   const [state, setState] = useState<TeamState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     let current = true;
-    void Promise.all([rpcClient.people.list({}), rpcClient.team.domains.list({}), rpcClient.projectRoles.list({})]).then(([people, domains, roles]) => {
+    const invites = whyAccount(role, 'account.team') === null ? rpcClient.invites.list({}) : Promise.resolve(null);
+    void Promise.all([rpcClient.people.list({}), rpcClient.team.domains.list({}), rpcClient.projectRoles.list({}), invites]).then(([people, domains, roles, sent]) => {
       if (!current) return;
       if (people.status === 'error') setError(refusalOf(people.error, 'Read people'));
       else if (domains.status === 'error') setError(refusalOf(domains.error, 'Read allowed domains'));
       else if (roles.status === 'error') setError(refusalOf(roles.error, 'Read project roles'));
-      else { setError(null); setState({ people: people.value.filter((person) => person.status !== 'removed'), domains: domains.value, roles: roles.value }); }
+      else if (sent?.status === 'error') setError(refusalOf(sent.error, 'Read invitations'));
+      else { setError(null); setState({ people: people.value.filter((person) => person.status !== 'removed'), domains: domains.value, roles: roles.value, invites: sent ? sent.value : null }); }
     });
     return () => { current = false; };
-  }, [round]);
+  }, [round, role]);
   const reload = () => setRound((value) => value + 1);
-  const count: Partial<Record<Tab, number>> = { people: state?.people.length };
+  useEffect(() => {
+    window.addEventListener(INVITES_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(INVITES_CHANGED_EVENT, reload);
+  }, []);
+  const count: Partial<Record<Tab, number>> = { people: state?.people.length, invites: state?.invites?.filter((invite) => invite.status === 'pending' || invite.status === 'expired').length };
   return <>
     <TabsSubtle selectedIndex={TABS.indexOf(tab)} idPrefix="team-tab" onSelect={(next) => setTab(TABS[next] ?? 'people')}>
       {TABS.map((entry, position) => <TabsSubtleItem key={entry} index={position} label={count[entry] === undefined ? TAB_LABEL[entry] : `${TAB_LABEL[entry]} · ${count[entry]}`} />)}
     </TabsSubtle>
     {error ? <FlowError>{error}</FlowError> : state === null ? <Note>Loading people…</Note> : <>
       {tab === 'people' ? <PeopleTab people={state.people} viewerId={viewerId} role={role} onChanged={reload} /> : null}
-      {tab === 'invites' ? <InvitesTab domains={state.domains} role={role} onChanged={reload} /> : null}
+      {tab === 'invites' ? <InvitesTab domains={state.domains} invites={state.invites} roles={state.roles} projects={projects} view={view} role={role} onChanged={reload} /> : null}
       {tab === 'roles' ? <RolesTab people={state.people} roles={state.roles} role={role} onChanged={reload} /> : null}
     </>}
   </>;
@@ -106,10 +123,14 @@ function PeopleTab({ people, viewerId, role, onChanged }: { people: readonly Per
 
 // ── Invites ──
 
-function InvitesTab({ domains, role, onChanged }: { domains: readonly AllowedDomain[]; role: AccountRole; onChanged(): void }) {
+function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }: {
+  domains: readonly AllowedDomain[]; invites: readonly TeamInvite[] | null; roles: readonly ProjectRoleView[]; projects: readonly InviteProject[]; view: DeviceView | undefined; role: AccountRole; onChanged(): void;
+}) {
   const [allowing, setAllowing] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [acting, setActing] = useState<{ invite: TeamInvite; action: 'resend' | 'revoke' } | null>(null);
   const manage = whyAccount(role, 'account.team');
+  const open = (invites ?? []).filter((invite) => invite.status === 'pending' || invite.status === 'expired');
   return <>
     <Section title="Allowed email domains" scope="Team" readOnly={manage ? `${manage}: Owners and Admins change the list` : null}
       description="Invites go only to addresses at these domains. Everyone signs in with their own passkeys. Owners and Admins change the list.">
@@ -124,9 +145,23 @@ function InvitesTab({ domains, role, onChanged }: { domains: readonly AllowedDom
         </Row>
       </Rows>
     </Section>
-    <Section title="Pending invites" scope="Team" description="An invite names the account role and a project role in each project. Accepting creates a new user with their own passkey.">
-      <Rows label="Pending invites"><Row title={<span className="inline-flex items-center gap-2"><Mail01 width={16} height={16} strokeWidth={1.5} />No pending invites</span>} description={INVITES_PENDING} /></Rows>
+    <Section title="Pending invites" scope="Team" readOnly={manage ? `${manage}: Owners and Admins see and send invitations` : null}
+      description="An invite names the account role and a project role in each project. Its link works once, for 7 days; accepting creates a new user with their own passkey. Resend makes a new link and stops the old one.">
+      <Rows label="Pending invites">{open.length ? open.map((invite, index) => {
+        // An Owner invitation, its resend and its revocation need an Owner.
+        const reason = whyAccount(role, invite.accountRole === 'owner' ? 'account.owners' : 'account.team');
+        const places = invite.projects.map((entry) => `${roles.find((entry_) => entry_.roleId === entry.roleId)?.name ?? entry.roleId} in ${projects.find((project) => project.id === entry.projectId)?.name ?? entry.projectId}`);
+        const expires = invite.status === 'expired' ? 'expired' : `expires ${formatRelativeTime(new Date(invite.expiresAt))}`;
+        return <Row key={invite.inviteId} index={index}
+          title={<span data-invite-row={invite.inviteId} className="flex flex-wrap items-center gap-2">{invite.email}<Pill>{accountRoleName(invite.accountRole)}</Pill>{invite.status === 'expired' ? <Pill tone="amber">Expired</Pill> : <Pill tone="blue">Pending</Pill>}</span>}
+          description={`${invite.accountRole === 'owner' ? 'Lead in every project' : places.join(' · ') || 'No projects'} · ${expires}`}>
+          <Act reason={reason} variant="secondary" size="compact" leadingIcon={glyph(RefreshCw01)} onClick={() => setActing({ invite, action: 'resend' })}>Resend</Act>
+          <Act reason={reason} variant="tertiary" size="compact" onClick={() => setActing({ invite, action: 'revoke' })}>Revoke</Act>
+        </Row>;
+      }) : <Row title={<span className="inline-flex items-center gap-2"><Mail01 width={16} height={16} strokeWidth={1.5} />No pending invites</span>}
+        description={manage ? 'Owners and Admins see the invitations here.' : 'Invite people from the button at the top of this page.'} />}</Rows>
     </Section>
+    {acting ? <InviteActionDialog invite={acting.invite} action={acting.action} view={view} onClose={() => setActing(null)} onChanged={onChanged} /> : null}
     {allowing ? <AllowDomainDialog domains={domains} onClose={() => setAllowing(false)} onChanged={onChanged} /> : null}
     {removing ? <RemoveDomainDialog domain={removing} onClose={() => setRemoving(null)} onChanged={onChanged} /> : null}
   </>;

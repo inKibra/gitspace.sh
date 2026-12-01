@@ -1,12 +1,18 @@
-// People & roles' dialogs and wizards: changing someone's account role (a promotion, and any Owner's change, takes the
-// viewer's passkey), removing a person, allowing and removing an email domain, and creating and deleting project roles.
-// Each checks what the page can know before sending, then shows the server's refusal as it gave it.
-import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
+// People & roles' dialogs and wizards: inviting a person (and resending or revoking an invitation), changing someone's
+// account role (a promotion, and any Owner's change, takes the viewer's passkey), removing a person, allowing and
+// removing an email domain, and creating and deleting project roles; and, on a person's page, revoking one thing they
+// connected. Each checks what the page can know before sending, then shows the server's refusal as it gave it.
+import { Button, InputCopy, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { Fingerprint01 } from '@untitledui/icons';
-import { useState } from 'react';
-import type { AllowedDomain, PersonView, ProjectRoleView } from '@gitspace/protocol/rpc-contract';
-import { ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, type AccountRole } from '@gitspace/protocol/teams';
+import { useEffect, useState } from 'react';
+import type { DeviceView } from '@gitspace/protocol';
+import type { AllowedDomain, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import {
+  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, whyAccount, whyMembers,
+  type AccountRole, type PersonCredentialKind,
+} from '@gitspace/protocol/teams';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
+import { signTeamInvitation, type SignedTeamInvitation } from '../browser-enrollment.js';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { StepUpPrompt, stepUpErrorMessage, useStepUp } from '../StepUpPrompt.js';
@@ -218,6 +224,212 @@ export function DeleteRoleDialog({ role, onClose, onChanged }: { role: ProjectRo
     footer={deleted ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Delete role</Button></>}>
     {deleted ? <FlowSuccess title={`${role.name} is gone`}>Its column left the matrix; the audit log keeps who made and deleted it.</FlowSuccess> : <>
       <Hint>{role.holders ? `${role.holders} ${role.holders === 1 ? 'membership holds' : 'memberships hold'} it: give them another project role first.` : 'No one holds it. Its column leaves the matrix.'}</Hint>
+      {change.error ? <FlowError>{change.error}</FlowError> : null}
+    </>}
+  </FlowDialog>;
+}
+
+/** A project an inviter sees, as Settings lists it. */
+export interface InviteProject { id: string; name: string }
+const INVITE_STEPS = ['Who', 'Account role', 'Projects', 'Review'] as const;
+const PROJECT_ROWS = PROJECT_PERMISSIONS.flatMap((group) => group.rows);
+
+/** What an account role may do on account pages, from the fixed role table. */
+function accountRoleDetail(role: AccountRole): string {
+  const labels = ACCOUNT_PERMISSIONS.rows.filter((row) => ACCOUNT_ROLE_ACTIONS[role].has(row.action)).map((row) => row.label);
+  const pages = labels.length ? labels.join(' · ') : 'Reads account pages; changes none';
+  return role === 'owner' ? `${pages} · Lead in every project` : pages;
+}
+
+/** Signs a team invitation link with this browser (`view`, its device) once `start` is set; `action` is the
+ * `team.invite.create` step-up naming it. */
+function useSignedInvitation(view: DeviceView | undefined, start: boolean) {
+  const [signed, setSigned] = useState<SignedTeamInvitation | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!start || signed) return;
+    let live = true;
+    signTeamInvitation(new URL(window.location.origin), view).then((value) => { if (live) setSigned(value); }, (cause: unknown) => {
+      if (live) setError(stepUpErrorMessage(cause, 'This browser could not sign the invitation link.'));
+    });
+    return () => { live = false; };
+  }, [start]);
+  const action: StepUpAction | null = signed ? { purpose: 'team.invite.create', targets: [signed.inviteId] } : null;
+  return { signed, error, action };
+}
+
+/**
+ * Invite people: an address checked against the allowed domains → an account role (only Owners invite Owners) → a
+ * project role in each project the inviter manages → review, and the inviter's passkey. The link it answers lasts
+ * 7 days and works once; the inviter sends it themself, as GitSpace sends no email.
+ */
+export function InviteFlow({ viewer, view, projects, onClose, onSent }: {
+  viewer: { principalId: string; accountRole: AccountRole }; view: DeviceView | undefined; projects: readonly InviteProject[]; onClose(): void; onSent(): void;
+}) {
+  const [context, setContext] = useState<{ domains: readonly string[]; roles: readonly ProjectRoleView[]; manageable: readonly InviteProject[] } | null>(null);
+  const [step, setStep] = useState(0);
+  const [email, setEmail] = useState('');
+  const [accountRole, setAccountRole] = useState<AccountRole>('member');
+  const [picked, setPicked] = useState<Readonly<Record<string, string>>>({});
+  const [sent, setSent] = useState<{ email: string; link: string } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([rpcClient.team.domains.list({}), rpcClient.projectRoles.list({}), rpcClient.people.get({ principalId: viewer.principalId })]).then(([domains, roles, self]) => {
+      if (!live) return;
+      if (domains.status === 'error') { setProblem(refusalOf(domains.error, 'Read allowed domains')); return; }
+      if (roles.status === 'error') { setProblem(refusalOf(roles.error, 'Read project roles')); return; }
+      if (self.status === 'error') { setProblem(refusalOf(self.error, 'Read your projects')); return; }
+      const manageable = viewer.accountRole === 'owner' ? projects : projects.filter((project) => {
+        const mine = roles.value.find((role) => role.roleId === self.value.projects.find((entry) => entry.projectId === project.id)?.roleId);
+        const projectRole = mine ? { id: mine.roleId, name: mine.name, description: mine.description, fixed: mine.fixed, custom: mine.custom, allowed: new Set(PROJECT_ROWS.filter((row) => mine.allowed.includes(row.action)).map((row) => row.action)) } : null;
+        return whyMembers({ accountRole: viewer.accountRole, projectRole }, project.name) === null;
+      });
+      setContext({ domains: domains.value.map((entry) => entry.domain), roles: roles.value, manageable });
+    });
+    return () => { live = false; };
+  }, [viewer.principalId, viewer.accountRole, projects]);
+  const signing = useSignedInvitation(view, step === 3);
+  const address = email.trim().toLowerCase();
+  const invited = accountRole === 'owner' ? [] : Object.entries(picked).map(([projectId, roleId]) => ({ projectId, roleId }));
+  const change = useConfirmedChange(signing.action, async (proof) => {
+    if (!signing.signed) return 'The invitation link isn’t signed yet.';
+    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).invites.create({ email: address, accountRole, projects: invited, invite: signing.signed.token });
+    if (result.status === 'error') return refusalOf(result.error, 'Invite person');
+    setSent({ email: result.value.invite.email, link: result.value.link });
+    onSent();
+    return null;
+  });
+  const ownerReason = whyAccount(viewer.accountRole, 'account.owners');
+  const next = () => {
+    change.setError(null);
+    if (step === 0) {
+      const domain = address.split('@')[1] ?? '';
+      // A public provider can never be allowed, so its refusal says so rather than asking for the domain to be added.
+      const refusal = !address ? 'Enter their email address.' : PUBLIC_EMAIL_DOMAINS.includes(domain)
+        ? `${allowedDomainRefusal(domain, context?.domains ?? [])}. Invite their work address instead.`
+        : inviteEmailRefusal(address, context?.domains ?? []);
+      if (refusal) { change.setError(refusal); return; }
+    }
+    if (step === 3) { change.confirm(); return; }
+    setStep(step + 1);
+  };
+  const hidden = projects.filter((project) => !context?.manageable.includes(project));
+  const projectLine = accountRole === 'owner' ? 'Lead in every project, including ones made later'
+    : invited.length ? invited.map((entry) => `${context?.roles.find((role) => role.roleId === entry.roleId)?.name ?? entry.roleId} in ${projects.find((project) => project.id === entry.projectId)?.name ?? entry.projectId}`).join(' · ')
+    : 'None: they see no project until someone adds them to one';
+  const error = change.error ?? signing.error ?? problem;
+  return <FlowDialog id="invite" steps={INVITE_STEPS} step={step} done={sent !== null} onClose={onClose}
+    title={sent ? `${sent.email} is invited` : 'Invite people'}
+    description={sent ? undefined : 'They join as their own user, with their own passkey. Invitations go only to addresses at the allowed email domains.'}
+    footer={sent ? done(onClose) : <>
+      {step > 0 ? <Button variant="ghost" onClick={() => { change.setError(null); setStep(step - 1); }} disabled={change.busy}>Back</Button> : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
+      <Button variant="primary" leadingIcon={step === 3 ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || context === null || (step === 3 && (!signing.signed || !change.ready))} onClick={next}>{step === 3 ? 'Create invite link with passkey' : 'Next'}</Button>
+    </>}>
+    {sent ? <>
+      <FlowSuccess title="The invite link is ready">GitSpace doesn’t email it: send it to {sent.email} yourself. It works once, for 7 days. Resend or revoke it under Invites.</FlowSuccess>
+      <InputCopy label="Invite link" value={sent.link} />
+    </> : null}
+    {!sent && step === 0 ? <Field label="Email address" placeholder={`name@${context?.domains[0] ?? 'studio.example.com'}`} value={email} onChange={(value) => { setEmail(value); change.setError(null); }} onEnter={next}
+      hint={context === null ? 'Loading the allowed email domains…' : context.domains.length ? `Allowed: ${context.domains.map((domain) => `@${domain}`).join(', ')}.` : 'No email domain is allowed yet: an Owner or Admin adds one under Invites first.'} /> : null}
+    {!sent && step === 1 ? <div role="radiogroup" aria-label="Account role" className="flex flex-col gap-2">{ACCOUNT_ROLES.map((entry) => {
+      const refused = entry === 'owner' && ownerReason ? `${ownerReason}: only Owners invite Owners` : null;
+      return <button key={entry} type="button" role="radio" aria-checked={entry === accountRole} data-choice={entry} disabled={refused !== null} title={refused ?? undefined} onClick={() => setAccountRole(entry)}
+        className={`flex min-w-0 flex-col items-start gap-0.5 rounded-xl px-3 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-55 ${entry === accountRole ? 'bg-[color-mix(in_oklab,#6B97FF_10%,transparent)] shadow-[inset_0_0_0_1.5px_#6B97FF]' : 'shadow-[inset_0_0_0_1px_var(--border)] hover:bg-hover'}`}>
+        <span className="text-body font-medium text-foreground">{accountRoleName(entry)}</span>
+        <span className="text-caption text-muted-foreground">{refused ?? accountRoleDetail(entry)}</span>
+      </button>;
+    })}</div> : null}
+    {!sent && step === 2 ? (accountRole === 'owner' ? <Hint>Owners are Lead in every project, including ones made later.</Hint> : <div className="flex flex-col gap-2">
+      <Hint>They see only the projects you give them a role in. Listed: the projects whose members you manage.</Hint>
+      {context?.manageable.map((project) => <div key={project.id} data-project-pick={project.id} className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 shadow-[inset_0_0_0_1px_var(--border)]">
+        <span className="text-body font-medium text-foreground">{project.name}</span>
+        <Select value={picked[project.id] ?? 'none'} onValueChange={(value) => { const map = { ...picked }; if (value === 'none') delete map[project.id]; else map[project.id] = value; setPicked(map); }}>
+          <SelectTrigger aria-label={`Project role in ${project.name}`} />
+          <SelectContent><SelectItem value="none" index={0}>Not a member</SelectItem>{context.roles.map((role, position) => <SelectItem key={role.roleId} value={role.roleId} index={position + 1}>{role.name}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>)}
+      {hidden.length ? <Hint>You don’t manage the members of {hidden.map((project) => project.name).join(', ')}: their Leads add people there.</Hint> : null}
+    </div>) : null}
+    {!sent && step === 3 ? <>
+      <Facts title="The invitation" items={[`To ${address}`, `Account role: ${accountRoleName(accountRole)}`, `Projects: ${projectLine}`, 'The link works once and expires in 7 days', 'You send the link yourself: GitSpace doesn’t email it']} />
+      <Hint>{signing.signed ? 'Creating the link needs your passkey.' : 'Signing the link with this browser…'}</Hint>
+      {change.prompt}
+    </> : null}
+    {!sent && error ? <FlowError>{error}</FlowError> : null}
+  </FlowDialog>;
+}
+
+/** Resend a pending or expired invitation as a new link (the old one stops working), or revoke it. */
+export function InviteActionDialog({ invite, action, view, onClose, onChanged }: { invite: TeamInvite; action: 'resend' | 'revoke'; view: DeviceView | undefined; onClose(): void; onChanged(): void }) {
+  const signing = useSignedInvitation(view, action === 'resend');
+  const [finished, setFinished] = useState<{ link: string | null } | null>(null);
+  const change = useConfirmedChange(action === 'resend' ? signing.action : null, async (proof) => {
+    if (action === 'revoke') {
+      const result = await rpcClient.invites.revoke({ inviteId: invite.inviteId });
+      if (result.status === 'error') return refusalOf(result.error, 'Revoke invitation');
+      setFinished({ link: null });
+    } else {
+      if (!signing.signed) return 'The new link isn’t signed yet.';
+      const result = await (proof ? stepUpRpcClient(proof) : rpcClient).invites.resend({ inviteId: invite.inviteId, invite: signing.signed.token });
+      if (result.status === 'error') return refusalOf(result.error, 'Resend invitation');
+      setFinished({ link: result.value.link });
+    }
+    onChanged();
+    return null;
+  });
+  const error = change.error ?? signing.error;
+  return <FlowDialog id={`invite-${action}`} done={finished !== null} onClose={onClose}
+    title={finished ? (action === 'resend' ? 'New invite link ready' : 'Invitation revoked') : action === 'resend' ? `New link for ${invite.email}?` : `Revoke the invitation for ${invite.email}?`}
+    footer={finished ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={action === 'resend' ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || (action === 'resend' && (!signing.signed || !change.ready))} onClick={change.confirm}>{action === 'resend' ? 'Create new link with passkey' : 'Revoke invitation'}</Button></>}>
+    {finished ? <>
+      <FlowSuccess title={action === 'resend' ? `Send ${invite.email} the new link` : `${invite.email} can’t join with it`}>{action === 'resend' ? 'It works once, for 7 days; the old link no longer works. GitSpace doesn’t email it.' : 'Its link stopped working. Invite them again whenever you like.'}</FlowSuccess>
+      {finished.link ? <InputCopy label="Invite link" value={finished.link} /> : null}
+    </> : <>
+      <Hint>{action === 'resend' ? 'A new link replaces the old one, which stops working, and the 7 days start again. It needs your passkey.' : 'The link stops working at once. Nothing else changes.'}</Hint>
+      {change.prompt}
+      {error ? <FlowError>{error}</FlowError> : null}
+    </>}
+  </FlowDialog>;
+}
+
+/** One thing a person connected, as their page lists it. */
+export interface RevokeTarget { kind: PersonCredentialKind; id: string; label: string }
+const REVOKE_NOUN: Readonly<Record<PersonCredentialKind, string>> = { device: 'device', passkey: 'passkey', 'mcp-client': 'MCP client', plugin: 'plugin sign-in' };
+
+/** Revoking one thing `person` connected (`own`: the viewer's own): what ends, then the change; a device or passkey takes
+ * the viewer's passkey. */
+export function RevokeCredentialDialog({ person, target, own, onClose, onChanged }: { person: PersonView; target: RevokeTarget; own: boolean; onClose(): void; onChanged(): void }) {
+  const first = firstName(person);
+  const noun = REVOKE_NOUN[target.kind];
+  const stepUp = credentialRevokeNeedsStepUp(target.kind);
+  const [revoked, setRevoked] = useState(false);
+  const change = useConfirmedChange(stepUp ? { purpose: 'team.credential.revoke', targets: [person.principalId, target.kind, target.id] } : null, async (proof) => {
+    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.revoke({ principalId: person.principalId, kind: target.kind, id: target.id });
+    if (result.status === 'error') return refusalOf(result.error, `Revoke ${noun}`);
+    setRevoked(true);
+    onChanged();
+    return null;
+  });
+  const ends: Readonly<Record<PersonCredentialKind, string>> = {
+    device: `${target.label} is signed out at once: its next request is refused.`,
+    passkey: `${target.label} can no longer sign in or confirm anything.`,
+    'mcp-client': `${target.label} loses access at once: its token or sign-in stops working.`,
+    plugin: `${target.label} is signed out: agents can’t use it until it is connected again.`,
+  };
+  const label = `Revoke ${noun}`;
+  const recorded = own ? 'It’s recorded in the account audit and your notices.' : `${first} gets a notice naming you, and the account audit records it.`;
+  return <FlowDialog id="revoke-credential" done={revoked} onClose={onClose}
+    title={revoked ? `${target.label} revoked` : `Revoke ${own ? 'your' : `${first}’s`} ${noun}`}
+    footer={revoked ? done(onClose) : <>
+      <Button variant="secondary" onClick={onClose} disabled={change.busy}>Cancel</Button>
+      <Button variant="primary" leadingIcon={stepUp ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>{stepUp ? `${label} with passkey` : label}</Button>
+    </>}>
+    {revoked ? <FlowSuccess title="Revoked and recorded">{recorded}</FlowSuccess> : <>
+      <Facts title="What happens" items={[ends[target.kind], recorded]} />
+      {stepUp ? <Hint>Revoking a {noun} needs your passkey.</Hint> : null}
+      {change.prompt}
       {change.error ? <FlowError>{change.error}</FlowError> : null}
     </>}
   </FlowDialog>;

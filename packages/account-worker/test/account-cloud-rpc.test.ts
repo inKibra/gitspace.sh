@@ -32,7 +32,9 @@ import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
-import { passkeyChallenge } from './fixtures/passkeys.js';
+import { enrollPasskey, passkeyChallenge } from './fixtures/passkeys.js';
+import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
+import { principalObject } from '../src/account-objects.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 afterEach(() => vi.restoreAllMocks());
@@ -2481,5 +2483,147 @@ describe('team management', () => {
       ['invite.revoke', env.ACCOUNT_ID, lin.invite.principalId],
       ['domain.remove', env.ACCOUNT_ID, null],
     ]);
+  });
+
+  const ConnectionsSchema = z.object({
+    devices: z.array(z.object({ deviceId: z.string(), current: z.boolean() })),
+    passkeys: z.array(z.object({ credentialId: z.string(), label: z.string() })),
+    mcpClients: z.array(z.object({ connectionId: z.string(), label: z.string() })),
+    pluginSignIns: z.array(z.object({ connectionId: z.string(), via: z.string() })),
+  });
+  const NoticesSchema = z.array(z.object({ actor: z.string(), kind: z.literal('credential.revoked'), credential: z.object({ kind: z.string(), label: z.string() }) }));
+  const revokeStepUp = (caller: Caller, principalId: string, kind: string, id: string) => stepUp(caller, 'team.credential.revoke', [principalId, kind, id]);
+
+  it('lets an Admin revoke a Member\'s browser with a passkey, after which that browser\'s next request fails; never an Owner\'s, never the browser asking', async () => {
+    const owner = await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member');
+    const laptop = await account(capabilities);
+    await actAs(laptop.deviceId, member.principalId, 'member');
+    const audit = await auditFrom();
+
+    const theirs = ConnectionsSchema.parse(await value(admin, 'people.connections', { principalId: member.principalId }));
+    expect(theirs.devices.map((device) => [device.deviceId, device.current])).toEqual(expect.arrayContaining([[member.deviceId, false], [laptop.deviceId, false]]));
+    const revoke = (caller: Caller, principalId: string, id: string, proof: string | null = null) => call(caller, 'people.revoke', { principalId, kind: 'device', id }, proof);
+    expect((await revoke(admin, member.principalId, laptop.deviceId)).text).toContain('use your recovery key, to confirm this');
+    expect((await revoke(admin, member.principalId, laptop.deviceId, await revokeStepUp(admin, member.principalId, 'device', member.deviceId))).text).toContain('issued for another action');
+    expect((await call(laptop, 'people.list')).status).toBe(200);
+    expect(await value(admin, 'people.revoke', { principalId: member.principalId, kind: 'device', id: laptop.deviceId }, await revokeStepUp(admin, member.principalId, 'device', laptop.deviceId)))
+      .toMatchObject({ kind: 'device', id: laptop.deviceId, revokedAt: expect.any(String) });
+    expect((await call(laptop, 'people.list')).status).toBe(401);
+    // Their other browser still works.
+    expect((await call(member, 'people.list')).status).toBe(200);
+
+    // An Admin can't take an Owner's things; a Member can't take another person's, nor read them.
+    expect((await revoke(admin, env.ACCOUNT_ID, owner.deviceId, await revokeStepUp(admin, env.ACCOUNT_ID, 'device', owner.deviceId))).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await call(admin, 'people.revoke', { principalId: env.ACCOUNT_ID, kind: 'plugin', id: 'any-plugin' })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await call(owner, 'people.list')).status).toBe(200);
+    expect((await revoke(member, admin.principalId, admin.deviceId, await revokeStepUp(member, admin.principalId, 'device', admin.deviceId))).text).toContain('Your account role (Member) can\'t manage the team');
+    // The browser asking is never revoked from the page.
+    expect((await revoke(member, member.principalId, member.deviceId, await revokeStepUp(member, member.principalId, 'device', member.deviceId))).text).toContain('This is the browser you’re using');
+
+    expect(NoticesSchema.parse(await value(member, 'people.notices'))).toEqual([{ actor: admin.principalId, kind: 'credential.revoked', credential: { kind: 'device', label: 'Browser' } }]);
+    expect(await value(admin, 'people.notices')).toEqual([]);
+    expect(await audit()).toEqual([['credential.revoke', admin.principalId, member.principalId]]);
+  });
+
+  it('keeps a Member out of another person\'s page: their connections and their person record', async () => {
+    await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member');
+    for (const path of ['people.connections', 'people.get']) {
+      expect(await call(member, path, { principalId: admin.principalId }), path).toMatchObject({ text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    }
+    expect(ConnectionsSchema.parse(await value(member, 'people.connections', { principalId: member.principalId })).devices).toEqual([{ deviceId: member.deviceId, current: true }]);
+  });
+
+  it('revokes a passkey, an MCP client and a plugin sign-in, each with an audit row and a notice for its person', async () => {
+    await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member', true);
+    const yubikey = await softwareAuthenticator(-7);
+    expect((await enrollPasskey({ deviceId: member.deviceId, key: member.signingPrivateKey }, yubikey)).status).toBe(200);
+    // An MCP client the Member's browser delegated, as Settings › MCP clients creates one.
+    const clientKey = crypto.getRandomValues(new Uint8Array(32));
+    const clientInvite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'MCP', scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: env.ACCOUNT_URL },
+      member.signingPrivateKey, { kind: 'device', deviceId: member.deviceId });
+    const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
+    expect(await member.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
+    await runInDurableObject(member.vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json) VALUES ('desk', 'Desk CLI', ?, 'sealed', NULL, ?, ?, NULL)", client.deviceId, new Date().toISOString(), new Date().toISOString());
+    });
+    // A plugin signed in through OAuth.
+    const plugins = principalObject(env.USER_MCP_CONNECTIONS, member.principalId);
+    await plugins.create(member.principalId, { id: 'orchard', label: 'Orchard', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://orchard.example/mcp', headers: [] }, timeoutMs: 5_000 });
+    await member.vault.putMcpOAuth('orchard', '{}');
+    const audit = await auditFrom();
+
+    expect(ConnectionsSchema.parse(await value(admin, 'people.connections', { principalId: member.principalId }))).toEqual({
+      devices: [{ deviceId: member.deviceId, current: false }],
+      passkeys: [{ credentialId: yubikey.credentialId, label: 'YubiKey' }],
+      mcpClients: [{ connectionId: 'desk', label: 'Desk CLI' }],
+      pluginSignIns: [{ connectionId: 'orchard', via: 'oauth' }],
+    });
+    expect((await call(admin, 'people.revoke', { principalId: member.principalId, kind: 'passkey', id: yubikey.credentialId })).text).toContain('use your recovery key, to confirm this');
+    await value(admin, 'people.revoke', { principalId: member.principalId, kind: 'passkey', id: yubikey.credentialId }, await revokeStepUp(admin, member.principalId, 'passkey', yubikey.credentialId));
+    await value(admin, 'people.revoke', { principalId: member.principalId, kind: 'mcp-client', id: 'desk' });
+    await value(admin, 'people.revoke', { principalId: member.principalId, kind: 'plugin', id: 'orchard' });
+    expect((await call(admin, 'people.revoke', { principalId: member.principalId, kind: 'mcp-client', id: 'desk' })).text).toContain('No such MCP client is connected for this person');
+
+    expect(ConnectionsSchema.parse(await value(admin, 'people.connections', { principalId: member.principalId }))).toEqual({ devices: [{ deviceId: member.deviceId, current: false }], passkeys: [], mcpClients: [], pluginSignIns: [] });
+    expect(z.array(z.object({ deviceId: z.string(), active: z.boolean() })).parse(await value(admin, 'devices.list')).find((device) => device.deviceId === client.deviceId)?.active).toBe(false);
+    expect(await plugins.get(member.principalId, 'orchard')).toMatchObject({ status: 'sign-in-required' });
+    expect(await member.vault.getMcpOAuth('orchard')).toBeNull();
+    expect(NoticesSchema.parse(await value(member, 'people.notices')).map((notice) => [notice.credential.kind, notice.credential.label, notice.actor])).toEqual([
+      ['plugin', 'Orchard', admin.principalId], ['mcp-client', 'Desk CLI', admin.principalId], ['passkey', 'YubiKey', admin.principalId],
+    ]);
+    expect(await audit()).toEqual([
+      ['credential.revoke', admin.principalId, member.principalId],
+      ['credential.revoke', admin.principalId, member.principalId],
+      ['credential.revoke', admin.principalId, member.principalId],
+    ]);
+  });
+
+  it('shows full presence only to people sharing a project, else online or offline, and records a device\'s use once per five minutes', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [ada, lin, sol] = await Promise.all([person('member'), person('member'), person('member')]);
+    for (const fixture of [ada, lin]) await value(owner, 'projects.members.add', { projectId, principalId: fixture.principalId, roleId: 'engineer' });
+    const PresenceSchema = z.array(z.object({ principalId: z.string(), online: z.boolean(), limited: z.boolean(), since: z.string().nullable(), where: z.object({ projectId: z.string(), workspaceId: z.string() }).nullable(), lastSeen: z.string().nullable() }));
+    const presenceOf = async (viewer: Caller, principalId: string) => PresenceSchema.parse(await value(viewer, 'people.presence')).find((entry) => entry.principalId === principalId);
+
+    const watching = await liveSocket(ada);
+    const linTab = await liveSocket(lin);
+    const solTab = await liveSocket(sol);
+    try {
+      await watching.subscribe(accountLiveKey('people'));
+      linTab.socket.send(JSON.stringify({ type: 'presence', workspace: spaceId }));
+      expect(await watching.next()).toMatchObject({ resource: 'people' });
+      await vi.waitFor(async () => expect(await presenceOf(ada, lin.principalId)).toEqual({
+        principalId: lin.principalId, online: true, limited: false, since: expect.any(String), where: { projectId, workspaceId: spaceId }, lastSeen: expect.any(String),
+      }));
+      // Sol shares no project with Ada, nor (in none) with the Owner: online or offline only, both ways.
+      expect(await presenceOf(ada, sol.principalId)).toEqual({ principalId: sol.principalId, online: true, limited: true, since: null, where: null, lastSeen: null });
+      expect(await presenceOf(sol, lin.principalId)).toEqual({ principalId: lin.principalId, online: true, limited: true, since: null, where: null, lastSeen: null });
+      expect(await presenceOf(sol, env.ACCOUNT_ID)).toMatchObject({ online: false, limited: true });
+      expect(await presenceOf(ada, env.ACCOUNT_ID)).toMatchObject({ online: false, limited: false });
+      expect(await presenceOf(owner, sol.principalId)).toMatchObject({ online: true, limited: false });
+
+      // A second tab within five minutes writes no new last use.
+      const used = () => runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql
+        .exec<{ last_used_at: number }>('SELECT last_used_at FROM device_use WHERE device_id = ?', lin.deviceId).toArray().map((row) => row.last_used_at));
+      await vi.waitFor(async () => expect(await used()).toHaveLength(1));
+      const [first] = await used();
+      const again = await liveSocket(lin);
+      again.socket.close();
+      expect(await used()).toEqual([first]);
+
+      linTab.socket.close();
+      await vi.waitFor(async () => expect(await presenceOf(ada, lin.principalId)).toMatchObject({ online: false, since: null, where: null, lastSeen: expect.any(String) }));
+    } finally {
+      watching.socket.close();
+      linTab.socket.close();
+      solTab.socket.close();
+    }
   });
 });

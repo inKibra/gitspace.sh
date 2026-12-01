@@ -72,6 +72,20 @@ it('refuses a key the account rejects before it reaches the socket, so other sub
   expect(sent.map(message => JSON.parse(message))).toEqual([{ type: 'subscribe', keys: [key] }]);
 });
 
+it('reports the workspace the tab shows once per change, and again on every socket it opens', () => {
+  const notices = new LiveNotices();
+  const first: string[] = [];
+  notices.reportWhere('workspace-a');
+  notices.attach({ readyState: 1, send: (message: string) => first.push(message) });
+  notices.reportWhere('workspace-a');
+  notices.reportWhere(null);
+  expect(first.map(message => JSON.parse(message))).toEqual([{ type: 'presence', workspace: 'workspace-a' }, { type: 'presence', workspace: null }]);
+  notices.reportWhere('workspace-b');
+  const second: string[] = [];
+  notices.attach({ readyState: 1, send: (message: string) => second.push(message) });
+  expect(second.map(message => JSON.parse(message))).toEqual([{ type: 'presence', workspace: 'workspace-b' }]);
+});
+
 it('reports the channel open after a reconnect read finds nothing new', async () => {
   const { notices, reads, channel } = scene();
   await vi.waitFor(() => expect(reads).toHaveLength(1));

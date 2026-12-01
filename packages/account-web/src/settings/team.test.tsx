@@ -2,25 +2,47 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { rpcErrors, type AllowedDomain, type PersonView, type ProjectRoleView } from '@gitspace/protocol/rpc-contract';
-import { DEFAULT_PROJECT_ROLES, type AccountRole } from '@gitspace/protocol/teams';
-import { PeopleAndRoles } from './team.js';
+import { rpcErrors, type AllowedDomain, type DeviceView, type PersonView, type ProjectRoleView, type TeamInvite } from '@gitspace/protocol/rpc-contract';
+import { BROWSER_GRANT_CAPABILITIES, decodeDeviceInviteToken } from '@gitspace/protocol/device-grant';
+import { DEFAULT_PROJECT_ROLES, TEAM_INVITE_TTL_MS, type AccountRole } from '@gitspace/protocol/teams';
+import type { BrowserDevice } from '../device.js';
+import type { Viewer } from '../SynchronizationProvider.js';
+import { InvitePeopleAction, PeopleAndRoles } from './team.js';
 
 const rpc = vi.hoisted(() => ({
   people: vi.fn(), domains: vi.fn(), roles: vi.fn(), setAccountRole: vi.fn(), remove: vi.fn(), addDomain: vi.fn(), removeDomain: vi.fn(),
   createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(), steppedSetAccountRole: vi.fn(), steppedRemove: vi.fn(), stepUpRpcClient: vi.fn(),
-  requestStepUp: vi.fn(), withPasskey: vi.fn(),
+  requestStepUp: vi.fn(), withPasskey: vi.fn(), getPerson: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), resendInvite: vi.fn(), revokeInvite: vi.fn(),
+  steppedCreateInvite: vi.fn(), steppedResendInvite: vi.fn(),
 }));
+/** The viewer `useViewer` answers and the browser device `currentDevice` answers. */
+const session = vi.hoisted(() => {
+  const state: { viewer: Viewer | null; device: BrowserDevice | null } = { viewer: null, device: null };
+  return state;
+});
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
-    people: { list: rpc.people, setAccountRole: rpc.setAccountRole, remove: rpc.remove },
+    people: { list: rpc.people, get: rpc.getPerson, setAccountRole: rpc.setAccountRole, remove: rpc.remove },
     team: { domains: { list: rpc.domains, add: rpc.addDomain, remove: rpc.removeDomain } },
     projectRoles: { list: rpc.roles, create: rpc.createRole, update: rpc.updateRole, delete: rpc.deleteRole },
+    invites: { list: rpc.invites, create: rpc.createInvite, resend: rpc.resendInvite, revoke: rpc.revokeInvite },
   },
   stepUpRpcClient: rpc.stepUpRpcClient,
 }));
 vi.mock('../passkeys.js', () => ({ requestStepUp: rpc.requestStepUp }));
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => null }));
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => session.viewer }));
+vi.mock('../device-session.js', () => ({ currentDevice: async () => session.device, deviceRejected: vi.fn() }));
+
+// This browser: a delegating device whose view says it may connect browsers, so it signs invitation links.
+const keyPair = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+if (!('privateKey' in keyPair)) throw new Error('Ed25519 generates a key pair');
+const device: BrowserDevice = {
+  deviceId: '00000000-0000-4000-8000-0000000000b1', label: 'Browser', publicKey: '', keyPair, enrolledAt: 0, userId: `u-${'a'.repeat(32)}`, enrollUrl: window.location.origin, canDelegate: true,
+};
+const view: DeviceView = {
+  deviceId: device.deviceId, kind: 'browser', label: 'Browser', scope: 'user', capabilities: [...BROWSER_GRANT_CAPABILITIES], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true,
+};
+const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'docs', name: 'Docs' }];
 
 const stamp = '2026-11-01T00:00:00.000Z';
 const person = (principalId: string, displayName: string, accountRole: AccountRole, extra: Partial<PersonView> = {}): PersonView => ({
@@ -52,7 +74,10 @@ beforeEach(() => {
   rpc.roles.mockResolvedValue(ok([roleView('lead'), roleView('engineer', 3), roleView('contributor'), qa]));
   rpc.withPasskey.mockResolvedValue('proof-1');
   rpc.requestStepUp.mockImplementation(async (action: unknown) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: rpc.withPasskey, withRecoveryKey: vi.fn() }));
-  rpc.stepUpRpcClient.mockReturnValue({ people: { setAccountRole: rpc.steppedSetAccountRole, remove: rpc.steppedRemove } });
+  rpc.stepUpRpcClient.mockReturnValue({ people: { setAccountRole: rpc.steppedSetAccountRole, remove: rpc.steppedRemove }, invites: { create: rpc.steppedCreateInvite, resend: rpc.steppedResendInvite } });
+  rpc.invites.mockResolvedValue(ok([]));
+  session.viewer = null;
+  session.device = device;
 });
 afterEach(async () => {
   await act(() => root.unmount());
@@ -64,7 +89,7 @@ afterEach(async () => {
 async function open(viewerId: string, role: AccountRole, people: readonly PersonView[], tab = 'people') {
   window.history.replaceState(null, '', `/settings?page=people&tab=${tab}`);
   rpc.people.mockResolvedValue(ok(people));
-  await act(() => root.render(<PeopleAndRoles viewerId={viewerId} role={role} />));
+  await act(() => root.render(<PeopleAndRoles viewerId={viewerId} role={role} projects={projects} view={view} />));
   await act(async () => {});
 }
 const byLabel = (label: string) => document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
@@ -233,4 +258,115 @@ it('edits project roles: Lead is fixed, a default toggles, a new role starts fro
   await click(button('Delete role'));
   expect(rpc.deleteRole).toHaveBeenCalledWith({ roleId: 'custom-qa' });
   expect(alert()).toBe('2 memberships hold QA: give them another project role first');
+});
+
+// ── Invitations ──
+
+async function settle() {
+  for (let round = 0; round < 4; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
+}
+const viewerOf = (principalId: string, accountRole: AccountRole): Viewer => ({ principalId, accountRole, owner: { principalId: 'ada', name: 'Ada Vance' } });
+const invitation = (inviteId: string, email: string, accountRole: AccountRole, extra: Partial<TeamInvite> = {}): TeamInvite => ({
+  inviteId, principalId: `p-${inviteId}`, email, accountRole, projects: [], status: 'pending', createdBy: 'ada', createdAt: stamp, expiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...extra,
+});
+/** The row of invitation `inviteId`: the nearest element around its title holding its buttons. */
+function inviteRow(inviteId: string): HTMLElement | null {
+  let node = document.body.querySelector(`[data-invite-row="${inviteId}"]`)?.parentElement ?? null;
+  while (node && !node.querySelector('button')) node = node.parentElement;
+  return node;
+}
+const rowButton = (inviteId: string, text: string) => [...inviteRow(inviteId)?.querySelectorAll('button') ?? []].find((entry) => entry.textContent?.trim() === text);
+
+it('invites someone: refuses a public provider, signs a 7-day delegating link, sends it with the team.invite.create step-up and shows the link', async () => {
+  session.viewer = viewerOf('ben', 'admin');
+  rpc.people.mockResolvedValue(ok([ada, ben]));
+  rpc.getPerson.mockResolvedValue(ok({ person: ben, projects: [{ projectId: 'crumb', project: 'Crumb', roleId: 'lead', role: 'Lead', joinedVia: 'direct' }] }));
+  const link = 'https://example.gitspace.sh/#join=the-link';
+  rpc.steppedCreateInvite.mockImplementation(async (input: { email: string }) => ok({ invite: invitation('inv-kim', input.email, 'member'), link }));
+  window.history.replaceState(null, '', '/settings?page=people&tab=invites');
+  await act(() => root.render(<><InvitePeopleAction devices={[view]} projects={projects} /><PeopleAndRoles viewerId="ben" role="admin" projects={projects} view={view} /></>));
+  await settle();
+  expect(rpc.invites).toHaveBeenCalledTimes(1);
+
+  await click(button('Invite people'));
+  await settle();
+  await type('Email address', 'kim@gmail.com');
+  await click(button('Next'));
+  expect(alert()).toBe('@gmail.com is a public email provider: allowing it would let anyone with a free address be invited. Invite their work address instead.');
+  await type('Email address', 'Kim@studio.example.com');
+  await click(button('Next'));
+  const owner = document.body.querySelector<HTMLButtonElement>('[data-choice="owner"]');
+  expect(owner?.disabled).toBe(true);
+  expect(owner?.textContent).toContain('only Owners invite Owners');
+  await click(button('Next'));
+  // Ben leads Crumb, so Crumb is listed; Docs isn't his to add people to.
+  expect(document.body.querySelector('[data-project-pick="docs"]')).toBeNull();
+  expect(document.body.textContent).toContain('You don’t manage the members of Docs: their Leads add people there.');
+  await click(byLabel('Project role in Crumb'));
+  await click(option('Engineer'));
+  await click(button('Next'));
+  await settle();
+  expect(rpc.requestStepUp).toHaveBeenCalledWith({ purpose: 'team.invite.create', targets: [expect.any(String)] });
+  await click(button('Create invite link with passkey'));
+  await settle();
+  expect(rpc.stepUpRpcClient).toHaveBeenCalledWith('proof-1');
+  expect(rpc.createInvite).not.toHaveBeenCalled();
+  const sent = rpc.steppedCreateInvite.mock.calls[0]?.[0];
+  expect(sent).toMatchObject({ email: 'kim@studio.example.com', accountRole: 'member', projects: [{ projectId: 'crumb', roleId: 'engineer' }] });
+  const signed = decodeDeviceInviteToken(sent.invite);
+  expect(signed?.invite.expiresAt).toBe((signed?.invite.issuedAt ?? 0) + TEAM_INVITE_TTL_MS);
+  expect(signed?.invite).toMatchObject({ kind: 'browser', canDelegate: true, capabilities: [...BROWSER_GRANT_CAPABILITIES], scope: { kind: 'user' } });
+  expect(signed?.issuer).toEqual({ kind: 'device', deviceId: device.deviceId });
+  expect(rpc.requestStepUp.mock.calls[0]?.[0].targets).toEqual([signed?.invite.inviteId]);
+  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('send it to kim@studio.example.com yourself');
+  expect(document.body.querySelector('[data-flow="invite"]')?.innerHTML).toContain(link);
+  // The page reads its invitations again.
+  expect(rpc.invites).toHaveBeenCalledTimes(2);
+});
+
+it('refuses an invitation while no email domain is allowed, naming who adds one', async () => {
+  session.viewer = viewerOf('ada', 'owner');
+  rpc.domains.mockResolvedValue(ok([]));
+  rpc.getPerson.mockResolvedValue(ok({ person: ada, projects: [] }));
+  await act(() => root.render(<InvitePeopleAction devices={[view]} projects={projects} />));
+  await click(button('Invite people'));
+  await settle();
+  expect(document.body.textContent).toContain('No email domain is allowed yet: an Owner or Admin adds one under Invites first.');
+  await type('Email address', 'kim@studio.example.com');
+  await click(button('Next'));
+  expect(alert()).toBe('Add an allowed email domain first: invitations go only to addresses at allowed domains');
+  expect(document.body.querySelector('[data-flow="invite"]')?.getAttribute('data-flow-step')).toBe('0');
+});
+
+it('lists open invitations: resend signs a new 7-day link with a step-up and shows it, revoke ends one, and an Owner’s is an Owner’s to change', async () => {
+  rpc.invites.mockResolvedValue(ok([
+    invitation('inv-kim', 'kim@studio.example.com', 'member', { projects: [{ projectId: 'crumb', roleId: 'engineer' }] }),
+    invitation('inv-olu', 'olu@studio.example.com', 'owner', { status: 'expired' }),
+    invitation('inv-pat', 'pat@studio.example.com', 'member', { status: 'accepted' }),
+  ]));
+  await open('ben', 'admin', [ada, ben], 'invites');
+  expect(document.body.querySelector('[data-invite-row="inv-pat"]')).toBeNull();
+  expect(inviteRow('inv-kim')?.textContent).toContain('Engineer in Crumb');
+  expect(rowButton('inv-olu', 'Resend')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Admin) can\'t change Owners');
+  expect(rowButton('inv-olu', 'Revoke')?.disabled).toBe(true);
+
+  const fresh = 'https://example.gitspace.sh/#join=fresh-link';
+  rpc.steppedResendInvite.mockResolvedValue(ok({ invite: invitation('inv-kim', 'kim@studio.example.com', 'member'), link: fresh }));
+  await click(rowButton('inv-kim', 'Resend'));
+  await settle();
+  await click(button('Create new link with passkey'));
+  await settle();
+  const resent = rpc.steppedResendInvite.mock.calls[0]?.[0];
+  expect(resent.inviteId).toBe('inv-kim');
+  const signed = decodeDeviceInviteToken(resent.invite);
+  expect(signed?.invite.expiresAt).toBe((signed?.invite.issuedAt ?? 0) + TEAM_INVITE_TTL_MS);
+  expect(rpc.requestStepUp).toHaveBeenCalledWith({ purpose: 'team.invite.create', targets: [signed?.invite.inviteId] });
+  expect(document.body.querySelector('[data-flow="invite-resend"]')?.innerHTML).toContain(fresh);
+  await click(button('Done'));
+
+  rpc.revokeInvite.mockResolvedValue(ok(invitation('inv-kim', 'kim@studio.example.com', 'member', { status: 'revoked' })));
+  await click(rowButton('inv-kim', 'Revoke'));
+  await click(button('Revoke invitation'));
+  expect(rpc.revokeInvite).toHaveBeenCalledWith({ inviteId: 'inv-kim' });
+  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('kim@studio.example.com can’t join with it');
 });

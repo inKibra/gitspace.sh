@@ -9,12 +9,13 @@ type NoticeListener = (version: number | null, firstSocket: boolean) => void;
 type LiveRead<T> = (after: number | null, signal: AbortSignal) => Promise<{ status: 'ok'; value: readonly StreamEvent<T>[] } | { status: 'error'; error: Error }>;
 /** What the subscriptions use of the account directory socket: its state and text frames. */
 interface LiveSocket { readonly readyState: number; send(message: string): void }
-
-/** The tab's subscriptions, multiplexed over whichever account directory socket is open. Keys outlive sockets. */
+/** The tab's subscriptions, multiplexed over whichever account directory socket is open, and the workspace the tab shows,
+ * which the person's presence reports. Keys and the workspace outlive sockets. */
 export class LiveNotices {
   private readonly watched = new Map<string, { key: LiveKey; listeners: Set<NoticeListener> }>();
   private socket: LiveSocket | null = null;
   private opened = false;
+  private where: string | null = null;
 
   /** Throws on a key the account refuses: one invalid key in a subscription closes the tab's directory socket, so on
    * every reconnect it would cut every other key's notices too. */
@@ -36,7 +37,7 @@ export class LiveNotices {
     };
   }
 
-  /** The socket is open: subscribe every watched key again, then have every watcher refetch. */
+  /** The socket is open: subscribe every watched key again, have every watcher refetch, and report the workspace shown. */
   attach(socket: LiveSocket): void {
     this.socket = socket;
     const firstSocket = !this.opened;
@@ -44,6 +45,14 @@ export class LiveNotices {
     const keys = [...this.watched.values()].map(entry => entry.key);
     for (let start = 0; start < keys.length; start += MAX_LIVE_SUBSCRIPTIONS) this.send('subscribe', keys.slice(start, start + MAX_LIVE_SUBSCRIPTIONS));
     for (const entry of [...this.watched.values()]) for (const listener of [...entry.listeners]) listener(null, firstSocket);
+    if (this.where !== null) this.sendWhere();
+  }
+
+  /** The workspace the tab shows now; null on a page without one. */
+  reportWhere(workspace: string | null): void {
+    if (workspace === this.where) return;
+    this.where = workspace;
+    this.sendWhere();
   }
 
   detach(socket: LiveSocket): void {
@@ -58,6 +67,10 @@ export class LiveNotices {
   private send(type: 'subscribe' | 'unsubscribe', keys: LiveKey[]): void {
     // 1 = OPEN. A closed or connecting socket learns every key on `attach`.
     if (this.socket?.readyState === 1 && keys.length > 0) this.socket.send(JSON.stringify({ type, keys }));
+  }
+
+  private sendWhere(): void {
+    if (this.socket?.readyState === 1) this.socket.send(JSON.stringify({ type: 'presence', workspace: this.where }));
   }
 }
 
