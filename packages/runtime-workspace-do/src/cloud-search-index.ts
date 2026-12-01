@@ -4,6 +4,7 @@ import { compileSearchIgnores, searchPathFilter, searchRoot, type SearchIgnoreRu
 import type { ArtifactsRepositoryReader } from './artifacts.js';
 import type { RunningStep } from './running-marks.js';
 import { KEPT_PREDECESSORS } from './cloud-files.js';
+import { keyByRepository, singletonOf } from './workspace-state.js';
 
 /** The SQL surface the index uses: Durable Object storage, or a wrapper that observes each statement. */
 export type CodeSearchStorage = { sql: Pick<SqlStorage, 'exec'>; transactionSync<T>(closure: () => T): T };
@@ -147,20 +148,21 @@ export class CodeSearchIndex {
   private readonly blobFailures = new Map<number, number>();
   private readonly now: () => number;
 
-  /** `mark` records each step that reads the repository while it runs (running marks), so a reset names it and its sizes. */
-  constructor(private readonly options: { storage: CodeSearchStorage; source: CodeSearchSource; repository: string; snapshots: CodeSearchSnapshots; schedule(timestamp: number): Promise<void>; report(error: unknown): void; log?(event: CodeSearchEvent): void; mark?(step: string, detail: string): RunningStep; limits?: Partial<CodeSearchLimits>; now?: () => number }) {
+  /** `mark` records each step that reads the repository while it runs (running marks), so a reset names it and its sizes.
+   * `repoKey`: the key (`repositoryKey`) of the repository whose index this is, in `code_search_state`; the blob, chunk,
+   * file and tree tables hold one index per workspace. */
+  constructor(private readonly options: { storage: CodeSearchStorage; source: CodeSearchSource; repository: string; repoKey: string; snapshots: CodeSearchSnapshots; schedule(timestamp: number): Promise<void>; report(error: unknown): void; log?(event: CodeSearchEvent): void; mark?(step: string, detail: string): RunningStep; limits?: Partial<CodeSearchLimits>; now?: () => number }) {
     const sql = options.storage.sql;
     this.limits = { ...CODE_SEARCH_LIMITS, ...options.limits };
     this.now = options.now ?? Date.now;
     // The hand-rolled index stored one row per (trigram, path); FTS5 replaces it.
     for (const table of ['runtime_search_trigrams', 'runtime_search_chunks', 'runtime_search_files', 'runtime_search_state']) sql.exec(`DROP TABLE IF EXISTS ${table}`);
-    sql.exec('CREATE TABLE IF NOT EXISTS code_search_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL, served_commit TEXT, served_tree TEXT, target_commit TEXT, target_tree TEXT, build_queued INTEGER NOT NULL DEFAULT 0, build_indexed INTEGER NOT NULL DEFAULT 0, failure TEXT, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER, running_since INTEGER)');
-    // Progress columns arrived after the first release of this table; the retry columns arrived with the 256 KiB and
-    // generated-path limits, so an index that lacks them still holds blobs built under the old limits.
+    // The retry columns arrived with the 256 KiB and generated-path limits, so an index whose state lacks them still holds
+    // blobs built under the old limits. Keying the state copies every column a stored row has; the rest take defaults.
     const columns = new Set(sql.exec<{ name: string }>('PRAGMA table_info(code_search_state)').toArray().map(column => column.name));
-    const oldLimits = !columns.has('running_since');
-    for (const column of ['build_queued INTEGER NOT NULL DEFAULT 0', 'build_indexed INTEGER NOT NULL DEFAULT 0', 'failure TEXT', 'failures INTEGER NOT NULL DEFAULT 0', 'retry_at INTEGER', 'running_since INTEGER']) if (!columns.has(column.split(' ')[0]!)) sql.exec(`ALTER TABLE code_search_state ADD COLUMN ${column}`);
-    sql.exec('INSERT OR IGNORE INTO code_search_state(singleton,generation) VALUES(1,0)');
+    const oldLimits = columns.size > 0 && !columns.has('running_since');
+    keyByRepository(options.storage, 'code_search_state', "CREATE TABLE IF NOT EXISTS code_search_state(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1), generation INTEGER NOT NULL, served_commit TEXT, served_tree TEXT, target_commit TEXT, target_tree TEXT, build_queued INTEGER NOT NULL DEFAULT 0, build_indexed INTEGER NOT NULL DEFAULT 0, failure TEXT, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER, running_since INTEGER)");
+    sql.exec('INSERT OR IGNORE INTO code_search_state(repo,singleton,generation) VALUES(?,?,0)', options.repoKey, singletonOf(options.repoKey));
     sql.exec('CREATE TABLE IF NOT EXISTS code_search_blob(id INTEGER PRIMARY KEY, oid TEXT NOT NULL UNIQUE, state INTEGER NOT NULL, chunks INTEGER NOT NULL, refs INTEGER NOT NULL)');
     sql.exec(`CREATE INDEX IF NOT EXISTS code_search_blob_pending ON code_search_blob(id) WHERE state=${PENDING}`);
     sql.exec('CREATE TABLE IF NOT EXISTS code_search_chunk(blob_id INTEGER NOT NULL, ordinal INTEGER NOT NULL, first_line INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY(blob_id,ordinal)) WITHOUT ROWID');
@@ -200,7 +202,7 @@ export class CodeSearchIndex {
    * retrying tries again. */
   changed(): Promise<void> {
     if (this.unavailable) return Promise.resolve();
-    this.options.storage.sql.exec('UPDATE code_search_state SET failures=0, retry_at=NULL WHERE singleton=1 AND failures>=?', RETRY_ATTEMPTS);
+    this.options.storage.sql.exec('UPDATE code_search_state SET failures=0, retry_at=NULL WHERE repo=? AND failures>=?', this.options.repoKey, RETRY_ATTEMPTS);
     return this.options.schedule(Date.now());
   }
 
@@ -223,7 +225,7 @@ export class CodeSearchIndex {
     const lease = this.leaseUntil = Date.now() + this.limits.stepWindowMs + 2 * this.limits.readTimeoutMs;
     try { await this.advance(); } finally {
       if (this.leaseUntil === lease) this.leaseUntil = 0;
-      this.options.storage.sql.exec('UPDATE code_search_state SET running_since=NULL WHERE singleton=1 AND running_since IS NOT NULL');
+      this.options.storage.sql.exec('UPDATE code_search_state SET running_since=NULL WHERE repo=? AND running_since IS NOT NULL', this.options.repoKey);
     }
   }
 
@@ -233,14 +235,14 @@ export class CodeSearchIndex {
     for (;;) {
       const started = Date.now();
       // Only build steps read the repository; marking them alone keeps idle drives free of writes.
-      if (this.state().target_tree !== null) sql.exec('UPDATE code_search_state SET running_since=? WHERE singleton=1 AND running_since IS NULL', this.now());
+      if (this.state().target_tree !== null) sql.exec('UPDATE code_search_state SET running_since=? WHERE repo=? AND running_since IS NULL', this.now(), this.options.repoKey);
       let step: CodeSearchStep | null;
       try { step = await this.step(); }
       catch (error) { await this.failed(error, Date.now() - started); return; }
       if (!step) return;
       // Requests run between steps; the clock moves with this wait, so the step's time is measured.
       await nextTask();
-      sql.exec('UPDATE code_search_state SET failure=NULL, failures=0, retry_at=NULL WHERE singleton=1 AND (failure IS NOT NULL OR failures>0)');
+      sql.exec('UPDATE code_search_state SET failure=NULL, failures=0, retry_at=NULL WHERE repo=? AND (failure IS NOT NULL OR failures>0)', this.options.repoKey);
       this.log({ event: 'code_search_progress', repository: this.options.repository, phase: step.phase, items: step.items, stepMs: Date.now() - started, ...this.progress() });
       if (Date.now() >= deadline) { await this.options.schedule(Date.now()); return; }
     }
@@ -252,7 +254,7 @@ export class CodeSearchIndex {
     const message = error instanceof Error ? error.message : String(error);
     const failures = this.state().failures + 1;
     const retryAt = failures < RETRY_ATTEMPTS ? this.now() + Math.min(RETRY_FIRST_MS * 2 ** (failures - 1), RETRY_MAX_MS) : null;
-    this.options.storage.sql.exec('UPDATE code_search_state SET failure=?, failures=?, retry_at=?, running_since=NULL WHERE singleton=1', message, failures, retryAt);
+    this.options.storage.sql.exec('UPDATE code_search_state SET failure=?, failures=?, retry_at=?, running_since=NULL WHERE repo=?', message, failures, retryAt, this.options.repoKey);
     this.log({ event: 'code_search_step_failed', repository: this.options.repository, message, stepMs, failures, retryInMs: retryAt === null ? null : retryAt - this.now(), ...this.progress() });
     if (failures === 1) this.options.report(error);
     if (retryAt === null) this.options.report(new Error(`code_search stopped retrying after ${failures} failed indexing steps: ${message}. The next change to the working copy tries again.`));
@@ -277,7 +279,7 @@ export class CodeSearchIndex {
     if (blobs) return { phase: 'blobs', items: blobs };
     // Every changed path and blob is in place: the next generation becomes visible in one statement.
     this.options.storage.sql.exec(`UPDATE code_search_state SET generation=generation+1, served_commit=target_commit, served_tree=target_tree, target_commit=NULL, target_tree=NULL
-      WHERE singleton=1 AND target_tree IS NOT NULL AND NOT EXISTS (SELECT 1 FROM code_search_tree) AND NOT EXISTS (SELECT 1 FROM code_search_blob WHERE state=${PENDING})`);
+      WHERE repo=? AND target_tree IS NOT NULL AND NOT EXISTS (SELECT 1 FROM code_search_tree) AND NOT EXISTS (SELECT 1 FROM code_search_blob WHERE state=${PENDING})`, this.options.repoKey);
     return { phase: 'publish', items: 1 };
   }
 
@@ -350,7 +352,7 @@ export class CodeSearchIndex {
   }
 
   private state(): SearchState {
-    return this.options.storage.sql.exec<SearchState>('SELECT generation, served_commit, served_tree, target_commit, target_tree, build_queued, build_indexed, failure, failures, retry_at, running_since FROM code_search_state WHERE singleton=1').one();
+    return this.options.storage.sql.exec<SearchState>('SELECT generation, served_commit, served_tree, target_commit, target_tree, build_queued, build_indexed, failure, failures, retry_at, running_since FROM code_search_state WHERE repo=?', this.options.repoKey).one();
   }
 
   private begin(current: Pick<RuntimeGitCheckpoint, 'worktreeCommit' | 'worktreeTree'>): void {
@@ -360,10 +362,10 @@ export class CodeSearchIndex {
       const state = this.state();
       if (state.target_tree !== null || state.served_commit === current.worktreeCommit) return;
       if (current.worktreeTree === state.served_tree) {
-        storage.sql.exec('UPDATE code_search_state SET served_commit=? WHERE singleton=1', current.worktreeCommit);
+        storage.sql.exec('UPDATE code_search_state SET served_commit=? WHERE repo=?', current.worktreeCommit, this.options.repoKey);
         return;
       }
-      storage.sql.exec('UPDATE code_search_state SET target_commit=?, target_tree=?, build_queued=0, build_indexed=0 WHERE singleton=1', current.worktreeCommit, current.worktreeTree);
+      storage.sql.exec('UPDATE code_search_state SET target_commit=?, target_tree=?, build_queued=0, build_indexed=0 WHERE repo=?', current.worktreeCommit, current.worktreeTree, this.options.repoKey);
       storage.sql.exec('INSERT INTO code_search_tree(prefix,old_tree,new_tree) VALUES(?,?,?)', '', state.served_tree, current.worktreeTree);
     });
   }
@@ -400,7 +402,7 @@ export class CodeSearchIndex {
           for (const entry of diff.after) { if (this.applyEntry(diff.prefix + entry.name, before.get(entry.name), entry, next)) queued++; before.delete(entry.name); }
           for (const [name, entry] of before) this.applyEntry(diff.prefix + name, entry, undefined, next);
         }
-        if (queued) storage.sql.exec('UPDATE code_search_state SET build_queued=build_queued+? WHERE singleton=1', queued);
+        if (queued) storage.sql.exec('UPDATE code_search_state SET build_queued=build_queued+? WHERE repo=?', queued, this.options.repoKey);
       });
       return diffs.length;
     } finally { mark?.end(); }
@@ -483,7 +485,7 @@ export class CodeSearchIndex {
             });
             return true;
           });
-          if (written.length) storage.sql.exec('UPDATE code_search_state SET build_indexed=build_indexed+? WHERE singleton=1', written.length);
+          if (written.length) storage.sql.exec('UPDATE code_search_state SET build_indexed=build_indexed+? WHERE repo=?', written.length, this.options.repoKey);
           return written;
         });
         for (const blob of settled) if (blob.skipped) this.log({ event: 'code_search_blob_skipped', repository, ...blob.skipped });

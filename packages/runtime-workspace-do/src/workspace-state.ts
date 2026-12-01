@@ -10,6 +10,32 @@ export function workspaceRepositoryState(repo: WorkspaceRepository, checkpoint: 
   return { path: repo.path, branch: checkpoint.branch, head: checkpoint.headCommit, checkpoint };
 }
 
+/** The key of a repository's rows in tables keyed by repository: empty for the first, so rows written before the key
+ * existed read as the first repository's. */
+export function repositoryKey(list: readonly WorkspaceRepository[], repo: WorkspaceRepository): string {
+  return repo.repoId === list[0]?.repoId ? '' : repo.repoId;
+}
+
+/** The `singleton` column a keyed table keeps from its unkeyed form: 1 on the first repository's row, so a worker that
+ * reads `WHERE singleton=1` still finds it, and NULL on every other. */
+export function singletonOf(key: string): number | null {
+  return key === '' ? 1 : null;
+}
+
+/** Rebuilds `table` keyed by repository (a `repo` column) when it has no such column yet: `create` makes the keyed table
+ * (`CREATE TABLE IF NOT EXISTS`), and every existing row is copied as the first repository's (key ''). */
+export function keyByRepository(storage: { sql: Pick<SqlStorage, 'exec'>; transactionSync<T>(closure: () => T): T }, table: string, create: string): void {
+  const columns = storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().map(column => column.name);
+  if (columns.includes('repo')) return;
+  if (!columns.length) { storage.sql.exec(create); return; }
+  storage.transactionSync(() => {
+    storage.sql.exec(`ALTER TABLE ${table} RENAME TO ${table}_unkeyed`);
+    storage.sql.exec(create);
+    storage.sql.exec(`INSERT INTO ${table}(repo,${columns.join(',')}) SELECT '',${columns.join(',')} FROM ${table}_unkeyed`);
+    storage.sql.exec(`DROP TABLE ${table}_unkeyed`);
+  });
+}
+
 /** The workspace's state as read, and the version of the stored row (0 when there is none): the version
  * `advanceWorkspaceState` expects. They differ when the row is stale. */
 export interface WorkspaceStateRead { state: WorkspaceState; stored: number }

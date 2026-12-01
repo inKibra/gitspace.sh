@@ -254,6 +254,19 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(repo); }
   }
 
+  /** Creates the repository `name` empty unless it exists; one a concurrent lease created first counts. Its first
+   * publication fills it. */
+  async ensureEmptyRepository(name: string, description: string): Promise<void> {
+    const created = await this.binding.create(name, { readOnly: false, description }).catch((error: unknown) => {
+      if (ArtifactsAlreadyExistsSchema.safeParse(error).success) return null;
+      throw error;
+    });
+    if (!created) return;
+    const repo = await this.binding.get(name);
+    try { await repo.revokeToken(created.token); }
+    finally { await disposeArtifactsRepository(repo); }
+  }
+
   async ensureEmptyProject(projectId: string, branch: string) {
     const name = artifactsProjectRepository(projectId);
     // Written atomically with repository creation: only our scratch repositories

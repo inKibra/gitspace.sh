@@ -134,7 +134,7 @@ export class CodeSearchProof extends DurableObject {
 
   private open(repository: Repository, snapshot: { current: Commit | null }, options: { limits?: Partial<CodeSearchLimits>; storage?: CodeSearchStorage; reports?: unknown[]; events?: CodeSearchEvent[]; mark?(step: string, detail: string): RunningStep } = {}) {
     return new CodeSearchIndex({
-      storage: options.storage ?? this.ctx.storage, source: repository.source, repository: 'workspace-proof',
+      storage: options.storage ?? this.ctx.storage, source: repository.source, repository: 'workspace-proof', repoKey: '',
       snapshots: {
         current: async () => snapshot.current,
         distance: (ancestor, descendant) => {

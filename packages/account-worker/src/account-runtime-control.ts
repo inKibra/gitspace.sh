@@ -162,13 +162,14 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
         && (input.generation === undefined || item.generation === input.generation))) throw new Error('Repository lease requires current checkout ownership');
     }
-    // The first repository exists after its first lease: only a missing one is created (forking the project, which
-    // may import the origin and asks the GitHub App whether it covers it). Machines lease it on every sync. An extra
-    // repository is never created here.
+    // Each repository exists after its first lease: only a missing one is created. The first is forked from the project
+    // (which may import the origin and asks the GitHub App whether it covers it); another is created empty, and the
+    // machine's first publication fills it. Machines lease them on every sync.
     const code = new ArtifactsCodeStore(env.ARTIFACTS);
     return code.credentials(repository, input.scope).catch(async (error: unknown) => {
-      if (repo !== list[0] || !ArtifactsNotFoundSchema.safeParse(error).success) throw error;
-      await ensureRuntimeCodeRepository(env, userId, identity);
+      if (!ArtifactsNotFoundSchema.safeParse(error).success) throw error;
+      if (repo === list[0]) await ensureRuntimeCodeRepository(env, userId, identity);
+      else await code.ensureEmptyRepository(repository, `GitSpace workspace ${identity.workspaceId} repository ${repo.repoId}`);
       return code.credentials(repository, input.scope);
     });
   }

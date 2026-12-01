@@ -4,7 +4,7 @@ import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
@@ -1175,7 +1175,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       openedAt = Date.now();
       step = 'verify published commits';
       const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
-      const repository = artifactsWorkspaceRepository(input.workspaceId);
+      // The commits are verified in the repository the commit names (the first when it names none); a name outside the
+      // workspace's list is refused.
+      const list = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+      const repository = artifactsRepositoryOf(list, input.workspaceId, input.repoId ?? list[0]!.repoId);
       const commits = new Set([input.checkpoint.indexCommit, input.checkpoint.trackedWorktreeCommit, input.checkpoint.worktreeCommit]);
       if (input.checkpoint.headCommit !== null) commits.add(input.checkpoint.headCommit);
       await Promise.all([...commits].map(async commit => {

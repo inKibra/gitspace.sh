@@ -44,6 +44,9 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       streamSimple: () => { throw new Error('Inference forbidden in checkpoint proof'); },
     });
     const code = { readFile: unsupported, writeSnapshot: unsupported, mergeSnapshot: async (input: { machine: typeof checkpoint }) => Result.ok(input.machine), listSnapshotPaths: async () => [], changedSnapshotPaths: unsupported, reader: () => ({ readTree: async () => [], readBlob: unsupported, close: async () => {} }) };
+    // A search state from before it was keyed by repository becomes the first repository's.
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS code_search_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL, served_commit TEXT, served_tree TEXT, target_commit TEXT, target_tree TEXT, build_queued INTEGER NOT NULL DEFAULT 0, build_indexed INTEGER NOT NULL DEFAULT 0, failure TEXT, failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER, running_since INTEGER)');
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO code_search_state(singleton,generation,served_commit) VALUES(1,3,'served')");
     const runtime = await createWorkspaceRuntime({
       storage: this.ctx.storage, identity, models, model: { provider: 'fixture', modelId: 'fixture' },
       code,
@@ -57,6 +60,7 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       attachments: { seal: async secret => secret, open: async secret => secret, dispatch: unsupported },
       waitUntil: promise => this.ctx.waitUntil(promise), schedule: async () => {},
     });
+    assert.deepEqual(this.ctx.storage.sql.exec('SELECT repo,singleton,generation,served_commit FROM code_search_state').toArray(), [{ repo: '', singleton: 1, generation: 3, served_commit: 'served' }]);
     // Use the real durable runtime without bootstrapping provider/inference adapters.
     Object.defineProperty(this, 'runtime', { value: Promise.resolve(runtime) });
     await this.runtimeSnapshot(identity);
@@ -90,6 +94,11 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       await recover().flushRetention();
       await runtime.snapshotCommit(publication);
       await runtime.snapshotCommit(publication);
+      // A commit naming a repository outside the workspace is refused by the authority's verification and by the runtime.
+      await assert.rejects(this.runtimeSnapshotCommit({ ...publication, repoId: 'lib' }), /lib names no repository of the workspace/u);
+      await assert.rejects(runtime.snapshotCommit({ ...publication, repoId: 'lib' }), /Repository lib is not in the workspace/u);
+      // The first repository's last retained LFS set is its row under the empty key.
+      assert.deepEqual(this.ctx.storage.sql.exec<{ repo: string; singleton: number | null; lfs: string }>('SELECT repo,singleton,lfs FROM runtime_lfs_retention_last').toArray().map(row => [row.repo, row.singleton, JSON.parse(row.lfs).objects.length]), [['', 1, 1]]);
       ledger.retain(`publication:second-machine:${checkpoint.checkpointRef}`, [object]);
       const duplicate = recover();
       await duplicate.commitMachine(checkpoint, checkpoint.worktreeCommit, 'second-machine');

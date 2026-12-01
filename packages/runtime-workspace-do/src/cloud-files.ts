@@ -1,15 +1,15 @@
 import { z } from 'zod';
 import { TaggedError } from 'better-result';
-import { applyTextEdits, canonicalJson, RuntimeGitCheckpointSchema, RuntimeToolResultSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeFindArgumentsSchema, ApplyPatchArgumentsSchema, prepareV4APatch, type RuntimeToolResult, type WorkspaceState } from '@gitspace/protocol-runtime';
+import { applyTextEdits, canonicalJson, RuntimeGitCheckpointSchema, RuntimeToolResultSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeFindArgumentsSchema, ApplyPatchArgumentsSchema, prepareV4APatch, WorkspaceStateSchema, type RuntimeToolResult, type WorkspaceState } from '@gitspace/protocol-runtime';
 import { collectBytes, GitLfsSnapshotSchema, parseGitLfsPointer, sameGitLfsSnapshot, type GitLfsConfirmedObject, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AttachmentStore } from './attachments.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository } from './artifacts.js';
+import type { ArtifactsCodeStore } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
 import { artifactsRepositoryOf, locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { advanceWorkspaceState, checkpointIdentity, readWorkspaceState, workspaceRepositoryState } from './workspace-state.js';
+import { advanceWorkspaceState, checkpointIdentity, keyByRepository, readWorkspaceState, repositoryKey, singletonOf, workspaceRepositoryState } from './workspace-state.js';
 
 /** `resolve_head` keeps the cloud's branch head over a machine's: it clears the HEAD conflict and changes no file. */
 const InvocationSchema = z.object({ tool: z.enum(['read', 'edit', 'write', 'find', 'apply_patch', 'resolve_head']), args: z.unknown(), requestId: z.string(), attemptId: z.string() });
@@ -18,7 +18,8 @@ type Checkpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 type Invocation = z.infer<typeof InvocationSchema>;
 /** `conflicts`: the conflict list the write leaves, when it settles one no file holds (HEAD). */
 const PendingSchema = z.object({ input: InvocationSchema, previous: RuntimeGitCheckpointSchema, mutations: z.array(z.object({ path: z.string(), content: z.string().nullable() })), conflicts: z.array(z.string()).optional() });
-const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string() });
+/** `repoId`: the repository key (`repositoryKey`) of a repository other than the first. */
+const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string(), repoId: z.string().optional() });
 const RetentionCheckpointSchema = RuntimeGitCheckpointSchema.extend({ publicationId: z.string().optional(), acceptedPublicationIds: z.array(z.string()).optional() });
 const CLOUD_FILE_READ_LIMIT = 8 * 1024 * 1024;
 const LFS_POINTER_LIMIT = 1024;
@@ -46,20 +47,20 @@ function assertValidMutations(mutations: z.infer<typeof PendingSchema>['mutation
 
 /** Where a repository's cloud files are: the Artifacts repository holding its commits, and its checkpoint. */
 export interface CloudCheckout { repository: string; checkpoint: Checkpoint }
-/** A workspace's repositories and the cloud checkout of each, given the workspace's checkpoint. */
-export interface CloudRepositories {
-  list: readonly WorkspaceRepository[];
-  checkout(repo: WorkspaceRepository, workspace: Checkpoint): CloudCheckout;
-}
-/** The cloud holds one checkpoint per workspace, in the first repository's Artifacts repository (`artifactsRepositoryOf`):
- * no other repository has a cloud checkout. Returns the Artifacts repository holding `repo`'s commits. */
-export function cloudRepositoryOf(list: readonly WorkspaceRepository[], workspaceId: string, repo: WorkspaceRepository): string {
-  if (repo !== list[0]) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
+type StateRepositories = WorkspaceState['repositories'];
+/** The Artifacts repository holding `repo`'s commits (`artifactsRepositoryOf`). The first repository always has a cloud
+ * checkout; another has one once the workspace state holds its entry, and `repositories` is that state's entries. */
+export function cloudRepositoryOf(list: readonly WorkspaceRepository[], workspaceId: string, repo: WorkspaceRepository, repositories?: StateRepositories): string {
+  if (repo.repoId !== list[0]?.repoId && !repositories?.[repo.repoId]) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
   return artifactsRepositoryOf(list, workspaceId, repo.repoId);
 }
-/** Each repository's checkout: the workspace's checkpoint, in the repository `cloudRepositoryOf` names. */
-export function cloudCheckoutOf(list: readonly WorkspaceRepository[], workspaceId: string): CloudRepositories['checkout'] {
-  return (repo, workspace) => ({ repository: cloudRepositoryOf(list, workspaceId, repo), checkpoint: workspace });
+/** Each repository's checkout: its checkpoint in the workspace state, in the repository `cloudRepositoryOf` names. */
+export function cloudCheckoutOf(list: readonly WorkspaceRepository[], workspaceId: string): (repo: WorkspaceRepository, repositories: StateRepositories) => CloudCheckout {
+  return (repo, repositories) => {
+    const entry = repositories[repo.repoId];
+    if (!entry) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
+    return { repository: cloudRepositoryOf(list, workspaceId, repo, repositories), checkpoint: entry.checkpoint };
+  };
 }
 /** The repository holding a workspace path, its path there, and the Artifacts repository holding its commits; a path in
  * no repository is refused. */
@@ -67,11 +68,6 @@ export function locateCloudPath(list: readonly WorkspaceRepository[], workspaceI
   const found = locate(list, path);
   if (!found) throw new Error(`${path} is in no repository of the workspace`);
   return { ...found, repository: cloudRepositoryOf(list, workspaceId, found.repo) };
-}
-/** A workspace in the cloud is its one repository at `.`. */
-function defaultCloudRepositories(workspaceId: string): CloudRepositories {
-  const list = workspaceRepositories({});
-  return { list, checkout: cloudCheckoutOf(list, workspaceId) };
 }
 /** A workspace path's repository checkout and its path there. */
 type Located = CloudCheckout & { repo: WorkspaceRepository; repoPath: string };
@@ -123,28 +119,30 @@ export class CloudFileStore {
     this.admission = result.then(() => {}, () => {});
     return result;
   }
-  /** `repositories` defaults to the default list and `cloudCheckoutOf`; tests pass checkouts of their own. */
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, private readonly repositories: CloudRepositories = defaultCloudRepositories(workspaceId)) {
+  /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`. */
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, private readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_code_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1), checkpoint TEXT NOT NULL)');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_code_commits(commit_id TEXT PRIMARY KEY, predecessor TEXT, checkpoint TEXT NOT NULL)');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_lfs_retention_outbox(commit_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL, previous TEXT)');
-    storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_lfs_retention_last(singleton INTEGER PRIMARY KEY CHECK(singleton=1), lfs TEXT NOT NULL)');
+    keyByRepository(storage, 'runtime_lfs_retention_last', "CREATE TABLE IF NOT EXISTS runtime_lfs_retention_last(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1), lfs TEXT NOT NULL)");
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attribute_texts(commit_id TEXT NOT NULL, directory TEXT NOT NULL, text TEXT, PRIMARY KEY(commit_id, directory))');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_machine_publications(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, checkpoint TEXT)');
     if (storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_machine_publications)').toArray().some(column => column.name === 'abandoned')) storage.sql.exec('ALTER TABLE runtime_machine_publications DROP COLUMN abandoned');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_machine_publications_pending ON runtime_machine_publications(id) WHERE pending IS NOT NULL');
-    // When a row was recorded, for retention; rows from before the column existed have none and count as old.
+    // When a row was recorded, for retention; rows from before the column existed have none and count as old. A recorded
+    // snapshot's repository key (`repositoryKey`); rows from before the column are the first repository's.
     for (const table of ['runtime_code_commits', 'runtime_machine_publications']) {
       if (!storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(column => column.name === 'recorded_at')) storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN recorded_at INTEGER`);
     }
+    if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_code_commits)').toArray().some(column => column.name === 'repo')) storage.sql.exec("ALTER TABLE runtime_code_commits ADD COLUMN repo TEXT NOT NULL DEFAULT ''");
     // One full path list per published commit (about 0.5 MB each for 7,000 files), written on every sync and never read
     // past the current one: replaced by one row per path of the commit `runtime_snapshot_files_at` names.
     storage.sql.exec('DROP TABLE IF EXISTS runtime_snapshot_paths');
-    storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_snapshot_files(path TEXT PRIMARY KEY) WITHOUT ROWID');
-    storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_snapshot_files_at(singleton INTEGER PRIMARY KEY CHECK(singleton=1), commit_id TEXT NOT NULL, tree TEXT NOT NULL)');
+    keyByRepository(storage, 'runtime_snapshot_files', "CREATE TABLE IF NOT EXISTS runtime_snapshot_files(repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, PRIMARY KEY(repo,path)) WITHOUT ROWID");
+    keyByRepository(storage, 'runtime_snapshot_files_at', "CREATE TABLE IF NOT EXISTS runtime_snapshot_files_at(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1), commit_id TEXT NOT NULL, tree TEXT NOT NULL)");
   }
   snapshot(): Promise<Checkpoint | null> { return readCurrentCheckpoint(this.storage); }
   /** The workspace's state row (`readWorkspaceState`), after the legacy checkpoint import `snapshot` does. */
@@ -153,18 +151,32 @@ export class CloudFileStore {
     return readWorkspaceState(this.storage, this.firstRepository()).state;
   }
   private firstRepository(): WorkspaceRepository {
-    const [first] = this.repositories.list;
+    const [first] = this.repositories();
     if (!first) throw new Error('The workspace has no repositories');
     return first;
   }
-  /** Called inside the transaction that stores `checkpoint` as the first repository's: advances the state row by one
-   * version when the checkpoint's identity changes, or when the row is stale; a write that changes nothing leaves it. */
-  private store(checkpoint: Checkpoint): void {
+  /** The repository `repoId` names, the first when it names none; an id outside the workspace's list is refused. */
+  private repositoryOf(repoId: string | undefined): WorkspaceRepository {
+    if (repoId === undefined) return this.firstRepository();
+    const repo = this.repositories().find(entry => entry.repoId === repoId);
+    if (!repo) throw new Error(`Repository ${repoId} is not in the workspace`);
+    return repo;
+  }
+  /** The stored checkpoint of `repo`: the first repository's `runtime_code_snapshot` row, another's state entry. */
+  private checkpointOf(repo: WorkspaceRepository): Checkpoint | null {
     const first = this.firstRepository();
-    const { state, stored } = readWorkspaceState(this.storage, first);
-    const entry = state.repositories[first.repoId];
+    if (repo.repoId !== first.repoId) return readWorkspaceState(this.storage, first).state.repositories[repo.repoId]?.checkpoint ?? null;
+    const row = this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot WHERE singleton=1').toArray()[0];
+    return row ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)) : null;
+  }
+  /** Called inside the transaction that stores `checkpoint` as `repo`'s (the first repository's caller also writes
+   * `runtime_code_snapshot`): advances the state row by one version when the checkpoint's identity changes, or when the
+   * row is stale; a write that changes nothing leaves it. */
+  private store(repo: WorkspaceRepository, checkpoint: Checkpoint): void {
+    const { state, stored } = readWorkspaceState(this.storage, this.firstRepository());
+    const entry = state.repositories[repo.repoId];
     if (state.version === stored && entry && checkpointIdentity(entry.checkpoint) === checkpointIdentity(checkpoint)) return;
-    advanceWorkspaceState(this.storage, stored, { ...state.repositories, [first.repoId]: workspaceRepositoryState(first, checkpoint) });
+    advanceWorkspaceState(this.storage, stored, { ...state.repositories, [repo.repoId]: workspaceRepositoryState(repo, checkpoint) });
   }
   /** Snapshots published from `ancestor` to `descendant` along recorded predecessors; null past `limit` or across an
    * unrecorded history. */
@@ -191,9 +203,9 @@ export class CloudFileStore {
       await input.prepare(current);
       await input.publish(current);
       if (checkpointIdentity(current) !== checkpointIdentity(input.checkpoint)) this.storage.transactionSync(() => {
-        this.recordCommit(input.checkpoint, current.worktreeCommit);
-        this.enqueueRetention(input.checkpoint, current);
-        this.store(input.checkpoint);
+        this.recordCommit(input.checkpoint, current.worktreeCommit, '');
+        this.enqueueRetention(input.checkpoint, current, '');
+        this.store(this.firstRepository(), input.checkpoint);
         this.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(input.checkpoint));
       });
       await this.flushRetention();
@@ -206,7 +218,7 @@ export class CloudFileStore {
   async initializeSnapshot(): Promise<Checkpoint | null> {
     const current = await this.snapshot();
     if (current) {
-      if (!this.storage.sql.exec('SELECT commit_id FROM runtime_code_commits WHERE commit_id=?', current.worktreeCommit).toArray().length) this.recordCommit(current, null);
+      if (!this.storage.sql.exec("SELECT commit_id FROM runtime_code_commits WHERE commit_id=? AND repo=''", current.worktreeCommit).toArray().length) this.recordCommit(current, null, '');
       await this.flushRetention(); return current;
     }
     if (!this.initialCheckpoint) return null;
@@ -216,9 +228,9 @@ export class CloudFileStore {
     const accepted = this.storage.transactionSync(() => {
       const row = this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot WHERE singleton=1').toArray()[0];
       if (row) return { checkpoint: RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)), created: false };
-      this.recordCommit(checkpoint, null);
-      this.enqueueRetention(checkpoint, null);
-      this.store(checkpoint);
+      this.recordCommit(checkpoint, null, '');
+      this.enqueueRetention(checkpoint, null, '');
+      this.store(this.firstRepository(), checkpoint);
       this.storage.sql.exec('INSERT INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(checkpoint));
       return { checkpoint, created: true };
     });
@@ -227,26 +239,32 @@ export class CloudFileStore {
     await this.flushRetention();
     return accepted?.checkpoint ?? null;
   }
-  /** Authorization precedes durable intent; accepted publication recovery is noncancellable. */
-  commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void): Promise<Checkpoint> {
-    const id = `${machineId}:${checkpoint.checkpointRef}:${checkpoint.worktreeCommit}`;
-    const identity = canonicalJson({ checkpoint, previous, machineId });
+  /** Authorization precedes durable intent; accepted publication recovery is noncancellable. `repoId` names the
+   * repository the checkpoint is of (the first when absent); one outside the workspace's list is refused. Returns the
+   * repository's accepted checkpoint. */
+  async commitMachine(checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void, repoId?: string): Promise<Checkpoint> {
+    const key = repositoryKey(this.repositories(), this.repositoryOf(repoId));
+    // The first repository's publications keep the id and identity they had before repositories were named.
+    const id = `${machineId}:${key ? `${key}:` : ''}${checkpoint.checkpointRef}:${checkpoint.worktreeCommit}`;
+    const identity = canonicalJson({ checkpoint, previous, machineId, ...(key ? { repoId: key } : {}) });
     const active = this.machineRunning.get(id);
     if (active) return active.then(accepted => {
       const saved = this.storage.sql.exec<{ input: string }>('SELECT input FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
       if (saved?.input !== identity) throw new Error('Machine snapshot publication identity changed');
       return accepted;
     });
-    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, authorize)).finally(() => this.machineRunning.delete(id));
+    const publication = this.serialize(() => this.publishMachine(id, identity, checkpoint, previous, machineId, key, authorize)).finally(() => this.machineRunning.delete(id));
     this.machineRunning.set(id, publication);
     return publication;
   }
-  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, authorize?: () => void): Promise<Checkpoint> {
+  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void): Promise<Checkpoint> {
     const saved = this.storage.sql.exec<{ input: string; pending: string | null; checkpoint: string | null }>('SELECT input,pending,checkpoint FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
     if (saved && saved.input !== identity) throw new Error('Machine snapshot publication identity changed');
     if (saved?.checkpoint) { await this.flushRetention(); return RuntimeGitCheckpointSchema.parse(JSON.parse(saved.checkpoint)); }
     const stored = saved?.pending ? MachinePendingSchema.parse(JSON.parse(saved.pending)) : null;
-    const current = await this.snapshot();
+    const repo = this.repositoryOf(key || undefined);
+    await this.snapshot();
+    const current = this.checkpointOf(repo);
     // A cloud version accepted after a stored plan was made proves the plan never landed: every write moves the
     // checkpoint ref from the recorded version, so the cloud's write would have been refused had this one moved it.
     // Resuming it would fail on the moved ref forever; it is planned again against the current version.
@@ -254,15 +272,16 @@ export class CloudFileStore {
     let pending: z.infer<typeof MachinePendingSchema>;
     if (stored && !stale) pending = stored;
     else {
-      const row = previous ? this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_commits WHERE commit_id=?', previous).toArray()[0] : undefined;
+      // The predecessor must be one of this repository's recorded snapshots.
+      const row = previous ? this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_commits WHERE commit_id=? AND repo=?', previous, key).toArray()[0] : undefined;
       const base = previous === current?.worktreeCommit ? current : row ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)) : null;
       if (current && (!previous || !base)) throw new Error('Snapshot publication has an unknown predecessor');
       if (!current && previous !== null) throw new Error('Initial snapshot publication requires a null predecessor');
-      pending = { checkpoint, previous, current, base, machineId };
+      pending = { checkpoint, previous, current, base, machineId, ...(key ? { repoId: key } : {}) };
       this.storage.transactionSync(() => {
         authorize?.();
-        const latest = this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot WHERE singleton=1').toArray()[0];
-        if ((latest ? checkpointIdentity(RuntimeGitCheckpointSchema.parse(JSON.parse(latest.checkpoint))) : null) !== (current ? checkpointIdentity(current) : null)) throw new Error('Canonical snapshot changed before machine publication');
+        const latest = this.checkpointOf(repo);
+        if ((latest ? checkpointIdentity(latest) : null) !== (current ? checkpointIdentity(current) : null)) throw new Error('Canonical snapshot changed before machine publication');
         this.storage.sql.exec('INSERT OR REPLACE INTO runtime_machine_publications(id,input,pending,recorded_at) VALUES(?,?,?,?)', id, identity, JSON.stringify(pending), Date.now());
       });
     }
@@ -274,7 +293,9 @@ export class CloudFileStore {
    * durably pending resumes, and one the provider proved unpublished is forgotten and reported.
    * Returns why a publication did not settle, for the released attachment's record. */
   async settleMachine(machineId: string): Promise<string | null> {
-    await Promise.allSettled([...this.machineRunning].filter(([id]) => id.startsWith(`${machineId}:refs/`)).map(([, publication]) => publication));
+    // A publication id is the machine id, the repository key for a repository other than the first, then the ref.
+    const prefixes = [`${machineId}:refs/`, ...this.repositories().slice(1).map(repo => `${machineId}:${repo.repoId}:refs/`)];
+    await Promise.allSettled([...this.machineRunning].filter(([id]) => prefixes.some(prefix => id.startsWith(prefix))).map(([, publication]) => publication));
     let failure: string | null = null;
     for (const row of this.storage.sql.exec<{ id: string; pending: string }>('SELECT id,pending FROM runtime_machine_publications WHERE pending IS NOT NULL').toArray()) {
       const pending = MachinePendingSchema.parse(JSON.parse(row.pending));
@@ -301,7 +322,9 @@ export class CloudFileStore {
   }
   private async finishMachine(id: string, pending: z.infer<typeof MachinePendingSchema>): Promise<Checkpoint> {
     const { checkpoint, previous, current, base, machineId } = pending;
-    const merged = await this.code.mergeSnapshot({ repository: artifactsWorkspaceRepository(this.workspaceId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null });
+    const key = pending.repoId ?? '';
+    const repo = this.repositoryOf(key || undefined);
+    const merged = await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null });
     // The step is named in the message: the provider's own errors ("An internal error occurred.") do not say which call failed.
     if (merged.isErr()) {
       const message = `${merged.error.operation}: ${merged.error.message}`;
@@ -309,13 +332,13 @@ export class CloudFileStore {
     }
     const accepted = merged.value;
     this.storage.transactionSync(() => {
-      if (current && !this.storage.sql.exec('SELECT commit_id FROM runtime_code_commits WHERE commit_id=?', current.worktreeCommit).toArray().length) this.recordCommit(current, null);
-      if (accepted.worktreeCommit !== current?.worktreeCommit) this.recordCommit(accepted, current?.worktreeCommit ?? previous);
-      if (accepted.worktreeCommit !== checkpoint.worktreeCommit && checkpoint.worktreeCommit !== current?.worktreeCommit) this.recordCommit(checkpoint, previous);
-      this.enqueueRetention(accepted, current);
-      this.enqueueRetention(checkpoint, current, `${machineId}:${checkpoint.checkpointRef}`);
-      this.store(accepted);
-      this.storage.sql.exec('INSERT OR REPLACE INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(accepted));
+      if (current && !this.storage.sql.exec('SELECT commit_id FROM runtime_code_commits WHERE commit_id=? AND repo=?', current.worktreeCommit, key).toArray().length) this.recordCommit(current, null, key);
+      if (accepted.worktreeCommit !== current?.worktreeCommit) this.recordCommit(accepted, current?.worktreeCommit ?? previous, key);
+      if (accepted.worktreeCommit !== checkpoint.worktreeCommit && checkpoint.worktreeCommit !== current?.worktreeCommit) this.recordCommit(checkpoint, previous, key);
+      this.enqueueRetention(accepted, current, key);
+      this.enqueueRetention(checkpoint, current, key, `${machineId}:${checkpoint.checkpointRef}`);
+      this.store(repo, accepted);
+      if (!key) this.storage.sql.exec('INSERT OR REPLACE INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(accepted));
       // The path list is not moved here: the next reader catches it up from its own commit by a tree diff.
       this.storage.sql.exec('UPDATE runtime_machine_publications SET pending=NULL,checkpoint=?,recorded_at=? WHERE id=?', JSON.stringify(accepted), Date.now(), id);
     });
@@ -367,6 +390,9 @@ export class CloudFileStore {
       const previous = readOnly ? await this.snapshot() ?? await this.initializeSnapshot() : await this.initializeSnapshot();
       mark('init');
       if (!previous) throw new Error('Workspace has no committed source snapshot');
+      const list = this.repositories();
+      // Every repository's checkpoint; the first's is `previous`.
+      const repositories = readWorkspaceState(this.storage, this.firstRepository()).state.repositories;
       const path = input.tool === 'find' || input.tool === 'apply_patch' || input.tool === 'resolve_head' ? '' : PathSchema.parse(input.args).path.replace(/^\.\//u, '');
       if (path) validateSnapshotPath(path);
       this.storage.sql.exec('INSERT OR IGNORE INTO runtime_cloud_files(id,input) VALUES(?,?)', input.attemptId, canonicalJson(input));
@@ -374,11 +400,11 @@ export class CloudFileStore {
         const args = RuntimeFindArgumentsSchema.parse(input.args);
         const root = args.path.replace(/^\.\//u, '').replace(/\/$/u, '');
         if (root && root !== '.') validateSnapshotPath(root);
-        // Every repository whose files can lie under `root`, its paths as workspace paths.
-        const repos = this.repositories.list.filter(repo => !root || root === '.' || repo.path === '.' || locate([repo], root) !== null || repo.path.startsWith(`${root}/`));
+        // Every repository with a cloud checkout whose files can lie under `root`, its paths as workspace paths.
+        const repos = list.filter(repo => repositories[repo.repoId] && (!root || root === '.' || repo.path === '.' || locate([repo], root) !== null || repo.path.startsWith(`${root}/`)));
         let paths: string[] = [];
         for (const repo of repos) {
-          const repoPaths = await this.paths(this.repositories.checkout(repo, previous), previous);
+          const repoPaths = await this.paths(repositoryKey(list, repo), cloudCheckoutOf(list, this.workspaceId)(repo, repositories));
           paths = repo.path === '.' ? repoPaths : [...paths, ...repoPaths.map(repoPath => workspacePathOf(repo, repoPath))];
         }
         if (repos.length > 1) paths.sort();
@@ -396,10 +422,10 @@ export class CloudFileStore {
       if (input.tool === 'apply_patch') {
         const args = ApplyPatchArgumentsSchema.parse(input.args);
         const changes = await prepareV4APatch(args.patch, {
-          exists: async candidate => { validateSnapshotPath(candidate); const at = this.located(previous, candidate); return (await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)) !== null; },
+          exists: async candidate => { validateSnapshotPath(candidate); const at = this.located(repositories, candidate); return (await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)) !== null; },
           read: async candidate => {
             validateSnapshotPath(candidate);
-            const at = this.located(previous, candidate);
+            const at = this.located(repositories, candidate);
             const blob = await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath);
             if (!blob) throw new Error(`File not found: ${candidate}`);
             assertCloudReadSize(blob.size, candidate);
@@ -410,11 +436,11 @@ export class CloudFileStore {
         for (const change of changes) {
           for (const candidate of [change.path, ...(change.destination ? [change.destination] : [])]) {
             validateSnapshotPath(candidate);
-            const at = this.writable(this.located(previous, candidate), previous);
+            const at = this.writable(this.located(repositories, candidate));
             if (await this.isLfsPath(at) || await this.hasLfsPointer(at) || previous.lfs?.heldBack.some(entry => entry.path === at.repoPath)) throw new Error(`LFS file ${candidate} cannot be patched in the cloud; use a machine.`);
           }
-          if (change.destination) mutations.push({ path: this.writable(this.located(previous, change.path), previous).repoPath, content: null });
-          mutations.push({ path: this.writable(this.located(previous, change.destination ?? change.path), previous).repoPath, content: change.after });
+          if (change.destination) mutations.push({ path: this.writable(this.located(repositories, change.path)).repoPath, content: null });
+          mutations.push({ path: this.writable(this.located(repositories, change.destination ?? change.path)).repoPath, content: change.after });
         }
         assertValidMutations(mutations);
         pending = { input, previous, mutations };
@@ -422,7 +448,7 @@ export class CloudFileStore {
         await this.storage.sync();
         return this.finish(pending, mark);
       }
-      const at = this.located(previous, path);
+      const at = this.located(repositories, path);
       // The path's attributes and the file itself are read at once: neither depends on the other.
       const [trackedLfs, blob] = await Promise.all([this.isLfsPath(at), this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)]);
       mark('lookup');
@@ -467,7 +493,7 @@ export class CloudFileStore {
         }
         this.complete(input, completed); return completed;
       }
-      this.writable(at, previous);
+      this.writable(at);
       const pointer = blob !== null && blob.size <= LFS_POINTER_LIMIT && parseGitLfsPointer(new Uint8Array(await blob.arrayBuffer())) !== null;
       if (trackedLfs || pointer || previous.lfs?.heldBack.some(entry => entry.path === at.repoPath)) throw new Error(`LFS file ${path} cannot be ${input.tool === 'write' ? 'written' : 'edited'} in the cloud; use a machine and commit the LFS change.`);
       let content: string;
@@ -500,7 +526,7 @@ export class CloudFileStore {
     const supplied = input.tool === 'write' ? RuntimeWriteArgumentsSchema.parse(input.args).message : input.tool === 'edit' ? RuntimeEditArgumentsSchema.parse(input.args).message : input.tool === 'apply_patch' ? ApplyPatchArgumentsSchema.parse(input.args).message : input.tool === 'resolve_head' ? 'Resolve the HEAD conflict: keep the cloud\'s branch head' : undefined;
     const changed = [...new Set(pending.mutations.map(mutation => mutation.path))];
     const subject = supplied ?? `${input.tool} ${changed.length <= 3 ? changed.join(', ') : `${changed.slice(0, 3).join(', ')} and ${changed.length - 3} more`}`;
-    const written = await this.code.writeSnapshot({ repository: artifactsWorkspaceRepository(this.workspaceId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`) });
+    const written = await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, this.firstRepository().repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`) });
     if (written.isErr()) {
       if (written.error.certainty === 'unknown') throw new CloudPublicationUncertain({ attemptId: input.attemptId, message: written.error.message });
       const failed: RuntimeToolResult = { requestId: input.requestId, attemptId: input.attemptId, status: 'failed', content: [{ type: 'text', text: written.error.message }], error: { code: 'HOST_OPERATION_FAILED', message: written.error.message } };
@@ -515,51 +541,52 @@ export class CloudFileStore {
       if (!current || checkpointIdentity(current) !== checkpointIdentity(previous)) throw new Error('Cloud snapshot predecessor changed');
       const origin = new Map(current.lfs?.objects.filter(object => object.source === 'origin').map(object => [object.oid, object]));
       const accepted = { ...written.value, ...(written.value.lfs ? { lfs: { ...written.value.lfs, objects: written.value.lfs.objects.map(object => { const confirmed = origin.get(object.oid); return confirmed?.size === object.size ? confirmed : object; }) } } : {}) };
-      if (checkpointIdentity(accepted) !== checkpointIdentity(previous)) this.recordCommit(accepted, previous.worktreeCommit);
-      this.enqueueRetention(accepted, current);
+      if (checkpointIdentity(accepted) !== checkpointIdentity(previous)) this.recordCommit(accepted, previous.worktreeCommit, '');
+      this.enqueueRetention(accepted, current, '');
       this.complete(input, completed);
-      this.store(accepted);
+      this.store(this.firstRepository(), accepted);
       this.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(accepted));
-      // A write from the commit the path list names moves the list with its own mutations.
-      if (this.storage.sql.exec<{ commit_id: string }>('SELECT commit_id FROM runtime_snapshot_files_at WHERE singleton=1').toArray()[0]?.commit_id === previous.worktreeCommit) {
-        for (const mutation of pending.mutations) this.storage.sql.exec(mutation.content === null ? 'DELETE FROM runtime_snapshot_files WHERE path=?' : 'INSERT OR IGNORE INTO runtime_snapshot_files(path) VALUES(?)', mutation.path);
-        this.storage.sql.exec('UPDATE runtime_snapshot_files_at SET commit_id=?,tree=? WHERE singleton=1', accepted.worktreeCommit, accepted.worktreeTree);
+      // A write from the commit the first repository's path list names moves the list with its own mutations.
+      if (this.storage.sql.exec<{ commit_id: string }>("SELECT commit_id FROM runtime_snapshot_files_at WHERE repo=''").toArray()[0]?.commit_id === previous.worktreeCommit) {
+        for (const mutation of pending.mutations) this.storage.sql.exec(mutation.content === null ? "DELETE FROM runtime_snapshot_files WHERE repo='' AND path=?" : "INSERT OR IGNORE INTO runtime_snapshot_files(repo,path) VALUES('',?)", mutation.path);
+        this.storage.sql.exec("UPDATE runtime_snapshot_files_at SET commit_id=?,tree=? WHERE repo=''", accepted.worktreeCommit, accepted.worktreeTree);
       }
     });
     await this.storage.sync(); mark('commitSync');
     await this.flushRetention(); mark('retention');
     this.publish(); this.pruneHistory(); return completed;
   }
-  /** The checkout holding a workspace path, and the path in it; a path in no repository is refused. */
-  private located(workspace: Checkpoint, path: string): Located {
-    const found = locate(this.repositories.list, path);
+  /** The checkout holding a workspace path, from the state's `repositories`, and the path in it; a path in no
+   * repository, or in one without a cloud checkout, is refused. */
+  private located(repositories: StateRepositories, path: string): Located {
+    const list = this.repositories();
+    const found = locate(list, path);
     if (!found) throw new Error(`${path} is in no repository of the workspace`);
-    return { ...found, ...this.repositories.checkout(found.repo, workspace) };
+    return { ...found, ...cloudCheckoutOf(list, this.workspaceId)(found.repo, repositories) };
   }
-  /** Cloud writes publish the workspace's one checkpoint, so they reach only the repository whose checkout it is. */
-  private writable(at: Located, workspace: Checkpoint): Located {
-    if (at.checkpoint !== workspace) throw new Error(`Cloud writes do not reach repository ${at.repo.repoId} at ${at.repo.path}`);
+  /** Cloud writes publish the first repository's checkpoint, so they reach only that repository. */
+  private writable(at: Located): Located {
+    if (at.repo.repoId !== this.firstRepository().repoId) throw new Error(`Cloud writes do not reach repository ${at.repo.repoId} at ${at.repo.path}`);
     return at;
   }
-  /** The file paths of a checkout's worktree. The workspace's own checkpoint has a stored list naming its commit; one of
-   * another commit is moved by a tree diff, and the whole tree is walked only when there is no list. Another checkout's
-   * tree is walked each time. */
-  private async paths({ repository, checkpoint }: CloudCheckout, workspace: Checkpoint): Promise<string[]> {
-    if (checkpoint !== workspace) return (await this.code.listSnapshotPaths(repository, checkpoint.worktreeTree)).sort();
+  /** The file paths of a repository's checkout, `key` (`repositoryKey`) naming the repository. Each repository has a
+   * stored list naming its commit; one of another commit is moved by a tree diff, and the whole tree is walked only when
+   * there is no list. */
+  private async paths(key: string, { repository, checkpoint }: CloudCheckout): Promise<string[]> {
     // A write or another reader can move the list while a diff is read; each pass starts from the list as it then is.
     for (let pass = 0; pass < 3; pass++) {
-      const at = this.storage.sql.exec<{ commit_id: string; tree: string }>('SELECT commit_id,tree FROM runtime_snapshot_files_at WHERE singleton=1').toArray()[0];
-      if (at?.commit_id === checkpoint.worktreeCommit) return this.storage.sql.exec<{ path: string }>('SELECT path FROM runtime_snapshot_files ORDER BY path').toArray().map(row => row.path);
+      const at = this.storage.sql.exec<{ commit_id: string; tree: string }>('SELECT commit_id,tree FROM runtime_snapshot_files_at WHERE repo=?', key).toArray()[0];
+      if (at?.commit_id === checkpoint.worktreeCommit) return this.storage.sql.exec<{ path: string }>('SELECT path FROM runtime_snapshot_files WHERE repo=? ORDER BY path', key).toArray().map(row => row.path);
       const changes = at ? await this.code.changedSnapshotPaths(repository, at.tree, checkpoint.worktreeTree) : null;
       const full = changes ? null : await this.code.listSnapshotPaths(repository, checkpoint.worktreeTree);
       this.storage.transactionSync(() => {
-        const now = this.storage.sql.exec<{ commit_id: string }>('SELECT commit_id FROM runtime_snapshot_files_at WHERE singleton=1').toArray()[0];
+        const now = this.storage.sql.exec<{ commit_id: string }>('SELECT commit_id FROM runtime_snapshot_files_at WHERE repo=?', key).toArray()[0];
         if (now?.commit_id !== at?.commit_id) return;
         if (full) {
-          this.storage.sql.exec('DELETE FROM runtime_snapshot_files');
-          for (const path of full) this.storage.sql.exec('INSERT INTO runtime_snapshot_files(path) VALUES(?)', path);
-        } else for (const change of changes ?? []) this.storage.sql.exec(change.present ? 'INSERT OR IGNORE INTO runtime_snapshot_files(path) VALUES(?)' : 'DELETE FROM runtime_snapshot_files WHERE path=?', change.path);
-        this.storage.sql.exec('INSERT OR REPLACE INTO runtime_snapshot_files_at(singleton,commit_id,tree) VALUES(1,?,?)', checkpoint.worktreeCommit, checkpoint.worktreeTree);
+          this.storage.sql.exec('DELETE FROM runtime_snapshot_files WHERE repo=?', key);
+          for (const path of full) this.storage.sql.exec('INSERT INTO runtime_snapshot_files(repo,path) VALUES(?,?)', key, path);
+        } else for (const change of changes ?? []) this.storage.sql.exec(change.present ? 'INSERT OR IGNORE INTO runtime_snapshot_files(repo,path) VALUES(?,?)' : 'DELETE FROM runtime_snapshot_files WHERE repo=? AND path=?', key, change.path);
+        this.storage.sql.exec('INSERT OR REPLACE INTO runtime_snapshot_files_at(repo,singleton,commit_id,tree) VALUES(?,?,?,?)', key, singletonOf(key), checkpoint.worktreeCommit, checkpoint.worktreeTree);
       });
     }
     throw new Error('The workspace path list kept moving while it was read');
@@ -626,14 +653,15 @@ export class CloudFileStore {
     }
     return filter === 'lfs';
   }
-  private recordCommit(checkpoint: Checkpoint, predecessor: string | null): void {
+  /** Records `checkpoint` as a snapshot of the repository `key` (`repositoryKey`) names. */
+  private recordCommit(checkpoint: Checkpoint, predecessor: string | null, key: string): void {
     const encoded = canonicalJson(checkpoint);
-    const prior = this.storage.sql.exec<{ predecessor: string | null; checkpoint: string }>('SELECT predecessor,checkpoint FROM runtime_code_commits WHERE commit_id=?', checkpoint.worktreeCommit).toArray()[0];
+    const prior = this.storage.sql.exec<{ predecessor: string | null; checkpoint: string; repo: string }>('SELECT predecessor,checkpoint,repo FROM runtime_code_commits WHERE commit_id=?', checkpoint.worktreeCommit).toArray()[0];
     if (prior) {
-      if (prior.predecessor !== predecessor || checkpointIdentity(RuntimeGitCheckpointSchema.parse(JSON.parse(prior.checkpoint))) !== checkpointIdentity(checkpoint)) throw new Error('Immutable checkpoint publication changed');
+      if (prior.repo !== key || prior.predecessor !== predecessor || checkpointIdentity(RuntimeGitCheckpointSchema.parse(JSON.parse(prior.checkpoint))) !== checkpointIdentity(checkpoint)) throw new Error('Immutable checkpoint publication changed');
       return;
     }
-    this.storage.sql.exec('INSERT INTO runtime_code_commits(commit_id,predecessor,checkpoint,recorded_at) VALUES(?,?,?,?)', checkpoint.worktreeCommit, predecessor, encoded, Date.now());
+    this.storage.sql.exec('INSERT INTO runtime_code_commits(commit_id,predecessor,checkpoint,recorded_at,repo) VALUES(?,?,?,?,?)', checkpoint.worktreeCommit, predecessor, encoded, Date.now(), key);
   }
   /** Deletes recorded snapshots and settled machine publications nothing can read any more. A snapshot row is read as a
    * machine's merge base (the machine names its base, which it reports as `materializedCommit`), and along the current
@@ -645,11 +673,13 @@ export class CloudFileStore {
     if (now - this.prunedAt < HISTORY_PRUNE_INTERVAL_MS) return;
     try {
       const keep = new Set<string>();
-      const current = this.storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot WHERE singleton=1').toArray()[0];
-      let commit = current ? RuntimeGitCheckpointSchema.parse(JSON.parse(current.checkpoint)).worktreeCommit : null;
-      for (let steps = 0; commit !== null && steps <= KEPT_PREDECESSORS; steps++) {
-        keep.add(commit);
-        commit = this.storage.sql.exec<{ predecessor: string | null }>('SELECT predecessor FROM runtime_code_commits WHERE commit_id=?', commit).toArray()[0]?.predecessor ?? null;
+      // Every repository's current snapshot and its predecessors.
+      for (const entry of Object.values(readWorkspaceState(this.storage, this.firstRepository()).state.repositories)) {
+        let commit: string | null = entry.checkpoint.worktreeCommit;
+        for (let steps = 0; commit !== null && steps <= KEPT_PREDECESSORS; steps++) {
+          keep.add(commit);
+          commit = this.storage.sql.exec<{ predecessor: string | null }>('SELECT predecessor FROM runtime_code_commits WHERE commit_id=?', commit).toArray()[0]?.predecessor ?? null;
+        }
       }
       for (const attachment of this.attachments.list()) {
         const base = attachment.executionObservation?.materializedCommit;
@@ -658,7 +688,8 @@ export class CloudFileStore {
       const cutoff = now - HISTORY_KEPT_MS;
       this.storage.sql.exec(`DELETE FROM runtime_code_commits WHERE commit_id IN (SELECT commit_id FROM runtime_code_commits WHERE (recorded_at IS NULL OR recorded_at < ?) AND commit_id NOT IN (SELECT value FROM json_each(?)) LIMIT ${HISTORY_PRUNE_BATCH})`, cutoff, JSON.stringify([...keep]));
       const commits = this.storage.sql.exec<{ removed: number }>('SELECT changes() AS removed').one().removed;
-      // A publication id is `machineId:checkpointRef:commit`, and every checkpoint ref starts with `refs/`.
+      // A publication id is `machineId:checkpointRef:commit`, with the repository key after the machine id for a repository
+      // other than the first, and every checkpoint ref starts with `refs/`: each machine's newest of each repository is kept.
       this.storage.sql.exec(`DELETE FROM runtime_machine_publications WHERE rowid IN (SELECT rowid FROM runtime_machine_publications WHERE pending IS NULL AND (recorded_at IS NULL OR recorded_at < ?) AND rowid NOT IN (SELECT max(rowid) FROM runtime_machine_publications GROUP BY substr(id, 1, instr(id, ':refs/') - 1)) LIMIT ${HISTORY_PRUNE_BATCH})`, cutoff);
       const publications = this.storage.sql.exec<{ removed: number }>('SELECT changes() AS removed').one().removed;
       if (commits < HISTORY_PRUNE_BATCH && publications < HISTORY_PRUNE_BATCH) this.prunedAt = now;
@@ -667,15 +698,16 @@ export class CloudFileStore {
       console.error(JSON.stringify({ event: 'snapshot_history_prune_failed', workspaceId: this.workspaceId, message: error instanceof Error ? error.message : String(error) }));
     }
   }
-  private enqueueRetention(checkpoint: Checkpoint, previous: Checkpoint | null, publicationId?: string): void {
+  /** `key` (`repositoryKey`) names the checkpoint's repository. */
+  private enqueueRetention(checkpoint: Checkpoint, previous: Checkpoint | null, key: string, publicationId?: string): void {
     // A snapshot with no LFS objects retains none, and only a machine's publication holds pins of its own to release.
     if (!publicationId && !checkpoint.lfs?.objects.length) return;
-    // Snapshot retention is never released, so the set last queued (retained, or retained once the outbox drains)
-    // already covers a write that keeps it; recording it again under the new commit took a project round trip.
-    const last = this.storage.sql.exec<{ lfs: string }>('SELECT lfs FROM runtime_lfs_retention_last WHERE singleton=1').toArray()[0];
+    // Snapshot retention is never released, so the set last queued for the repository (retained, or retained once the
+    // outbox drains) already covers a write that keeps it; recording it again under the new commit took a project round trip.
+    const last = this.storage.sql.exec<{ lfs: string }>('SELECT lfs FROM runtime_lfs_retention_last WHERE repo=?', key).toArray()[0];
     if (!publicationId && last && sameGitLfsSnapshot(GitLfsSnapshotSchema.parse(JSON.parse(last.lfs)), checkpoint.lfs)) return;
     this.storage.sql.exec('INSERT OR IGNORE INTO runtime_lfs_retention_outbox(commit_id,checkpoint,previous) VALUES(?,?,?)', publicationId ? `${checkpoint.worktreeCommit}:${publicationId}` : checkpoint.worktreeCommit, JSON.stringify({ ...checkpoint, ...(publicationId ? { publicationId } : {}) }), previous ? JSON.stringify(previous) : null);
-    if (checkpoint.lfs?.objects.length) this.storage.sql.exec('INSERT INTO runtime_lfs_retention_last(singleton,lfs) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET lfs=excluded.lfs', JSON.stringify(checkpoint.lfs));
+    if (checkpoint.lfs?.objects.length) this.storage.sql.exec('INSERT INTO runtime_lfs_retention_last(repo,singleton,lfs) VALUES(?,?,?) ON CONFLICT(repo) DO UPDATE SET lfs=excluded.lfs', key, singletonOf(key), JSON.stringify(checkpoint.lfs));
   }
   /** Whether a write's publication outcome is unknown (an uncertain push): its plan is kept to finish it. */
   hasPendingWrites(): boolean {
@@ -719,6 +751,10 @@ export function readRuntimeLfsRoots(storage: DurableObjectStorage): Checkpoint[]
   const roots: Checkpoint[] = [];
   const add = (encoded: string | null) => { if (encoded) roots.push(RuntimeGitCheckpointSchema.parse(JSON.parse(encoded))); };
   if (tables.has('runtime_code_snapshot')) for (const row of storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot')) add(row.checkpoint);
+  // Every repository's checkpoint; the first's is the `runtime_code_snapshot` row as well.
+  if (tables.has('runtime_workspace_state')) for (const row of storage.sql.exec<{ repositories_json: string }>('SELECT repositories_json FROM runtime_workspace_state')) {
+    for (const entry of Object.values(WorkspaceStateSchema.shape.repositories.parse(JSON.parse(row.repositories_json)))) roots.push(entry.checkpoint);
+  }
   if (tables.has('runtime_lfs_retention_outbox')) for (const row of storage.sql.exec<{ checkpoint: string; previous: string | null }>('SELECT checkpoint,previous FROM runtime_lfs_retention_outbox')) { add(row.checkpoint); add(row.previous); }
   if (tables.has('runtime_cloud_files')) for (const row of storage.sql.exec<{ pending: string }>('SELECT pending FROM runtime_cloud_files WHERE pending IS NOT NULL')) roots.push(PendingSchema.parse(JSON.parse(row.pending)).previous);
   if (tables.has('runtime_machine_publications')) for (const row of storage.sql.exec<{ pending: string }>('SELECT pending FROM runtime_machine_publications WHERE pending IS NOT NULL')) {
@@ -741,6 +777,12 @@ export async function reconcileRuntimeLfsSources(storage: DurableObjectStorage, 
     if (tables.has('runtime_code_snapshot')) for (const row of storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM runtime_code_snapshot').toArray()) {
       const checkpoint = encoded(row.checkpoint);
       if (checkpoint !== row.checkpoint) storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', checkpoint);
+    }
+    // A change of where an LFS object is stored is no change of the state's version (`checkpointIdentity`).
+    if (tables.has('runtime_workspace_state')) for (const row of storage.sql.exec<{ repositories_json: string }>('SELECT repositories_json FROM runtime_workspace_state').toArray()) {
+      const repositories = WorkspaceStateSchema.shape.repositories.parse(JSON.parse(row.repositories_json));
+      const next = JSON.stringify(Object.fromEntries(Object.entries(repositories).map(([repoId, entry]) => [repoId, { ...entry, checkpoint: transition(entry.checkpoint) }])));
+      if (next !== JSON.stringify(repositories)) storage.sql.exec('UPDATE runtime_workspace_state SET repositories_json=? WHERE singleton=1', next);
     }
     if (tables.has('runtime_code_commits')) for (const row of storage.sql.exec<{ commit_id: string; checkpoint: string }>('SELECT commit_id,checkpoint FROM runtime_code_commits').toArray()) {
       const checkpoint = encoded(row.checkpoint);

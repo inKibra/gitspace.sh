@@ -2,27 +2,30 @@ import { DurableObject } from 'cloudflare:workers';
 import { strict as assert } from 'node:assert';
 import { Result } from 'better-result';
 import { RuntimeGitCheckpointSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
-import { cloudCheckoutOf, CloudFileStore, type CloudCheckout } from '../src/cloud-files.js';
+import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { cloudCheckoutOf, CloudFileStore } from '../src/cloud-files.js';
 import type { WriteSnapshotInput } from '../src/artifacts.js';
 
 const workspace = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/cloud/checkpoints', branch: 'main', headCommit: '1'.repeat(40), indexCommit: '2'.repeat(40), trackedWorktreeCommit: '3'.repeat(40), worktreeCommit: '4'.repeat(40), indexTree: '5'.repeat(40), worktreeTree: '6'.repeat(40) });
-const library = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/lib/checkpoints', branch: 'main', headCommit: 'a'.repeat(40), indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'd'.repeat(40), indexTree: 'e'.repeat(40), worktreeTree: 'f'.repeat(40) });
+const library = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/cache-m/checkpoints/1', branch: 'main', headCommit: 'a'.repeat(40), indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'd'.repeat(40), indexTree: 'e'.repeat(40), worktreeTree: 'f'.repeat(40) });
+const libraryNext = RuntimeGitCheckpointSchema.parse({ ...library, checkpointRef: 'refs/gitspace/spaces/cache-m/checkpoints/2', worktreeCommit: '7'.repeat(40) });
 
 /** A workspace of two repositories, `app` and `vendor/lib`, each with its own Artifacts repository and checkpoint. */
 export class CloudFilesRepositoriesProof extends DurableObject {
   async fetch(): Promise<Response> {
     await this.ctx.storage.deleteAll();
     const list = workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }] });
+    const libRepository = artifactsRepositoryOf(list, 'cloud', 'lib');
     // Each repository's files by the commit they are read at.
     const trees = new Map<string, Map<string, string>>([
       [`workspace-cloud:${workspace.worktreeCommit}`, new Map([['main.txt', 'app main']])],
       [`workspace-cloud:${workspace.headCommit}`, new Map()],
-      [`lib-repo:${library.worktreeCommit}`, new Map([['util.txt', 'lib util'], ['big.bin', 'not a pointer']])],
-      [`lib-repo:${library.headCommit}`, new Map([['.gitattributes', '*.bin filter=lfs']])],
+      [`${libRepository}:${library.worktreeCommit}`, new Map([['util.txt', 'lib util'], ['big.bin', 'not a pointer']])],
+      [`${libRepository}:${library.headCommit}`, new Map([['.gitattributes', '*.bin filter=lfs']])],
     ]);
     const listed: string[] = [];
     const writes: WriteSnapshotInput[] = [];
+    const merges: string[] = [];
     const code = {
       readFile: async (repository: string, commit: string, path: string) => {
         const text = trees.get(`${repository}:${commit}`)?.get(path);
@@ -33,18 +36,34 @@ export class CloudFilesRepositoriesProof extends DurableObject {
         return tree === library.worktreeTree ? ['util.txt', 'big.bin'] : ['main.txt'];
       },
       changedSnapshotPaths: async () => null,
-      mergeSnapshot: async () => { throw new Error('No machine publishes here'); },
+      mergeSnapshot: async (input: { repository: string; machine: typeof workspace }) => { merges.push(input.repository); return Result.ok(input.machine); },
       writeSnapshot: async (input: WriteSnapshotInput) => { writes.push(input); return Result.ok({ ...input.previous, worktreeCommit: '9'.repeat(40) }); },
     };
-    const origin = cloudCheckoutOf(list, 'cloud');
-    const checkout = (repo: (typeof list)[number], current: typeof workspace): CloudCheckout => repo.repoId === 'lib' ? { repository: 'lib-repo', checkpoint: library } : origin(repo, current);
-    const store = new CloudFileStore(this.ctx.storage, { list: () => [] }, code, 'cloud', () => {}, { has: async () => false, get: async () => null, put: async () => {} }, async () => {}, undefined, undefined, { list, checkout });
+    const store = new CloudFileStore(this.ctx.storage, { list: () => [] }, code, 'cloud', () => {}, { has: async () => false, get: async () => null, put: async () => {} }, async () => {}, undefined, undefined, () => list);
     const invoke = (tool: 'read' | 'write' | 'find', args: unknown) => { const id = crypto.randomUUID(); return store.execute({ tool, args, requestId: id, attemptId: id }); };
     const text = (result: RuntimeToolResult) => result.content.map(part => part.type === 'text' ? part.text : '').join('');
     await this.ctx.storage.put('runtime.code', workspace);
 
-    // Only the first repository has a cloud checkout by default.
-    assert.throws(() => origin(list[1]!, workspace), /Repository lib at vendor\/lib has no cloud checkout/u);
+    // Before its first publication the second repository has no cloud checkout.
+    const before = await store.state();
+    assert.equal(before.version, 0);
+    assert.throws(() => cloudCheckoutOf(list, 'cloud')(list[1]!, before.repositories), /Repository lib at vendor\/lib has no cloud checkout/u);
+    const unpublished = await invoke('read', { path: 'vendor/lib/util.txt' });
+    assert.equal(unpublished.status, 'failed');
+    assert.match(text(unpublished), /has no cloud checkout/u);
+    // A repository outside the list is refused.
+    await assert.rejects(store.commitMachine(library, null, 'machine', undefined, 'docs'), /Repository docs is not in the workspace/u);
+
+    // A machine's first publication of `lib` lands in its own Artifacts repository as its own checkpoint: the first
+    // repository's is left alone, and the state moves one version.
+    assert.deepEqual(await store.commitMachine(library, null, 'machine', undefined, 'lib'), library);
+    assert.deepEqual(merges, [libRepository]);
+    let state = await store.state();
+    assert.equal(state.version, 1);
+    assert.deepEqual(state.repositories.lib, { path: 'vendor/lib', branch: 'main', head: library.headCommit, checkpoint: library });
+    assert.deepEqual(state.repositories.origin?.checkpoint, workspace);
+    assert.deepEqual(await store.snapshot(), workspace);
+
     // A path under each mount is read from that repository's tree at its path there.
     assert.equal(text(await invoke('read', { path: 'vendor/lib/util.txt' })), 'lib util');
     assert.equal(text(await invoke('read', { path: 'app/main.txt' })), 'app main');
@@ -55,16 +74,33 @@ export class CloudFilesRepositoriesProof extends DurableObject {
     const lfs = await invoke('read', { path: 'vendor/lib/big.bin' });
     assert.equal(lfs.status, 'failed');
     assert.match(text(lfs), /LFS file vendor\/lib\/big\.bin needs a machine/u);
-    // Paths map back to workspace paths, from every repository under the root.
+    // Paths map back to workspace paths, from every repository under the root; each repository's list is kept.
     assert.equal(text(await invoke('find', { path: '.', pattern: '**/*' })), 'app/main.txt\nvendor/lib/big.bin\nvendor/lib/util.txt');
     assert.equal(text(await invoke('find', { path: 'vendor', pattern: '**/*.txt' })), 'vendor/lib/util.txt');
-    assert.deepEqual(listed, ['workspace-cloud', 'lib-repo', 'lib-repo']);
-    // A write reaches the workspace's checkpoint at the path in its repository; another repository refuses it.
+    assert.deepEqual(listed, ['workspace-cloud', libRepository]);
+
+    // A stale predecessor for `lib` is refused: none, or a snapshot of another repository. Nothing moves.
+    await assert.rejects(store.commitMachine(libraryNext, null, 'machine', undefined, 'lib'), /unknown predecessor/u);
+    await assert.rejects(store.commitMachine(libraryNext, workspace.worktreeCommit, 'machine', undefined, 'lib'), /unknown predecessor/u);
+    assert.equal((await store.state()).version, 1);
+    // The first repository's commits are not checked against `lib`'s history.
+    await assert.rejects(store.commitMachine(libraryNext, library.worktreeCommit, 'machine'), /unknown predecessor/u);
+    // A commit from `lib`'s own predecessor lands, again leaving the first repository's checkpoint alone.
+    assert.deepEqual(await store.commitMachine(libraryNext, library.worktreeCommit, 'machine', undefined, 'lib'), libraryNext);
+    state = await store.state();
+    assert.equal(state.version, 2);
+    assert.deepEqual(state.repositories.lib?.checkpoint, libraryNext);
+    assert.deepEqual(state.repositories.origin?.checkpoint, workspace);
+
+    // A write reaches the first repository's checkpoint at the path in its repository; another repository refuses it.
     const refused = await invoke('write', { path: 'vendor/lib/util.txt', content: 'changed' });
     assert.equal(refused.status, 'failed');
     assert.match(text(refused), /do not reach repository lib/u);
     assert.equal((await invoke('write', { path: 'app/new.txt', content: 'new' })).status, 'completed');
     assert.deepEqual(writes.map(write => [write.repository, write.mutations.map(mutation => mutation.path)]), [['workspace-cloud', ['new.txt']]]);
+    state = await store.state();
+    assert.equal(state.version, 3);
+    assert.deepEqual(state.repositories.lib?.checkpoint, libraryNext);
     return Response.json({ passed: true });
   }
 }

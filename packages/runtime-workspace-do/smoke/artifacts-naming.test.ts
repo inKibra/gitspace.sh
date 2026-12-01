@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { cloudRepositoryOf } from '../src/cloud-files.js';
 
 const list = workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }, { repoId: 'docs', path: 'docs' }] });
@@ -18,8 +19,11 @@ test('an extra repository is repo- and 32 hex digits, stable per workspace and r
   // The pair is encoded unambiguously: moving a dash between the ids changes the name.
   const split = workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'a' }, { repoId: 'b-c', path: 'b' }, { repoId: 'c', path: 'c' }] });
   expect(artifactsRepositoryOf(split, 'a', 'b-c')).not.toBe(artifactsRepositoryOf(split, 'a-b', 'c'));
-  // Naming an extra repository gives it no cloud checkout yet.
+  // Naming an extra repository gives it no cloud checkout until the workspace state holds its entry.
   expect(() => cloudRepositoryOf(list, 'ws-1', list[1]!)).toThrow('Repository lib at vendor/lib has no cloud checkout');
+  expect(() => cloudRepositoryOf(list, 'ws-1', list[1]!, {})).toThrow('Repository lib at vendor/lib has no cloud checkout');
+  const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/ws-1/checkpoints', branch: 'main', headCommit: '1'.repeat(40), indexCommit: '2'.repeat(40), trackedWorktreeCommit: '3'.repeat(40), worktreeCommit: '4'.repeat(40), indexTree: '5'.repeat(40), worktreeTree: '6'.repeat(40) });
+  expect(cloudRepositoryOf(list, 'ws-1', list[1]!, { lib: { path: 'vendor/lib', branch: 'main', head: checkpoint.headCommit, checkpoint } })).toBe(lib);
 });
 
 test('no extra repository takes another workspace first repository name', () => {

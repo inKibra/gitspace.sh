@@ -155,9 +155,14 @@ describe('signed repository credential authority', () => {
     // `workspace-<id>-<repo>` is the name of workspace `<id>-<repo>`, never of a repository `<repo>`.
     expect((await f.request({ workspaceId: undefined, generation: undefined, repository: `workspace-${workspaceId}-lib` })).status).toBe(400);
     expect((await f.request({ repository: `workspace-${workspaceId}-lib` })).status).toBe(400);
-    // A missing extra repository is not created from the project.
+    // A missing extra repository is created empty on its first lease, never from the project.
+    const created = vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyRepository').mockResolvedValue();
     vi.mocked(ArtifactsCodeStore.prototype.credentials).mockRejectedValueOnce(Object.assign(new Error('Repository not found'), { name: 'ArtifactsError', code: 'NOT_FOUND' }));
-    expect((await f.request({ repository: extra })).status).toBe(400);
+    const first = await f.request({ repository: extra, scope: 'write' });
+    expect({ status: first.status, body: await first.json() }).toEqual({ status: 200, body: { status: 'ok', value: lease } });
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(created.mock.calls[0]![0]).toBe(extra);
+    expect(ArtifactsCodeStore.prototype.credentials).toHaveBeenLastCalledWith(extra, 'write');
     expect(ArtifactsCodeStore.prototype.forkWorkspace).not.toHaveBeenCalled();
   });
 
