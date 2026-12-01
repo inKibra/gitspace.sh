@@ -1203,15 +1203,16 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (workspace.lifecycle !== 'active' && workspace.lifecycle !== 'archived') refuse('workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; link an active or closed workspace`);
       if (workspace.lifecycle === 'archived') await this.reopen(projectId, workspace.id);
       const repositories = await this.repositories(projectId);
-      const named = input.subject.kind === 'branch' ? undefined : input.subject.repository?.toLowerCase();
-      if (named !== undefined && repositoryIndex(repositories, named) < 0) refuse('subject', `${named} is not a GitHub repository of this project`);
+      const named = input.subject.kind === 'branch' ? undefined : input.subject.repository;
+      const index = named === undefined ? 0 : repositoryIndex(repositories, named);
+      if (index < 0) refuse('subject', `${named} is not a GitHub repository of this project`);
       const qualifier = named === undefined ? null : qualifierOf(repositories, named);
       const key = automationSubjectKey(input.subject, qualifier);
       const known = this.linkRow(key);
       const subject: AutomationSubject = known ? AutomationSubjectSchema.parse(JSON.parse(known.subject_json))
         : { kind: input.subject.kind, number: input.subject.kind === 'branch' ? null : input.subject.number, branch: input.subject.kind === 'branch' ? input.subject.branch : null, title: '', url: null };
       this.putLink(subject, qualifier, workspace.id, input.source, input.detail, Date.now());
-      if (subject.kind === 'pullRequest' && subject.number !== null) await this.readPullRequest(projectId, named ?? repositories[0] ?? '', qualifier, subject.number);
+      if (subject.kind === 'pullRequest' && subject.number !== null) await this.readPullRequest(projectId, repositories[index] ?? '', qualifier, subject.number);
       await this.changed(projectId);
       const row = this.linkRow(key);
       if (!row) throw new Error(`The link for ${key} was not stored`);

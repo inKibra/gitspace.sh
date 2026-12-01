@@ -413,7 +413,6 @@ export const PROCEDURE_AUDIT = {
   'workspace.setRelations': rpc('phase'),
   'workspace.rename': setting,
   'workspace.stackStatus': null,
-  'workspace.shipPlan': null,
   'workspace.handle.read': null,
   'workspace.handle.claim': rpc('handle'),
   'workspace.handle.release': rpc('handle'),

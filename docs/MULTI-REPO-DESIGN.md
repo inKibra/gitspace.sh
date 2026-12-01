@@ -72,12 +72,11 @@ row**, then read that commit from the repository's Artifacts ref.
 
 ## 8. Ship
 
-- **One pull request per changed repository**, linked to each other.
-- **A partial ship** (some pull requests opened, others failed) is shown as such, with **retry**.
-- **Ship plan** (`workspace.shipPlan`, built, read only): each repository in the workspace's state with its head
-  branch, base branch and base tip, whether it changed (its head has commits its base tip lacks), what blocks it
-  (uncommitted changes, conflicts, an origin `github.repositoryAccess` does not reach) and its linked pull request.
-  Pushing and opening pull requests are not built.
+- **Ship is a phase lane.** People move workspaces into it; moving a workspace there does nothing else. GitSpace does
+  not push branches or open pull requests.
+- **Pull requests are pinned to a workspace**, from any repository in the project: a link names the pull request's
+  repository (`owner/name`) when it is not the project's first, and the workspace's links list each under its
+  repository.
 
 ## 9. Storage
 
@@ -138,5 +137,5 @@ In a multi-repo project this applies per repository whose access is "a machine w
 5. **Cloud readers** resolve commits from the state row.
 6. **Workspace creation with a subset** of repositories.
 7. **Shared git objects** for new checkouts.
-8. **Ship** with one linked pull request per changed repository, partial ship and retry.
+8. **Pull request links** keyed by repository, so a workspace pins pull requests from any repository in the project.
 9. **Backlog:** copy-on-write checkouts; the Quint model (#254).

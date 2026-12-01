@@ -529,6 +529,37 @@ describe('automations on GitHub events', () => {
     expect(await links()).toEqual([{ number: 12, workspaceId: otherId, repository: 'inKibra/pantry' }]);
   });
 
+  it('pins a pull request of the project\'s second repository to a workspace, listed under that repository', async () => {
+    const { projectId, searchId, automations } = await installed(['bradleat']);
+    const repositories = [
+      { id: 'origin', url: 'https://github.com/inKibra/pantry.git', path: 'pantry', baseBranch: 'main' },
+      { id: 'tools', url: 'https://github.com/inKibra/tools.git', path: 'tools', baseBranch: 'main' },
+    ];
+    const getProject = ProjectAuthorityDO.prototype.getProject;
+    vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
+      const project = getProject.call(this);
+      return project?.id === projectId ? { ...project, repositories } : project;
+    });
+    const list = UserProjectIndexDO.prototype.list;
+    vi.spyOn(UserProjectIndexDO.prototype, 'list').mockImplementation(function (this: UserProjectIndexDO, lifecycle) {
+      return list.call(this, lifecycle).map(project => project.id === projectId ? { ...project, repositories } : project);
+    });
+    // The App's installation on inKibra covers tools too.
+    await runInDurableObject(env.GITHUB_APP.getByName(env.ACCOUNT_ID), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO installation_repositories(installation_id, full_name) VALUES(91, 'inKibra/tools')");
+    });
+    const head = commit('5');
+    network.use(
+      http.get(`${API}/repos/inKibra/tools/pulls/5`, () => HttpResponse.json({ state: 'open', draft: false, merged: false, title: 'Tools cleanup', html_url: 'https://github.com/inKibra/tools/pull/5', head: { sha: head } })),
+      http.get(`${API}/repos/inKibra/tools/commits/${head}/check-runs`, () => HttpResponse.json({ check_runs: [] })),
+      http.get(`${API}/repos/inKibra/tools/commits/${head}/status`, () => HttpResponse.json({ statuses: [] })),
+    );
+    const pinned = automationValue(await automations.link({ projectId, subject: { kind: 'pullRequest', number: 5, repository: 'inKibra/tools' }, workspaceId: searchId, source: 'person', detail: 'Brad' }));
+    expect(pinned).toMatchObject({ workspaceId: searchId, repository: 'inKibra/tools', subject: { number: 5, title: 'Tools cleanup' }, pullRequest: { state: 'open' } });
+    expect((await automations.list(projectId)).links.map(link => [link.repository, link.subject.number, link.workspaceId])).toEqual([['inKibra/tools', 5, searchId]]);
+    expect((await automations.pullRequestLinks(projectId)).map(link => [link.repository, link.number, link.workspaceId])).toEqual([['inKibra/tools', 5, searchId]]);
+  });
+
   it('gives a project the App covered before the defaults existed its defaults once, on the automations overview', async () => {
     const { projectId: installedId } = await installed([]);
     await vi.waitFor(async () => expect(await defaultsOf(installedId)).toEqual(DEFAULT_NAMES));
