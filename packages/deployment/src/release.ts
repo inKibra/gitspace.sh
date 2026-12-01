@@ -12,7 +12,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { buildInitialRuntime, workspaceRevision } from './builders.js';
 import { createDefaultNativeArtifact } from './default-native.js';
-import { readExecutableFile } from './executable-manifest.js';
+import { executableManifestBytes, readExecutableFile } from './executable-manifest.js';
 import { defaultNativeArtifactSchema, defaultNativeProvenanceSchema, verifyDefaultNativeArtifact } from '@gitspace/protocol/default-release';
 import {
   currentDistributionPlatform,
@@ -154,7 +154,7 @@ export async function buildDistribution(options: { release: string; output: stri
     const initial = await buildInitialRuntime(ROOT, runtime);
     const native = createDefaultNativeArtifact(revision, release, platform, initial.machine.manifest);
     await mkdir(join(artifacts, 'machine/objects/sha256'), { recursive: true });
-    await writeFile(join(artifacts, 'machine/manifest.json'), JSON.stringify(initial.machine.manifest));
+    await writeFile(join(artifacts, 'machine/manifest.json'), executableManifestBytes(initial.machine.manifest));
     await writeFile(join(artifacts, 'native-default.json'), JSON.stringify(native));
     for (const file of initial.machine.manifest.files) {
       let index = 0;
