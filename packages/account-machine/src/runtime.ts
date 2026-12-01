@@ -34,7 +34,8 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { hostMcpCall } from './local-mcp.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
 import { machineOperationalTools } from './runtime-operations.js';
 import { driveTransferOperation } from './drive-transfer.js';
@@ -350,6 +351,10 @@ export async function startMachineRuntime() {
       if (new URL(request.url).pathname === '/runtime/execute') {
         if (preparingReplacement || !executorRuntime) return Response.json({ error: 'Executor unavailable' }, { status: 503 });
         return executorRuntime.executor.fetch(request);
+      }
+      if (new URL(request.url).pathname === '/runtime/mcp') {
+        if (preparingReplacement) return Response.json({ error: 'Machine is prepared for provider replacement' }, { status: 503 });
+        return hostMcpCall(request, { mcp, claim: input => cloudRuntime.call('runtime.mcp.call', RuntimeMcpHostCallInputSchema.parse(input), RuntimeMcpHostCallSchema) });
       }
       if (service) return service;
       const url = new URL(request.url);

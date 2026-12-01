@@ -1,10 +1,14 @@
 import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
+import { claimMcpHostCall } from '../src/runtime-services.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createMcpHandler, Server } from '@modelcontextprotocol/server';
 import { credentialProtocolBase64, type McpHeaderBinding } from '@gitspace/protocol';
 import { principalObject } from '../src/account-objects.js';
 import { CredentialVaultDO } from '../src/application.js';
-import { createCloudRuntimeMcp } from '../src/runtime-mcp.js';
+import { createCloudRuntimeMcp, type McpHost } from '../src/runtime-mcp.js';
+import { MCP_HOST_FEATURE } from '@gitspace/protocol/deployment';
+import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { z } from 'zod';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { ActingPerson } from '../src/acting-person.js';
@@ -69,7 +73,7 @@ test('the Owner\'s turn calls the team\'s connection as the Owner, with one mcp.
   const { projectId, workspaceId, connectionId, connections } = await granted();
   const from = new Date().toISOString();
   const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set());
-  expect(await mcp.discover({})).toEqual([{ connectionId, label: 'Orchard', transport: 'http', machineId: null }]);
+  expect(await mcp.discover({})).toEqual([{ connectionId, label: 'Orchard', transport: 'http', machineId: null, available: true, reason: null }]);
   const result = await mcp.invoke({ connectionId, name: 'pick', arguments: {} });
   expect(JSON.stringify(result.value)).toContain('picked');
   expect((await connections.listAudit(env.ACCOUNT_ID, null)).filter(event => event.type === 'tool-invocation' && event.connectionId === connectionId).map(event => [event.principalId, event.toolName, event.outcome])).toEqual([
@@ -149,4 +153,87 @@ test('a header binding reaches the server as the person who made the connection,
   ]);
   await secrets.setRule({ target: { scope: 'project', projectId, name: 'ORCHARD_KEY' }, rule: { accountRoles: ['member'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer', 'viewer'], updatedBy: env.ACCOUNT_ID });
   await expect(mcp.invoke({ connectionId, name: 'pick', arguments: {} })).rejects.toThrow('account role (Owner) can’t use ORCHARD_KEY');
+});
+
+/** A physical machine `label` of the account, online, reporting `features`. */
+async function machine(label: string, features: string[] = [MCP_HOST_FEATURE]) {
+  const machineId = `${label}-${crypto.randomUUID().slice(0, 8)}`;
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ id: machineId, label, kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null });
+  await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machineProtocol(machineId, { version: null, platform: 'linux-x64', features });
+  return machineId;
+}
+
+/** The team's stdio server Ledger pinned to `machineId`, granted to the project's workspaces. */
+async function pinned(projectId: string, machineId: string) {
+  const connectionId = `ledger-${crypto.randomUUID()}`;
+  await principalObject(env.USER_MCP_CONNECTIONS, env.ACCOUNT_ID).create(env.ACCOUNT_ID, 'team', { id: connectionId, label: 'Ledger', enabled: true, target: { kind: 'machine', machineId }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: '/srv/ledger', environment: [] }, timeoutMs: 5_000 });
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putMcpGrant({ connectionId, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, createdBy: env.ACCOUNT_ID });
+  return connectionId;
+}
+
+/** A host that answers a listing with `pick` and a call with "picked on the host", recording what it was sent. */
+function fakeHost() {
+  const calls: Array<{ machineId: string; call: Omit<RuntimeMcpHostCall, 'holders'> }> = [];
+  const host: McpHost = async (machineId, call) => {
+    calls.push({ machineId, call });
+    return call.operation === 'discover' ? [{ name: 'pick', description: 'Picks a row' }] : { content: [{ type: 'text', text: 'picked on the host' }] };
+  };
+  return { calls, host };
+}
+
+test('a workspace with no checkout on machine B calls the team\'s server pinned to B through B\'s host, naming the connection\'s store and the workspace, audited as the turn\'s person', async () => {
+  const { projectId, workspaceId } = await granted();
+  const machineB = await machine('ledger-cloud-2');
+  const connectionId = await pinned(projectId, machineB);
+  const { calls, host } = fakeHost();
+  const member = `p-member-${crypto.randomUUID()}`;
+  const from = new Date().toISOString();
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member), new Set(), host);
+  expect(await mcp.onAttachment({ connectionId })).toBe(false);
+  expect(await mcp.discover({})).toContainEqual({ connectionId, label: 'Ledger', transport: 'stdio', machineId: machineB, available: true, reason: null });
+  expect(await mcp.discover({ connectionId })).toEqual([{ name: 'pick', description: 'Picks a row' }]);
+  expect(JSON.stringify((await mcp.invoke({ connectionId, name: 'pick', arguments: { row: 1 } })).value)).toContain('picked on the host');
+  expect(calls).toEqual([
+    { machineId: machineB, call: { operation: 'discover', owner: env.ACCOUNT_ID, workspaceId, args: { connectionId } } },
+    { machineId: machineB, call: { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId, args: { connectionId, name: 'pick', arguments: { row: 1 } } } },
+  ]);
+  expect(await logged(from)).toEqual([
+    { action: 'mcp.call', actor: member, via: null, project: projectId, workspace: workspaceId, detail: { connectionId, connection: 'Ledger', tool: 'pick', outcome: 'succeeded' } },
+  ]);
+});
+
+test('a server pinned to a machine without mcp-host keeps the old path: a stdio one runs on a checkout there, never through a host', async () => {
+  const { projectId, workspaceId } = await granted();
+  const connectionId = await pinned(projectId, await machine('ledger-old', []));
+  const { calls, host } = fakeHost();
+  expect(await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set(), host).onAttachment({ connectionId })).toBe(true);
+  expect(calls).toEqual([]);
+});
+
+test('while its machine is offline a pinned server stays listed, unavailable with the reason and its last tools, and its calls are refused', async () => {
+  const { projectId, workspaceId, connections } = await granted();
+  const machineB = await machine('ledger-cloud-2');
+  const connectionId = await pinned(projectId, machineB);
+  const { calls, host } = fakeHost();
+  await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set(), host).discover({ connectionId });
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).machinePresence(machineB, false);
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set(), host);
+  expect(await mcp.discover({})).toContainEqual({ connectionId, label: 'Ledger', transport: 'stdio', machineId: machineB, available: false, reason: 'Unavailable: ledger-cloud-2 is offline' });
+  expect(await mcp.discover({ connectionId })).toEqual([{ name: 'pick', description: 'Picks a row' }]);
+  await expect(mcp.invoke({ connectionId, name: 'pick', arguments: {} })).rejects.toThrow('Unavailable: ledger-cloud-2 is offline');
+  expect(calls).toHaveLength(1);
+  expect(await connections.get(env.ACCOUNT_ID, connectionId)).toMatchObject({ status: 'offline', statusMessage: 'Unavailable: ledger-cloud-2 is offline' });
+  expect((await connections.listAudit(env.ACCOUNT_ID, null)).filter(event => event.connectionId === connectionId).map(event => [event.type, event.toolName, event.outcome, event.message])).toEqual([
+    ['connection-offline', 'pick', 'failed', 'Unavailable: ledger-cloud-2 is offline'],
+  ]);
+});
+
+test('a hosted call is claimed once, and only by the machine it was sent to', async () => {
+  const call: Omit<RuntimeMcpHostCall, 'holders'> = { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId: 'riverbend-ledger', args: { connectionId: 'ledger', name: 'pick', arguments: {} } };
+  const claims = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:claims-${crypto.randomUUID()}`), (_instance, state) => {
+    state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_mcp_host_calls (call_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, call TEXT NOT NULL)');
+    state.storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', 'call-1', 'ledger-cloud-2', JSON.stringify(call));
+    return [claimMcpHostCall(state.storage, 'call-1', 'ledger-old'), claimMcpHostCall(state.storage, 'call-1', 'ledger-cloud-2'), claimMcpHostCall(state.storage, 'call-1', 'ledger-cloud-2')];
+  });
+  expect(claims).toEqual([null, call, null]);
 });

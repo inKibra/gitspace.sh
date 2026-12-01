@@ -649,3 +649,29 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     : entry.confirmedWith === 'root' ? ' · confirmed with the recovery key' : ` · confirmed with ${possessive(actorName)} passkey`;
   return { actor, text: `${said}${namesProject ? '' : inProject}${confirmed}` };
 }
+
+  /** A project's Environment revisions: `n` the revision, `summary` its summary, `from` the revision rolled back to,
+   * `proposed` the proposal's number when approving renumbered it, `reason` a decline's. */
+  'environment.revision.save': 'setting',
+  'environment.revision.rollback': 'setting',
+  'environment.revision.propose': 'setting',
+  'environment.revision.approve': 'setting',
+  'environment.revision.decline': 'setting',
+  /** A bot's client secret made, its secret replaced, or its slice widened or narrowed. */
+  'bot.client-secret.slice': 'bot',
+  /** One of a bot's sign-ins (a client secret or a client connected as it) revoked by someone who manages it. */
+  'bot.signin.revoke': 'bot',
+  'environment.revisions.list': null,
+  'environment.revisions.get': null,
+  'environment.revisions.save': handler('setting'),
+  'environment.revisions.rollBack': handler('setting'),
+  'environment.revisions.propose': handler('setting'),
+  'environment.revisions.approve': handler('setting'),
+  'environment.revisions.decline': handler('setting'),
+    case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
+    case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;
+    case 'environment.revision.propose': said = `Proposed Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
+    case 'environment.revision.approve': said = `Approved proposed Environment revision ${text(detail, 'proposed') || text(detail, 'n')}${text(detail, 'proposed') ? ` as revision ${text(detail, 'n')}` : ''}`; break;
+    case 'environment.revision.decline': said = `Declined proposed Environment revision ${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
+    case 'bot.client-secret.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
+    case 'bot.signin.revoke': said = `Revoked ${possessive(subject)} sign-in ${text(detail, 'label')}`; break;

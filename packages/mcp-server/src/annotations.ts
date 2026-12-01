@@ -548,6 +548,44 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "environment.revisions.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "environment.revisions.get": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "environment.revisions.save": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "environment.revisions.rollBack": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "environment.revisions.propose": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "environment.revisions.approve": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "environment.revisions.decline": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "mcp.connections.list": {
     "readOnlyHint": true,
     "openWorldHint": false

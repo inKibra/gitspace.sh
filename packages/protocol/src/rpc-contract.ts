@@ -24,6 +24,7 @@ import { StreamCursorCodec, streamCodec } from './stream-codec.js';
 import { TranscriptChunkCodec, TranscriptPageCodec, TranscriptContentPageCodec, TranscriptPageRequestFields, TranscriptContentRequestFields } from './transcript.js';
 import { DRIVE_FILE_MAX_BYTES } from './artifact-storage.js';
 import { AUDIT_GROUPS } from './audit.js';
+import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
 import {
   AUTOMATION_AUTHOR_EVENTS,
   AUTOMATION_MODES,
@@ -170,6 +171,12 @@ export const rpcErrors = defineErrors('gitspace', {
   mcpNotFound: {
     data: wire.object({ resource: wire.enum(['connection', 'grant']), id: wire.string }),
     httpStatus: 404,
+  },
+  /** A grant turned on for a server pinned to a machine that is offline, without `confirmOffline`: its tools stay
+   * listed but no call runs until the machine is back. `reason`: "Unavailable: <machine> is offline". */
+  mcpHostOffline: {
+    data: wire.object({ connectionId: wire.string, machineId: wire.string, reason: wire.string }),
+    httpStatus: 409,
   },
   mcpInvalid: {
     data: wire.object({ field: wire.string, message: wire.string }),
@@ -1281,6 +1288,36 @@ export const revokeWorkspaceServiceTokenContract = gitspaceRpc
   .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+const EnvironmentSnapshotCodec = runtimeWire(EnvironmentSnapshotSchema, 'gitspace/environment-snapshot/v1');
+const EnvironmentRevisionCodec = runtimeWire(EnvironmentRevisionSchema, 'gitspace/environment-revision/v1');
+const EnvironmentRevisionsViewCodec = runtimeWire(EnvironmentRevisionsViewSchema, 'gitspace/environment-revisions/v1');
+/** A project's Environment revisions, newest first, and its current saved one. */
+export const listEnvironmentRevisionsContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const getEnvironmentRevisionContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string, n: wire.number }))
+  .output(EnvironmentRevisionCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Saves `snapshot` as the next revision, which becomes current; refused when the current revision is no longer
+ * `expected` (null: none yet). */
+export const saveEnvironmentRevisionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, expected: wire.nullable(wire.number), snapshot: EnvironmentSnapshotCodec, summary: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Saves revision `n`'s snapshot as the next revision; history is kept. */
+export const rollBackEnvironmentRevisionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, n: wire.number, expected: wire.nullable(wire.number) }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Proposes `snapshot` against the current revision; a Lead approves or declines it. */
+export const proposeEnvironmentRevisionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, snapshot: EnvironmentSnapshotCodec, summary: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Approves proposal `n`: its change, re-applied to the current revision when a newer one was saved since, becomes
+ * current. Refused when the change no longer applies. */
+export const approveEnvironmentRevisionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, n: wire.number }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const declineEnvironmentRevisionContract = gitspaceRpc.procedure()
+  .input(wire.object({ projectId: wire.string, n: wire.number, reason: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
 /** The caller's own connections and the team's, each with its `scope`. Every connection procedure below names the
  * `scope` it acts on: a team connection's changes are Owners' and Admins' (`procedurePolicyFor`), a personal one is the
  * caller's own. */
@@ -1690,9 +1727,9 @@ export const listProjectMcpGrantsContract = gitspaceRpc
 
 export const putProjectMcpGrantContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number }))
+  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number, confirmOffline: wire.optional(wire.boolean) }))
   .output(ProjectMcpGrantViewCodec)
-  .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpHostOffline: rpcErrors.mcpHostOffline, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const deleteProjectMcpGrantContract = gitspaceRpc
@@ -3740,6 +3777,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     mintServiceToken: mintWorkspaceServiceTokenContract,
     rotateServiceTokenKey: rotateWorkspaceServiceTokenKeyContract,
     revokeServiceToken: revokeWorkspaceServiceTokenContract,
+    revisions: {
+      list: listEnvironmentRevisionsContract, get: getEnvironmentRevisionContract, save: saveEnvironmentRevisionContract, rollBack: rollBackEnvironmentRevisionContract,
+      propose: proposeEnvironmentRevisionContract, approve: approveEnvironmentRevisionContract, decline: declineEnvironmentRevisionContract,
+    },
   },
   storageIncidents: { list: storageIncidentsListContract, resume: storageIncidentsResumeContract, pause: storageIncidentsPauseContract, inspect: storageIncidentsInspectContract },
   github: {

@@ -1,14 +1,19 @@
+import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { executeMcpStdio } from '@gitspace/supervisor';
+import { executeMcpNetwork, executeMcpStdio, type McpStdioResult } from '@gitspace/supervisor';
 import type { McpAuditEvent, McpConnection, McpConnectionStatus, ProjectMcpGrant } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
+import { discoveredMcpTools } from '@gitspace/protocol-runtime';
+import { RuntimeMcpHostRequestSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import type { SecretUse } from './cloud-space-authority.js';
 
+/** `owner`: the person whose store holds the connection, for a server this machine hosts; absent, the account's store. */
 export interface MachineMcpAuthority {
-  getMcpConnectionStatus(connectionId: string): Promise<McpConnection | null>;
+  getMcpConnectionStatus(connectionId: string, owner?: string): Promise<McpConnection | null>;
   recordMcpConnectionStatus(input: {
     connectionId: string;
+    owner?: string;
     observedRevision: number;
     status: McpConnectionStatus;
     message?: string | null;
@@ -17,9 +22,8 @@ export interface MachineMcpAuthority {
   }): Promise<McpConnection>;
   listProjectMcpGrants(projectId: string): Promise<ProjectMcpGrant[]>;
   materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>>;
-  appendMcpAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'>): Promise<McpAuditEvent>;
+  appendMcpAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'> & { owner?: string }): Promise<McpAuditEvent>;
 }
-
 
 const requestSchema = z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional(), arguments: z.record(z.string(), z.unknown()).optional() }).strict();
 export class MachineMcpCoordinator {
@@ -27,39 +31,60 @@ export class MachineMcpCoordinator {
   private readonly statusQueue = new Map<string, Promise<void>>();
   constructor(readonly authority: MachineMcpAuthority, readonly machineId: string) {}
 
-  async execute(input: { projectId: string; workspaceId: string | null; workspacePath: string; operation: 'discover' | 'invoke'; args: unknown; signal?: AbortSignal }): Promise<unknown> {
+  /** Runs one discovery or invocation, a process per call for a stdio server. Without `hosted`, for a workspace with a
+   * checkout here (`workspacePath`): its stdio servers, a pinned one only if pinned to this machine. With `hosted`, a
+   * call this machine hosts for a workspace on any machine (`hostMcpCall`): only a server pinned to this machine, stdio
+   * or network (a loopback URL is this machine's), from `owner`'s store; a personal one only while its owner is among the
+   * workspace's handle `holders`. Its secrets are materialized here and redacted from what it answers. */
+  async execute(input: { projectId: string; workspaceId: string | null; workspacePath: string | null; hosted?: { owner: string; holders: readonly string[] }; operation: 'discover' | 'invoke'; args: unknown; signal?: AbortSignal }): Promise<unknown> {
     const args = requestSchema.parse(input.args);
+    const hosted = input.hosted;
     const authorize = async () => {
-      const [connection, grants] = await Promise.all([this.authority.getMcpConnectionStatus(args.connectionId), this.authority.listProjectMcpGrants(input.projectId)]);
+      const [connection, grants] = await Promise.all([this.authority.getMcpConnectionStatus(args.connectionId, hosted?.owner), this.authority.listProjectMcpGrants(input.projectId)]);
       const grant = grants.find(grant => grant.connectionId === args.connectionId);
       if (!connection?.enabled || !grant?.enabled || (input.workspaceId === null ? !grant.projectSpaceEnabled : !grant.workspacesEnabled)) throw new Error('MCP connection is not granted to this workspace');
-      if (connection.transport.type !== 'stdio') throw new Error('Network MCP executes only in the cloud');
+      if (!hosted && connection.transport.type !== 'stdio') throw new Error('Network MCP executes only in the cloud');
       if (connection.target.kind === 'machine' && connection.target.machineId !== this.machineId) throw new Error('MCP connection belongs to another machine');
+      if (hosted && connection.target.kind !== 'machine') throw new Error('Only a server pinned to this machine runs here for a workspace without a checkout here');
+      if (hosted && connection.scope === 'personal' && !hosted.holders.includes(connection.principalId)) throw new Error(`MCP connection "${connection.label}" is its owner's own: it runs only in workspaces they hold`);
       return connection;
     };
     const connection = await authorize();
-    if (connection.transport.type !== 'stdio') throw new Error('MCP requires stdio transport');
     const transport = connection.transport;
-    const configured = transport.cwd ?? '.';
-    if (connection.target.kind !== 'machine' && isAbsolute(configured)) throw new Error('Workspace MCP cwd must be relative');
-    const cwd = resolve(input.workspacePath, configured);
-    const relativeCwd = relative(input.workspacePath, cwd);
-    if (connection.target.kind !== 'machine' && (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd))) throw new Error('MCP cwd escapes its assigned checkout');
+    if (transport.type === 'composio') throw new Error('Composio plugins run in the cloud');
+    const bindings = transport.type === 'stdio' ? transport.environment : transport.headers;
     // A binding is used as the person who made the connection, through the connection channel.
-    const values = await this.authority.materializeProjectSecrets(input.projectId, transport.environment.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', purpose: connection.label });
-    const env = Object.fromEntries(transport.environment.map(binding => {
+    const values = await this.authority.materializeProjectSecrets(input.projectId, bindings.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', purpose: connection.label });
+    const bound = Object.fromEntries(bindings.map(binding => {
       const value = values[binding.secret.name];
       if (value === undefined) throw new Error('MCP project secret is unavailable');
       return [binding.name, value];
     }));
     const redact = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, Object.values(values)) : child));
-    const event = { projectId: input.projectId, connectionId: connection.id, type: 'tool-invocation' as const, toolName: args.name ?? null, message: null };
-    try {
-      if (input.operation === 'invoke') await this.appendAudit({ ...event, outcome: 'started' });
-      const { value: result, serverVersion } = await executeMcpStdio({ command: transport.command, args: transport.args, cwd, env, timeoutMs: connection.timeoutMs, operation: input.operation, name: args.name, arguments: args.arguments, signal: input.signal, authorize: async () => {
+    const event = { projectId: input.projectId, connectionId: connection.id, owner: connection.principalId, type: 'tool-invocation' as const, toolName: args.name ?? null, message: null };
+    const operation = {
+      timeoutMs: connection.timeoutMs, operation: input.operation, name: args.name, arguments: args.arguments, signal: input.signal,
+      authorize: async () => {
         const current = await authorize();
         if (JSON.stringify(current.transport) !== JSON.stringify(transport)) throw new Error('MCP configuration changed before invocation');
-      } });
+      },
+    };
+    let run: () => Promise<McpStdioResult>;
+    if (transport.type === 'stdio') {
+      // A pinned server's cwd is absolute; a workspace's is inside its checkout. A hosted call has no checkout here.
+      const root = input.workspacePath ?? homedir();
+      const configured = transport.cwd ?? '.';
+      if (connection.target.kind !== 'machine' && isAbsolute(configured)) throw new Error('Workspace MCP cwd must be relative');
+      const cwd = resolve(root, configured);
+      const relativeCwd = relative(root, cwd);
+      if (connection.target.kind !== 'machine' && (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd))) throw new Error('MCP cwd escapes its assigned checkout');
+      run = () => executeMcpStdio({ ...operation, command: transport.command, args: transport.args, cwd, env: bound });
+    } else {
+      run = () => executeMcpNetwork({ ...operation, type: transport.type, url: transport.url, headers: bound });
+    }
+    try {
+      if (input.operation === 'invoke') await this.appendAudit({ ...event, outcome: 'started' });
+      const { value: result, serverVersion } = await run();
       this.queueStatus(connection, 'ready', null, null, serverVersion);
       if (input.operation === 'invoke') await this.appendAudit({ ...event, outcome: result && typeof result === 'object' && 'isError' in result && result.isError ? 'failed' : 'succeeded' });
       return redact(result);
@@ -85,6 +110,7 @@ export class MachineMcpCoordinator {
       try {
         const updated = await this.authority.recordMcpConnectionStatus({
           connectionId: connection.id,
+          owner: connection.principalId,
           observedRevision,
           status,
           message,
@@ -102,7 +128,7 @@ export class MachineMcpCoordinator {
     this.statusQueue.set(connection.id, settled);
   }
 
-  async appendAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'>): Promise<void> {
+  async appendAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'> & { owner?: string }): Promise<void> {
     try {
       await this.authority.appendMcpAudit(event);
     } catch {
@@ -110,27 +136,33 @@ export class MachineMcpCoordinator {
     }
   }
 
-  async recordUnavailable(connection: McpConnection, projectId: string, message: string): Promise<void> {
-    this.queueStatus(connection, 'offline', message);
-    await this.appendAudit({
-      projectId,
-      connectionId: connection.id,
-      type: 'connection-offline',
-      toolName: null,
-      outcome: 'failed',
-      message,
-    });
-  }
-
   async recordFailure(connection: McpConnection, projectId: string, message: string): Promise<void> {
     this.queueStatus(connection, 'failed', message);
     await this.appendAudit({
       projectId,
       connectionId: connection.id,
+      owner: connection.principalId,
       type: 'connection-failure',
       toolName: null,
       outcome: 'failed',
       message,
     });
+  }
+}
+
+/** Answers `/runtime/mcp` (`MCP_HOST_FEATURE`): a call to a server pinned to this machine, from a workspace on any
+ * machine. The request names only the call; `claim` asks the account for it (`runtime.mcp.call`), which answers it once
+ * and only to this machine, so nothing reaching this endpoint through the relay runs a server by itself. */
+export async function hostMcpCall(request: Request, options: { mcp: MachineMcpCoordinator; claim: (input: { projectId: string; workspaceId: string; callId: string; machineId: string }) => Promise<RuntimeMcpHostCall> }): Promise<Response> {
+  if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
+  const parsed = RuntimeMcpHostRequestSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return new Response('Invalid MCP call', { status: 400 });
+  try {
+    const call = await options.claim({ ...parsed.data, machineId: options.mcp.machineId });
+    const result = await options.mcp.execute({ projectId: parsed.data.projectId, workspaceId: call.workspaceId, workspacePath: null, hosted: { owner: call.owner, holders: call.holders }, operation: call.operation, args: call.args, signal: request.signal });
+    const value = call.operation === 'discover' ? discoveredMcpTools(z.array(z.object({ name: z.string() }).passthrough()).parse(result), call.args.name) : result;
+    return Response.json({ value });
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
   }
 }

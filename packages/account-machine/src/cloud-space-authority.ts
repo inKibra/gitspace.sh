@@ -532,12 +532,14 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('secrets.effective.list', { projectId, workspaceId });
   }
 
-  getMcpConnectionStatus(connectionId: string): Promise<McpConnection | null> {
-    return this.call('mcp.connections.status', { connectionId });
+  /** `owner`: the person whose store holds a connection pinned to this machine; absent, the account's store. */
+  getMcpConnectionStatus(connectionId: string, owner?: string): Promise<McpConnection | null> {
+    return this.call('mcp.connections.status', { connectionId, ...(owner === undefined ? {} : { owner }) });
   }
 
   recordMcpConnectionStatus(input: {
     connectionId: string;
+    owner?: string;
     observedRevision: number;
     status: McpConnectionStatus;
     message?: string | null;
@@ -551,7 +553,7 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('project.mcp.grants.list', { projectId });
   }
 
-  appendMcpAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'>): Promise<McpAuditEvent> {
+  appendMcpAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'> & { owner?: string }): Promise<McpAuditEvent> {
     return this.call('mcp.audit.append', event);
   }
 

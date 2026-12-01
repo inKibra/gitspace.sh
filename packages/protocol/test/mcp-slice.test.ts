@@ -47,6 +47,14 @@ describe('MCP slice ceiling', () => {
     expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.write', 'operator.decide'] }, sliceCeiling({ accountRole: 'owner', memberships: [] }))).toBeNull();
   });
 
+  it('names a bot whose ceiling it is in every refusal, and keeps the name over the wire', () => {
+    const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb], holder: 'Release bot' });
+    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s account role (Member) can't grant the whole account: pick projects");
+    expect(sliceRefusal({ projectIds: ['ledger'], capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s account role (Member) can't reach ledger: Release bot isn’t a member of it");
+    expect(sliceRefusal({ projectIds: null, capabilities: ['fleet.control'] }, { ...ceiling, wholeAccount: null })).toBe("Release bot’s account role (Member) can't grant fleet.control: only Owners and Admins can");
+    expect(sliceCeilingSchema.parse(JSON.parse(JSON.stringify(ceiling)))).toEqual(ceiling);
+  });
+
   it('refuses a grant without an expiry within a year, or for one workspace, and survives the wire', () => {
     const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb] });
     const scope: DeviceScope = { kind: 'project', projectId: 'crumb' };

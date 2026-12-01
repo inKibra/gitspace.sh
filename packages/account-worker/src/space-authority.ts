@@ -1,5 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
-import { environmentRunKey } from './acting-person.js';
+import { environmentRunKey, workspaceHolders } from './acting-person.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
@@ -23,7 +23,8 @@ import { questionState, type RuntimeSecureFillResult, type WorkspaceState, type 
 import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
-import { savedToolDispatch } from './runtime-services.js';
+import { claimMcpHostCall, savedToolDispatch } from './runtime-services.js';
+import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
 import { HistorySearchRequestSchema, RuntimeTranscriptRangeSchema, type HistoryWorkspaceHits } from '@gitspace/runtime-core/history';
@@ -1321,6 +1322,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       throw new Error('This command was not sent with cleared shells');
     }
     return { principalId: dispatch.principal.principalId, shells: dispatch.shells };
+  }
+
+  /** A call this workspace sent the machine hosting an MCP server (`runtime.mcp.call`), claimed once, with the
+   * workspace's handle holders now: the host refuses a personal server whose owner is not among them. */
+  async runtimeMcpHostCall(raw: unknown): Promise<RuntimeMcpHostCall> {
+    const input = RuntimeMcpHostCallInputSchema.parse(raw);
+    // Opening the runtime opens its calls' table.
+    await this.getRuntime(input);
+    const call = claimMcpHostCall(this.ctx.storage, input.callId, input.machineId);
+    if (!call) throw new Error('This MCP call was not sent to this machine, or is over');
+    return { ...call, holders: [...await workspaceHolders(this.env, input.workspaceId)] };
   }
 
   async runtimeSnapshotCommit(raw: unknown) {

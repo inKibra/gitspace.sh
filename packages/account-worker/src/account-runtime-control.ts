@@ -5,7 +5,7 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -213,6 +213,14 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     if (!attachment || attachment.state === 'detached') throw new Error('Cleared shells reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input));
     return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
+  }
+  if (operation === 'runtime.mcp.call') {
+    // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims
+    // it, once; the machine needs no checkout of the workspace.
+    const input = RuntimeMcpHostCallInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new Error('MCP call target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    return access.authority.runtimeMcpHostCall(input);
   }
   const identity = RuntimeIdentitySchema.parse(payload);
   const access = await requireWorkspaceAccess(env, userId, identity, operation !== 'runtime.snapshot');

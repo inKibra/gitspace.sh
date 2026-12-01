@@ -72,6 +72,10 @@ describe('auditSentence', () => {
       { actor: 'GitSpace', text: 'Blocked release-bot’s sign-ins: its sponsor Theo Park left the team' }],
     ['a client secret', { actor: 'theo', action: 'bot.client-secret.create', subject: 'release-bot', detail: { label: 'release-ci' } },
       { actor: 'Theo Park', text: 'Created client secret release-ci for release-bot' }],
+    ['a client secret narrowed', { actor: 'theo', action: 'bot.client-secret.slice', subject: 'release-bot', detail: { label: 'release-ci', change: 'narrow' } },
+      { actor: 'Theo Park', text: 'Narrowed the access of release-bot’s client secret release-ci' }],
+    ['a bot sign-in revoked', { actor: 'theo', action: 'bot.signin.revoke', subject: 'release-bot', detail: { label: 'Claude Code' } },
+      { actor: 'Theo Park', text: 'Revoked release-bot’s sign-in Claude Code' }],
     ['a sponsor approval', { actor: 'theo', action: 'secret.sponsor.approve', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
       { actor: 'Theo Park', text: 'Approved release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
     ['a sponsor denial', { actor: 'theo', action: 'secret.sponsor.deny', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
@@ -84,7 +88,7 @@ describe('auditSentence', () => {
   });
 
   it('files bots’ changes and sponsor approvals under the bot kind', () => {
-    const actions: readonly AuditAction[] = ['bot.create', 'bot.update', 'bot.reassign', 'bot.block', 'bot.client-secret.create', 'bot.client-secret.rotate', 'secret.sponsor.approve', 'secret.sponsor.deny'];
+    const actions: readonly AuditAction[] = ['bot.create', 'bot.update', 'bot.reassign', 'bot.block', 'bot.client-secret.create', 'bot.client-secret.rotate', 'bot.client-secret.slice', 'bot.signin.revoke', 'secret.sponsor.approve', 'secret.sponsor.deny'];
     for (const action of actions) {
       expect(auditGroup(action)).toBe('bot');
     }

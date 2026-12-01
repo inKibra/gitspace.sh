@@ -22,7 +22,9 @@ import { automationValue } from './project-automations.js';
 import { confirmMachinePresence } from './machine-notices.js';
 import { readInspectorContext, InspectorCloudArtifacts } from './account-inspector-data.js';
 import { workspaceDrive } from './workspace-drive.js';
-import { createCloudRuntimeMcp } from './runtime-mcp.js';
+import { createCloudRuntimeMcp, type McpHost } from './runtime-mcp.js';
+import { RuntimeMcpHostCallSchema, RuntimeMcpHostResultSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
+import { dispatchRuntimeMcp } from './account-runtime-host.js';
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { UI_BLOCK_BRIEF } from '@gitspace/protocol/gitspace-ui';
 import { parseResourceUri, resourceMediaType, selectResourceText } from '@gitspace/protocol/resource-uri';
@@ -147,6 +149,14 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
+/** A call this workspace sent a machine hosting an MCP server (`runtime_mcp_host_calls`), claimed by that machine once
+ * (`runtime.mcp.call`): the row is deleted as it is read, and when the call ends. Null when it is not this machine's,
+ * already claimed, or over. */
+export function claimMcpHostCall(storage: DurableObjectStorage, callId: string, machineId: string): Omit<RuntimeMcpHostCall, 'holders'> | null {
+  const row = storage.sql.exec<{ call: string }>('DELETE FROM runtime_mcp_host_calls WHERE call_id=? AND machine_id=? RETURNING call', callId, machineId).toArray()[0];
+  return row ? RuntimeMcpHostCallSchema.omit({ holders: true }).parse(JSON.parse(row.call)) : null;
+}
+
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {
   const { ctx, env, identity } = options;
   const baseWorkspaceId: string = identity.projectId;
@@ -158,6 +168,22 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * tool result is redacted for all of them (`redactKnown`) before the runtime records it, so the transcript keeps the
    * redacted result. Values a machine delivers (shell, lifecycle) are redacted on that machine. */
   const delivered = new Set<string>();
+  /** Sends a call to the machine hosting its server: the relay carries only the call's id, which that machine claims
+   * (`claimMcpHostCall`) while this waits. */
+  const mcpHost: McpHost = async (machineId, call, signal) => {
+    const callId = crypto.randomUUID();
+    ctx.storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
+    try {
+      // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.
+      const response = await dispatchRuntimeMcp(env, { machineId, body: JSON.stringify({ projectId: identity.projectId, workspaceId: identity.workspaceId, callId }), signal: signal ?? AbortSignal.timeout(30 * 60_000) });
+      const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
+      if (!result.success) throw new Error(`The machine hosting this MCP server answered ${response.status} ${response.statusText}`);
+      if ('error' in result.data) throw new Error(result.data.error);
+      return result.data.value;
+    } finally {
+      ctx.storage.sql.exec('DELETE FROM runtime_mcp_host_calls WHERE call_id=?', callId);
+    }
+  };
   function redactResult(result: RuntimeToolResult): RuntimeToolResult {
     if (delivered.size === 0) return result;
     const content = result.content.map(item => item.type === 'text' ? { ...item, text: redactKnown(item.text, delivered) } : item);
@@ -267,6 +293,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   // existing project ledgers remain the owners of effect outcomes and claim tokens.
   // `expires_at`: when the envelope goes; null for a process's start, which its watch needs while the process runs.
   ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_host_dispatch (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL, expires_at INTEGER)');
+  ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_mcp_host_calls (call_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, call TEXT NOT NULL)');
   if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_host_dispatch)').toArray().some(column => column.name === 'expires_at')) {
     // Envelopes were kept forever before (one per machine call and per process stop try): the expired ones go once,
     // the rest get their expiry.
@@ -891,8 +918,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
-        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered);
-        if (typeof args.connectionId === 'string' && await mcp.isStdio(input.args)) return executeMachine(input);
+        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost);
+        if (typeof args.connectionId === 'string' && await mcp.onAttachment(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
         const invoked = await mcp.invoke(input.args, input.signal, { ...(input.mcpElicit ? { elicit: input.mcpElicit } : {}), ...(input.mcpTask ? { task: input.mcpTask } : {}) });
@@ -1262,7 +1289,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered).isStdio(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.

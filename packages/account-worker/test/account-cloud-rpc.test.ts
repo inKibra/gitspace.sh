@@ -712,6 +712,19 @@ describe('account cloud RPC without machines', () => {
     expect(await env.FLEET_CATALOG.getByName(fixture.userId).listMachines()).toEqual([]);
   });
 
+  it('turns a server pinned to an offline machine on in a project only with confirmOffline', async () => {
+    const fixture = await account();
+    const { projectId } = await inspectorWorkspace(fixture.userId);
+    const rpc = async (path: string, input: unknown = {}) => parse(await (await SELF.fetch(fixture.request(single(path, input)))).text());
+    await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ id: 'ledger-cloud-2', label: 'ledger-cloud-2', kind: 'physical', provider: 'physical', state: 'offline', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null });
+    const draft = { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'machine', machineId: 'ledger-cloud-2' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 5_000 };
+    expect(await rpc('mcp.connections.create', { scope: 'team', connection: draft })).toMatchObject({ status: 'ok' });
+    const grant = { projectId, connectionId: 'ledger', enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 };
+    expect(await rpc('mcp.grants.put', grant)).toMatchObject({ status: 'error', error: { data: { connectionId: 'ledger', machineId: 'ledger-cloud-2', reason: 'Unavailable: ledger-cloud-2 is offline' } } });
+    expect(await rpc('mcp.grants.list', { projectId })).toMatchObject({ status: 'ok', value: [] });
+    expect(await rpc('mcp.grants.put', { ...grant, confirmOffline: true })).toMatchObject({ status: 'ok', value: { connectionId: 'ledger', workspacesEnabled: true } });
+  });
+
   it('loads settings, an empty fleet, and the mandatory cloud-only source project without a machine', async () => {
     const fixture = await account();
     const response = await SELF.fetch(fixture.request({ v: 1, batch: [
@@ -2709,7 +2722,7 @@ describe('team management', () => {
     const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
     expect(await member.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
     await runInDurableObject(member.vault, (_instance, state) => {
-      state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json) VALUES ('desk', 'Desk CLI', ?, 'sealed', NULL, ?, ?, NULL)", client.deviceId, new Date().toISOString(), new Date().toISOString());
+      state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, kind) VALUES ('desk', 'Desk CLI', ?, 'sealed', NULL, ?, ?, NULL, 'token')", client.deviceId, new Date().toISOString(), new Date().toISOString());
     });
     // A plugin signed in through OAuth.
     const plugins = principalObject(env.USER_MCP_CONNECTIONS, member.principalId);
@@ -2757,7 +2770,7 @@ describe('team management', () => {
       const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
       expect(await rina.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
       await runInDurableObject(rina.vault, (_instance, state) => {
-        state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json) VALUES (?, ?, ?, 'sealed', NULL, ?, ?, NULL)", connectionId, label, client.deviceId, new Date().toISOString(), new Date().toISOString());
+        state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, kind) VALUES (?, ?, ?, 'sealed', NULL, ?, ?, NULL, 'token')", connectionId, label, client.deviceId, new Date().toISOString(), new Date().toISOString());
       });
     }
     const settings = async (from: Caller, operation: 'status' | 'disable', payload: object = {}) => {

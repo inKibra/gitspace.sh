@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
+import { z } from 'zod';
 import type {
   EffectiveSecretMetadata,
   McpAuditEvent,
@@ -7,7 +8,8 @@ import type {
   McpConnectionStatus,
   ProjectMcpGrant,
 } from '@gitspace/protocol';
-import { MachineMcpCoordinator, type MachineMcpAuthority } from '../src/local-mcp.js';
+import { MachineMcpCoordinator, hostMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
+import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import type { SecretUse } from '../src/cloud-space-authority.js';
 
 function connection(input: Partial<McpConnection> & Pick<McpConnection, 'id' | 'label' | 'target' | 'transport'>): McpConnection {
@@ -50,8 +52,11 @@ class FakeMcpAuthority implements MachineMcpAuthority {
   secretMetadata: EffectiveSecretMetadata[] | null = null;
   readonly uses: SecretUse[] = [];
   unavailable = false;
+  /** The store each connection read asked for (`owner`; undefined: the account's). */
+  readonly owners: Array<string | undefined> = [];
 
-  async getMcpConnectionStatus(connectionId: string): Promise<McpConnection | null> {
+  async getMcpConnectionStatus(connectionId: string, owner?: string): Promise<McpConnection | null> {
+    this.owners.push(owner);
     return structuredClone(this.connections.find((candidate) => candidate.id === connectionId) ?? null);
   }
   async recordMcpConnectionStatus(input: {
@@ -131,5 +136,97 @@ describe('MachineMcpCoordinator', () => {
     authority.materializeProjectSecrets = async () => { authority.grants = []; return {}; };
     const coordinator = new MachineMcpCoordinator(authority, 'machine-a');
     await expect(coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'stdio', name: 'echo' } })).rejects.toThrow('not granted');
+  });
+});
+
+describe('hostMcpCall', () => {
+  const key = 'ledger-key-value';
+  /** Maya's own Ledger server pinned to machine-a, with LEDGER_KEY bound into its environment. */
+  function hostedAuthority() {
+    const authority = new FakeMcpAuthority();
+    authority.connections = [connection({ id: 'ledger', label: 'Ledger', principalId: 'p-maya', scope: 'personal', target: { kind: 'machine', machineId: 'machine-a' }, transport: { type: 'stdio', command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: import.meta.dir, environment: [{ name: 'LEDGER_KEY', secret: { source: 'project', name: 'LEDGER_KEY' } }] } })];
+    authority.grants = [grant('ledger')];
+    authority.secretValues.LEDGER_KEY = key;
+    return authority;
+  }
+  /** A claim that answers `call` with these holders, recording what it was asked. */
+  function claiming(call: Omit<RuntimeMcpHostCall, 'holders' | 'owner' | 'workspaceId'>, holders: string[]) {
+    const asked: unknown[] = [];
+    const claim = async (input: { projectId: string; workspaceId: string; callId: string; machineId: string }): Promise<RuntimeMcpHostCall> => {
+      asked.push(input);
+      return { ...call, owner: 'p-maya', workspaceId: 'workspace-b', holders };
+    };
+    return { asked, claim };
+  }
+  const request = () => new Request('http://machine-a.test/runtime/mcp', { method: 'POST', body: JSON.stringify({ projectId: 'project-a', workspaceId: 'workspace-b', callId: 'call-1' }) });
+
+  it('runs a call for a workspace with no checkout here once it is claimed by its id, from its owner\'s store, its secrets redacted before the answer leaves', async () => {
+    const authority = hostedAuthority();
+    const { asked, claim } = claiming({ operation: 'invoke', args: { connectionId: 'ledger', name: 'echo', arguments: { value: key } } }, ['p-theo', 'p-maya']);
+    const response = await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain(key);
+    expect(text).toContain('content');
+    expect(asked).toEqual([{ projectId: 'project-a', workspaceId: 'workspace-b', callId: 'call-1', machineId: 'machine-a' }]);
+    expect(new Set(authority.owners)).toEqual(new Set(['p-maya']));
+    expect(authority.uses).toEqual([{ principalId: 'p-maya', channel: 'connection', purpose: 'Ledger' }]);
+  });
+
+  it('answers a hosted listing as mcp_discover does: names and short descriptions', async () => {
+    const { claim } = claiming({ operation: 'discover', args: { connectionId: 'ledger' } }, ['p-maya']);
+    const response = await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(hostedAuthority(), 'machine-a'), claim });
+    expect(await response.json()).toEqual({ value: [{ name: 'echo', description: 'Echo a value' }, { name: 'wait', description: 'Wait until canceled' }] });
+  });
+
+  it('refuses a personal server for a workspace its owner does not hold, before its secrets or process', async () => {
+    const authority = hostedAuthority();
+    const { claim } = claiming({ operation: 'invoke', args: { connectionId: 'ledger', name: 'echo', arguments: { value: 'hello' } } }, ['p-theo']);
+    const response = await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'MCP connection "Ledger" is its owner\'s own: it runs only in workspaces they hold' });
+    expect(authority.uses).toEqual([]);
+  });
+
+  it('runs a team server for any workspace, and only servers pinned to this machine', async () => {
+    const authority = hostedAuthority();
+    authority.connections[0]!.scope = 'team';
+    const { claim } = claiming({ operation: 'invoke', args: { connectionId: 'ledger', name: 'echo', arguments: { value: 'hello' } } }, []);
+    expect((await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim })).status).toBe(200);
+    authority.connections[0]!.target = { kind: 'workspace' };
+    authority.connections[0]!.transport = { type: 'stdio', command: process.execPath, args: [], cwd: null, environment: [] };
+    expect(await (await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim })).json()).toEqual({ error: 'Only a server pinned to this machine runs here for a workspace without a checkout here' });
+  });
+
+  it('runs a loopback HTTP server pinned here, its header secrets bound on this machine and redacted from the answer', async () => {
+    let sent: string | null = null;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(incoming) {
+      if (incoming.method !== 'POST') return new Response(null, { status: 405 });
+      sent = incoming.headers.get('x-ledger-key');
+      const message = z.object({ id: z.union([z.string(), z.number()]).optional(), method: z.string() }).passthrough().parse(await incoming.json());
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      const result = message.method === 'initialize' ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'ledger', version: '1.0.0' } }
+        : message.method === 'tools/list' ? { tools: [{ name: 'pick', inputSchema: { type: 'object' } }] }
+        : { content: [{ type: 'text', text: `picked with ${sent}` }] };
+      return Response.json({ jsonrpc: '2.0', id: message.id, result });
+    } });
+    try {
+      const authority = hostedAuthority();
+      authority.connections[0]!.scope = 'team';
+      authority.connections[0]!.transport = { type: 'http', url: `http://127.0.0.1:${server.port}/mcp`, headers: [{ name: 'x-ledger-key', secret: { source: 'project', name: 'LEDGER_KEY' } }] };
+      const { claim } = claiming({ operation: 'invoke', args: { connectionId: 'ledger', name: 'pick', arguments: {} } }, []);
+      const text = await (await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim })).text();
+      expect(sent).toBe(key);
+      expect(text).toContain('picked with');
+      expect(text).not.toContain(key);
+    } finally { await server.stop(true); }
+  });
+
+  it('runs nothing the account does not answer for', async () => {
+    const authority = hostedAuthority();
+    const response = await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim: async () => { throw new Error('This MCP call was not sent to this machine, or is over'); } });
+    expect(await response.json()).toEqual({ error: 'This MCP call was not sent to this machine, or is over' });
+    expect(authority.uses).toEqual([]);
+    expect(authority.owners).toEqual([]);
   });
 });

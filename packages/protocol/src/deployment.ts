@@ -296,9 +296,14 @@ export const PERSON_GITHUB_FEATURE = 'person-github';
  * command's environment only, and redacts them from its output. The cloud sends `shells` only to an attachment whose
  * machine reports it, and opens no shell in a workspace none of whose machines does. */
 export const SECRET_SHELL_FEATURE = 'secret-shell';
+/** The feature of a machine that hosts the MCP servers pinned to it (TEAMS-DESIGN §13): it answers `/runtime/mcp`
+ * through its relay for a workspace on any machine, or on none. A call carries only its id; the machine claims the call
+ * from the account (`runtime.mcp.call`) before it runs the server. The cloud sends a pinned server's calls to a host
+ * that reports it; any other runs them only on a checkout of the calling workspace there, as before. */
+export const MCP_HOST_FEATURE = 'mcp-host';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

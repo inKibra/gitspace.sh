@@ -38,6 +38,8 @@ export interface SliceCapabilityCeiling {
 
 export interface SliceCeiling {
   readonly accountRole: AccountRole;
+  /** Whose ceiling this is when not the asking person's: a bot's name, which the refusals name. */
+  readonly holder?: string;
   /** Why whole-account scope is refused (Members pick projects), or null. */
   readonly wholeAccount: string | null;
   readonly projects: readonly { readonly id: string; readonly name: string; readonly roleName: string }[];
@@ -50,22 +52,25 @@ export interface McpSlice {
   readonly capabilities: readonly DeviceCapability[];
 }
 
-export function sliceCeiling(input: { accountRole: AccountRole; memberships: readonly SliceMembership[] }): SliceCeiling {
+/** `holder`: a bot whose ceiling this is, named in the refusals in place of "you". */
+export function sliceCeiling(input: { accountRole: AccountRole; memberships: readonly SliceMembership[]; holder?: string }): SliceCeiling {
   const roleName = accountRoleName(input.accountRole);
   const team = whyAccount(input.accountRole, 'account.team') === null;
+  const whose = input.holder === undefined ? 'Your' : `${input.holder}’s`;
   return {
     accountRole: input.accountRole,
-    wholeAccount: team ? null : `Your account role (${roleName}) can't grant the whole account: pick projects`,
+    ...(input.holder === undefined ? {} : { holder: input.holder }),
+    wholeAccount: team ? null : `${whose} account role (${roleName}) can't grant the whole account: pick projects`,
     projects: input.memberships.map((membership) => ({ id: membership.projectId, name: membership.projectName, roleName: membership.role.name })),
     capabilities: deviceCapabilitySchema.options.map((id) => {
       const need = CAPABILITY_NEED[id];
       const byProject: Record<string, string | null> = {};
       for (const membership of input.memberships) {
         byProject[membership.projectId] = need?.kind === 'project' && !need.actions.some((action) => membership.role.allowed.has(action))
-          ? whyProject(membership.role, membership.projectName, need.actions[0])
+          ? whyProject(membership.role, membership.projectName, need.actions[0], input.holder)
           : null;
       }
-      const refusal = need?.kind === 'account' && !team ? `Your account role (${roleName}) can't grant ${id}: only Owners and Admins can` : null;
+      const refusal = need?.kind === 'account' && !team ? `${whose} account role (${roleName}) can't grant ${id}: only Owners and Admins can` : null;
       return { id, refusal, byProject };
     }),
   };
@@ -78,7 +83,10 @@ export function sliceRefusal(slice: McpSlice, ceiling: SliceCeiling): string | n
   if (slice.projectIds === null && ceiling.wholeAccount !== null) return ceiling.wholeAccount;
   const reachable = new Set(ceiling.projects.map((project) => project.id));
   const unreachable = slice.projectIds?.find((projectId) => !reachable.has(projectId));
-  if (unreachable !== undefined) return `Your account role (${accountRoleName(ceiling.accountRole)}) can't reach ${unreachable}: you’re not a member of it`;
+  if (unreachable !== undefined) {
+    const whose = ceiling.holder === undefined ? 'Your' : `${ceiling.holder}’s`;
+    return `${whose} account role (${accountRoleName(ceiling.accountRole)}) can't reach ${unreachable}: ${ceiling.holder === undefined ? 'you’re not' : `${ceiling.holder} isn’t`} a member of it`;
+  }
   const projectIds = slice.projectIds ?? [...reachable];
   for (const id of slice.capabilities) {
     const capability = ceiling.capabilities.find((entry) => entry.id === id);
@@ -95,6 +103,7 @@ export function sliceRefusal(slice: McpSlice, ceiling: SliceCeiling): string | n
 /** The ceiling as the consent view and `mcp-access status` send it; a server that predates ceilings sends none. */
 export const sliceCeilingSchema: z.ZodType<SliceCeiling> = z.object({
   accountRole: z.enum(ACCOUNT_ROLES),
+  holder: z.string().optional(),
   wholeAccount: z.string().nullable(),
   projects: z.array(z.object({ id: z.string(), name: z.string(), roleName: z.string() }).strict()),
   capabilities: z.array(z.object({ id: deviceCapabilitySchema, refusal: z.string().nullable(), byProject: z.record(z.string(), z.string().nullable()) }).strict()),

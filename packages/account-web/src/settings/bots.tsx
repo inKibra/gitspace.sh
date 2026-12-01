@@ -1,6 +1,7 @@
 // Bots on Settings › People & roles (TEAMS-DESIGN §10): each bot with its handle, sponsor and what it is for, and
 // Create bot for Owners and Admins: Name → Sponsor → Projects → Review, confirmed with the viewer's passkey (`bot.create`,
-// naming its handle and sponsor). A bot's account role is Member; its project roles are within the creator's own.
+// naming its handle and sponsor). A bot's account role is Member; its project roles are within the creator's own. Each
+// bot's Sign-ins (`bot-signins.tsx`) are for those who manage it.
 import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { Fingerprint01, Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -9,6 +10,7 @@ import { botHandleRefusal, botRoleRefusal, handleFor, sponsorRefusal } from '@gi
 import { isProjectAction, procedureStepUp, whyAccount, type AccountRole, type ProjectRole } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
+import { BotSignIns } from './bot-signins.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
 import { Act, ChoiceCards, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
@@ -22,6 +24,7 @@ function projectRole(view: ProjectRoleView): ProjectRole {
 /** The account's bots, and Create bot for Owners and Admins. */
 export function BotsSection({ people, viewerId, role, projects, onChanged }: { people: readonly PersonView[]; viewerId: string; role: AccountRole; projects: readonly InviteProject[]; onChanged(): void }) {
   const [creating, setCreating] = useState(false);
+  const [signIns, setSignIns] = useState<PersonView | null>(null);
   const bots = people.filter((entry) => entry.kind === 'bot' && entry.status === 'active');
   const manage = whyAccount(role, 'account.bots');
   return <Section title="Bots" scope="Team"
@@ -31,9 +34,12 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
       const sponsor = bot.bot?.sponsor ?? null;
       return <Row key={bot.principalId} index={index}
         title={<span data-bot-row={bot.principalId} className="flex flex-wrap items-center gap-2">{personName(bot)}<Pill tone="violet">Bot</Pill><Pill>{bot.bot?.handle ?? ''}</Pill></span>}
-        description={[sponsor ? `Sponsored by ${sponsor.principalId === viewerId ? 'you' : sponsor.name}` : 'No sponsor', bot.bot?.description || null].filter((part) => part !== null).join(' · ')} />;
+        description={[sponsor ? `Sponsored by ${sponsor.principalId === viewerId ? 'you' : sponsor.name}` : 'No sponsor', bot.bot?.description || null].filter((part) => part !== null).join(' · ')}>
+        <Act reason={manage} variant="secondary" data-bot-signins={bot.principalId} onClick={() => setSignIns(bot)}>Sign-ins</Act>
+      </Row>;
     }) : <Row title="No bots yet" description={manage ? 'An Owner or Admin creates them here.' : 'Create one for an agent or script that works on its own.'} />}</Rows>
     {creating ? <CreateBotFlow viewer={{ principalId: viewerId, accountRole: role }} people={people} projects={projects} onClose={() => setCreating(false)} onCreated={onChanged} /> : null}
+    {signIns ? <BotSignIns bot={signIns} projects={projects} onClose={() => setSignIns(null)} /> : null}
   </Section>;
 }
 

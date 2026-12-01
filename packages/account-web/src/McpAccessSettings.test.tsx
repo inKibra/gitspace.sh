@@ -78,7 +78,7 @@ async function render() {
 
 it('edits a connection: narrowing saves without a passkey and keeps the expiry; widening asks for an mcp-client.slice step-up naming the new invitation', async () => {
   const expiresAt = Date.now() + 7 * 86_400_000;
-  status = { ...fallback, connections: [{ connectionId: 'c-1', label: 'Desk', active: true, deviceId: 'd-1', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null }] };
+  status = { ...fallback, connections: [{ connectionId: 'c-1', label: 'Desk', kind: 'token', clientId: null, active: true, deviceId: 'd-1', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], expiresAt, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z', oauth: null }] };
   await mount();
   await press(button('Edit'));
   await toggle('Write');

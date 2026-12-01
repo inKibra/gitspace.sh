@@ -49,7 +49,7 @@ export interface PermissionGroup<A extends AccountAction | ProjectAction> {
 export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
   { title: 'Members and settings', description: 'Who is in the project and with which project role, and the project’s own settings.', rows: [
     { action: 'members.manage', label: 'Manage members: add, remove, set project roles', phrase: 'manage members' },
-    { action: 'project.settings', label: 'Edit project settings: repositories, base branch, inference profile, plugins', phrase: 'edit project settings' },
+    { action: 'project.settings', label: 'Edit project settings: repositories, base branch, inference profile, plugins, Environment revisions', phrase: 'edit project settings' },
   ] },
   { title: 'Workspaces', description: 'Who may start work and who may hold the handle.', rows: [
     { action: 'workspace.create', label: 'Create workspaces', phrase: 'create workspaces' },
@@ -67,7 +67,7 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
     { action: 'phase.review', label: 'Move into Review', phrase: 'move into Review' },
     { action: 'phase.ship', label: 'Move into Ship', phrase: 'move into Ship' },
   ] },
-  { title: 'Environment', description: 'Edit the project’s Instructions and approve environment requests. Any member may propose.', rows: [
+  { title: 'Environment', description: 'Approve environment requests: workspace scripts and browser sites. Anyone with a role in the project may propose an Environment revision.', rows: [
     { action: 'environment.approve', label: 'Approve environment requests', phrase: 'approve environment requests' },
   ] },
   { title: 'Secrets & connections', description: 'Values are write-only; seeing means names, rules and use.', rows: [
@@ -506,6 +506,15 @@ export const PROCEDURE_POLICY = {
   'environment.mintServiceToken': environment,
   'environment.rotateServiceTokenKey': environment,
   'environment.revokeServiceToken': environment,
+  // A Lead saves, rolls back and decides proposals (`project.settings`); anyone with a role in the project reads and
+  // proposes, which the handler checks (Q-E8).
+  'environment.revisions.list': visible,
+  'environment.revisions.get': visible,
+  'environment.revisions.save': settings,
+  'environment.revisions.rollBack': settings,
+  'environment.revisions.propose': visible,
+  'environment.revisions.approve': settings,
+  'environment.revisions.decline': settings,
   // The caller's own connections, or the team's by the input's `scope` (`procedurePolicyFor`, `TEAM_CONNECTION_PROCEDURES`).
   'mcp.connections.list': personal,
   'mcp.connections.create': personal,

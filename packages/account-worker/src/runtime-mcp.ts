@@ -6,11 +6,19 @@ import { deliverSecrets } from './secret-delivery.js';
 import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 import { RuntimeMcpDiscoverArgumentsSchema, RuntimeMcpInvokeArgumentsSchema, RuntimeMcpTaskReferenceSchema, RuntimeJsonSchema, discoveredMcpTools, type RuntimeMcpElicit, type RuntimeMcpHandoff, type RuntimeMcpTaskReference } from '@gitspace/protocol-runtime';
+import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
+import { MCP_HOST_FEATURE } from '@gitspace/protocol/deployment';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { callMcpTool, connectMcp, mcpServerIdentity, type McpConnection } from './mcp-client.js';
 import { mcpBackgroundAuth } from './mcp-oauth.js';
 import type { RuntimeIdentity } from './runtime-services.js';
 type RuntimeJson = z.infer<typeof RuntimeJsonSchema>;
+
+/** Sends a call to the machine hosting its server, through the relay (`/runtime/mcp`), and answers its value. */
+export type McpHost = (machineId: string, call: Omit<RuntimeMcpHostCall, 'holders'>, signal?: AbortSignal) => Promise<RuntimeJson>;
+/** Where a connection's calls run: on the machine hosting it (`host`), unavailable while that machine is offline, or
+ * here: in the cloud for a network server, on a checkout of the workspace for a stdio one. */
+type Placement = { kind: 'host'; machineId: string } | { kind: 'offline'; reason: string } | { kind: 'here' };
 
 const request = z.union([RuntimeMcpInvokeArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema.options[1]]);
 function redacted(value: unknown, secrets: readonly string[]): RuntimeJson {
@@ -36,8 +44,10 @@ interface ConnectionSource { principalId: string; scope: McpConnectionScope }
  * `team`, in the account's store; the first Owner's own there are personal, used only while they act or hold). Where
  * two of them reach one service, the first wins: the actor's, so the turn's starter, then the holder who has held
  * longest, then the team. Each credential sent to a server is added to `delivered`, the workspace's set of values its
- * tool results are redacted for. */
-export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson, delivered: Set<string>) {
+ * tool results are redacted for. A server pinned to a machine (`target.kind` `machine`) runs there: through `host` on a
+ * machine that reports `MCP_HOST_FEATURE`, else as before (a stdio one on a checkout of the workspace there, a network
+ * one from here); while that machine is offline it is listed with its last tools, unavailable, and its calls refused. */
+export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson, delivered: Set<string>, host?: McpHost) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
   const connections = (principalId: string) => principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
@@ -46,6 +56,41 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     ...principals.map((principalId): ConnectionSource => ({ principalId, scope: 'personal' })),
     { principalId: env.ACCOUNT_ID, scope: 'team' },
   ]);
+  const placements = new Map<string, Promise<Placement>>();
+  function placement(connection: PluginConnection): Promise<Placement> {
+    if (connection.target.kind !== 'machine') return Promise.resolve({ kind: 'here' });
+    const machineId = connection.target.machineId;
+    let placed = placements.get(machineId);
+    if (!placed) {
+      placed = Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]).then(([machine, reports]): Placement => {
+        if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') return { kind: 'offline', reason: `Unavailable: ${machine?.label ?? machineId} is offline` };
+        return host && reports[machineId]?.features.includes(MCP_HOST_FEATURE) ? { kind: 'host', machineId } : { kind: 'here' };
+      });
+      placements.set(machineId, placed);
+    }
+    return placed;
+  }
+  /** One `mcp.call` row in the account's audit log naming the actor, the person the conversation acts as (the system
+   * for a turn no person started), best effort (Q-A6): a row that cannot be written is logged and the call's outcome stands. */
+  async function accountAudit(connection: PluginConnection, tool: string | null, outcome: 'succeeded' | 'failed' | 'canceled') {
+    try {
+      await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).appendAccountAudit({
+        actor: actor.principalId, via: actor.via, viaDevice: actor.deviceId, action: 'mcp.call', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId,
+        detail: { connectionId: connection.id, connection: connection.label, tool, outcome },
+      });
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'audit_append_failed', action: 'mcp.call', connectionId: connection.id, message: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+  /** Records an offline host on the connection (its status `offline`, with `reason`) and, for a refused call, in its audit. */
+  async function unavailable(connection: PluginConnection, reason: string, tool: string | null) {
+    const store = connections(connection.principalId);
+    if (connection.status !== 'offline' || connection.statusMessage !== reason) {
+      // A concurrent configuration revision wins over this observation.
+      await store.recordStatus({ principalId: connection.principalId, connectionId: connection.id, observedRevision: connection.revision, status: 'offline', message: reason }).catch(() => undefined);
+    }
+    if (tool !== null) await store.appendAudit({ principalId: connection.principalId, projectId: identity.projectId, connectionId: connection.id, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null, type: 'connection-offline', toolName: tool, outcome: 'failed', message: reason });
+  }
   async function admitted(connectionId: string) {
     const [owners, grant, workspace] = await Promise.all([sources, authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
     if (!workspace) throw new Error('MCP workspace is unavailable');
@@ -64,6 +109,30 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     const invocation = invoke ? RuntimeMcpInvokeArgumentsSchema.parse(raw) : null;
     const args = invocation ?? RuntimeMcpDiscoverArgumentsSchema.options[1].parse(raw);
     const { connection, scope, workspace } = await admitted(args.connectionId);
+    const placed = await placement(connection);
+    if (placed.kind === 'offline') {
+      await unavailable(connection, placed.reason, invocation?.name ?? null);
+      // A listing answers with the tools the server last listed; a tool's full descriptor or a call needs the server.
+      const listed = invocation === null && args.name === undefined ? await connections(connection.principalId).listedTools(connection.principalId, connection.id) : null;
+      if (listed === null) throw new Error(placed.reason);
+      return { value: RuntimeJsonSchema.parse(listed), handoff: null };
+    }
+    if (placed.kind === 'host' && host) {
+      // The host materializes the server's secrets, writes the connection's own audit and status, and redacts its answer.
+      const call: Omit<RuntimeMcpHostCall, 'holders'> = {
+        operation: invocation ? 'invoke' : 'discover', owner: connection.principalId, workspaceId: scope,
+        args: { connectionId: connection.id, ...(args.name === undefined ? {} : { name: args.name }), ...(invocation ? { arguments: invocation.arguments ?? {} } : {}) },
+      };
+      try {
+        const value = await host(placed.machineId, call, signal);
+        if (invocation === null && args.name === undefined) await connections(connection.principalId).recordTools(connection.principalId, connection.id, value);
+        if (invocation) await accountAudit(connection, invocation.name, value !== null && typeof value === 'object' && !Array.isArray(value) && value.isError === true ? 'failed' : 'succeeded');
+        return { value, handoff: null };
+      } catch (error) {
+        if (invocation) await accountAudit(connection, invocation.name, signal?.aborted ? 'canceled' : 'failed');
+        throw error;
+      }
+    }
     if (connection.transport.type === 'stdio') throw new Error('Stdio MCP requires an assigned machine effect');
     let headers: Record<string, string>;
     let url: string;
@@ -95,19 +164,10 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     // Composio materializes its own credential; custom servers may answer with an OAuth challenge.
     const authProvider = connection.transport.type === 'composio' ? undefined : await mcpBackgroundAuth(env, connection.id);
     // The connection's own audit is kept in its owner's store under its owner. A finished call also writes one `mcp.call`
-    // row to the account's audit log naming the actor, the person the conversation acts as (the system for a turn no
-    // person started), best effort (Q-A6): a row that cannot be written is logged and the call's outcome stands.
+    // row to the account's audit log (`accountAudit`).
     const audit = async (outcome: 'started' | 'succeeded' | 'failed' | 'canceled') => {
       await connections(connection.principalId).appendAudit({ principalId: connection.principalId, projectId: identity.projectId, connectionId: connection.id, machineId: null, type: 'tool-invocation', toolName: invocation?.name ?? null, outcome, message: null });
-      if (outcome === 'started') return;
-      try {
-        await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).appendAccountAudit({
-          actor: actor.principalId, via: actor.via, viaDevice: actor.deviceId, action: 'mcp.call', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId,
-          detail: { connectionId: connection.id, connection: connection.label, tool: invocation?.name ?? null, outcome },
-        });
-      } catch (error) {
-        console.error(JSON.stringify({ event: 'audit_append_failed', action: 'mcp.call', connectionId: connection.id, message: error instanceof Error ? error.message : String(error) }));
-      }
+      if (outcome !== 'started') await accountAudit(connection, invocation?.name ?? null, outcome);
     };
     let observedRevision = connection.revision;
     const observe = async (status: 'ready' | 'failed' | 'sign-in-required', message: string | null, serverVersion: string | null = null) => {
@@ -156,7 +216,11 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     } finally { await opened?.client.close(); }
   }
   return {
-    async isStdio(raw: RuntimeJson): Promise<boolean> { return (await admitted(request.parse(raw).connectionId)).connection.transport.type === 'stdio'; },
+    /** Whether a call runs on a checkout of the workspace (`executeMachine`): a stdio server not run by its host. */
+    async onAttachment(raw: RuntimeJson): Promise<boolean> {
+      const { connection } = await admitted(request.parse(raw).connectionId);
+      return connection.transport.type === 'stdio' && (await placement(connection)).kind === 'here';
+    },
     async discover(args: RuntimeJson, signal?: AbortSignal): Promise<RuntimeJson> {
       const parsed = RuntimeMcpDiscoverArgumentsSchema.parse(args);
       if ('connectionId' in parsed) return (await execute(parsed, false, signal)).value;
@@ -171,7 +235,11 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
         taken.add(connection.id).add(service(connection));
         listed.push(connection);
       }
-      return RuntimeJsonSchema.parse(listed.map(connection => ({ connectionId: connection.id, label: connection.label, transport: connection.transport.type, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null })));
+      const placed = await Promise.all(listed.map(placement));
+      return RuntimeJsonSchema.parse(listed.map((connection, index) => {
+        const where = placed[index]!;
+        return { connectionId: connection.id, label: connection.label, transport: connection.transport.type, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null, available: where.kind !== 'offline', reason: where.kind === 'offline' ? where.reason : null };
+      }));
     },
     invoke: (args: RuntimeJson, signal?: AbortSignal, mcp?: { elicit?: RuntimeMcpElicit; task?: RuntimeMcpTaskReference }) => execute(args, true, signal, mcp),
   };

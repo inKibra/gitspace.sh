@@ -476,7 +476,7 @@ export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPa
 /** The scope, capabilities and lifetime of a new client. With `ceiling` (an MCP grant from a server that sends one):
  * only the projects the person is in, with their role there, the whole account only when their account role allows it,
  * capabilities in `refusals` disabled with the reason, and an expiry within a year. */
-function ApiClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, ttls, id, ceiling, refusals }: {
+export function ApiClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, ttls, id, ceiling, refusals }: {
   projects: ReadonlyArray<{ id: string; name: string }>;
   projectId: string;
   setProjectId: (value: string) => void;
@@ -493,7 +493,7 @@ function ApiClientPermissions({ projects, projectId, setProjectId, capabilities,
     ? [...(ceiling.wholeAccount === null ? [{ value: '', label: 'Whole account' }] : []), ...ceiling.projects.map((project) => ({ value: project.id, label: `${project.name} · ${project.roleName}` }))]
     : [{ value: '', label: 'Whole account' }, ...projects.map((project) => ({ value: project.id, label: project.name }))];
   return <SettingRows>
-    <SettingRow title="Scope" description={ceiling ? `${ceiling.wholeAccount ? `${ceiling.wholeAccount}. ` : ''}Only projects you’re in; in each, the client acts with your project role there.` : 'Everything, or one project.'}>
+    <SettingRow title="Scope" description={ceiling ? `${ceiling.wholeAccount ? `${ceiling.wholeAccount}. ` : ''}${ceiling.holder === undefined ? 'Only projects you’re in; in each, the client acts with your project role there.' : `Only projects ${ceiling.holder} is in; in each, the client acts with its project role there.`}` : 'Everything, or one project.'}>
       <Select value={projectId} onValueChange={(value) => setProjectId(value ?? '')}><SelectTrigger aria-label="Scope" placeholder={ceiling?.wholeAccount ? 'Pick a project' : 'Whole account'} />{selectOptions(scopes)}</Select>
     </SettingRow>
     {API_CLIENT_CAPABILITIES.map((capability) => {
@@ -774,11 +774,13 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
  * connection and revokes the old one, so its token or OAuth sign-in keeps working. A slice that only narrows needs no
  * passkey; one that widens (a project or capability it lacks, or a later expiry) asks for an `mcp-client.slice` step-up
  * naming the new invitation (Q-M4). */
-export function McpEditFlow({ connection, ceiling, projects, pending, onSave, onCancel }: {
+export function McpEditFlow({ connection, ceiling, projects, pending, bot = null, onSave, onCancel }: {
   connection: McpConnectionView;
   ceiling: SliceCeiling | null;
   projects: ReadonlyArray<{ id: string; name: string }>;
   pending: boolean;
+  /** The bot whose sign-in this is: widening its client secret takes a `bot.client-secret` step-up naming it. */
+  bot?: string | null;
   onSave: (draft: Omit<McpAccessDraft, 'stepUp'>, stepUp: Promise<string | null>) => void;
   onCancel: () => void;
 }) {
@@ -799,7 +801,7 @@ export function McpEditFlow({ connection, ceiling, projects, pending, onSave, on
   const nextMs = ttl === 'keep' ? null : ttlMs();
   const widens = scope === null || sliceWidens({ scope, capabilities: connection.capabilities, expiresAt },
     { scope: nextScope, capabilities: granted, expiresAt: ttl === 'keep' ? expiresAt : nextMs === null ? null : Date.now() + nextMs });
-  const confirming = useStepUp(widens ? { purpose: 'mcp-client.slice', targets: [inviteId] } : null);
+  const confirming = useStepUp(!widens ? null : bot !== null && connection.kind === 'client-secret' ? { purpose: 'bot.client-secret', targets: [bot, inviteId] } : { purpose: 'mcp-client.slice', targets: [inviteId] });
   const challenge = confirming.value;
   const recovered = recovery && recovery.stepUp === challenge ? recovery : null;
   const confirmed = !widens || (challenge !== null && (recovered !== null || challenge.passkeyAvailable));
@@ -813,7 +815,7 @@ export function McpEditFlow({ connection, ceiling, projects, pending, onSave, on
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Edit {connection.label}</DialogTitle>
-        <DialogDescription>Choose what this client may reach. Its {connection.oauth ? 'sign-in' : 'token'} keeps working: GitSpace reissues its grant and revokes the old one. Narrowing applies straight away; widening asks for your passkey.</DialogDescription>
+        <DialogDescription>Choose what this client may reach. Its {connection.oauth ? 'sign-in' : connection.kind === 'client-secret' ? 'client secret' : 'token'} keeps working: GitSpace reissues its grant and revokes the old one. Narrowing applies straight away; widening asks for your passkey.</DialogDescription>
       </DialogHeader>
       <fieldset disabled={pending} className="flex min-w-0 flex-col gap-4">
         {reached ? <p className="text-caption text-muted-foreground">This client reaches {reached} projects; saving keeps only the one you pick.</p> : null}

@@ -13,16 +13,20 @@ import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.
 const api = vi.hoisted(() => ({
   handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); },
   drafts: new Array<{ label: string; scope: DeviceScope; capabilities: DeviceCapability[]; ttlMs: number | null }>(),
+  /** The bot each signed invitation named (null: the person's own). */
+  bots: new Array<string | null>(),
 }));
 vi.mock('./device.js', () => ({
   DeviceRejectedError: class extends Error {},
   loadDevice: async () => ({ userId: 'u-account', deviceId: 'browser-1' }),
   createDeviceSignedFetch: () => (input: RequestInfo | URL, init?: RequestInit) => api.handle(input, init),
-  prepareApiClientInvite: async (_device: unknown, draft: { label: string; scope: DeviceScope; capabilities: DeviceCapability[]; ttlMs: number | null }) => {
+  prepareApiClientInvite: async (_device: unknown, draft: { label: string; scope: DeviceScope; capabilities: DeviceCapability[]; ttlMs: number | null }, _inviteId?: string, bot: string | null = null) => {
     api.drafts.push(draft);
+    api.bots.push(bot);
+    const signer: { kind: 'device'; deviceId: string } = { kind: 'device', deviceId: '00000000-0000-4000-8000-000000000002' };
     return {
       invite: { version: 1, userId: 'u-account', inviteId: '00000000-0000-4000-8000-000000000001', kind: 'client', label: draft.label, scope: draft.scope, capabilities: draft.capabilities, canDelegate: false, issuedAt: 1, expiresAt: 2, grantTtlMs: draft.ttlMs, enrollUrl: 'https://alice.gitspace.sh/v1/devices/enroll' },
-      signature: 'A'.repeat(88), issuer: { kind: 'device', deviceId: '00000000-0000-4000-8000-000000000002' },
+      signature: 'A'.repeat(88), issuer: bot === null ? signer : { kind: 'principal', principalId: bot, signer },
     };
   },
 }));
@@ -54,7 +58,7 @@ beforeEach(() => {
     requestId, client: { clientId: 'https://agents.example/oauth/client.json', name: 'Agents', logoUri: 'https://agents.example/logo.png', clientUri: 'https://agents.example', host: 'agents.example', registration: 'metadata-document' },
     redirectUri: 'https://agents.example/callback', redirectHost: 'agents.example', loopback: false, requestedCapabilities: ['rpc.read', 'rpc.write', 'session.prompt'], expiresAt: Date.now() + 600_000,
   };
-  decisions = []; created = []; assigned = []; api.drafts = [];
+  decisions = []; created = []; assigned = []; api.drafts = []; api.bots = [];
   stepUps.passkeyAvailable = true; stepUps.requested = [];
   vi.spyOn(window.location, 'assign').mockImplementation((url: string | URL) => { assigned.push(String(url)); });
   api.handle = async (input, init) => {
@@ -200,4 +204,39 @@ it('offers a Member only their projects with their role there, disables what the
   await press(control('radio', '1 year'));
   await press(button('Allow'));
   expect(api.drafts).toEqual([{ label: 'Agents', scope: { kind: 'project', projectId: 'orchard-1' }, capabilities: ['rpc.read'], ttlMs: 365 * 86_400_000 }]);
+});
+
+it('connects the app as a bot its viewer manages: that bot’s projects and roles bound it, no project is made for it, and the invitation names the bot', async () => {
+  const owner = sliceCeiling({ accountRole: 'owner', memberships: [{ projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.lead }, { projectId: 'pantry-2', projectName: 'Pantry', role: DEFAULT_PROJECT_ROLES.lead }] });
+  const releaseBot = sliceCeiling({ accountRole: 'member', holder: 'Release bot', memberships: [{ projectId: 'pantry-2', projectName: 'Pantry', role: DEFAULT_PROJECT_ROLES.designer }] });
+  view = { ...view, requestedCapabilities: ['rpc.read', 'lifecycle.control'], ceiling: owner, bots: [{ principalId: 'b-release', name: 'Release bot', handle: 'release-bot', ceiling: releaseBot }] };
+  await render();
+  expect(control('radio', 'You').getAttribute('aria-checked')).toBe('true');
+  expect(container.textContent).toContain('Allow Agents to use your GitSpace?');
+  await press(control('radio', 'Release bot (release-bot) · a bot you manage'));
+  expect(container.textContent).toContain('Allow Agents to use GitSpace as Release bot?');
+  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Release bot’s account role (Member) can\'t grant the whole account: pick projects');
+  expect(control('radio', 'Only the projects I choose').getAttribute('aria-checked')).toBe('true');
+  expect(container.querySelector('input[placeholder="Project name"]')).toBeNull();
+  expect(container.textContent).toContain('Only projects Release bot is in. In each, the app acts with its project role there.');
+  expect(container.querySelector('[role="checkbox"][aria-label="Orchard · Lead"]')).toBeNull();
+  await press(control('checkbox', 'Pantry · Designer'));
+  expect(container.querySelector('[data-capability-refusal="lifecycle.control"]')?.textContent).toBe('Release bot’s project role in Pantry (Designer) can\'t approve environment requests');
+  await press(button('Allow'));
+  expect(api.drafts).toEqual([{ label: 'Agents', scope: { kind: 'project', projectId: 'pantry-2' }, capabilities: ['rpc.read'], ttlMs: 30 * 86_400_000 }]);
+  expect(api.bots).toEqual(['b-release']);
+  expect(decisions).toMatchObject([{ body: { decision: 'allow', principalId: 'b-release', invite: { issuer: { kind: 'principal', principalId: 'b-release' } } } }]);
+});
+
+it('connects as the person when they pick You again, with their own projects back', async () => {
+  const releaseBot = sliceCeiling({ accountRole: 'member', holder: 'Release bot', memberships: [] });
+  view = { ...view, bots: [{ principalId: 'b-release', name: 'Release bot', handle: 'release-bot', ceiling: releaseBot }] };
+  await render();
+  await press(control('radio', 'Release bot (release-bot) · a bot you manage'));
+  await press(control('radio', 'You'));
+  expect(control('radio', 'Whole account').getAttribute('aria-checked')).toBe('true');
+  await press(button('Allow'));
+  expect(api.bots).toEqual([null]);
+  expect(decisions).toMatchObject([{ body: { decision: 'allow', invite: { issuer: { kind: 'device' } } } }]);
+  expect(decisions[0]?.body).not.toHaveProperty('principalId');
 });

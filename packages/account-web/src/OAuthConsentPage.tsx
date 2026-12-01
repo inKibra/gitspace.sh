@@ -41,11 +41,12 @@ export interface OAuthConsentProjects {
 /**
  * The OAuth consent page (`/oauth/consent?request=<id>`) on a signed-in GitSpace browser: who asks (the app's name, logo
  * and host from its metadata document, or marked unverified when it registered itself) and, prominently, the host its
- * answer goes to; the permissions as checkboxes, the app's requested ones ticked; the whole account, or one or more
- * projects, including a new one made here; the lifetime; Allow and Deny. Allow signs a client invitation with this
- * browser's key for exactly that choice. Powerful permissions (`MCP_STEP_UP_CAPABILITIES`) take an
- * `mcp-oauth.grant` step-up, prefetched while they are ticked so Allow runs the passkey straight away; with no passkey
- * enrolled, the recovery key answers it.
+ * answer goes to; for an Owner or Admin who manages bots, "Connect as": you, or one of those bots, whose roles then bound
+ * what the app may get; the permissions as checkboxes, the app's requested ones ticked; the whole account, or one or
+ * more projects, including a new one made here (as you only); the lifetime; Allow and Deny. Allow signs a client
+ * invitation with this browser's key for exactly that choice, naming the bot when it connects as one. Powerful
+ * permissions (`MCP_STEP_UP_CAPABILITIES`) take an `mcp-oauth.grant` step-up, prefetched while they are ticked so Allow
+ * runs the passkey straight away; with no passkey enrolled, the recovery key answers it.
  */
 export function OAuthConsentPage({ requestId, projects }: { requestId: string; projects: OAuthConsentProjects }) {
   const [view, setView] = useState<McpOAuthConsentView | null>(null);
@@ -59,6 +60,9 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leavingFor, setLeavingFor] = useState<string | null>(null);
+  // The bot the app connects as; null connects it as you.
+  const [actAs, setActAs] = useState<string | null>(null);
+  const [ownProjects, setOwnProjects] = useState<ReadonlyArray<{ id: string; name: string }> | null>(null);
   // A recovery-key proof answers the one challenge it signed: a renewed challenge needs a new one.
   const [recovery, setRecovery] = useState<{ stepUp: StepUp; proof: string | null } | null>(null);
   useEffect(() => {
@@ -75,8 +79,9 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         if (loaded.ceiling) {
           setWholeAccount(loaded.ceiling.wholeAccount === null);
           setExisting(loaded.ceiling.projects);
+          setOwnProjects(loaded.ceiling.projects);
         } else {
-          projects.list().then(listed => { if (live) setExisting(listed); }, () => { if (live) setExisting([]); });
+          projects.list().then(listed => { if (live) { setExisting(listed); setOwnProjects(listed); } }, () => { if (live) { setExisting([]); setOwnProjects([]); } });
         }
       } catch (failure) {
         if (live) setLoadError(failure instanceof Error ? failure.message : 'GitSpace could not load this request.');
@@ -84,13 +89,24 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
     })();
     return () => { live = false; };
   }, [requestId]);
-  const ceiling = view?.ceiling ?? null;
+  const bots = view?.bots ?? [];
+  const bot = bots.find(entry => entry.principalId === actAs) ?? null;
+  const ceiling = bot?.ceiling ?? view?.ceiling ?? null;
+  function connectAs(principalId: string | null) {
+    const next = bots.find(entry => entry.principalId === principalId) ?? null;
+    const bound = next?.ceiling ?? view?.ceiling ?? null;
+    setActAs(next?.principalId ?? null);
+    setChosen([]);
+    setNewProject('');
+    setWholeAccount(bound === null || bound.wholeAccount === null);
+    setExisting(next ? next.ceiling.projects : ownProjects);
+  }
   // Capabilities above the person's roles are shown disabled with the reason and never granted.
   const refusals = ceiling ? sliceCapabilityRefusals(ceiling, wholeAccount ? null : chosen) : new Map<DeviceCapability, string>();
   const granted = capabilities.filter(capability => !refusals.has(capability));
   const ttls = ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS;
-  // Only Owners and Admins make projects; their ceiling allows the whole account.
-  const canCreate = ceiling === null || ceiling.wholeAccount === null;
+  // Only Owners and Admins make projects; their ceiling allows the whole account. A bot joins projects through a Lead.
+  const canCreate = bot === null && (ceiling === null || ceiling.wholeAccount === null);
   const powerful = granted.some(capability => MCP_STEP_UP_CAPABILITIES[capability]);
   const confirming = useStepUp(view && powerful ? { purpose: 'mcp-oauth.grant', targets: [requestId] } : null);
   const challenge = confirming.value;
@@ -120,8 +136,8 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         const projectIds = created ? [...chosen, created.id] : [...chosen];
         const [only] = projectIds;
         const scope: DeviceScope = wholeAccount ? { kind: 'user' } : only !== undefined && projectIds.length === 1 ? { kind: 'project', projectId: only } : { kind: 'projects', projectIds };
-        const invite = await prepareApiClientInvite(device, { label: view.client.name, scope, capabilities: granted, ttlMs: ttls.find(option => option.value === ttl)?.ms ?? null });
-        decision = { userId: device.userId, requestId, decision: 'allow', invite };
+        const invite = await prepareApiClientInvite(device, { label: view.client.name, scope, capabilities: granted, ttlMs: ttls.find(option => option.value === ttl)?.ms ?? null }, undefined, bot?.principalId ?? null);
+        decision = { userId: device.userId, requestId, decision: 'allow', invite, ...(bot ? { principalId: bot.principalId } : {}) };
       }
       const { redirectUrl } = await consentRequest('decide', decision, mcpOAuthConsentDecisionResultSchema, header ? { [STEP_UP_HEADER]: header } : {});
       setLeavingFor(new URL(redirectUrl).host);
@@ -137,8 +153,10 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
   return <main className={`${STANDALONE_PAGE} items-center p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6`}>
     <Card className="w-full max-w-xl shrink-0 overflow-clip sm:my-auto">
       <CardHeader>
-        <CardTitle>{view ? `Allow ${view.client.name} to use your GitSpace?` : 'Connect an app to GitSpace'}</CardTitle>
-        <CardDescription>An app asks to use your GitSpace account through MCP. It gets only what you allow here, and you can revoke it in Settings → Connections → MCP.</CardDescription>
+        <CardTitle>{view ? bot ? `Allow ${view.client.name} to use GitSpace as ${bot.name}?` : `Allow ${view.client.name} to use your GitSpace?` : 'Connect an app to GitSpace'}</CardTitle>
+        <CardDescription>{bot
+          ? `The app acts as ${bot.name}, with ${bot.name}’s roles and never more; the audit log names ${bot.name} and its sponsor. Revoke it on ${bot.name}’s sign-ins in Settings → People & roles.`
+          : 'An app asks to use your GitSpace account through MCP. It gets only what you allow here, and you can revoke it in Settings → Connections → MCP.'}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         {loadError ? <p role="alert" className="text-body text-destructive [overflow-wrap:anywhere]">{loadError}</p>
@@ -159,6 +177,13 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                   <p className="break-all font-mono text-[20px] font-semibold leading-snug" data-oauth-redirect-host>{view.redirectHost}</p>
                   {view.loopback ? <p role="note" className="text-caption text-foreground [text-wrap:pretty]">That address is this computer. Any program running on it could receive this access: allow only if you started this connection yourself just now.</p> : null}
                 </section>
+                {bots.length ? <section aria-label="Connect as" className="flex flex-col gap-3">
+                  <h2 className="text-body font-semibold">Connect as</h2>
+                  <RadioGroup value={actAs ?? 'you'} onValueChange={value => { if (!busy) connectAs(value === 'you' ? null : value); }} aria-label="Connect as">
+                    <RadioItem index={0} value="you" label="You" />
+                    {bots.map((entry, index) => <RadioItem key={entry.principalId} index={index + 1} value={entry.principalId} label={`${entry.name} (${entry.handle}) · a bot you manage`} data-connect-as={entry.principalId} />)}
+                  </RadioGroup>
+                </section> : null}
                 <section aria-label="Permissions" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Permissions</h2>
                   {API_CLIENT_CAPABILITIES.map(capability => {
@@ -184,7 +209,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                   {ceiling?.wholeAccount ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]" data-whole-account-refusal>{ceiling.wholeAccount}</p> : null}
                   {wholeAccount ? null : <div className="flex flex-col gap-3 pl-7">
                     {existing === null ? <p role="status" className="text-caption text-muted-foreground">Loading projects…</p>
-                      : existing.length === 0 ? <p className="text-caption text-muted-foreground">{canCreate ? 'No projects yet: name a new one below.' : 'You’re in no project yet: ask a Lead to add you to one.'}</p>
+                      : existing.length === 0 ? <p className="text-caption text-muted-foreground">{canCreate ? 'No projects yet: name a new one below.' : bot ? `${bot.name} is in no project yet: a project’s Lead adds it.` : 'You’re in no project yet: ask a Lead to add you to one.'}</p>
                         : <CheckboxGroup checkedIndices={new Set(existing.flatMap((project, index) => chosen.includes(project.id) ? [index] : []))} aria-label="Projects to allow">
                           {existing.map((project, index) => {
                             const role = ceiling?.projects.find(entry => entry.id === project.id)?.roleName;
@@ -192,7 +217,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                               onToggle={() => { if (!busy) setChosen(current => current.includes(project.id) ? current.filter(id => id !== project.id) : [...current, project.id]); }} />;
                           })}
                         </CheckboxGroup>}
-                    {ceiling ? <p className="text-caption text-muted-foreground [text-wrap:pretty]">Only projects you’re in. In each, the app acts with your project role there.</p> : null}
+                    {ceiling ? <p className="text-caption text-muted-foreground [text-wrap:pretty]">{bot ? `Only projects ${bot.name} is in. In each, the app acts with its project role there.` : 'Only projects you’re in. In each, the app acts with your project role there.'}</p> : null}
                     {canCreate ? <InputGroup className="w-full"><InputField index={0} label="New project for this app (optional)" value={newProject} onChange={setNewProject} placeholder="Project name" maxLength={80} disabled={busy} /></InputGroup> : null}
                   </div>}
                 </section>

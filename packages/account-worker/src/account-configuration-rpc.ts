@@ -457,12 +457,20 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     }
   });
   /** A project's grant may name the caller's own connection or the team's: turning a team connection on in a project is
-   * `connections.edit` there, with no account action. */
+   * `connections.edit` there, with no account action. Turning on a server pinned to a machine that is offline needs
+   * `confirmOffline`: until the machine is back its tools are listed and its calls refused. */
   const putGrant = server.implement(putProjectMcpGrantContract).handler(async ({ input, errors }) => {
     try {
+      const { confirmOffline, ...grant } = input;
       const [own, team] = await Promise.all([connections.get(principalId, input.connectionId), teamConnections.get(userId, input.connectionId)]);
-      if (own?.scope !== 'personal' && team?.scope !== 'team') throw new McpConnectionNotFoundError(input.connectionId);
-      return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...input, createdBy: principalId })));
+      const found = own?.scope === 'personal' ? own : team?.scope === 'team' ? team : null;
+      if (!found) throw new McpConnectionNotFoundError(input.connectionId);
+      if (input.enabled && confirmOffline !== true && found.target.kind === 'machine') {
+        const machineId = found.target.machineId;
+        const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);
+        if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') return err(errors.McpHostOffline({ connectionId: found.id, machineId, reason: `Unavailable: ${machine?.label ?? machineId} is offline` }));
+      }
+      return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...grant, createdBy: principalId })));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));

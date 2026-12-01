@@ -82,7 +82,8 @@ export interface PluginsPageProps {
   onLoadComposioTools(scope: McpConnectionScope, connectionId: string): Promise<readonly ComposioPluginToolRpcView[]>;
   onUpdateComposioTools(scope: McpConnectionScope, connectionId: string, expectedRevision: number, toolPolicy: ComposioToolPolicy): Promise<void>;
   onDisconnectComposio(scope: McpConnectionScope, connectionId: string, expectedRevision: number): Promise<void>;
-  onSetGrant(projectId: string, connectionId: string, projectSpaceEnabled: boolean, workspacesEnabled: boolean, expectedRevision: number): Promise<void>;
+  /** `confirmOffline`: turn it on although the machine its server is pinned to is offline (the account refuses otherwise). */
+  onSetGrant(projectId: string, connectionId: string, projectSpaceEnabled: boolean, workspacesEnabled: boolean, expectedRevision: number, confirmOffline: boolean): Promise<void>;
   onRevokeGrant(projectId: string, connectionId: string, expectedRevision: number): Promise<void>;
   onRefresh(): Promise<void>;
   /** Plugins → Browsers: your paired Chromes and their project approvals. */
@@ -181,6 +182,15 @@ export function PluginsPage(props: PluginsPageProps) {
   const [toolsLoading, setToolsLoading] = useState(false);
   const [diagnosticProjectId, setDiagnosticProjectId] = useState('');
   const [discoveredTools, setDiscoveredTools] = useState<readonly DiscoveredMcpToolRpcView[] | null>(null);
+  // A grant turned on for a server whose machine is offline, waiting for the person to confirm it.
+  const [offlineGrant, setOfflineGrant] = useState<{ projectId: string; connectionId: string; reason: string; projectSpaceEnabled: boolean; workspacesEnabled: boolean; revision: number } | null>(null);
+  /** Why a server pinned to a machine can't run now: "Unavailable: <machine> is offline", as the account says it; null when it can. */
+  const unavailable = (connection: McpConnectionRpcView): string | null => {
+    if (connection.target.kind !== 'machine') return null;
+    const machineId = connection.target.machineId;
+    const machine = props.machines.find((candidate) => candidate.id === machineId);
+    return machine?.state === 'online' ? null : `Unavailable: ${machine?.label ?? machineId} is offline`;
+  };
 
   const normalizedQuery = query.trim().toLowerCase();
   const scoped = props.connections.filter((connection) => connection.scope === scope);
@@ -354,7 +364,7 @@ export function PluginsPage(props: PluginsPageProps) {
         const transportLabel = connection.transport.type === 'http' ? 'Streamable HTTP' : connection.transport.type;
         return <Card size="compact" key={connection.id}>
           <CardMedia icon={connection.transport.type === 'stdio' ? ServerGlyph : LinkGlyph} />
-          <CardHeader><CardTitle>{connection.label}</CardTitle><CardDescription>{transportLabel} · {targetLabel}</CardDescription><span className="text-caption tabular-nums text-muted-foreground"><span className="font-mono">{connection.id}</span> · {grantCount} project grants</span>{connection.statusMessage ? <span className="flex items-center gap-1 text-caption text-destructive"><AlertCircle width={12} height={12} strokeWidth={1.5} />{connection.statusMessage}</span> : null}</CardHeader>
+          <CardHeader><CardTitle>{connection.label}</CardTitle><CardDescription>{transportLabel} · {targetLabel}</CardDescription><span className="text-caption tabular-nums text-muted-foreground"><span className="font-mono">{connection.id}</span> · {grantCount} project grants</span>{unavailable(connection) ?? connection.statusMessage ? <span className="flex items-center gap-1 text-caption text-destructive"><AlertCircle width={12} height={12} strokeWidth={1.5} />{unavailable(connection) ?? connection.statusMessage}</span> : null}</CardHeader>
           <CardFooter className="gap-2"><Badge color={statusColor(connection.status)}>{connection.status}</Badge>{editable && connection.status === 'sign-in-required' && connection.transport.type !== 'stdio' ? <Button variant="primary" disabled={pending !== null} onClick={() => void signIn(connection)}>Sign in</Button> : null}<Button variant="ghost" onClick={() => setExpanded(connection.id)}>Manage plugin</Button><Switch checked={connection.enabled} label={connection.enabled ? 'Enabled' : 'Disabled'} disabled={pending !== null || !editable} onToggle={() => void settle(`connection:${connection.id}`, () => props.onUpdate(connection.scope, connection.id, connection.revision, customConnectionDraft(connection, !connection.enabled)))} />{editable ? <Button variant="tertiary" size="icon-compact" aria-label={`Delete ${connection.label}`} onClick={() => void settle(`delete:${connection.id}`, () => props.onDelete(connection.scope, connection.id, connection.revision))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}</CardFooter>
         </Card>;
       })}</CardGroup> : <EmptyState icon={<PuzzlePiece01 width={22} height={22} strokeWidth={1.5} />} title={customConnections.length ? 'No matching custom plugins' : 'No custom plugins connected'} description={customConnections.length ? 'Change the filter to see these custom plugins.' : 'Connect a local stdio, Streamable HTTP, or SSE MCP server.'} action={customConnections.length || !editable ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button>} />}
@@ -387,7 +397,16 @@ export function PluginsPage(props: PluginsPageProps) {
           })}</div> : <EmptyState title="No tools available" description={expandedConnection.status === 'ready' ? 'Composio did not return tools for this plugin.' : 'Finish connecting this plugin before choosing tools.'} />}
           <Button variant="secondary" disabled={pending !== null || !editable || expandedConnection.status !== 'ready' || toolsLoading} loading={pending === `tools:${expandedConnection.id}`} onClick={() => void settle(`tools:${expandedConnection.id}`, () => props.onUpdateComposioTools(expandedConnection.scope, expandedConnection.id, expandedConnection.revision, pruneComposioToolPolicy(toolPolicy, composioTools)))}>Save tool settings</Button>
         </div> : null}
-        <ProjectAssignmentMatrix projects={props.projects} assignments={props.grants.filter((candidate) => candidate.connectionId === expandedConnection.id).map((candidate) => ({ projectId: candidate.projectId, projectSpaceEnabled: candidate.enabled && candidate.projectSpaceEnabled, workspacesEnabled: candidate.enabled && candidate.workspacesEnabled }))} defaultProjectSpaceEnabled={false} defaultWorkspacesEnabled={false} unassignedLabel="Not granted" resetLabel="Revoke" disabled={pending !== null || props.assignmentsLoading} onReset={(projectId) => { const grant = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === projectId); if (grant) void settle(`revoke:${projectId}:${expandedConnection.id}`, () => props.onRevokeGrant(projectId, expandedConnection.id, grant.revision)); }} onChange={(assignment) => { const current = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === assignment.projectId); void settle(`grant:${assignment.projectId}:${expandedConnection.id}`, () => props.onSetGrant(assignment.projectId, expandedConnection.id, assignment.projectSpaceEnabled, assignment.workspacesEnabled, current?.revision ?? 0)); }} />
+        <ProjectAssignmentMatrix projects={props.projects} assignments={props.grants.filter((candidate) => candidate.connectionId === expandedConnection.id).map((candidate) => ({ projectId: candidate.projectId, projectSpaceEnabled: candidate.enabled && candidate.projectSpaceEnabled, workspacesEnabled: candidate.enabled && candidate.workspacesEnabled }))} defaultProjectSpaceEnabled={false} defaultWorkspacesEnabled={false} unassignedLabel="Not granted" resetLabel="Revoke" disabled={pending !== null || props.assignmentsLoading || offlineGrant !== null} onReset={(projectId) => { const grant = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === projectId); if (grant) void settle(`revoke:${projectId}:${expandedConnection.id}`, () => props.onRevokeGrant(projectId, expandedConnection.id, grant.revision)); }} onChange={(assignment) => {
+          const current = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === assignment.projectId);
+          const reason = assignment.projectSpaceEnabled || assignment.workspacesEnabled ? unavailable(expandedConnection) : null;
+          if (reason !== null) setOfflineGrant({ projectId: assignment.projectId, connectionId: expandedConnection.id, reason, projectSpaceEnabled: assignment.projectSpaceEnabled, workspacesEnabled: assignment.workspacesEnabled, revision: current?.revision ?? 0 });
+          else void settle(`grant:${assignment.projectId}:${expandedConnection.id}`, () => props.onSetGrant(assignment.projectId, expandedConnection.id, assignment.projectSpaceEnabled, assignment.workspacesEnabled, current?.revision ?? 0, false));
+        }} />
+        {offlineGrant !== null && offlineGrant.connectionId === expandedConnection.id ? <div role="alert" className="flex flex-col gap-2 border border-border bg-surface-2 p-3">
+          <p className="text-body text-foreground">{offlineGrant.reason}. Turn {expandedConnection.label} on in {props.projects.find((project) => project.id === offlineGrant.projectId)?.name ?? 'this project'} anyway? Agents there see the tools it last listed, and its calls are refused until the machine is back online.</p>
+          <div className="flex gap-2"><Button variant="secondary" onClick={() => setOfflineGrant(null)}>Cancel</Button><Button variant="primary" onClick={() => { const confirmed = offlineGrant; setOfflineGrant(null); void settle(`grant:${confirmed.projectId}:${confirmed.connectionId}`, () => props.onSetGrant(confirmed.projectId, confirmed.connectionId, confirmed.projectSpaceEnabled, confirmed.workspacesEnabled, confirmed.revision, true)); }}>Turn on anyway</Button></div>
+        </div> : null}
         {props.assignmentsLoading ? <p role="status" className="text-caption text-muted-foreground">Loading project grants…</p> : null}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
         <DialogFooter><Button variant="secondary" onClick={() => setExpanded(null)}>Done</Button></DialogFooter>

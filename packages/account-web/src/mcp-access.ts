@@ -9,11 +9,13 @@ import { prepareApiClientInvite, signDeviceRequest, type ApiClientDraft } from '
  * proof, needed when a created connection has a capability in `MCP_STEP_UP_CAPABILITIES` or an edit widens. */
 export type McpAccessDraft = Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'> & { inviteId: string; stepUp: string | null };
 export type McpAccessValue = Extract<McpAccessResult, { status: 'ok' }>['value'];
-export type McpAccessRequest =
+/** `bot`: a bot the caller manages, whose sign-ins the request reads or changes; `create` for a bot makes a client
+ * secret. Rotating a client secret takes a `bot.client-secret` step-up naming the bot and the connection (`stepUp`). */
+export type McpAccessRequest = { bot?: string } & (
   | { operation: 'status' }
   | { operation: 'create'; expectedRevision: number; draft: McpAccessDraft }
-  | { operation: 'rotate' | 'disable'; expectedRevision: number; connectionId: string }
-  | { operation: 'regrant'; expectedRevision: number; connectionId: string; draft: McpAccessDraft };
+  | { operation: 'rotate' | 'disable'; expectedRevision: number; connectionId: string; stepUp?: string | null }
+  | { operation: 'regrant'; expectedRevision: number; connectionId: string; draft: McpAccessDraft });
 export interface McpAccessActions {
   canManageMcp: boolean;
   canCreateMcp: boolean;
@@ -30,12 +32,14 @@ export async function requestMcpAccess(request: McpAccessRequest): Promise<McpAc
   if (!device) throw new Error('This browser is not enrolled');
   const pageUrl = new URL(window.location.href);
   const url = new URL(`/v1/mcp-access/${request.operation}`, accountHandleFromUrl(pageUrl) ? pageUrl.origin : device.enrollUrl);
-  const body = JSON.stringify(request.operation === 'status' ? { userId: device.userId }
-    : request.operation === 'create' ? { userId: device.userId, expectedRevision: request.expectedRevision, label: request.draft.label, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId) }
-    : request.operation === 'regrant' ? { userId: device.userId, expectedRevision: request.expectedRevision, connectionId: request.connectionId, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId) }
-    : { userId: device.userId, expectedRevision: request.expectedRevision, connectionId: request.connectionId });
+  const bot = request.bot ?? null;
+  const owner = bot === null ? { userId: device.userId } : { userId: device.userId, principalId: bot };
+  const body = JSON.stringify(request.operation === 'status' ? owner
+    : request.operation === 'create' ? { ...owner, expectedRevision: request.expectedRevision, label: request.draft.label, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId, bot), ...(bot === null ? {} : { kind: 'client-secret' }) }
+    : request.operation === 'regrant' ? { ...owner, expectedRevision: request.expectedRevision, connectionId: request.connectionId, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId, bot) }
+    : { ...owner, expectedRevision: request.expectedRevision, connectionId: request.connectionId });
   const signature = await signDeviceRequest(device, { method: 'POST', path: url.pathname, body: new TextEncoder().encode(body) });
-  const stepUp = request.operation === 'create' || request.operation === 'regrant' ? request.draft.stepUp : null;
+  const stepUp = request.operation === 'create' || request.operation === 'regrant' ? request.draft.stepUp : request.operation === 'status' ? null : request.stepUp ?? null;
   const response = await fetch(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-gitspace-user': device.userId, [RPC_DEVICE_HEADER]: signature, ...(stepUp ? { [STEP_UP_HEADER]: stepUp } : {}) }, body });
   const result = mcpAccessResultSchema.parse(await response.json());
   if (result.status === 'error') throw new Error(result.error.message);

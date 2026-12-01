@@ -2,8 +2,9 @@ import { accountObject } from './account-objects.js';
 import { credentialProtocolBase64, deviceCapabilitySchema, encodeBase64Url, type DeviceBinding, type DeviceCapability, type SignedDeviceInvite, type StepUpAction, type VerifiedDevice } from '@gitspace/protocol';
 import { RPC_DEVICE_HEADER, STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { mcpGrantRefusal, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
+import type { McpConnectionKind } from '@gitspace/protocol/mcp-access';
 import {
-  MCP_OAUTH_CONSENT_API, MCP_OAUTH_CONSENT_PAGE, MCP_STEP_UP_CAPABILITIES, mcpOAuthClientViewSchema, mcpOAuthConsentDecisionSchema, mcpOAuthConsentViewRequestSchema,
+  MCP_CLIENT_SECRET_ID, MCP_OAUTH_CONSENT_API, MCP_OAUTH_CONSENT_PAGE, MCP_STEP_UP_CAPABILITIES, mcpOAuthClientViewSchema, mcpOAuthConsentDecisionSchema, mcpOAuthConsentViewRequestSchema,
   type McpOAuthConsentView,
 } from '@gitspace/protocol/mcp-authorization';
 import { z } from 'zod';
@@ -106,10 +107,15 @@ export interface McpAuthorizationHost {
   mintClient(invite: SignedDeviceInvite, label: string, vaultKey: string): Promise<{ binding: DeviceBinding; sealedKey: string }>;
   /** Enrolls the client and records its connection as `principalId`'s (`CredentialVaultDO.recordMcpConnection`); inside
    * a transaction. */
-  recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }>;
+  recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; kind: McpConnectionKind; tokenHash: string | null; oauth: string | null; clientId: string | null; secretHash: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }>;
   revokeDevice(deviceId: string): void;
-  /** The most `principalId` may grant a client (`sliceCeiling`), or null for a person who is not active. */
-  sliceCeiling(principalId: string): Promise<SliceCeiling | null>;
+  /** The most `principalId` may grant a client (`sliceCeiling`), or null for a person who is not active. `holder`: a
+   * bot's name, which the refusals then name. */
+  sliceCeiling(principalId: string, holder?: string): Promise<SliceCeiling | null>;
+  /** The active, sponsored bots `viewer` manages, with their ceilings: the consent page's "Connect as". */
+  consentBots(viewer: string): Promise<Array<{ principalId: string; name: string; handle: string; ceiling: SliceCeiling }>>;
+  /** The bot `botId` when `actor` may connect a client as it now (manages it; it has a sponsor). */
+  botSignInTarget(actor: string, botId: string): CredentialVaultResult<{ name: string }>;
 }
 
 function randomToken(prefix: string): string {
@@ -378,10 +384,12 @@ export class McpAuthorizationVault {
   }
 
   /**
-   * The consent page's API, from a signed-in account-wide browser. `view` shows the request. `decide` denies it, or
-   * allows it with the client invitation the browser signed: the vault makes the client's key, enrolls it, records the
-   * connection and a one-time code (sixty seconds), and answers the client's redirect URI with the code, `state` and
-   * `iss`. Powerful permissions spend an `mcp-oauth.grant` step-up naming the request in the same transaction.
+   * The consent page's API, from a signed-in account-wide browser. `view` shows the request, and the bots the person
+   * manages, which the client may connect as instead ("Connect as"). `decide` denies it, or allows it with the client
+   * invitation the browser signed: the vault makes the client's key, enrolls it, records the connection and a one-time
+   * code (sixty seconds), and answers the client's redirect URI with the code, `state` and `iss`. Powerful permissions
+   * spend an `mcp-oauth.grant` step-up naming the request in the same transaction. Connecting as a bot (`principalId`)
+   * takes a `principal`-issued invitation naming it with this browser as signer, within the bot's ceiling.
    */
   async consent(input: { operation: 'view' | 'decide'; header: string | null; stepUp: string | null; target: string; body: Uint8Array }): Promise<CredentialVaultResult<McpOAuthConsentView | { redirectUrl: string }>> {
     const config = this.host.config();
@@ -397,10 +405,10 @@ export class McpAuthorizationVault {
       if (pending.status === 'error') return pending;
       const { request, expiresAt } = pending.value;
       const redirect = new URL(request.redirectUri);
-      const ceiling = await this.host.sliceCeiling(authorized.value.principalId);
+      const [ceiling, bots] = await Promise.all([this.host.sliceCeiling(authorized.value.principalId), this.host.consentBots(authorized.value.principalId)]);
       return { status: 'ok', value: {
         requestId: parsed.data.requestId, client: request.client, redirectUri: request.redirectUri, redirectHost: redirect.host,
-        loopback: LOOPBACK_HOSTS[redirect.hostname] === true, requestedCapabilities: request.capabilities, expiresAt, ...(ceiling ? { ceiling } : {}),
+        loopback: LOOPBACK_HOSTS[redirect.hostname] === true, requestedCapabilities: request.capabilities, expiresAt, ...(ceiling ? { ceiling } : {}), bots,
       } };
     }
     const parsed = mcpOAuthConsentDecisionSchema.safeParse(raw);
@@ -418,12 +426,19 @@ export class McpAuthorizationVault {
       return { status: 'ok', value: { redirectUrl: redirectWith(request.redirectUri, { error: 'access_denied', error_description: 'The account owner declined the connection', state: request.state, iss: this.issuer }) } };
     }
     const { invite } = decision;
+    const botId = decision.principalId !== undefined && decision.principalId !== authorized.value.principalId ? decision.principalId : null;
+    const bot = botId === null ? null : this.host.botSignInTarget(authorized.value.principalId, botId);
+    if (bot?.status === 'error') return bot;
     const browser = this.host.currentDevice(authorized.value.deviceId);
-    if (!browser?.canDelegate || invite.issuer.kind !== 'device' || invite.issuer.deviceId !== browser.deviceId || invite.invite.userId !== config.user_id
+    const signedHere = botId === null
+      ? invite.issuer.kind === 'device' && invite.issuer.deviceId === browser?.deviceId
+      : invite.issuer.kind === 'principal' && invite.issuer.principalId === botId && invite.issuer.signer.deviceId === browser?.deviceId;
+    if (!browser?.canDelegate || !signedHere || invite.invite.userId !== config.user_id
       || invite.invite.kind !== 'client' || invite.invite.canDelegate || invite.invite.scope.kind === 'workspace') {
       return refuse('RPC_FORBIDDEN', 'An MCP client grant needs a non-delegating client invitation for the account or its projects, signed by this browser');
     }
-    const ceiling = await this.host.sliceCeiling(authorized.value.principalId);
+    const owner = botId ?? authorized.value.principalId;
+    const ceiling = await this.host.sliceCeiling(owner, bot?.value.name);
     const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
     if (refused) return refuse('MCP_SLICE_REFUSED', refused);
     const label = request.client.name;
@@ -436,6 +451,8 @@ export class McpAuthorizationVault {
       if (again.status === 'error') return again;
       const still = this.pending(decision.requestId);
       if (still.status === 'error') return still;
+      const botAgain = botId === null ? null : this.host.botSignInTarget(again.value.principalId, botId);
+      if (botAgain?.status === 'error') return botAgain;
       let confirmedWith: string | null = null;
       if (invite.invite.capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability])) {
         const stepped = this.host.consumeStepUp({ deviceId: browser.deviceId, action: { purpose: 'mcp-oauth.grant', targets: [decision.requestId] }, proof: input.stepUp });
@@ -443,13 +460,13 @@ export class McpAuthorizationVault {
         confirmedWith = stepUpConfirmation(stepped.value);
       }
       const recorded = this.host.recordConnection({
-        invite, binding, sealedKey, label, tokenHash: null, principalId: again.value.principalId,
+        invite, binding, sealedKey, label, kind: 'oauth', tokenHash: null, clientId: null, secretHash: null, principalId: botId ?? again.value.principalId,
         oauth: JSON.stringify({ client: request.client, redirectHost: new URL(request.redirectUri).host }),
       });
       if (recorded.status === 'error') return recorded;
       decided();
       this.host.audit({
-        actor: again.value.principalId, action: 'mcp-oauth.grant', subject: again.value.principalId, confirmedWith,
+        actor: again.value.principalId, action: 'mcp-oauth.grant', subject: botId ?? again.value.principalId, confirmedWith,
         detail: { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, clientId: request.client.clientId, capabilities: [...invite.invite.capabilities] },
       });
       this.host.storage.sql.exec("INSERT INTO mcp_oauth_tokens(token_hash, kind, connection_id, expires_at, used_at, code_json) VALUES (?, 'code', ?, ?, NULL, ?)",
@@ -504,10 +521,34 @@ export class McpAuthorizationVault {
     };
   }
 
-  /** `POST /oauth/token`: `authorization_code` with PKCE, or `refresh_token`, which rotates. */
+  /** `grant_type=client_credentials`, for a bot's client secret only (never a registered client): a one-hour access
+   * token and no refresh token. The token acts as the connection's current device, so one issued after a slice edit
+   * carries the new slice; a blocked bot's device is not current, so it gets none. */
+  private async clientCredentials(clientId: string, secret: string | null, resource: string | undefined, challenge: Record<string, string>): Promise<OAuthReply> {
+    if (!MCP_CLIENT_SECRET_ID.test(clientId)) return oauthError(400, 'unauthorized_client', 'Only a bot’s client secret signs in with client_credentials');
+    if (secret === null) return oauthError(401, 'invalid_client', 'This client authenticates with its client secret', challenge);
+    if (resource !== undefined && !resourceIs(resource, `${this.issuer}/mcp`)) return oauthError(400, 'invalid_target', `This server issues tokens only for ${this.issuer}/mcp`);
+    const access = randomToken('gsoa_');
+    const [secretHash, accessHash] = await Promise.all([tokenHash(secret), tokenHash(access)]);
+    return this.host.storage.transactionSync((): OAuthReply => {
+      const sql = this.host.storage.sql;
+      const row = sql.exec<{ id: string; device_id: string; secret_hash: string | null }>("SELECT id, device_id, secret_hash FROM mcp_connections WHERE client_id = ? AND kind = 'client-secret'", clientId).toArray()[0];
+      if (!row || row.secret_hash !== secretHash) return oauthError(401, 'invalid_client', 'The client id or secret is wrong', challenge);
+      const device = this.host.currentDevice(row.device_id);
+      if (!device) return oauthError(400, 'invalid_grant', 'This client secret’s grant was revoked or has expired, or its bot’s sign-ins are blocked');
+      const now = Date.now();
+      const expiresAt = Math.min(now + ACCESS_TOKEN_TTL_MS, device.expiresAt ?? Infinity);
+      sql.exec("DELETE FROM mcp_oauth_tokens WHERE connection_id = ? AND kind = 'access' AND expires_at <= ?", row.id, now);
+      sql.exec("INSERT INTO mcp_oauth_tokens(token_hash, kind, connection_id, expires_at, used_at, code_json) VALUES (?, 'access', ?, ?, NULL, NULL)", accessHash, row.id, expiresAt);
+      return { status: 200, headers: {}, body: { access_token: access, token_type: 'Bearer', expires_in: Math.floor((expiresAt - now) / 1000), scope: device.capabilities.join(' ') } };
+    });
+  }
+
+  /** `POST /oauth/token`: `authorization_code` with PKCE, `refresh_token`, which rotates, or `client_credentials` for a
+   * bot's client secret. */
   async token(form: Record<string, string>, authorization: string | null): Promise<OAuthReply> {
     const grantType = form.grant_type;
-    if (grantType !== 'authorization_code' && grantType !== 'refresh_token') return oauthError(400, 'unsupported_grant_type', 'grant_type must be authorization_code or refresh_token');
+    if (grantType !== 'authorization_code' && grantType !== 'refresh_token' && grantType !== 'client_credentials') return oauthError(400, 'unsupported_grant_type', 'grant_type must be authorization_code, refresh_token or client_credentials');
     let basic: { clientId: string; secret: string } | null = null;
     if (authorization?.startsWith('Basic ')) {
       try {
@@ -521,8 +562,10 @@ export class McpAuthorizationVault {
     if (basic && form.client_id !== undefined && form.client_id !== basic.clientId) return oauthError(400, 'invalid_request', 'client_id differs from the authenticated client');
     const clientId = basic?.clientId ?? form.client_id;
     if (!clientId) return oauthError(401, 'invalid_client', 'Name the client with client_id');
+    const challenge: Record<string, string> = basic ? { 'www-authenticate': 'Basic realm="GitSpace"' } : {};
+    if (grantType === 'client_credentials') return this.clientCredentials(clientId, basic?.secret ?? form.client_secret ?? null, form.resource, challenge);
     const problem = await this.authenticate(clientId, basic?.secret ?? form.client_secret ?? null);
-    if (problem) return oauthError(401, 'invalid_client', problem, basic ? { 'www-authenticate': 'Basic realm="GitSpace"' } : {});
+    if (problem) return oauthError(401, 'invalid_client', problem, challenge);
     const presented = grantType === 'authorization_code' ? form.code : form.refresh_token;
     if (!presented) return oauthError(400, 'invalid_request', grantType === 'authorization_code' ? 'code is missing' : 'refresh_token is missing');
     const access = randomToken('gsoa_'), refresh = randomToken('gsor_');
@@ -639,7 +682,7 @@ export async function serveMcpAuthorization(request: Request, env: Env, frontend
       scopes_supported: deviceCapabilitySchema.options,
       response_types_supported: ['code'],
       response_modes_supported: ['query'],
-      grant_types_supported: ['authorization_code', 'refresh_token'],
+      grant_types_supported: ['authorization_code', 'refresh_token', 'client_credentials'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
       code_challenge_methods_supported: ['S256'],
       authorization_response_iss_parameter_supported: true,
@@ -698,7 +741,7 @@ export async function serveMcpAuthorization(request: Request, env: Env, frontend
     const result = await reach<CredentialVaultResult<McpOAuthConsentView | { redirectUrl: string }>>(() => vault.mcpOAuthConsent({ operation: consent, header: request.headers.get(RPC_DEVICE_HEADER), stepUp: request.headers.get(STEP_UP_HEADER), target: `${path}${url.search}`, body }));
     if (!result) return Response.json(refuse('MCP_OAUTH_UNAVAILABLE', 'GitSpace authorization is briefly unavailable; try again in a minute'), { status: 503, headers });
     const code = result.status === 'error' ? result.error.code : '';
-    const status = result.status === 'ok' ? 200 : code.startsWith('STEP_UP_') || code === 'RPC_FORBIDDEN' || code === 'MCP_SLICE_REFUSED' ? 403 : code.startsWith('RPC_') ? 401 : code.startsWith('MCP_OAUTH_REQUEST_') ? 410 : 400;
+    const status = result.status === 'ok' ? 200 : code.startsWith('STEP_UP_') || code === 'RPC_FORBIDDEN' || code === 'MCP_SLICE_REFUSED' || code === 'ACCOUNT_ROLE_FORBIDDEN' || code === 'BOT_BLOCKED' ? 403 : code.startsWith('RPC_') ? 401 : code.startsWith('MCP_OAUTH_REQUEST_') ? 410 : 400;
     return Response.json(result, { status, headers });
   }
   return new Response('Not found', { status: 404 });

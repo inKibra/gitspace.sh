@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import type { ProjectViewer } from './project-authority.js';
+import type { EnvironmentRevisionChange, ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { secretUser } from './secret-delivery.js';
@@ -16,10 +16,14 @@ import {
   putWorkspaceEnvironmentValueContract, deleteWorkspaceEnvironmentValueContract,
   runWorkspaceEnvironmentChecksContract, runWorkspaceEnvironmentPhaseContract,
   getWorkspaceServiceTokensContract, mintWorkspaceServiceTokenContract, rotateWorkspaceServiceTokenKeyContract, revokeWorkspaceServiceTokenContract,
+  listEnvironmentRevisionsContract, getEnvironmentRevisionContract, saveEnvironmentRevisionContract, rollBackEnvironmentRevisionContract,
+  proposeEnvironmentRevisionContract, approveEnvironmentRevisionContract, declineEnvironmentRevisionContract,
 } from '@gitspace/protocol/rpc-contract';
+import type { DirectAuditAction } from '@gitspace/protocol/audit';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { mintServiceToken, revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from './service-tokens.js';
+import { appendAuditBestEffort } from './turn-starters.js';
 
 /** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. A
  * lifecycle actor is the principal (who approves) on `deviceId` (`machineId`, where from). A workspace in a project
@@ -250,8 +254,78 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       return err(errors.OperationFailed({ operation: 'revoke service token', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** The project's revision store, for a caller with a role in it (Owners lead every project); the account policy has
+   * already refused a write the role does not allow. A caller with no role reads and proposes nothing. */
+  const revisionStore = async (projectId: string) => {
+    const access = await projects.projectAccess(viewer, projectId);
+    if (access.status === 'refused') throw new Error(access.reason);
+    return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
+  };
+  /** The client a write comes through, when not a browser. */
+  const through = async () => {
+    const device = await currentDevice();
+    return device.kind === 'client' ? { via: device.label, viaDevice: device.deviceId } : { via: null, viaDevice: null };
+  };
+  /** Records a revision change in the audit log and answers with the project's revisions. */
+  const recorded = async (projectId: string, from: { via: string | null; viaDevice: string | null }, change: { action: Extract<DirectAuditAction, `environment.revision.${string}`>; detail: Readonly<Record<string, string>> }) => {
+    await appendAuditBestEffort(env, { actor: principalId, subject: null, projectId, ...from, ...change });
+    return (await revisionStore(projectId)).environmentRevisions();
+  };
+  const failed = (operation: string, error: unknown) => ({ operation, message: error instanceof Error ? error.message : String(error) });
+  /** The revision a write made; a refusal fails the call with its reason. */
+  const written = (change: EnvironmentRevisionChange) => {
+    if ('refused' in change) throw new Error(change.refused);
+    return change.revision;
+  };
+  const listRevisions = server.implement(listEnvironmentRevisionsContract).handler(async ({ input, errors }) => {
+    try { return ok(await (await revisionStore(input.projectId)).environmentRevisions()); }
+    catch (error) { return err(errors.OperationFailed(failed('list environment revisions', error))); }
+  });
+  const getRevision = server.implement(getEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const revision = await (await revisionStore(input.projectId)).environmentRevision(input.n);
+      if (revision === null) throw new Error(`The project has no revision ${input.n}`);
+      return ok(revision);
+    } catch (error) { return err(errors.OperationFailed(failed('get environment revision', error))); }
+  });
+  const saveRevision = server.implement(saveEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const from = await through();
+      const saved = written(await (await revisionStore(input.projectId)).saveEnvironmentRevision({ expected: input.expected, snapshot: input.snapshot, summary: input.summary, by: principalId, via: from.via }));
+      return ok(await recorded(input.projectId, from, { action: 'environment.revision.save', detail: { n: String(saved.n), summary: saved.summary } }));
+    } catch (error) { return err(errors.OperationFailed(failed('save environment revision', error))); }
+  });
+  const rollBackRevision = server.implement(rollBackEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const from = await through();
+      const saved = written(await (await revisionStore(input.projectId)).rollBackEnvironmentRevision({ n: input.n, expected: input.expected, by: principalId, via: from.via }));
+      return ok(await recorded(input.projectId, from, { action: 'environment.revision.rollback', detail: { n: String(saved.n), from: String(input.n) } }));
+    } catch (error) { return err(errors.OperationFailed(failed('roll back environment revision', error))); }
+  });
+  const proposeRevision = server.implement(proposeEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const from = await through();
+      const proposed = written(await (await revisionStore(input.projectId)).proposeEnvironmentRevision({ snapshot: input.snapshot, summary: input.summary, by: principalId, via: from.via }));
+      return ok(await recorded(input.projectId, from, { action: 'environment.revision.propose', detail: { n: String(proposed.n), summary: proposed.summary } }));
+    } catch (error) { return err(errors.OperationFailed(failed('propose environment revision', error))); }
+  });
+  const approveRevision = server.implement(approveEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const from = await through();
+      const approved = written(await (await revisionStore(input.projectId)).approveEnvironmentRevision(input.n, principalId));
+      return ok(await recorded(input.projectId, from, { action: 'environment.revision.approve', detail: approved.n === input.n ? { n: String(approved.n) } : { n: String(approved.n), proposed: String(input.n) } }));
+    } catch (error) { return err(errors.OperationFailed(failed('approve environment revision', error))); }
+  });
+  const declineRevision = server.implement(declineEnvironmentRevisionContract).handler(async ({ input, errors }) => {
+    try {
+      const from = await through();
+      const declined = written(await (await revisionStore(input.projectId)).declineEnvironmentRevision(input.n, principalId, input.reason));
+      return ok(await recorded(input.projectId, from, { action: 'environment.revision.decline', detail: { n: String(declined.n), reason: declined.declineReason ?? '' } }));
+    } catch (error) { return err(errors.OperationFailed(failed('decline environment revision', error))); }
+  });
   return {
     get, putBundle, setProfile, putValue, deleteValue, approve: approveExecution, revokeApproval, cancelRun, runLog, runChecks, runPhase,
     serviceTokens, mintServiceToken: mintToken, rotateServiceTokenKey: rotateKey, revokeServiceToken: revokeToken,
+    revisions: { list: listRevisions, get: getRevision, save: saveRevision, rollBack: rollBackRevision, propose: proposeRevision, approve: approveRevision, decline: declineRevision },
   };
 }

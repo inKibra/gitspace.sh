@@ -35,3 +35,21 @@ export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.exte
  * `attemptId`. The answer (`RuntimeDispatchSecretsSchema`) maps each secret's name to its value. */
 export const RuntimeDispatchSecretsInputSchema = RuntimeAttachmentLeaseSchema.extend({ attemptId: z.string().min(1) });
 export const RuntimeDispatchSecretsSchema = z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), z.string());
+/** A call to an MCP server pinned to a machine, as the relay carries it to that machine's `/runtime/mcp`: only its id.
+ * The machine claims the call by it (`runtime.mcp.call`, `RuntimeMcpHostCallInputSchema`) from the account, which
+ * answers it once, to that machine, while the workspace waits on it. */
+export const RuntimeMcpHostRequestSchema = RuntimeIdentitySchema.extend({ callId: z.string().min(1).max(128) }).strict();
+export const RuntimeMcpHostCallInputSchema = RuntimeMcpHostRequestSchema.extend({ machineId: RuntimeMachineIdSchema }).strict();
+/** A claimed call: the operation and its arguments, the person whose store holds the connection (`owner`: the account
+ * id for the team's), the workspace it is for (null: the project space) and that workspace's handle holders, oldest
+ * hold first, which a personal server's owner must be among. */
+export const RuntimeMcpHostCallSchema = z.object({
+  operation: z.enum(['discover', 'invoke']),
+  args: z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional(), arguments: z.record(z.string(), z.unknown()).optional() }).strict(),
+  owner: z.string().min(1),
+  workspaceId: RuntimeWorkspaceIdSchema.nullable(),
+  holders: z.array(z.string().min(1)),
+}).strict();
+export type RuntimeMcpHostCall = z.infer<typeof RuntimeMcpHostCallSchema>;
+/** What `/runtime/mcp` answers: the server's tools or result, redacted on the machine, or why the call failed. */
+export const RuntimeMcpHostResultSchema = z.union([z.object({ value: z.json() }).strict(), z.object({ error: z.string() }).strict()]);

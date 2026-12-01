@@ -1,20 +1,31 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client, ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
+import { Client, ReadBuffer, SSEClientTransport, StreamableHTTPClientTransport, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 import { descendants, sameProcess, signalIdentity } from './process-identity.js';
 import type { ProcessIdentity } from './protocol.js';
 
-export interface McpStdioOperation {
-  command: string;
-  args: string[];
-  cwd: string;
-  env: Record<string, string>;
+/** One discovery or invocation on a server: `authorize` runs before it starts and again before a tool is called. */
+export interface McpOperation {
   timeoutMs: number;
   signal?: AbortSignal;
   operation: 'discover' | 'invoke';
   name?: string;
   arguments?: Record<string, unknown>;
   authorize(): Promise<void>;
+}
+
+export interface McpStdioOperation extends McpOperation {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+/** A server this machine reaches over HTTP (`http`: Streamable HTTP; `sse`: HTTP+SSE), such as one on its loopback. */
+export interface McpNetworkOperation extends McpOperation {
+  type: 'http' | 'sse';
+  url: string;
+  headers: Record<string, string>;
 }
 
 /** Private duplex pipes, never a terminal or a shared supervisor output log. */
@@ -82,16 +93,28 @@ class McpPipe implements Transport {
   }
 }
 
-/** What one stdio run answered: the tool list or the tool's result, and the server's identity and protocol version as
+/** What one run (stdio or network) answered: the tool list or the tool's result, and the server's identity and protocol version as
  * the connection status records them. */
 export interface McpStdioResult { value: unknown; serverVersion: string }
 
-export async function executeMcpStdio(options: McpStdioOperation): Promise<McpStdioResult> {
+export function executeMcpStdio(options: McpStdioOperation): Promise<McpStdioResult> {
+  return executeMcp(options, () => new McpPipe(options));
+}
+
+/** Redirects are followed only within the server's origin, so its headers never leave it. */
+export function executeMcpNetwork(options: McpNetworkOperation): Promise<McpStdioResult> {
+  const init = { redirectPolicy: 'same-origin' as const, requestInit: { headers: options.headers } };
+  return executeMcp(options, () => options.type === 'http'
+    ? new StreamableHTTPClientTransport(new URL(options.url), init)
+    : new SSEClientTransport(new URL(options.url), { ...init, eventSourceInit: { fetch: (url, request) => fetch(url, { ...request, headers: { ...Object.fromEntries(new Headers(request?.headers)), ...options.headers } }) } }));
+}
+
+async function executeMcp(options: McpOperation, open: () => Transport): Promise<McpStdioResult> {
   options.signal?.throwIfAborted();
   await options.authorize();
   options.signal?.throwIfAborted();
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]) : AbortSignal.timeout(options.timeoutMs);
-  const transport = new McpPipe(options);
+  const transport = open();
   // The 2025 `initialize` handshake, without a `server/discover` probe: every operation spawns its own server process,
   // and the SDK's sibling-process probe is only for its own `StdioClientTransport`. Probing in place here would spend the
   // one child on a request some servers (rmcp's) exit on, and stall servers that never answer it for the probe timeout.

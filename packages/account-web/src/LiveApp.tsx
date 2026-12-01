@@ -1618,8 +1618,8 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     onUpdate={async (scope, connectionId, expectedRevision, connection) => { await configurationResult(rpcClient.mcp.connections.update({ scope, connectionId, expectedRevision, connection })); await refresh(); }}
     onDelete={async (scope, connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.connections.delete({ scope, connectionId, expectedRevision })); await refresh(); }}
     onSignIn={async (scope, connectionId) => (await configurationResult(rpcClient.mcp.connections.signIn({ scope, connectionId }))).authorizationUrl}
-    onSetGrant={async (projectId, connectionId, projectSpaceEnabled, workspacesEnabled, expectedRevision) => {
-      const updated = await configurationResult(rpcClient.mcp.grants.put({ projectId, connectionId, projectSpaceEnabled, workspacesEnabled, enabled: projectSpaceEnabled || workspacesEnabled, expectedRevision }));
+    onSetGrant={async (projectId, connectionId, projectSpaceEnabled, workspacesEnabled, expectedRevision, confirmOffline) => {
+      const updated = await configurationResult(rpcClient.mcp.grants.put({ projectId, connectionId, projectSpaceEnabled, workspacesEnabled, enabled: projectSpaceEnabled || workspacesEnabled, expectedRevision, ...(confirmOffline ? { confirmOffline } : {}) }));
       setGrants((current) => [...current.filter((grant) => grant.projectId !== projectId || grant.connectionId !== connectionId), updated]);
     }}
     onRevokeGrant={async (projectId, connectionId, expectedRevision) => {

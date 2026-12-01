@@ -117,3 +117,39 @@ it('adds a plugin under Yours as the viewerâ€™s own, and under Team as the teamâ
   await click(button('Connect custom plugin'));
   expect(onCreate.mock.calls.map(([scope]) => scope)).toEqual(['personal', 'team']);
 });
+
+type SetGrant = (projectId: string, connectionId: string, projectSpaceEnabled: boolean, workspacesEnabled: boolean, expectedRevision: number, confirmOffline: boolean) => Promise<void>;
+/** The team's Ledger server pinned to ledger-cloud-2 (`state`), opened in Manage plugin, with its project-space switch for Riverbend turned on. */
+async function turnOnLedger(state: string, onSetGrant: SetGrant) {
+  const now = new Date();
+  await act(() => root.render(<Toasts><PluginsPage
+    projects={[{ id: 'riverbend', name: 'Riverbend' }]} teamRefusal={null} grants={[]} browsers={browsers} composioCatalog={{ configured: false, toolkits: [] }}
+    onSignIn={async () => null} onAuthorizeComposio={async () => ''} onReconnectComposio={async () => ''} onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop}
+    connections={[{
+      principalId: 'principal-a', scope: 'team', id: 'ledger', label: 'Ledger', enabled: true,
+      target: { kind: 'machine', machineId: 'machine-b' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 30_000,
+      status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
+    }]}
+    machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state }]}
+    onDiscover={async () => []} onRevokeGrant={noop} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={onSetGrant} onRefresh={noop}
+  /></Toasts>));
+  await act(async () => {});
+  await click(button('Manage plugin'));
+  await click(document.body.querySelector<HTMLElement>('[role="dialog"] [role="switch"]'));
+}
+
+it('says a server whose machine is offline is unavailable, and turns it on in a project only once the person confirms', async () => {
+  const onSetGrant = vi.fn<SetGrant>(async () => undefined);
+  await turnOnLedger('offline', onSetGrant);
+  expect(document.body.textContent).toContain('Unavailable: ledger-cloud-2 is offline. Turn Ledger on in Riverbend anyway?');
+  expect(onSetGrant).not.toHaveBeenCalled();
+  await click(button('Turn on anyway'));
+  expect(onSetGrant.mock.calls).toEqual([['riverbend', 'ledger', true, false, 0, true]]);
+});
+
+it('turns on a server whose machine is online without asking', async () => {
+  const onSetGrant = vi.fn<SetGrant>(async () => undefined);
+  await turnOnLedger('online', onSetGrant);
+  expect(document.body.textContent).not.toContain('Unavailable');
+  expect(onSetGrant.mock.calls).toEqual([['riverbend', 'ledger', true, false, 0, false]]);
+});

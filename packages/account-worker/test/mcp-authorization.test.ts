@@ -181,7 +181,7 @@ describe('OAuth for /mcp', () => {
       issuer: ORIGIN, authorization_endpoint: `${ORIGIN}/oauth/authorize`, token_endpoint: `${ORIGIN}/oauth/token`, registration_endpoint: `${ORIGIN}/oauth/register`,
       scopes_supported: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control', 'devices.manage', 'deployment.control', 'account.admin', 'lifecycle.control', 'operator.decide'],
       code_challenge_methods_supported: ['S256'], authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: true,
-      token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'], grant_types_supported: ['authorization_code', 'refresh_token'],
+      token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'], grant_types_supported: ['authorization_code', 'refresh_token', 'client_credentials'],
     });
     const consentPage = await call(`${ORIGIN}/oauth/consent?request=anything`);
     expect(consentPage.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");

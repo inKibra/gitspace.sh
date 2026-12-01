@@ -26,6 +26,7 @@ import {
 import relayWorker, { CredentialVaultDO, UserRelayDO } from '../src/index.js';
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import { fetchInternalService } from '../src/service-access.js';
+import { dispatchRuntimeMcp } from '../src/account-runtime-host.js';
 
 const privateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -538,6 +539,29 @@ describe('portable RelayDO', () => {
       offset += part.byteLength;
     }
     expect(new TextDecoder().decode(requestBody)).toBe('request body');
+    machine.close(1000, 'done');
+  });
+  it('carries a hosted MCP call to its machine\'s /runtime/mcp with only the call\'s id, and answers what the machine replied', async () => {
+    await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ id: 'desktop', label: 'Desktop', kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null });
+    const machine = await openSocket('machine', 'desktop');
+    const parts: Uint8Array[] = [];
+    let start: Extract<TunnelRequestMessage, { type: 'tunnel.request.start' }> | undefined;
+    machine.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') return;
+      const message = parseTunnelRequest(event.data);
+      if (message.type === 'tunnel.request.start') start = message;
+      else if (message.type === 'tunnel.request.chunk') parts.push(decodeTunnelChunk(message.data));
+      else if (message.type === 'tunnel.request.end') {
+        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.start', requestId: message.requestId, status: 200, headers: [['content-type', 'application/json']] }));
+        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.chunk', requestId: message.requestId, data: encodeTunnelChunk(new TextEncoder().encode(JSON.stringify({ value: [{ name: 'pick', description: null }] }))) }));
+        machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.end', requestId: message.requestId }));
+      }
+    });
+    const body = JSON.stringify({ projectId: 'riverbend', workspaceId: 'riverbend-ledger', callId: 'call-1' });
+    const response = await dispatchRuntimeMcp(env, { machineId: 'desktop', body, signal: AbortSignal.timeout(10_000) });
+    expect(await response.json()).toEqual({ value: [{ name: 'pick', description: null }] });
+    expect(start).toMatchObject({ method: 'POST', path: '/runtime/mcp' });
+    expect(new TextDecoder().decode(Uint8Array.from(parts.flatMap((part) => [...part])))).toBe(body);
     machine.close(1000, 'done');
   });
   it('passes a compressed machine response through with its encoding, so the client decodes the original body', async () => {

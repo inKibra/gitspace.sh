@@ -276,28 +276,37 @@ export async function createAccountWorkspaceRuntime(
 }
 
 /** Every machine executes through the tenant relay tunnel; a missing tunnel fails at once. */
-export async function dispatchRuntimeAttachment(env: Env, input: Parameters<AttachmentServices['dispatch']>[0]): Promise<Response> {
-  const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(input.machineId);
-  if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') throw new ExecutorNotConnected(input.machineId);
-  const path = '/runtime/execute';
-  const request = new Request(new URL(`/tunnel/${encodeURIComponent(input.machineId)}${path}`, env.RELAY_URL), {
+export function dispatchRuntimeAttachment(env: Env, input: Parameters<AttachmentServices['dispatch']>[0]): Promise<Response> {
+  // AttachmentStore signs this exact serialized string; never re-encode the body.
+  return dispatchThroughRelay(env, input.machineId, '/runtime/execute', { 'x-gitspace-execution-signature': input.signature }, input.body, input.signal);
+}
+
+/** A call to an MCP server pinned to `machineId`, which hosts it (`MCP_HOST_FEATURE`): `body` names the call
+ * (`RuntimeMcpHostRequestSchema`), which the machine claims from the account before it runs anything. */
+export function dispatchRuntimeMcp(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, '/runtime/mcp', {}, input.body, input.signal);
+}
+
+async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {
+  const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);
+  if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') throw new ExecutorNotConnected(machineId);
+  const request = new Request(new URL(`/tunnel/${encodeURIComponent(machineId)}${path}`, env.RELAY_URL), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-gitspace-execution-signature': input.signature },
-    // AttachmentStore signs this exact serialized string; never re-encode the body.
-    body: input.body,
-    signal: input.signal,
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+    signal,
   });
-  input.signal.throwIfAborted();
+  signal.throwIfAborted();
   const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(input.signal.reason);
-  input.signal.addEventListener('abort', onAbort, { once: true });
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
-    const response = await Promise.race([forwardTunnelRequest(request, env, { machineId: input.machineId, path }), aborted.promise]);
+    const response = await Promise.race([forwardTunnelRequest(request, env, { machineId, path }), aborted.promise]);
     if (response.status === 503) {
       // The relay answers MACHINE_OFFLINE only before dispatch: the request provably never left.
-      const body = z.object({ error: z.object({ code: z.string() }) }).safeParse(await Promise.race([response.clone().json().catch(() => null), aborted.promise]));
-      if (body.success && body.data.error.code === 'MACHINE_OFFLINE') throw new ExecutorNotConnected(input.machineId);
+      const offline = z.object({ error: z.object({ code: z.string() }) }).safeParse(await Promise.race([response.clone().json().catch(() => null), aborted.promise]));
+      if (offline.success && offline.data.error.code === 'MACHINE_OFFLINE') throw new ExecutorNotConnected(machineId);
     }
     return response;
-  } finally { input.signal.removeEventListener('abort', onAbort); }
+  } finally { signal.removeEventListener('abort', onAbort); }
 }

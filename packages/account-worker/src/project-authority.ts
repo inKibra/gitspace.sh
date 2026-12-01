@@ -51,6 +51,7 @@ import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspac
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
+import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
 const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512), head: remoteBranchStateSchema.shape.head })).max(1_000);
@@ -470,6 +471,33 @@ function projectMcpGrant(row: ProjectMcpGrantRow): ProjectMcpGrant {
   };
 }
 
+interface EnvironmentRevisionRow extends Record<string, SqlStorageValue> {
+  n: number; state: string; base_n: number | null; snapshot_json: string; summary: string; by_principal: string; via: string | null; at: number;
+  source: string; decided_by: string | null; decided_at: number | null; decline_reason: string | null;
+}
+
+function environmentRevisionOf(row: EnvironmentRevisionRow): EnvironmentRevision {
+  return EnvironmentRevisionSchema.parse({
+    n: row.n, state: row.state, baseN: row.base_n, snapshot: JSON.parse(row.snapshot_json), summary: row.summary, by: row.by_principal, via: row.via, at: row.at,
+    source: row.source, decidedBy: row.decided_by, decidedAt: row.decided_at, declineReason: row.decline_reason,
+  });
+}
+
+/** Retires the repository's lifecycle scripts once, at the first revision saved or approved, unless the import's
+ * proposal is still open: deciding that proposal comes first (ENVIRONMENT-DESIGN §9). */
+const RETIRE_LIFECYCLE = "UPDATE environment_state SET lifecycle_retired_at=? WHERE id=1 AND lifecycle_retired_at IS NULL AND import_state<>'proposed'";
+
+/** A revision write's result: the revision it wrote, or why it wrote nothing. */
+export type EnvironmentRevisionChange = { revision: EnvironmentRevision } | { refused: string };
+
+/** `snapshot` when it is valid and may be saved or proposed over `current` (`snapshotError`), else why not. */
+function checkedSnapshot(snapshot: EnvironmentSnapshot, current: EnvironmentRevision | null): { snapshot: EnvironmentSnapshot } | { refused: string } {
+  const parsed = EnvironmentSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) return { refused: parsed.error.issues[0]?.message ?? 'The Environment snapshot is not valid' };
+  const problem = snapshotError(parsed.data, current?.snapshot ?? null);
+  return problem === null ? { snapshot: parsed.data } : { refused: problem };
+}
+
 /** LEGACY (2026-11-23): a workspace still on the previous release sends what its main conversation waits on as
  * `waitingOn` instead of the `waiting` list, for the minutes its object serves the old code, and rows stored before held
  * that shape (rewritten once, in the directory's constructor). Either reads as a one-item list. Remove the send's
@@ -613,10 +641,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     };
   }
 
-  /** The most `viewer` may grant an MCP client (`sliceCeiling`): their active projects, each with their role there. */
-  sliceCeiling(viewer: ProjectViewer): SliceCeiling {
+  /** The most `viewer` may grant an MCP client (`sliceCeiling`): their active projects, each with their role there.
+   * `holder`: the bot's name when `viewer` is a bot, for the refusals. */
+  sliceCeiling(viewer: ProjectViewer, holder?: string): SliceCeiling {
     const memberOf = this.memberships(viewer.principalId);
-    return sliceCeiling({ accountRole: viewer.accountRole, memberships: this.visibleProjects(viewer, 'active').map((project) => ({
+    return sliceCeiling({ accountRole: viewer.accountRole, ...(holder === undefined ? {} : { holder }), memberships: this.visibleProjects(viewer, 'active').map((project) => ({
       projectId: project.id, projectName: project.name, role: this.projectRole(viewer.accountRole === 'owner' ? DEFAULT_PROJECT_ROLES.lead.id : memberOf.get(project.id) ?? DEFAULT_PROJECT_ROLES.viewer.id),
     })) });
   }
@@ -1825,6 +1854,32 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS deleted_workspaces(workspace_id TEXT PRIMARY KEY)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_relations(workspace_id TEXT PRIMARY KEY,relations_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS stack_comparisons(workspace_id TEXT PRIMARY KEY,source TEXT NOT NULL,result_json TEXT NOT NULL)');
+      // The project's Environment (docs/ENVIRONMENT-DESIGN.md): numbered revisions and one state row. A project starts
+      // with its import pending and its repository's lifecycle scripts in force.
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS environment_revisions(
+          n INTEGER PRIMARY KEY,
+          state TEXT NOT NULL CHECK(state IN ('saved','proposed','declined')),
+          base_n INTEGER,
+          snapshot_json TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          by_principal TEXT NOT NULL,
+          via TEXT,
+          at INTEGER NOT NULL,
+          source TEXT NOT NULL CHECK(source IN ('lead','member','agent','import','rollback')),
+          decided_by TEXT,
+          decided_at INTEGER,
+          decline_reason TEXT
+        );
+        CREATE TABLE IF NOT EXISTS environment_state(
+          id INTEGER PRIMARY KEY CHECK(id=1),
+          import_state TEXT NOT NULL CHECK(import_state IN ('pending','proposed','done','nothing-found')),
+          imported_commit TEXT,
+          imported_at INTEGER,
+          lifecycle_retired_at INTEGER
+        );
+        INSERT OR IGNORE INTO environment_state(id,import_state) VALUES(1,'pending');
+      `);
       this.ctx.storage.sql.exec('DROP TABLE IF EXISTS lfs_origin_confirmations');
       // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the QA items this log kept are dropped (exported once
       // for analysis on 2026-11-21, not backfilled).
@@ -2571,6 +2626,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM hosted_routes');
     this.ctx.storage.sql.exec('DELETE FROM workspaces');
     this.ctx.storage.sql.exec('DELETE FROM project_mcp_grants');
+    this.ctx.storage.sql.exec('DELETE FROM environment_revisions');
+    this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='pending',imported_commit=NULL,imported_at=NULL,lifecycle_retired_at=NULL");
     this.ctx.storage.sql.exec(
       'UPDATE project SET lifecycle=?,revision=revision+1,archived_at=NULL,updated_at=?',
       'deleting', new Date().toISOString(),
@@ -3109,6 +3166,122 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       payload: {},
     });
     return true;
+  }
+
+  /** The project's Environment revisions, newest first, and its current one: the saved revision with the highest
+   * number. */
+  environmentRevisions(): EnvironmentRevisionsView {
+    const revisions = this.ctx.storage.sql.exec<EnvironmentRevisionRow>('SELECT * FROM environment_revisions ORDER BY n DESC').toArray().map(environmentRevisionOf);
+    const state = this.ctx.storage.sql.exec<{ import_state: string; lifecycle_retired_at: number | null }>('SELECT import_state,lifecycle_retired_at FROM environment_state WHERE id=1').one();
+    return {
+      current: revisions.find((revision) => revision.state === 'saved') ?? null, revisions,
+      importState: EnvironmentImportStateSchema.parse(state.import_state), lifecycleRetiredAt: state.lifecycle_retired_at,
+    };
+  }
+
+  environmentRevision(n: number): EnvironmentRevision | null {
+    const row = this.ctx.storage.sql.exec<EnvironmentRevisionRow>('SELECT * FROM environment_revisions WHERE n=?', n).toArray()[0];
+    return row ? environmentRevisionOf(row) : null;
+  }
+
+  /** Saves `snapshot` as the next revision, which becomes current, when the current revision is still `expected`. */
+  saveEnvironmentRevision(input: { expected: number | null; snapshot: EnvironmentSnapshot; summary: string; by: string; via: string | null }): EnvironmentRevisionChange {
+    const current = this.currentEnvironmentRevision(input.expected);
+    if ('refused' in current) return current;
+    const checked = checkedSnapshot(input.snapshot, current.revision);
+    if ('refused' in checked) return checked;
+    return { revision: this.insertSavedEnvironmentRevision({ snapshot: checked.snapshot, summary: input.summary, by: input.by, via: input.via, source: 'lead' }) };
+  }
+
+  /** Saves saved revision `n`'s snapshot as the next revision, when the current revision is still `expected`; every
+   * revision stays in the history. */
+  rollBackEnvironmentRevision(input: { n: number; expected: number | null; by: string; via: string | null }): EnvironmentRevisionChange {
+    const current = this.currentEnvironmentRevision(input.expected);
+    if ('refused' in current) return current;
+    const target = this.environmentRevision(input.n);
+    if (target?.state !== 'saved') return { refused: `Revision ${input.n} was never saved` };
+    if (target.n === current.revision?.n) return { refused: `Revision ${input.n} is already current` };
+    return { revision: this.insertSavedEnvironmentRevision({ snapshot: target.snapshot, summary: `Roll back to revision ${input.n}`, by: input.by, via: input.via, source: 'rollback' }) };
+  }
+
+  /** The current revision, when it is still `expected` (null: none saved yet). */
+  private currentEnvironmentRevision(expected: number | null): { revision: EnvironmentRevision | null } | { refused: string } {
+    const { current } = this.environmentRevisions();
+    if ((current?.n ?? null) === expected) return { revision: current };
+    return { refused: current === null ? 'No revision is saved yet: start from an empty Environment' : `Revision ${current.n} was saved since: start again from it` };
+  }
+
+  /** The first revision saved or approved retires the repository's lifecycle scripts unless the import's proposal is
+   * still open (RETIRE_LIFECYCLE). */
+  private insertSavedEnvironmentRevision(input: { snapshot: EnvironmentSnapshot; summary: string; by: string; via: string | null; source: 'lead' | 'rollback' }): EnvironmentRevision {
+    const at = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const n = this.nextEnvironmentRevision();
+      this.ctx.storage.sql.exec(
+        "INSERT INTO environment_revisions(n,state,base_n,snapshot_json,summary,by_principal,via,at,source) VALUES(?,'saved',NULL,?,?,?,?,?,?)",
+        n, JSON.stringify(input.snapshot), input.summary, input.by, input.via, at, input.source,
+      );
+      this.ctx.storage.sql.exec(RETIRE_LIFECYCLE, at);
+      return this.environmentRevision(n)!;
+    });
+  }
+
+  /** Proposes `snapshot` against the current revision, under the next number. */
+  proposeEnvironmentRevision(input: { snapshot: EnvironmentSnapshot; summary: string; by: string; via: string | null }): EnvironmentRevisionChange {
+    const { current } = this.environmentRevisions();
+    const checked = checkedSnapshot(input.snapshot, current);
+    if ('refused' in checked) return checked;
+    return { revision: this.ctx.storage.transactionSync(() => {
+      const n = this.nextEnvironmentRevision();
+      this.ctx.storage.sql.exec(
+        "INSERT INTO environment_revisions(n,state,base_n,snapshot_json,summary,by_principal,via,at,source) VALUES(?,'proposed',?,?,?,?,?,?,'member')",
+        n, current?.n ?? null, JSON.stringify(checked.snapshot), input.summary, input.by, input.via, Date.now(),
+      );
+      return this.environmentRevision(n)!;
+    }) };
+  }
+
+  /** Approves proposal `n`: its change, re-applied to the current revision when one was saved after it was proposed,
+   * becomes current. It keeps its number when that is above the current one, else takes the next. Deciding an
+   * import's proposal ends the import. */
+  approveEnvironmentRevision(n: number, by: string): EnvironmentRevisionChange {
+    const proposal = this.environmentRevision(n);
+    if (proposal?.state !== 'proposed') return { refused: `Revision ${n} is not an open proposal` };
+    const { current } = this.environmentRevisions();
+    let snapshot = proposal.snapshot;
+    if (current !== null && proposalStale(proposal, current.n)) {
+      const base = proposal.baseN === null ? EMPTY_ENVIRONMENT_SNAPSHOT : this.environmentRevision(proposal.baseN)?.snapshot;
+      const rebased = base === undefined ? null : rebase(base, proposal.snapshot, current.snapshot);
+      if (rebased === null) return { refused: `Revision ${current.n} changed the lines this proposal edits, so it no longer applies. Decline it and ask for it again against revision ${current.n}.` };
+      snapshot = rebased;
+    }
+    const at = Date.now();
+    return { revision: this.ctx.storage.transactionSync(() => {
+      const number = n > (current?.n ?? 0) ? n : this.nextEnvironmentRevision();
+      this.ctx.storage.sql.exec(
+        "UPDATE environment_revisions SET n=?,state='saved',snapshot_json=?,decided_by=?,decided_at=? WHERE n=?",
+        number, JSON.stringify(snapshot), by, at, n,
+      );
+      if (proposal.source === 'import') this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='done' WHERE id=1");
+      this.ctx.storage.sql.exec(RETIRE_LIFECYCLE, at);
+      return this.environmentRevision(number)!;
+    }) };
+  }
+
+  /** Declines proposal `n`, with the reason its proposer reads. Deciding an import's proposal ends the import. */
+  declineEnvironmentRevision(n: number, by: string, reason: string): EnvironmentRevisionChange {
+    const proposal = this.environmentRevision(n);
+    if (proposal?.state !== 'proposed') return { refused: `Revision ${n} is not an open proposal` };
+    if (!reason.trim()) return { refused: 'Say why, so the proposer knows what to change' };
+    return { revision: this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("UPDATE environment_revisions SET state='declined',decided_by=?,decided_at=?,decline_reason=? WHERE n=?", by, Date.now(), reason.trim(), n);
+      if (proposal.source === 'import') this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='done' WHERE id=1");
+      return this.environmentRevision(n)!;
+    }) };
+  }
+
+  private nextEnvironmentRevision(): number {
+    return this.ctx.storage.sql.exec<{ n: number }>('SELECT COALESCE(MAX(n),0)+1 AS n FROM environment_revisions').one().n;
   }
 
   appendEvent(input: Omit<ProjectEvent, 'offset' | 'createdAt' | 'eventId'> & { eventId?: string }): Response {

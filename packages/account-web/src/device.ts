@@ -195,15 +195,17 @@ export interface ApiClientDraft {
   rpcUrl: string;
 }
 
-/** Prepare a delegated invite without creating or enrolling a client key; `inviteId` when a step-up already names it. */
-export async function prepareApiClientInvite(device: BrowserDevice, draft: Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'>, inviteId: string = crypto.randomUUID()): Promise<SignedDeviceInvite> {
+/** Prepare a delegated invite without creating or enrolling a client key; `inviteId` when a step-up already names it.
+ * `bot`: the bot the client acts as (TEAMS-DESIGN §10): the invite is then `principal`-issued, naming the bot, with
+ * this browser as its signer. */
+export async function prepareApiClientInvite(device: BrowserDevice, draft: Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'>, inviteId: string = crypto.randomUUID(), bot: string | null = null): Promise<SignedDeviceInvite> {
   if (!device.canDelegate || !device.userId) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot create API clients; re-enroll it with a delegating link');
   const invite: DeviceInvite = {
     version: 1, userId: device.userId, inviteId, kind: 'client', label: draft.label, scope: draft.scope, capabilities: draft.capabilities,
     canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 5 * 60_000, grantTtlMs: draft.ttlMs, enrollUrl: device.enrollUrl,
   };
   const inviteSignature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, owned(deviceInvitePayload(invite)))));
-  return { invite, signature: inviteSignature, issuer: { kind: 'device', deviceId: device.deviceId } };
+  return { invite, signature: inviteSignature, issuer: bot === null ? { kind: 'device', deviceId: device.deviceId } : { kind: 'principal', principalId: bot, signer: { kind: 'device', deviceId: device.deviceId } } };
 }
 
 /** Mint and enroll an API client, returning its private key exactly once. */

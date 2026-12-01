@@ -125,4 +125,19 @@ describe('PluginsPage', () => {
     expect(html).toContain('Manage plugin');
     for (const change of ['>Reconnect<', 'Disconnect Ledger Linear', '>Connect plugin<']) expect(html).not.toContain(change);
   });
+
+  it('reads a server pinned to an offline machine as unavailable, with the reason', () => {
+    const now = new Date();
+    const html = renderToStaticMarkup(<Toasts><PluginsPage
+      {...composioProps}
+      projects={[{ id: 'riverbend', name: 'Riverbend' }]}
+      connections={[{
+        principalId: 'principal-a', scope: 'team', id: 'ledger', label: 'Ledger', enabled: true,
+        target: { kind: 'machine', machineId: 'machine-b' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 30_000,
+        status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
+      }]}
+      grants={[]} machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state: 'offline' }]} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
+    /></Toasts>);
+    expect(html).toContain('Unavailable: ledger-cloud-2 is offline');
+  });
 });

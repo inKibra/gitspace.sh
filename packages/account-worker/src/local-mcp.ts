@@ -60,6 +60,9 @@ interface ComposioAuthorizationRow extends Record<string, SqlStorageValue> {
   connected_account_id: string | null;
 }
 
+/** The columns a new connection is written with: its tools are listed only once its server answers (`recordTools`). */
+const CONNECTION_COLUMNS = 'connection_id,principal_id,label,enabled,target_json,transport_json,timeout_ms,status,status_message,status_checked_at,server_fingerprint,server_version,revision,created_at,updated_at,scope';
+
 /** A consumed Composio authorization: `replaces` is the account a reconnect replaces, null when the authorization is for
  * the connection's current account (a first connect, or Composio reauthorizing the same account). */
 export interface ComposioAuthorizationGrant {
@@ -209,6 +212,10 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('ALTER TABLE composio_authorizations ADD COLUMN connected_account_id TEXT');
       }
       this.migrateScope(env.ACCOUNT_ID);
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some((column) => column.name === 'tools_json')) {
+        this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN tools_json TEXT');
+        this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN tools_checked_at TEXT');
+      }
       this.migrateLegacyComposioTransports();
     });
   }
@@ -257,7 +264,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     const now = new Date().toISOString();
     const status: McpConnectionStatus = draft.enabled ? 'offline' : 'disabled';
     this.ctx.storage.sql.exec(
-      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      `INSERT INTO mcp_connections(${CONNECTION_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       draft.id,
       principalId,
       draft.label,
@@ -293,7 +300,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     if (this.get(principalId, input.id)) throw new McpConnectionRevisionConflictError(input.id, 0, 1);
     const now = new Date().toISOString();
     this.ctx.storage.sql.exec(
-      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      `INSERT INTO mcp_connections(${CONNECTION_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       input.id,
       principalId,
       input.label.trim(),
@@ -500,6 +507,19 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       input.observedRevision,
     );
     return this.get(input.principalId, input.connectionId)!;
+  }
+
+  /** Keeps the tools a connection's server last listed (`mcp_discover`'s listing), so they stay listed while the
+   * machine hosting it is offline. Changes no revision: it is an observation, as a status is. */
+  recordTools(principalId: string, connectionId: string, tools: unknown): void {
+    this.ctx.storage.sql.exec('UPDATE mcp_connections SET tools_json=?,tools_checked_at=? WHERE principal_id=? AND connection_id=?',
+      JSON.stringify(tools), new Date().toISOString(), principalId, connectionId);
+  }
+
+  /** The tools a connection's server last listed (`recordTools`); null before any listing. */
+  listedTools(principalId: string, connectionId: string): unknown {
+    const row = this.ctx.storage.sql.exec<{ tools_json: string | null }>('SELECT tools_json FROM mcp_connections WHERE principal_id=? AND connection_id=?', principalId, connectionId).toArray()[0];
+    return row?.tools_json ? JSON.parse(row.tools_json) : null;
   }
 
   appendAudit(candidate: Omit<McpAuditEvent, 'id' | 'createdAt'>): McpAuditEvent {

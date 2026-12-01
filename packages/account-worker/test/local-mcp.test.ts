@@ -128,7 +128,7 @@ describe('UserMcpConnectionsDO', () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-composio-legacy');
     const migrated = await runInDurableObject(stub, (authority: UserMcpConnectionsDO, state) => {
       const insert = (id: string, allowedTools: string[]) => state.storage.sql.exec(
-        'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO mcp_connections(connection_id,principal_id,label,enabled,target_json,transport_json,timeout_ms,status,status_message,status_checked_at,server_fingerprint,server_version,revision,created_at,updated_at,scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         id, 'principal-a', id, 1, JSON.stringify({ kind: 'cloud' }),
         JSON.stringify({ type: 'composio', toolkit: 'notion', connectedAccountId: `ca_${id}`, allowedTools }),
         30_000, 'ready', null, null, null, null, 4, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', 'personal',
@@ -180,6 +180,17 @@ describe('UserMcpConnectionsDO', () => {
     }));
     expect(paper.target).toEqual({ kind: 'machine', machineId: 'macbook-a' });
     expect(paper.transport).toEqual({ type: 'http', url: 'http://127.0.0.1:29979/mcp', headers: [] });
+  });
+
+  it('keeps the tools a server last listed, without a revision, and none before it first answers', async () => {
+    const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-listed-tools');
+    const kept = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => {
+      const created = authority.create('principal-a', 'personal', { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'machine', machineId: 'ledger-cloud-2' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 5_000 });
+      const before = authority.listedTools('principal-a', 'ledger');
+      authority.recordTools('principal-a', 'ledger', [{ name: 'pick', description: 'Picks a row' }]);
+      return { before, after: authority.listedTools('principal-a', 'ledger'), revisions: [created.revision, authority.get('principal-a', 'ledger')?.revision] };
+    });
+    expect(kept).toEqual({ before: null, after: [{ name: 'pick', description: 'Picks a row' }], revisions: [1, 1] });
   });
 });
 

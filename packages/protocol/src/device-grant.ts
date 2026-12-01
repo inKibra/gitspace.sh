@@ -480,7 +480,7 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   /** Create a bot; targets: its handle and its sponsor's principal id (an Owner or Admin, the creator or another). */
   'bot.create',
   /** Create, widen or rotate a bot's client secret (narrowing and revoking need none); targets: the bot's principal
-   * id, the client secret's id. */
+   * id, then the new client invitation's id (create, widen) or the connection id (rotate). */
   'bot.client-secret',
   /** A sponsor approves one use of their bot's own secret, for one run; target: the sponsor request id. */
   'secret.sponsor.approve',

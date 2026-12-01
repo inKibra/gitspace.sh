@@ -33,7 +33,7 @@ import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADE
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
-import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
+import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView, type McpConnectionKind } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
@@ -149,7 +149,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
-import { botAccountRoleRefusal, botHandleRefusal, sponsorRefusal } from '@gitspace/protocol/bots';
+import { botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, sponsorRefusal } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -981,6 +981,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       // A connection names its person; older rows hold none until `fillMcpConnectionPrincipals` fills them.
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'principal_id')) {
         this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN principal_id TEXT');
+      }
+      // A connection's kind (TEAMS-DESIGN §10): a bearer token, OAuth, or a bot's client secret, whose client id and
+      // secret hash it keeps. Older rows are tokens or OAuth by whether they hold an OAuth record.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'kind')) {
+        this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec("ALTER TABLE mcp_connections ADD COLUMN kind TEXT CHECK (kind IN ('token','oauth','client-secret'))");
+          this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN client_id TEXT');
+          this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN secret_hash TEXT');
+          this.ctx.storage.sql.exec("UPDATE mcp_connections SET kind = CASE WHEN oauth_json IS NULL THEN 'token' ELSE 'oauth' END");
+          this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS mcp_connections_client_id ON mcp_connections(client_id)');
+        });
       }
       // Google Antigravity and Gemini CLI sign-ins were removed (Google suspends accounts using them from other tools):
       // their stored credentials, sign-ins in progress and account records are deleted.
@@ -2216,17 +2227,18 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
   }
 
-  /** `principalId`'s own connections: Owners and Admins revoke others' through People (`revokePrincipalCredential`). */
+  /** `principalId`'s own connections (a bot's, for those who manage it): Owners and Admins revoke others' through
+   * People (`revokePrincipalCredential`). */
   private mcpAccessView(principalId: string): McpAccessView {
-    const rows = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; created_at: string; updated_at: string; oauth_json: string | null }>(
-      'SELECT id, label, device_id, created_at, updated_at, oauth_json FROM mcp_connections WHERE principal_id = ? ORDER BY created_at, id', principalId,
+    const rows = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; created_at: string; updated_at: string; oauth_json: string | null; kind: McpConnectionKind; client_id: string | null }>(
+      'SELECT id, label, device_id, created_at, updated_at, oauth_json, kind, client_id FROM mcp_connections WHERE principal_id = ? ORDER BY created_at, id', principalId,
     ).toArray();
     return {
       revision: this.mcpAccessRevision(), endpoint: new URL('/mcp', this.env.ACCOUNT_URL).href,
       connections: rows.map(row => {
         const record = this.deviceGrant(row.device_id);
         return {
-          connectionId: row.id, label: row.label, active: !!this.currentDeviceGrant(row.device_id), deviceId: row.device_id,
+          connectionId: row.id, label: row.label, kind: row.kind, clientId: row.client_id, active: !!this.currentDeviceGrant(row.device_id), deviceId: row.device_id,
           scope: record?.invite.invite.scope ?? null, capabilities: record?.invite.invite.capabilities ?? [],
           expiresAt: record ? deviceGrantExpiresAt(record) : null, createdAt: row.created_at, updatedAt: row.updated_at,
           oauth: mcpConnectionViewSchema.shape.oauth.parse(row.oauth_json === null ? null : JSON.parse(row.oauth_json)),
@@ -2251,37 +2263,72 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { binding, sealedKey: await sealVaultText(key, credentialProtocolBase64.decode(vaultKey), `mcp:${binding.deviceId}`) };
   }
 
+  /** Enrolls a minted MCP client: a `principal`-issued invitation (a bot's client) is admitted for `principalId`, the
+   * bot it must name; any other as its issuer's person. */
+  private enrollMcpClient(invite: SignedDeviceInvite, binding: DeviceBinding, principalId: string): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
+    if (invite.issuer.kind !== 'principal') return this.enrollDevice({ invite, binding });
+    return this.admitDevice({ invite, binding, principalId });
+  }
+
   /** Enrolls a minted MCP client and records its connection: a bearer's hash for a token connection, the client for an
-   * OAuth one. Advances the revision. Run inside a transaction. */
-  private recordMcpConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }> {
-    const enrolled = this.enrollDevice({ invite: input.invite, binding: input.binding });
+   * OAuth one, the client id and secret hash for a client secret. Advances the revision. Run inside a transaction. */
+  private recordMcpConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; kind: McpConnectionKind; tokenHash: string | null; oauth: string | null; clientId: string | null; secretHash: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }> {
+    const enrolled = this.enrollMcpClient(input.invite, input.binding, input.principalId);
     if (enrolled.status === 'error') return enrolled;
     const connectionId = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth, input.principalId);
+    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id, kind, client_id, secret_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth, input.principalId, input.kind, input.clientId, input.secretHash);
     this.advanceMcpAccessRevision();
     return { status: 'ok', value: { connectionId } };
   }
 
   /** The most `principalId` may grant an MCP client, from their account role here and their project roles in the
-   * index; null for a person who is not active. */
-  private async mcpSliceCeiling(principalId: string): Promise<SliceCeiling | null> {
+   * index; null for a principal who is not active. `holder`: a bot's name, which the refusals then name. */
+  private async mcpSliceCeiling(principalId: string, holder?: string): Promise<SliceCeiling | null> {
     const accountRole = this.activeRole(principalId);
     const config = this.config();
     if (!accountRole || !config) return null;
-    return accountObject(this.env.USER_PROJECTS, config.user_id).sliceCeiling({ principalId, accountRole });
+    return accountObject(this.env.USER_PROJECTS, config.user_id).sliceCeiling({ principalId, accountRole }, holder);
   }
 
-  /** Why `invite` cannot make or reissue one of `principalId`'s MCP clients, or null: it must be a non-delegating client
-   * invitation from the asking browser, within the person's ceiling. */
-  private async mcpClientInviteRefusal(invite: SignedDeviceInvite, browserDeviceId: string, principalId: string): Promise<McpAccessResult | null> {
-    const issuer = this.currentDeviceGrant(browserDeviceId);
-    if (!issuer?.canDelegate || invite.issuer.kind !== 'device' || invite.issuer.deviceId !== issuer.deviceId
-      || invite.invite.userId !== this.env.ACCOUNT_ID || invite.invite.kind !== 'client' || invite.invite.canDelegate) {
-      return publicError('RPC_FORBIDDEN', 'MCP requires a non-delegating client invitation from this browser');
+  /** The bot `botId` when `actor` may connect a client as it now: they manage it (`account.bots`) and it has a sponsor
+   * (a blocked bot's sign-ins are refused, `botSignInRefusal`). */
+  private botSignInTarget(actor: string, botId: string): CredentialVaultResult<{ name: string }> {
+    const bot = this.managedBot(botId, actor);
+    if (bot.status === 'error') return bot;
+    const blocked = bot.value.sponsor === null ? botSignInRefusal({ name: bot.value.name, sponsor: null }) : null;
+    return blocked ? publicError('BOT_BLOCKED', blocked) : { status: 'ok', value: { name: bot.value.name } };
+  }
+
+  /** The active, sponsored bots `viewer` manages, each with the most it may grant a client; none for someone who
+   * manages no bot. The consent page's "Connect as". */
+  private async consentBots(viewer: string): Promise<Array<{ principalId: string; name: string; handle: string; ceiling: SliceCeiling }>> {
+    if (whyAccount(this.activeRole(viewer), 'account.bots') !== null) return [];
+    const rows = this.ctx.storage.sql.exec<{ principal_id: string; display_name: string | null; handle: string | null }>(
+      "SELECT principal_id, display_name, handle FROM principals WHERE kind = 'bot' AND status = 'active' AND sponsor_principal IS NOT NULL ORDER BY display_name, principal_id",
+    ).toArray();
+    const bots: Array<{ principalId: string; name: string; handle: string; ceiling: SliceCeiling }> = [];
+    for (const row of rows) {
+      const name = row.display_name ?? row.principal_id;
+      const ceiling = await this.mcpSliceCeiling(row.principal_id, name);
+      if (ceiling) bots.push({ principalId: row.principal_id, name, handle: row.handle ?? '', ceiling });
     }
-    const ceiling = await this.mcpSliceCeiling(principalId);
+    return bots;
+  }
+
+  /** Why `invite` cannot make or reissue one of `owner`'s MCP clients, or null: it must be a non-delegating client
+   * invitation from the asking browser, within the owner's ceiling. For a bot (`bot`, its name) the invitation is
+   * `principal`-issued, naming the bot, with the asking browser as its signer. */
+  private async mcpClientInviteRefusal(invite: SignedDeviceInvite, browserDeviceId: string, owner: string, bot: string | null): Promise<McpAccessResult | null> {
+    const issuer = this.currentDeviceGrant(browserDeviceId);
+    const signedHere = bot === null
+      ? invite.issuer.kind === 'device' && invite.issuer.deviceId === issuer?.deviceId
+      : invite.issuer.kind === 'principal' && invite.issuer.principalId === owner && invite.issuer.signer.deviceId === issuer?.deviceId;
+    if (!issuer?.canDelegate || !signedHere || invite.invite.userId !== this.env.ACCOUNT_ID || invite.invite.kind !== 'client' || invite.invite.canDelegate) {
+      return publicError('RPC_FORBIDDEN', bot === null ? 'MCP requires a non-delegating client invitation from this browser' : `A client for ${bot} needs a non-delegating client invitation naming it, signed by this browser`);
+    }
+    const ceiling = await this.mcpSliceCeiling(owner, bot ?? undefined);
     const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
     return refused ? publicError('MCP_SLICE_REFUSED', refused) : null;
   }
@@ -2290,7 +2337,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * refused when the browser read an older one. Creating a connection with a powerful permission spends an
    * `mcp-token.create` step-up naming its invitation; rotating keeps the connection's grant, so it needs none. Editing a
    * slice (`regrant`) reissues the client device under the same connection and revokes the old one; a slice that widens
-   * spends an `mcp-client.slice` step-up naming the new invitation, one that narrows needs none (Q-M4). */
+   * spends an `mcp-client.slice` step-up naming the new invitation, one that narrows needs none (Q-M4).
+   *
+   * With `principalId` naming a bot the caller manages (TEAMS-DESIGN §10), it reads and changes that bot's sign-ins.
+   * `create` then makes a client secret (`kind: 'client-secret'`, a client id and a secret shown once). Creating,
+   * widening or rotating a client secret spends a `bot.client-secret` step-up naming the bot; narrowing or revoking
+   * needs none (Q-B8). A blocked bot's sign-ins are listed and revoked, never made, edited or rotated. */
   async mcpAccessRequest(input: { operation: McpAccessOperation; header: string | null; stepUp: string | null; target: string; body: Uint8Array }): Promise<McpAccessResult> {
     const raw: unknown = JSON.parse(new TextDecoder().decode(input.body));
     const parsed = input.operation === 'create' ? mcpAccessCreateRequestSchema.safeParse(raw) : input.operation === 'status' ? mcpAccessStatusRequestSchema.safeParse(raw)
@@ -2302,9 +2354,18 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
     this.fillMcpConnectionPrincipals();
+    const actor = authorized.value.principalId;
+    const owner = parsed.data.principalId ?? actor;
+    let bot: { name: string; blocked: string | null } | null = null;
+    if (owner !== actor) {
+      const managed = this.managedBot(owner, actor);
+      if (managed.status === 'error') return managed;
+      bot = { name: managed.value.name, blocked: managed.value.sponsor === null ? botSignInRefusal({ name: managed.value.name, sponsor: null }) : null };
+    }
+    const botName = bot?.name ?? null;
     if (input.operation === 'status') {
-      const ceiling = await this.mcpSliceCeiling(authorized.value.principalId);
-      return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), ...(ceiling ? { ceiling } : {}) } };
+      const ceiling = await this.mcpSliceCeiling(owner, botName ?? undefined);
+      return { status: 'ok', value: { ...this.mcpAccessView(owner), ...(ceiling ? { ceiling } : {}) } };
     }
     // The body passed its operation's schema above; each branch reads it typed.
     const create = input.operation === 'create' ? mcpAccessCreateRequestSchema.parse(raw) : null;
@@ -2314,28 +2375,40 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const conflict = publicError('MCP_ACCESS_CONFLICT', 'MCP access changed; reload before trying again');
     if (revision !== (create ?? change)?.expectedRevision) return conflict;
     const newToken = () => credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+    const blocked = bot?.blocked ? publicError('BOT_BLOCKED', bot.blocked) : null;
     if (create) {
       const { invite, label } = create;
-      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, authorized.value.principalId);
+      if (bot && create.kind !== 'client-secret') return publicError('MCP_BOT_CLIENT', `A client connects as ${bot.name} from its own consent page; Settings makes ${bot.name} a client secret`);
+      if (!bot && create.kind === 'client-secret') return publicError('MCP_BOT_CLIENT', 'A client secret belongs to a bot: make it on the bot’s sign-ins');
+      if (blocked) return blocked;
+      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, owner, botName);
       if (refused) return refused;
       const { binding, sealedKey } = await this.mintMcpClient(invite, label, config.vault_key);
-      const token = newToken();
+      const token = bot ? `gscs_${newToken()}` : newToken();
       const tokenHash = await this.mcpTokenHash(token);
+      const clientId = bot ? `gsc_${crypto.randomUUID()}` : null;
       // Crypto yields: revalidate authority and revision immediately before the synchronous transaction.
       const revalidated = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
       if (revalidated.status === 'error') return revalidated;
       if (this.mcpAccessRevision() !== revision) return conflict;
       return this.ctx.storage.transactionSync((): McpAccessResult => {
         let confirmedWith: string | null = null;
-        if (invite.invite.capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability])) {
-          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'mcp-token.create', targets: [invite.invite.inviteId] }, proof: input.stepUp });
+        if (bot || invite.invite.capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability])) {
+          const action: StepUpAction = bot ? { purpose: 'bot.client-secret', targets: [owner, invite.invite.inviteId] } : { purpose: 'mcp-token.create', targets: [invite.invite.inviteId] };
+          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action, proof: input.stepUp });
           if (stepped.status === 'error') return stepped;
           confirmedWith = stepUpConfirmation(stepped.value);
         }
-        const recorded = this.recordMcpConnection({ invite, binding, sealedKey, label, tokenHash, oauth: null, principalId: authorized.value.principalId });
+        const recorded = this.recordMcpConnection({
+          invite, binding, sealedKey, label, kind: bot ? 'client-secret' : 'token', tokenHash: bot ? null : tokenHash, oauth: null,
+          clientId, secretHash: bot ? tokenHash : null, principalId: owner,
+        });
         if (recorded.status === 'error') return recorded;
-        this.audit({ actor: authorized.value.principalId, action: 'mcp-token.create', subject: authorized.value.principalId, detail: { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, capabilities: [...invite.invite.capabilities] }, confirmedWith });
-        return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), token, connectionId: recorded.value.connectionId } };
+        const detail = { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, capabilities: [...invite.invite.capabilities] };
+        this.audit(bot
+          ? { actor, action: 'bot.client-secret.create', subject: owner, detail: { ...detail, clientId, projectIds: sliceProjectIds(invite.invite.scope) }, confirmedWith }
+          : { actor, action: 'mcp-token.create', subject: actor, detail, confirmedWith });
+        return { status: 'ok', value: { ...this.mcpAccessView(owner), token, connectionId: recorded.value.connectionId } };
       });
     }
     if (!change) return publicError('INVALID_MCP_ACCESS', 'MCP access request is invalid');
@@ -2382,17 +2455,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return result;
     }
     if (input.operation === 'rotate') {
-      if (row.oauth_json !== null) return publicError('MCP_OAUTH_CONNECTION', 'This connection signs in with OAuth and has no token to rotate: remove it, then connect the client again');
+      if (row.kind === 'oauth') return publicError('MCP_OAUTH_CONNECTION', 'This connection signs in with OAuth and has no token to rotate: remove it, then connect the client again');
+      if (blocked) return blocked;
       if (!this.currentDeviceGrant(row.device_id)) return publicError('MCP_NOT_ACTIVE', 'This connection\'s grant was revoked or expired: disable it and add a new connection');
-      const token = newToken();
+      const token = clientSecret ? `gscs_${newToken()}` : newToken();
       const tokenHash = await this.mcpTokenHash(token);
       const revalidated = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
       if (revalidated.status === 'error') return revalidated;
       if (this.mcpAccessRevision() !== revision) return conflict;
       return this.ctx.storage.transactionSync((): McpAccessResult => {
-        this.ctx.storage.sql.exec('UPDATE mcp_connections SET token_hash = ?, updated_at = ? WHERE id = ?', tokenHash, new Date().toISOString(), row.id);
+        if (clientSecret) {
+          // The old secret, and the access tokens it was exchanged for, stop working now.
+          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'bot.client-secret', targets: [owner, row.id] }, proof: input.stepUp });
+          if (stepped.status === 'error') return stepped;
+          this.ctx.storage.sql.exec('UPDATE mcp_connections SET secret_hash = ?, updated_at = ? WHERE id = ?', tokenHash, new Date().toISOString(), row.id);
+          this.ctx.storage.sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', row.id);
+          this.audit({ actor, action: 'bot.client-secret.rotate', subject: owner, detail: { connectionId: row.id, label: row.label }, confirmedWith: stepUpConfirmation(stepped.value) });
+        } else {
+          this.ctx.storage.sql.exec('UPDATE mcp_connections SET token_hash = ?, updated_at = ? WHERE id = ?', tokenHash, new Date().toISOString(), row.id);
+        }
         this.advanceMcpAccessRevision();
-        return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), token, connectionId: row.id } };
+        return { status: 'ok', value: { ...this.mcpAccessView(owner), token, connectionId: row.id } };
       });
     }
     const result = this.ctx.storage.transactionSync((): McpAccessResult => {
@@ -2400,7 +2483,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM mcp_connections WHERE id = ?', row.id);
       this.ctx.storage.sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', row.id);
       this.advanceMcpAccessRevision();
-      return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
+      if (bot) this.audit({ actor, action: 'bot.signin.revoke', subject: owner, detail: { connectionId: row.id, deviceId: row.device_id, label: row.label, kind: row.kind } });
+      return { status: 'ok', value: this.mcpAccessView(owner) };
     });
     if (result.status === 'ok') await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(row.device_id);
     return result;
@@ -2440,7 +2524,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       mintClient: (invite, label, vaultKey) => this.mintMcpClient(invite, label, vaultKey),
       recordConnection: (input) => this.recordMcpConnection(input),
       revokeDevice: (deviceId) => { this.recordDeviceRevocation(deviceId); },
-      sliceCeiling: (principalId) => this.mcpSliceCeiling(principalId),
+      sliceCeiling: (principalId, holder) => this.mcpSliceCeiling(principalId, holder),
+      consentBots: (viewer) => this.consentBots(viewer),
+      botSignInTarget: (actor, botId) => this.botSignInTarget(actor, botId),
     }));
     return this.mcpAuthorizationServer;
   }
@@ -2694,8 +2780,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Records a verified device grant. First bind wins; registering the device and consuming its browser invitation
    * commit together. The vault never signs anything here; it records what the issuer and device signed. `principalId`
-   * is the principal a passkey-signed invite acts for; a browser invitation names its own. A device admitted for a
-   * principal other than the owner gets its `device_principal` row. */
+   * is the principal a passkey-signed invite acts for, or the bot a `principal`-issued invite names; a browser
+   * invitation names its own. A device admitted for a principal other than the owner gets its `device_principal` row.
+   * A `principal`-issued invite (a bot's client, TEAMS-DESIGN §10) is admitted only for that bot, active and sponsored,
+   * and only when its signer is a current browser of someone who manages bots (`account.bots`) now. */
   private admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
@@ -2712,6 +2800,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     // A device revoked by its person's removal vouches only for what it issued before then (`issuerVouching`), never
     // for a device enrolling now, whatever binding time that device claims.
     if (input.invite.issuer.kind === 'device' && this.deviceGrant(input.invite.issuer.deviceId)?.revokedAt !== null) return publicError('INVALID_DEVICE_INVITE', 'Device invite is invalid or its issuer cannot delegate it');
+    if (input.invite.issuer.kind === 'principal') {
+      const { principalId, signer } = input.invite.issuer;
+      const bot = this.ctx.storage.sql.exec<{ sponsor_principal: string | null }>("SELECT sponsor_principal FROM principals WHERE principal_id = ? AND kind = 'bot' AND status = 'active'", principalId).toArray()[0];
+      const signerRecord = this.deviceGrant(signer.deviceId);
+      if (principalId !== input.principalId || !bot?.sponsor_principal || !signerRecord || signerRecord.revokedAt !== null
+        || whyAccount(this.activeRole(this.verifier().authorPrincipal(signer.deviceId)), 'account.bots') !== null) {
+        return publicError('INVALID_DEVICE_INVITE', 'A bot’s client must be signed by a current browser of an Owner or Admin, for an active bot with a sponsor');
+      }
+    }
     if (!verifyDeviceGrantRecord(record, rootPublicKey, now, (deviceId) => this.deviceGrant(deviceId))) return publicError('INVALID_DEVICE_INVITE', 'Device invite is invalid or its issuer cannot delegate it');
     const invitation = this.browserInvitation(invite.inviteId, now);
     if (invite.kind === 'browser' && input.invite.issuer.kind === 'device' && !invitation) {
@@ -5908,15 +6005,22 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation.startsWith('mcp.')) {
-          const connections = userMcpConnections(env, body.userId);
+          // `owner`: the person whose connection a hosting machine runs (TEAMS-DESIGN §13), reached only while that
+          // connection is pinned to this machine; absent, the account's store.
+          const owner = typeof body.payload.owner === 'string' ? body.payload.owner : body.userId;
+          const connections = userMcpConnections(env, owner);
+          if (owner !== body.userId) {
+            const pinned = await connections.get(owner, String(body.payload.connectionId ?? ''));
+            if (pinned?.target.kind !== 'machine' || pinned.target.machineId !== body.machineId) throw new Error('A machine reaches a person\'s MCP connection only while it is pinned to that machine');
+          }
           let value: unknown;
           switch (body.operation) {
             case 'mcp.connections.status': {
               if (body.payload.status === undefined) {
-                value = await connections.get(body.userId, String(body.payload.connectionId ?? ''));
+                value = await connections.get(owner, String(body.payload.connectionId ?? ''));
               } else {
                 value = await connections.recordStatus({
-                  principalId: body.userId,
+                  principalId: owner,
                   connectionId: String(body.payload.connectionId ?? ''),
                   observedRevision: Number(body.payload.observedRevision ?? -1),
                   status: String(body.payload.status) as Parameters<UserMcpConnectionsDO['recordStatus']>[0]['status'],
@@ -5929,7 +6033,7 @@ const worker = {
             }
             case 'mcp.audit.append':
               value = await connections.appendAudit({
-                principalId: body.userId,
+                principalId: owner,
                 projectId: typeof body.payload.projectId === 'string' ? body.payload.projectId : null,
                 connectionId: String(body.payload.connectionId ?? ''),
                 machineId: body.machineId,
