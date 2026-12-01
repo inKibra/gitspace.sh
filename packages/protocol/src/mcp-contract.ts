@@ -47,10 +47,21 @@ export const mcpStdioTransportSchema = z.object({
 });
 export type McpStdioTransport = z.infer<typeof mcpStdioTransportSchema>;
 
+/** How GitSpace signs in to an OAuth-protected server. Absent: the client registers itself (dynamic registration).
+ * `metadata-document`: the client id is the account's client metadata document URL, for authorization servers that
+ * advertise support. `preregistered`: a client registered in advance; its secret is write-only, kept sealed in the
+ * vault and sent to the token endpoint, and `hasSecret` says whether one is stored. */
+export const mcpSignInSchema = z.discriminatedUnion('method', [
+  z.object({ method: z.literal('metadata-document') }),
+  z.object({ method: z.literal('preregistered'), clientId: z.string().trim().min(1).max(512), hasSecret: z.boolean() }),
+]);
+export type McpSignIn = z.infer<typeof mcpSignInSchema>;
+
 export const mcpHttpTransportSchema = z.object({
   type: z.literal('http'),
   url: z.string().url().max(8_192),
   headers: z.array(mcpHeaderBindingSchema).max(128),
+  signIn: mcpSignInSchema.optional(),
 });
 export type McpHttpTransport = z.infer<typeof mcpHttpTransportSchema>;
 
@@ -58,6 +69,7 @@ export const mcpSseTransportSchema = z.object({
   type: z.literal('sse'),
   url: z.string().url().max(8_192),
   headers: z.array(mcpHeaderBindingSchema).max(128),
+  signIn: mcpSignInSchema.optional(),
 });
 export type McpSseTransport = z.infer<typeof mcpSseTransportSchema>;
 
@@ -263,6 +275,10 @@ export type McpAuditEvent = z.infer<typeof mcpAuditEventSchema>;
 const SecretReferenceCodec = wire.object({ source: wire.literal('project'), name: wire.string });
 const EnvironmentBindingCodec = wire.object({ name: wire.string, secret: SecretReferenceCodec });
 const HeaderBindingCodec = wire.object({ name: wire.string, secret: SecretReferenceCodec });
+const McpSignInCodec = wire.union([
+  wire.object({ method: wire.literal('metadata-document') }),
+  wire.object({ method: wire.literal('preregistered'), clientId: wire.string, hasSecret: wire.boolean }),
+]);
 const McpCustomExecutionTargetCodec = wire.union([
   wire.object({ kind: wire.literal('workspace') }),
   wire.object({ kind: wire.literal('machine'), machineId: wire.string }),
@@ -274,8 +290,8 @@ export const McpExecutionTargetCodec = wire.union([
 ]);
 const McpCustomTransportCodec = wire.union([
   wire.object({ type: wire.literal('stdio'), command: wire.string, args: wire.array(wire.string), cwd: wire.nullable(wire.string), environment: wire.array(EnvironmentBindingCodec) }),
-  wire.object({ type: wire.literal('http'), url: wire.string, headers: wire.array(HeaderBindingCodec) }),
-  wire.object({ type: wire.literal('sse'), url: wire.string, headers: wire.array(HeaderBindingCodec) }),
+  wire.object({ type: wire.literal('http'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
+  wire.object({ type: wire.literal('sse'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
 ]);
 export const ComposioToolPolicyCodec = wire.object({
   groups: wire.object({ readOnly: wire.boolean, write: wire.boolean, destructive: wire.boolean }),
@@ -284,8 +300,8 @@ export const ComposioToolPolicyCodec = wire.object({
 });
 export const McpTransportCodec = wire.union([
   wire.object({ type: wire.literal('stdio'), command: wire.string, args: wire.array(wire.string), cwd: wire.nullable(wire.string), environment: wire.array(EnvironmentBindingCodec) }),
-  wire.object({ type: wire.literal('http'), url: wire.string, headers: wire.array(HeaderBindingCodec) }),
-  wire.object({ type: wire.literal('sse'), url: wire.string, headers: wire.array(HeaderBindingCodec) }),
+  wire.object({ type: wire.literal('http'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
+  wire.object({ type: wire.literal('sse'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
   wire.object({ type: wire.literal('composio'), toolkit: wire.string, connectedAccountId: wire.string, toolPolicy: ComposioToolPolicyCodec }),
 ]);
 export const McpConnectionDraftCodec = wire.object({

@@ -1302,16 +1302,18 @@ export const listMcpConnectionsContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** `clientSecret` is the write-only secret of a pre-registered OAuth client (`transport.signIn.hasSecret`); it is sealed
+ * in the vault and never returned. On update, omitting it keeps the stored secret while the address and client id stay. */
 export const createMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connection: McpConnectionDraftCodec }))
+  .input(wire.object({ connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
   .output(McpConnectionViewCodec)
   .errors({ McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const updateMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number, connection: McpConnectionDraftCodec }))
+  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number, connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();

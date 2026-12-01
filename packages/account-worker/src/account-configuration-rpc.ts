@@ -1,6 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
-import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type ProjectMcpGrant } from '@gitspace/protocol';
+import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpTransport, type ProjectMcpGrant } from '@gitspace/protocol';
 import {
   listProjectSecretsContract,
   putProjectSecretContract,
@@ -75,7 +75,7 @@ import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConn
 import { acrossRelease } from './release-worker.js';
 import { automationFailureMessage } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
-import { probeMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
+import { mcpOAuthGranted, probeMcpSignIn, resetMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
 import { signComposioState } from './application.js';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
 import { RuntimeToolResultSchema, RuntimeJsonSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
@@ -133,9 +133,21 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   /** A Streamable HTTP or SSE server that answers with an OAuth challenge, while no grant is stored for it, is marked
    * for sign-in. An unreachable server keeps the status it had. */
   const noteSignIn = async (saved: McpConnection): Promise<McpConnection> => {
-    if (!saved.enabled || (saved.transport.type !== 'http' && saved.transport.type !== 'sse') || await vault.getMcpOAuth(saved.id) !== null) return saved;
+    if (!saved.enabled || (saved.transport.type !== 'http' && saved.transport.type !== 'sse') || await mcpOAuthGranted(env, saved.id)) return saved;
     const { challenged } = await probeMcpSignIn(saved.transport.url).catch(() => ({ challenged: false }));
     return challenged ? connections.recordStatus({ principalId, connectionId: saved.id, observedRevision: saved.revision, status: 'sign-in-required', message: 'Sign in to connect' }) : saved;
+  };
+  /** The server and client a grant belongs to: the address and the configured sign-in, secret presence included. */
+  const signInTarget = (transport: McpTransport): string | null => transport.type === 'http' || transport.type === 'sse'
+    ? JSON.stringify([transport.url, transport.signIn?.method ?? null, transport.signIn?.method === 'preregistered' ? [transport.signIn.clientId, transport.signIn.hasSecret] : null])
+    : null;
+  /** A client secret is given only for a pre-registered client that has one, and must be given unless the stored one
+   * belongs to the same address and client. */
+  const checkClientSecret = (transport: McpTransport, clientSecret: string | undefined, keepsStored: boolean): void => {
+    const signIn = transport.type === 'http' || transport.type === 'sse' ? transport.signIn : undefined;
+    const wanted = signIn?.method === 'preregistered' && signIn.hasSecret;
+    if (clientSecret !== undefined && (!wanted || clientSecret.trim() === '')) throw new McpConnectionValidationError('clientSecret', wanted ? 'The client secret cannot be empty' : 'A client secret belongs only to a pre-registered client that has one');
+    if (wanted && clientSecret === undefined && !keepsStored) throw new McpConnectionValidationError('clientSecret', 'Enter the client secret. A stored one is reused only for the same server address and client id.');
   };
   const listSecrets = server.implement(listProjectSecretsContract).handler(async ({ input, errors }) => {
     try {
@@ -365,7 +377,11 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const createConnection = server.implement(createMcpConnectionContract).handler(async ({ input, errors }) => {
     try {
-      return ok(mcpConnectionView(await noteSignIn(await connections.create(principalId, input.connection as McpConnectionDraft))));
+      const draft = input.connection as McpConnectionDraft;
+      checkClientSecret(draft.transport, input.clientSecret, false);
+      const saved = await connections.create(principalId, draft);
+      if (saved.transport.type === 'http' || saved.transport.type === 'sse') await resetMcpSignIn(env, saved.id, saved.transport.signIn, input.clientSecret ?? null);
+      return ok(mcpConnectionView(await noteSignIn(saved)));
     } catch (error) {
       if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
       return err(errors.OperationFailed({ operation: 'createConnection', message: error instanceof Error ? error.message : String(error) }));
@@ -374,11 +390,14 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const updateConnection = server.implement(updateMcpConnectionContract).handler(async ({ input, errors }) => {
     try {
       const before = await connection(input.connectionId);
-      const saved = await connections.update(principalId, input.connectionId, input.expectedRevision, input.connection as McpConnectionDraft);
-      // A grant belongs to the server it was issued for; it is never sent to a changed address.
-      const previous = before.transport.type === 'http' || before.transport.type === 'sse' ? before.transport.url : null;
-      const next = saved.transport.type === 'http' || saved.transport.type === 'sse' ? saved.transport.url : null;
-      if (previous !== next) await vault.deleteMcpOAuth(saved.id);
+      const draft = input.connection as McpConnectionDraft;
+      const sameTarget = signInTarget(before.transport) === signInTarget(draft.transport);
+      checkClientSecret(draft.transport, input.clientSecret, sameTarget);
+      const saved = await connections.update(principalId, input.connectionId, input.expectedRevision, draft);
+      // A grant or client belongs to the server and client it was issued for; neither is reused once they change.
+      if (!sameTarget || input.clientSecret !== undefined) {
+        await resetMcpSignIn(env, saved.id, saved.transport.type === 'http' || saved.transport.type === 'sse' ? saved.transport.signIn : undefined, input.clientSecret ?? null);
+      }
       return ok(mcpConnectionView(await noteSignIn(saved)));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));

@@ -1590,7 +1590,7 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     catalogError={catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : undefined}
     assignmentsLoading={grantsLoading || grantError !== null}
     error={errors || undefined}
-    onCreate={async (connection) => { await configurationResult(rpcClient.mcp.connections.create({ connection })); await refresh(); }}
+    onCreate={async (connection, clientSecret) => { await configurationResult(rpcClient.mcp.connections.create({ connection, ...(clientSecret === undefined ? {} : { clientSecret }) })); await refresh(); }}
     onUpdate={async (connectionId, expectedRevision, connection) => { await configurationResult(rpcClient.mcp.connections.update({ connectionId, expectedRevision, connection })); await refresh(); }}
     onDelete={async (connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.connections.delete({ connectionId, expectedRevision })); await refresh(); }}
     onSignIn={async (connectionId) => (await configurationResult(rpcClient.mcp.connections.signIn({ connectionId }))).authorizationUrl}

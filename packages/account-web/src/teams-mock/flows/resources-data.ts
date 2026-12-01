@@ -63,14 +63,16 @@ export interface CatalogEntry {
   /** Scopes a team token must carry. */
   scopes?: readonly string[];
 }
-export type TeamAuth = 'oauth' | 'token' | 'none';
-export const TEAM_AUTH_LABEL: Readonly<Record<TeamAuth, string>> = { oauth: 'Sign in as the team (OAuth app)', token: 'API token', none: 'No sign-in' };
+/** `oauth` registers GitSpace with the server automatically; `metadata-document` names GitSpace by its client metadata
+ * document; `client` uses a client id and secret registered with the server in advance. */
+export type TeamAuth = 'oauth' | 'metadata-document' | 'client' | 'token' | 'none';
+export const TEAM_AUTH_LABEL: Readonly<Record<TeamAuth, string>> = { oauth: 'Sign in as the team (OAuth app)', 'metadata-document': 'Sign in with GitSpace’s client document', client: 'Sign in with a client id and secret', token: 'API token', none: 'No sign-in' };
 export const TEAM_CATALOG: readonly CatalogEntry[] = [
   { id: 'github', name: 'GitHub', detail: 'Issues, pull requests and Actions across crumb-co', tab: 'mcp', auth: ['oauth', 'token'], site: 'github.com', tokenPrefix: ['github_pat_', GITHUB_CLASSIC_TOKEN], scopes: ['repo', 'read:org'] },
   { id: 'linear', name: 'Linear', detail: 'The team’s issues and cycles', tab: 'mcp', auth: ['oauth', 'token'], site: 'linear.app', tokenPrefix: ['lin_api_'] },
   { id: 'sentry', name: 'Sentry', detail: 'Errors and releases for crumb-co projects', tab: 'mcp', auth: ['token'], site: 'sentry.io', tokenPrefix: ['sntrys_'], scopes: ['project:read', 'event:read', 'org:read'] },
   { id: 'slack-app', name: 'Slack app', detail: 'GitSpace for Slack: posts to channels, answers @GitSpace', tab: 'mcp', auth: ['oauth'], site: 'slack.com' },
-  { id: 'custom', name: 'Custom MCP server', detail: 'Any MCP server by its URL (Streamable HTTP)', tab: 'mcp', auth: ['oauth', 'token', 'none'], site: '' },
+  { id: 'custom', name: 'Custom MCP server', detail: 'Any MCP server by its URL (Streamable HTTP)', tab: 'mcp', auth: ['oauth', 'metadata-document', 'client', 'token', 'none'], site: '' },
 ];
 export const COMPOSIO_CATALOG: readonly CatalogEntry[] = [
   { id: 'gdrive', name: 'Google Drive', detail: 'Shared drives: invoices, menus, supplier sheets', tab: 'composio', auth: ['oauth'], site: 'accounts.google.com' },

@@ -12,6 +12,7 @@ import type { AuditChange } from '@gitspace/protocol/audit';
 import type { CredentialVaultResult } from './application.js';
 import { stepUpConfirmation, type StepUpGrant } from './passkeys.js';
 import { acrossRelease } from './release-worker.js';
+import { MCP_CLIENT_METADATA_PATH, mcpClientMetadataDocument } from './mcp-oauth.js';
 
 /**
  * The OAuth authorization server for the account's `/mcp` (MCP authorization, 2026-07-28; docs/GITSPACE-MCP-CAPABILITY-MATRIX.md
@@ -615,13 +616,17 @@ async function boundedBody(request: Request): Promise<Uint8Array | null> {
  * The OAuth routes on the account origin: protected resource metadata (RFC 9728) at
  * `/.well-known/oauth-protected-resource[/mcp]`, authorization server metadata (RFC 8414) at
  * `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, the consent page
- * `/oauth/consent` (served by `frontend`, never framed) and its API `/v1/mcp-oauth/consent/(view|decide)`.
+ * `/oauth/consent` (served by `frontend`, never framed) and its API `/v1/mcp-oauth/consent/(view|decide)`. Also the
+ * client metadata document GitSpace signs in to other MCP servers with (`MCP_CLIENT_METADATA_PATH`), which is public.
  */
 export async function serveMcpAuthorization(request: Request, env: Env, frontend: (request: Request) => Promise<Response>): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   const issuer = new URL(env.ACCOUNT_URL).origin;
   const resource = `${issuer}/mcp`;
+  if (path === MCP_CLIENT_METADATA_PATH) {
+    return request.method === 'GET' || request.method === 'HEAD' ? mcpClientMetadataDocument(env) : new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
   const metadata = path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp' || path === '/.well-known/oauth-authorization-server';
   if ((metadata || path === '/oauth/register' || path === '/oauth/token') && request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (metadata) {

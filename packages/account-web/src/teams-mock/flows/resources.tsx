@@ -719,6 +719,8 @@ export function TeamPluginFlow({ tab, onClose }: { tab: 'composio' | 'mcp'; onCl
   const [token, setToken] = useState('');
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [tokenOk, setTokenOk] = useState(false);
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [checks, setChecks] = useState(0);
   const [projects, setProjects] = useState<ReadonlySet<string>>(new Set(['crumb']));
   const name = entry?.id === 'custom' ? (/^https:\/\/([^/:]+)/.exec(url.trim())?.[1] ?? 'Custom MCP server') : entry?.name ?? '';
@@ -737,12 +739,13 @@ export function TeamPluginFlow({ tab, onClose }: { tab: 'composio' | 'mcp'; onCl
       setTokenOk(true);
     });
   };
-  const signReady = entry?.id === 'custom' && !serverOk ? false : mode === 'oauth' ? signedAs !== null : mode === 'token' ? tokenOk : true;
+  const oauthMode = mode === 'oauth' || mode === 'metadata-document' || mode === 'client';
+  const signReady = entry?.id === 'custom' && !serverOk ? false : oauthMode ? signedAs !== null : mode === 'token' ? tokenOk : true;
   const blocked = tab === 'composio' && !composioOn;
   const next = (): void => {
     if (step < 3) { setStep(step + 1); return; }
     const id = `team-${pick}-${Date.now().toString(36)}`;
-    const plugin: Plugin = { id, name, tab, owner: { scope: 'account' }, auth: tab === 'composio' ? 'Team Composio account' : mode === 'oauth' ? `Signed in as ${signedAs?.label ?? 'the team'}` : mode === 'token' ? 'Service token' : 'No sign-in',
+    const plugin: Plugin = { id, name, tab, owner: { scope: 'account' }, auth: tab === 'composio' ? 'Team Composio account' : oauthMode ? `Signed in as ${signedAs?.label ?? 'the team'}${mode === 'client' ? ` · client ${clientId.trim()}` : mode === 'metadata-document' ? ' · client document' : ''}` : mode === 'token' ? 'Service token' : 'No sign-in',
       detail: entry?.id === 'custom' ? url.trim() : entry?.detail ?? '', status: 'connected', lastUsed: 'never', calls: 0 };
     plugins.set([...plugins.get(), plugin]);
     const all = projectSettings.get();
@@ -766,9 +769,11 @@ export function TeamPluginFlow({ tab, onClose }: { tab: 'composio' | 'mcp'; onCl
     {!done && step === 1 && entry ? <>
       {entry.id === 'custom' ? <ServerCheck url={url} onUrl={setUrl} ok={serverOk} onOk={setServerOk} /> : null}
       {entry.id !== 'custom' || serverOk ? <>
-        {modes.length > 1 ? <ChoiceCards label="How it signs in" value={mode} onChange={(id) => { if (id === 'oauth' || id === 'token' || id === 'none') { setAuth(id); setSignedAs(null); } }}
-          choices={modes.map((candidate) => ({ id: candidate, title: TEAM_AUTH_LABEL[candidate], detail: candidate === 'oauth' ? `${entry.id === 'github' ? 'Install GitSpace for Crumb & Co on the organisation' : 'An admin signs in once, as the team'}; tokens refresh themselves` : candidate === 'token' ? 'A service account’s token, stored write-only in the team vault' : 'Anyone who can reach the URL can call it. Only for servers that are public by design.', icon: candidate === 'oauth' ? Link03 : candidate === 'token' ? Key01 : Lock01 }))} /> : null}
-        {mode === 'oauth' ? <SignInStep site={entry.site || (/^https:\/\/([^/]+)/.exec(url.trim())?.[1] ?? 'the server')} url={entry.id === 'custom' ? `${url.trim().replace(/\/mcp$/, '')}/authorize?client_id=gitspace-crumbco` : entry.id === 'slack-app' ? 'https://slack.com/oauth/v2/authorize?client_id=gitspace' : `https://${entry.site}/oauth/authorize?client_id=gitspace-crumbco`}
+        {modes.length > 1 ? <ChoiceCards label="How it signs in" value={mode} onChange={(id) => { const picked = modes.find((candidate) => candidate === id); if (picked) { setAuth(picked); setSignedAs(null); } }}
+          choices={modes.map((candidate) => ({ id: candidate, title: TEAM_AUTH_LABEL[candidate], detail: candidate === 'oauth' ? `${entry.id === 'github' ? 'Install GitSpace for Crumb & Co on the organisation' : 'An admin signs in once, as the team; GitSpace registers itself with the server'}; tokens refresh themselves` : candidate === 'metadata-document' ? 'For servers that accept a client metadata document: GitSpace is named by crumbco.gitspace.sh/oauth/mcp-client.json, nothing to register' : candidate === 'client' ? 'For servers that need a client registered in advance (Slack’s MCP server does): paste its id and secret; the secret is stored write-only' : candidate === 'token' ? 'A service account’s token, stored write-only in the team vault' : 'Anyone who can reach the URL can call it. Only for servers that are public by design.', icon: candidate === 'oauth' ? Link03 : candidate === 'metadata-document' ? Code01 : candidate === 'token' || candidate === 'client' ? Key01 : Lock01 }))} /> : null}
+        {mode === 'client' ? <InputGroup><InputField index={1} label="Client ID" value={clientId} onChange={(value) => { setClientId(value); setSignedAs(null); }} placeholder="From the server’s app settings" /><InputField index={2} label="Client secret" type="password" autoComplete="off" value={clientSecret} onChange={(value) => { setClientSecret(value); setSignedAs(null); }} placeholder="Leave empty for a public client" /></InputGroup> : null}
+        {mode === 'client' ? <Hint>Register the redirect URL https://crumbco.gitspace.sh/v1/mcp/oauth/callback with the server’s app.</Hint> : null}
+        {oauthMode && (mode !== 'client' || clientId.trim()) ? <SignInStep site={entry.site || (/^https:\/\/([^/]+)/.exec(url.trim())?.[1] ?? 'the server')} url={entry.id === 'custom' ? `${url.trim().replace(/\/mcp$/, '')}/authorize?client_id=${mode === 'client' ? encodeURIComponent(clientId.trim()) : mode === 'metadata-document' ? encodeURIComponent('https://crumbco.gitspace.sh/oauth/mcp-client.json') : 'gitspace-crumbco'}` : entry.id === 'slack-app' ? 'https://slack.com/oauth/v2/authorize?client_id=gitspace' : `https://${entry.site}/oauth/authorize?client_id=gitspace-crumbco`}
           what={entry.id === 'slack-app' ? 'post in channels it’s invited to and answer @GitSpace' : `act for ${ACCOUNT_NAME}`} accounts={teamAccounts(entry, viewer)} signedAs={signedAs} onSignedIn={setSignedAs} /> : null}
         {mode === 'token' ? <div className="flex flex-col gap-2">
           <div className="flex items-end gap-2">
@@ -787,7 +792,7 @@ export function TeamPluginFlow({ tab, onClose }: { tab: 'composio' | 'mcp'; onCl
       <UnseenProjects userId={viewer.id} />
       <Hint>{projects.size ? `${listNames([...projects])}: switched on in ${projects.size === 1 ? 'its' : 'their'} settings › Plugins, which ${projects.size === 1 ? 'its' : 'their'} Leads can change.` : 'None: it’s set up for the team but no project uses it until one switches it on.'}</Hint>
     </> : null}
-    {!done && step === 3 ? <Summary rows={[['Plugin', name], ['Sign-in', tab === 'composio' ? `Composio link as ${signedAs?.label ?? 'the team'}` : mode === 'oauth' ? `OAuth as ${signedAs?.label ?? 'the team'}` : mode === 'token' ? 'Service token (write-only)' : 'None'], ['Projects', projects.size ? listNames([...projects]) : 'None yet'], ['Acts as', `${ACCOUNT_NAME}; actions read “${name} via GitSpace”`]]} /> : null}
+    {!done && step === 3 ? <Summary rows={[['Plugin', name], ['Sign-in', tab === 'composio' ? `Composio link as ${signedAs?.label ?? 'the team'}` : mode === 'oauth' ? `OAuth as ${signedAs?.label ?? 'the team'}` : mode === 'metadata-document' ? `OAuth as ${signedAs?.label ?? 'the team'} · GitSpace’s client document` : mode === 'client' ? `OAuth as ${signedAs?.label ?? 'the team'} · client ${clientId.trim()}${clientSecret ? ' with secret (write-only)' : ''}` : mode === 'token' ? 'Service token (write-only)' : 'None'], ['Projects', projects.size ? listNames([...projects]) : 'None yet'], ['Acts as', `${ACCOUNT_NAME}; actions read “${name} via GitSpace”`]]} /> : null}
   </FlowDialog>;
 }
 

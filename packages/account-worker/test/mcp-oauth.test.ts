@@ -130,3 +130,134 @@ describe('MCP sign-in for custom plugins', () => {
     expect(received).toEqual(['']);
   });
 });
+
+/** An MCP server whose authorization server at `auth.<host>` offers registration, a client metadata document when
+ * `metadataDocument`, and accepts only the clients in `clients` (id → secret, '' for a public client). The token
+ * endpoint fetches a URL client id's metadata document the way an authorization server does. */
+function clientServer(host: string, options: { metadataDocument: boolean; clients: Record<string, string> }) {
+  const mcp = `https://${host}/mcp`;
+  const issuer = `https://auth.${host}`;
+  const token = `token-${host}`;
+  const seen = { registrations: 0, bearer: [] as string[], tokenAuthorization: [] as string[], tokenClientIds: [] as string[], documents: [] as unknown[] };
+  network.use(
+    http.post(mcp, async ({ request }) => {
+      const authorization = request.headers.get('authorization') ?? '';
+      seen.bearer.push(authorization);
+      if (authorization !== `Bearer ${token}`) {
+        return new HttpResponse(null, { status: 401, headers: { 'www-authenticate': `Bearer resource_metadata="https://${host}/.well-known/oauth-protected-resource/mcp"` } });
+      }
+      const message = z.object({ id: z.union([z.number(), z.string()]).optional(), method: z.string() }).parse(await request.json());
+      if (message.id === undefined) return new HttpResponse(null, { status: 202 });
+      if (message.method === 'server/discover') return HttpResponse.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
+      const result = message.method === 'initialize'
+        ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: host, version: '1.0.0' } }
+        : { tools: [{ name: 'list_channels', inputSchema: { type: 'object' } }] };
+      return HttpResponse.json({ jsonrpc: '2.0', id: message.id, result });
+    }),
+    http.get(`https://${host}/.well-known/oauth-protected-resource/mcp`, () => HttpResponse.json({ resource: mcp, authorization_servers: [issuer] })),
+    http.get(`${issuer}/.well-known/oauth-authorization-server`, () => HttpResponse.json({
+      issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, registration_endpoint: `${issuer}/register`,
+      response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'], client_id_metadata_document_supported: options.metadataDocument,
+    })),
+    http.post(`${issuer}/register`, async ({ request }) => {
+      seen.registrations += 1;
+      return HttpResponse.json({ ...z.record(z.string(), z.unknown()).parse(await request.json()), client_id: 'registered' }, { status: 201 });
+    }),
+    http.post(`${issuer}/token`, async ({ request }) => {
+      const form = new URLSearchParams(await request.text());
+      const authorization = request.headers.get('authorization') ?? '';
+      seen.tokenAuthorization.push(authorization);
+      const [basicId, basicSecret] = authorization.startsWith('Basic ') ? atob(authorization.slice(6)).split(':') : [null, null];
+      const clientId = basicId ?? form.get('client_id') ?? '';
+      seen.tokenClientIds.push(clientId);
+      if (clientId.startsWith('https://')) {
+        const document = z.looseObject({ client_id: z.string(), redirect_uris: z.array(z.string()) }).parse(await (await SELF.fetch(clientId)).json());
+        seen.documents.push(document);
+        if (document.client_id !== clientId || !document.redirect_uris.includes(form.get('redirect_uri') ?? '')) return HttpResponse.json({ error: 'invalid_client' }, { status: 401 });
+      } else if (options.clients[clientId] === undefined || options.clients[clientId] !== (basicSecret ?? form.get('client_secret') ?? '')) {
+        return HttpResponse.json({ error: 'invalid_client' }, { status: 401 });
+      }
+      if (form.get('code') !== 'code-1') return HttpResponse.json({ error: 'invalid_grant' }, { status: 400 });
+      return HttpResponse.json({ access_token: token, token_type: 'Bearer', expires_in: 3600 });
+    }),
+  );
+  return { mcp, issuer, seen };
+}
+
+const signInStarted = z.object({ status: z.literal('ok'), value: z.object({ authorizationUrl: z.string() }) });
+
+async function finishSignIn(authorizationUrl: string): Promise<Response> {
+  const callback = new URL('/v1/mcp/oauth/callback', env.ACCOUNT_URL);
+  callback.searchParams.set('code', 'code-1');
+  callback.searchParams.set('state', new URL(authorizationUrl).searchParams.get('state') ?? '');
+  return SELF.fetch(callback);
+}
+
+describe('MCP sign-in with a chosen client', () => {
+  it('signs in with a pre-registered client, sending its secret by client_secret_basic and never registering', async () => {
+    const rpc = await signedRpc();
+    const server = clientServer('riverbend.test', { metadataDocument: true, clients: { 'riverbend-client': 'riverbend-secret' } });
+    const created = await rpc('mcp.connections.create', {
+      connection: { id: 'riverbend', label: 'Riverbend', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'preregistered', clientId: 'riverbend-client', hasSecret: true } }, timeoutMs: 5_000 },
+      clientSecret: 'riverbend-secret',
+    });
+    expect(created).toMatchObject({ status: 'ok', value: { status: 'sign-in-required', transport: { signIn: { method: 'preregistered', clientId: 'riverbend-client', hasSecret: true } } } });
+    expect(JSON.stringify(created)).not.toContain('riverbend-secret');
+
+    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'riverbend' }));
+    expect(new URL(started.value.authorizationUrl).searchParams.get('client_id')).toBe('riverbend-client');
+    expect((await finishSignIn(started.value.authorizationUrl)).status).toBe(200);
+
+    expect(server.seen.registrations).toBe(0);
+    expect(server.seen.tokenAuthorization).toEqual([`Basic ${btoa('riverbend-client:riverbend-secret')}`]);
+    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'riverbend' })).value.status).toBe('ready');
+    expect(JSON.stringify(await rpc('mcp.connections.list'))).not.toContain('riverbend-secret');
+  });
+
+  it('signs in with the account client metadata document, which the authorization server fetches', async () => {
+    const rpc = await signedRpc();
+    const server = clientServer('meadowlark.test', { metadataDocument: true, clients: {} });
+    connectionView.parse(await rpc('mcp.connections.create', { connection: { id: 'meadowlark', label: 'Meadowlark', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
+    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'meadowlark' }));
+    const documentUrl = new URL('/oauth/mcp-client.json', env.ACCOUNT_URL).href;
+    expect(new URL(started.value.authorizationUrl).searchParams.get('client_id')).toBe(documentUrl);
+    expect((await finishSignIn(started.value.authorizationUrl)).status).toBe(200);
+
+    expect(server.seen.registrations).toBe(0);
+    expect(server.seen.tokenClientIds).toEqual([documentUrl]);
+    expect(server.seen.documents).toEqual([expect.objectContaining({ client_id: documentUrl, redirect_uris: [new URL('/v1/mcp/oauth/callback', env.ACCOUNT_URL).href], token_endpoint_auth_method: 'none' })]);
+    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'meadowlark' })).value.status).toBe('ready');
+  });
+
+  it('refuses a metadata-document sign-in to a server that does not accept one, without registering', async () => {
+    const rpc = await signedRpc();
+    const server = clientServer('northwind.test', { metadataDocument: false, clients: {} });
+    connectionView.parse(await rpc('mcp.connections.create', { connection: { id: 'northwind', label: 'Northwind', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
+    expect(JSON.stringify(await rpc('mcp.connections.signIn', { connectionId: 'northwind' }))).toContain('does not accept a client metadata document');
+    expect(server.seen.registrations).toBe(0);
+  });
+
+  it('never reuses a pre-registered client or its grant for a changed server address', async () => {
+    const rpc = await signedRpc();
+    const first = clientServer('ledger.test', { metadataDocument: false, clients: { 'ledger-client': 'first-secret' } });
+    const second = clientServer('acme.test', { metadataDocument: false, clients: { 'ledger-client': 'second-secret' } });
+    const draft = { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: first.mcp, headers: [], signIn: { method: 'preregistered', clientId: 'ledger-client', hasSecret: true } }, timeoutMs: 5_000 };
+    connectionView.parse(await rpc('mcp.connections.create', { connection: draft, clientSecret: 'first-secret' }));
+    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
+    const ready = connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'ledger' }));
+    expect(ready.value.status).toBe('ready');
+
+    const moved = { ...draft, transport: { ...draft.transport, url: second.mcp } };
+    const refused = await rpc('mcp.connections.update', { connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved });
+    expect(refused).toMatchObject({ status: 'error' });
+    expect(JSON.stringify(refused)).toContain('Enter the client secret');
+
+    const updated = connectionView.parse(await rpc('mcp.connections.update', { connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved, clientSecret: 'second-secret' }));
+    expect(updated.value.status).toBe('sign-in-required');
+    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
+    expect(second.seen.tokenAuthorization).toEqual([`Basic ${btoa('ledger-client:second-secret')}`]);
+    expect(second.seen.bearer).not.toContain('Bearer token-ledger.test');
+    expect(second.seen.registrations).toBe(0);
+  });
+});

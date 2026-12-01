@@ -1,17 +1,24 @@
 import { accountObject } from './account-objects.js';
 import { auth, extractWWWAuthenticateParams, LATEST_PROTOCOL_VERSION, type Client, type OAuthClientInformationMixed, type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type OAuthTokens } from '@modelcontextprotocol/client';
-import { OAuthClientInformationFullSchema, OAuthMetadataSchema, OAuthProtectedResourceMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema } from '@modelcontextprotocol/core';
-import type { McpConnection, McpConnectionStatus } from '@gitspace/protocol';
+import { OAuthClientInformationFullSchema, OAuthClientInformationSchema, OAuthMetadataSchema, OAuthProtectedResourceMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema } from '@modelcontextprotocol/core';
+import type { McpConnection, McpConnectionStatus, McpSignIn } from '@gitspace/protocol';
 import { z } from 'zod';
 import type { CredentialVaultDO } from './application.js';
 import { connectMcp, mcpServerIdentity } from './mcp-client.js';
 
 export const MCP_OAUTH_CALLBACK_PATH = '/v1/mcp/oauth/callback';
+/** The account's public OAuth client metadata document; its URL is the client id of `metadata-document` sign-ins. */
+export const MCP_CLIENT_METADATA_PATH = '/oauth/mcp-client.json';
 const SIGN_IN_SECONDS = 600;
 
-/** What the vault keeps per connection. The client registration is reused while it names the current callback. */
+/** What the vault keeps per connection. `signIn` is the connection's configured client (absent: dynamic registration)
+ * and outlives every invalidation; `client` is the registration in use, reused while it names the current callback. */
 const recordSchema = z.object({
-  client: OAuthClientInformationFullSchema.optional(),
+  signIn: z.discriminatedUnion('method', [
+    z.object({ method: z.literal('metadata-document') }),
+    z.object({ method: z.literal('preregistered'), client_id: z.string(), client_secret: z.string().optional() }),
+  ]).optional(),
+  client: z.union([OAuthClientInformationFullSchema, OAuthClientInformationSchema]).optional(),
   tokens: OAuthTokensSchema.optional(),
   codeVerifier: z.string().optional(),
   discovery: z.object({
@@ -33,20 +40,39 @@ class VaultOAuthProvider implements OAuthClientProvider {
     private readonly vault: DurableObjectStub<CredentialVaultDO>,
     private readonly connectionId: string,
     private readonly callback: string,
+    private readonly metadataDocument: string,
     private record: McpOAuthRecord,
     private readonly mode: Mode,
     private readonly signInState: string | null,
   ) {}
   get redirectUrl(): string { return this.callback; }
+  get clientMetadataUrl(): string | undefined { return this.record.signIn?.method === 'metadata-document' ? this.metadataDocument : undefined; }
   get clientMetadata(): OAuthClientMetadata {
-    return { client_name: 'GitSpace', redirect_uris: [this.callback], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' };
+    const secret = this.record.signIn?.method === 'preregistered' && this.record.signIn.client_secret !== undefined;
+    return { client_name: 'GitSpace', redirect_uris: [this.callback], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: secret ? 'client_secret_basic' : 'none' };
   }
   state(): string { return this.signInState ?? crypto.randomUUID(); }
+  /** A pre-registered client is used as configured. A metadata-document sign-in never falls back to registration: the
+   * SDK reads this after saving discovery, so an authorization server without support is refused before registering. */
   clientInformation(): OAuthClientInformationMixed | undefined {
-    return this.record.client?.redirect_uris.includes(this.callback) ? this.record.client : undefined;
+    const { signIn, client, discovery } = this.record;
+    if (signIn?.method === 'preregistered') {
+      return signIn.client_secret === undefined
+        ? { client_id: signIn.client_id, token_endpoint_auth_method: 'none' }
+        : { client_id: signIn.client_id, client_secret: signIn.client_secret, token_endpoint_auth_method: 'client_secret_basic' };
+    }
+    if (signIn?.method === 'metadata-document') {
+      if (client?.client_id === this.metadataDocument) return client;
+      if (discovery?.authorizationServerMetadata?.client_id_metadata_document_supported !== true) {
+        throw new Error('This server does not accept a client metadata document. Choose another sign-in method in the plugin settings.');
+      }
+      return undefined;
+    }
+    return client && 'redirect_uris' in client && client.redirect_uris.includes(this.callback) ? client : undefined;
   }
   async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
-    this.record = { ...this.record, client: OAuthClientInformationFullSchema.parse(client) };
+    if (this.record.signIn?.method === 'preregistered') return;
+    this.record = { ...this.record, client: recordSchema.shape.client.unwrap().parse(client) };
     await this.save();
   }
   tokens(): OAuthTokens | undefined { return this.record.tokens; }
@@ -65,8 +91,8 @@ class VaultOAuthProvider implements OAuthClientProvider {
     return this.record.codeVerifier;
   }
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
-    const { client, tokens, codeVerifier, discovery } = this.record;
-    const next: McpOAuthRecord = {};
+    const { signIn, client, tokens, codeVerifier, discovery } = this.record;
+    const next: McpOAuthRecord = signIn ? { signIn } : {};
     if (scope !== 'all') {
       if (client && scope !== 'client') next.client = client;
       if (tokens && scope !== 'tokens') next.tokens = tokens;
@@ -84,11 +110,47 @@ class VaultOAuthProvider implements OAuthClientProvider {
   private async save(): Promise<void> { await this.vault.putMcpOAuth(this.connectionId, JSON.stringify(this.record)); }
 }
 
+async function storedRecord(vault: DurableObjectStub<CredentialVaultDO>, connectionId: string): Promise<McpOAuthRecord> {
+  const stored = await vault.getMcpOAuth(connectionId);
+  return stored === null ? {} : recordSchema.parse(JSON.parse(stored));
+}
+
 async function provider(env: Env, connectionId: string, mode: Mode, signInState: string | null = null): Promise<VaultOAuthProvider> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const stored = await vault.getMcpOAuth(connectionId);
-  const record = stored === null ? {} : recordSchema.parse(JSON.parse(stored));
-  return new VaultOAuthProvider(vault, connectionId, new URL(MCP_OAUTH_CALLBACK_PATH, env.ACCOUNT_URL).href, record, mode, signInState);
+  return new VaultOAuthProvider(vault, connectionId, new URL(MCP_OAUTH_CALLBACK_PATH, env.ACCOUNT_URL).href, new URL(MCP_CLIENT_METADATA_PATH, env.ACCOUNT_URL).href, await storedRecord(vault, connectionId), mode, signInState);
+}
+
+/** Replaces a connection's sign-in configuration. Its client registration, tokens and pending sign-in are dropped, so
+ * a grant or client is never reused for a changed server address or client. */
+export async function resetMcpSignIn(env: Env, connectionId: string, signIn: McpSignIn | undefined, clientSecret: string | null): Promise<void> {
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  await vault.deleteMcpOAuth(connectionId);
+  if (!signIn) return;
+  const record: McpOAuthRecord = {
+    signIn: signIn.method === 'metadata-document'
+      ? { method: 'metadata-document' }
+      : { method: 'preregistered', client_id: signIn.clientId, ...(clientSecret === null ? {} : { client_secret: clientSecret }) },
+  };
+  await vault.putMcpOAuth(connectionId, JSON.stringify(record));
+}
+
+/** Whether the vault holds tokens for the connection. */
+export async function mcpOAuthGranted(env: Env, connectionId: string): Promise<boolean> {
+  return (await storedRecord(accountObject(env.CREDENTIALS, env.ACCOUNT_ID), connectionId)).tokens !== undefined;
+}
+
+/** The client metadata document served at `MCP_CLIENT_METADATA_PATH`: a public client whose id is the document's URL. */
+export function mcpClientMetadataDocument(env: Env): Response {
+  const clientId = new URL(MCP_CLIENT_METADATA_PATH, env.ACCOUNT_URL).href;
+  return Response.json({
+    client_id: clientId,
+    client_name: 'GitSpace',
+    client_uri: new URL('/', env.ACCOUNT_URL).href,
+    redirect_uris: [new URL(MCP_OAUTH_CALLBACK_PATH, env.ACCOUNT_URL).href],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  }, { headers: { 'cache-control': 'public, max-age=300' } });
 }
 
 /** For agent calls: the stored grant, refreshed when the server rejects it. Without one the transport throws

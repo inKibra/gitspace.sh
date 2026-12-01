@@ -63,7 +63,8 @@ export interface PluginsPageProps {
   catalogError?: string;
   assignmentsLoading?: boolean;
   error?: string;
-  onCreate(connection: McpConnectionDraftInput): Promise<void>;
+  /** `clientSecret` is a pre-registered OAuth client's secret, sent once and never shown again. */
+  onCreate(connection: McpConnectionDraftInput, clientSecret: string | undefined): Promise<void>;
   onUpdate(connectionId: string, expectedRevision: number, connection: McpConnectionDraftInput): Promise<void>;
   onDelete(connectionId: string, expectedRevision: number): Promise<void>;
   /** Starts OAuth sign-in for a Streamable HTTP or SSE plugin: the page to open, or null when none is needed. */
@@ -83,6 +84,7 @@ export interface PluginsPageProps {
 }
 
 type Transport = 'stdio' | 'http' | 'sse';
+type SignInMethod = 'auto' | 'metadata-document' | 'preregistered';
 type Target = 'workspace' | 'machine';
 
 const SearchGlyph = glyph(SearchMd);
@@ -161,6 +163,9 @@ export function PluginsPage(props: PluginsPageProps) {
   const [command, setCommand] = useState('');
   const [args, setArgs] = useState('[]');
   const [url, setUrl] = useState('');
+  const [signInMethod, setSignInMethod] = useState<SignInMethod>('auto');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [secretBindings, setSecretBindings] = useState('');
   const [timeoutMs, setTimeoutMs] = useState('30000');
   const [composioTools, setComposioTools] = useState<readonly ComposioPluginToolRpcView[]>([]);
@@ -211,10 +216,12 @@ export function PluginsPage(props: PluginsPageProps) {
   const createCustom = async () => settle('create-custom', async () => {
     const selectedTarget = target === 'workspace' ? { kind: 'workspace' as const } : { kind: 'machine' as const, machineId };
     if (selectedTarget.kind === 'machine' && !selectedTarget.machineId) throw new Error('Choose the machine that can reach this MCP server.');
+    const secret = transport !== 'stdio' && signInMethod === 'preregistered' && clientSecret.trim() ? clientSecret.trim() : undefined;
+    const signIn = signInMethod === 'auto' ? {} : { signIn: signInMethod === 'metadata-document' ? { method: 'metadata-document' as const } : { method: 'preregistered' as const, clientId: clientId.trim(), hasSecret: secret !== undefined } };
     const nextTransport: McpConnectionDraftInput['transport'] = transport === 'stdio'
       ? { type: 'stdio', command: command.trim(), args: JSON.parse(args) as string[], cwd: null, environment: bindings(secretBindings) }
-      : { type: transport, url: url.trim(), headers: bindings(secretBindings) };
-    await props.onCreate({ id: id.trim(), label: label.trim(), enabled: true, target: selectedTarget, transport: nextTransport, timeoutMs: Number(timeoutMs) });
+      : { type: transport, url: url.trim(), headers: bindings(secretBindings), ...signIn };
+    await props.onCreate({ id: id.trim(), label: label.trim(), enabled: true, target: selectedTarget, transport: nextTransport, timeoutMs: Number(timeoutMs) }, secret);
     setCreatingCustom(false);
   });
 
@@ -370,6 +377,8 @@ export function PluginsPage(props: PluginsPageProps) {
       <InputGroup className="w-full"><InputField index={0} label="Connection ID" placeholder="Stable lowercase identifier used by project grants" value={id} onChange={setId} /><InputField index={1} label="Display label" value={label} onChange={setLabel} /></InputGroup>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><Labeled label="Execution target"><Select value={target} onValueChange={(value) => setTarget(value as Target)}><SelectTrigger aria-label="Execution target" />{selectOptions([{ value: 'machine', label: 'Pinned machine' }, { value: 'workspace', label: 'Workspace sandbox' }])}</Select></Labeled>{target === 'machine' ? <Labeled label="Machine"><Select value={machineId} onValueChange={setMachineId}><SelectTrigger aria-label="Machine" />{selectOptions(props.machines.map((machine) => ({ value: machine.id, label: `${machine.label} · ${machine.state}` })))}</Select></Labeled> : null}<Labeled label="Transport"><Select value={transport} onValueChange={(value) => setTransport(value as Transport)}><SelectTrigger aria-label="Transport" />{selectOptions([{ value: 'http', label: 'Streamable HTTP' }, { value: 'stdio', label: 'stdio command' }, { value: 'sse', label: 'SSE' }])}</Select></Labeled></div>
       <InputGroup className="w-full">{transport === 'stdio' ? <InputField index={0} label="Command" placeholder="Pinned bunx/npx package or an absolute executable path" value={command} onChange={setCommand} /> : <InputField index={0} label="MCP URL" placeholder="http://127.0.0.1:29979/mcp" value={url} onChange={setUrl} type="url" />}<InputField index={1} label="Timeout (ms)" type="number" min="0" max="600000" value={timeoutMs} onChange={setTimeoutMs} /></InputGroup>
+      {transport !== 'stdio' ? <Labeled label="OAuth sign-in" description={signInMethod === 'auto' ? 'Used only if the server asks for sign-in. GitSpace registers itself with the server’s authorization server.' : signInMethod === 'metadata-document' ? `The server’s authorization server reads GitSpace’s client from ${new URL('/oauth/mcp-client.json', window.location.origin).href}. Only for servers that accept a client metadata document.` : `Register ${new URL('/v1/mcp/oauth/callback', window.location.origin).href} as the client’s redirect URL. The secret is stored encrypted and never shown again.`}><Select value={signInMethod} onValueChange={(value) => setSignInMethod(value as SignInMethod)}><SelectTrigger aria-label="OAuth sign-in" />{selectOptions([{ value: 'auto', label: 'Register automatically' }, { value: 'metadata-document', label: 'Client metadata document' }, { value: 'preregistered', label: 'Client registered in advance' }])}</Select></Labeled> : null}
+      {transport !== 'stdio' && signInMethod === 'preregistered' ? <InputGroup className="w-full"><InputField index={0} label="Client ID" value={clientId} onChange={setClientId} /><InputField index={1} label="Client secret" type="password" autoComplete="off" placeholder="Leave empty for a public client" value={clientSecret} onChange={setClientSecret} /></InputGroup> : null}
       {transport === 'stdio' ? <Labeled label="Arguments" description="JSON array. Package versions or commits must be exact."><MultilineField label="Arguments" value={args} onChange={setArgs} /></Labeled> : null}
       <Labeled label={transport === 'stdio' ? 'Environment secret references' : 'Header secret references'} description="One DESTINATION=PROJECT_SECRET binding per line. Values remain write-only."><MultilineField label={transport === 'stdio' ? 'Environment secret references' : 'Header secret references'} value={secretBindings} onChange={setSecretBindings} placeholder={transport === 'stdio' ? 'API_KEY=PLUGIN_API_KEY' : 'Authorization=PLUGIN_AUTHORIZATION'} /></Labeled>
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}

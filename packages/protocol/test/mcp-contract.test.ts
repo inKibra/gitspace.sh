@@ -107,4 +107,20 @@ describe('MCP protocol records', () => {
     });
     expect(grant.enabled).toBe(false);
   });
+
+  it('names a sign-in client on HTTP and SSE drafts without ever carrying its secret', () => {
+    const draft = {
+      id: 'slack',
+      label: 'Slack',
+      enabled: true,
+      target: { kind: 'workspace' as const },
+      transport: { type: 'http', url: 'https://mcp.slack.test/mcp', headers: [], signIn: { method: 'preregistered', clientId: 'crumb-client', hasSecret: true, clientSecret: 'shh' } },
+      timeoutMs: 5_000,
+    };
+    const parsed = mcpConnectionDraftSchema.parse(draft);
+    expect(parsed.transport).toEqual({ type: 'http', url: 'https://mcp.slack.test/mcp', headers: [], signIn: { method: 'preregistered', clientId: 'crumb-client', hasSecret: true } });
+    expect(mcpConnectionDraftSchema.safeParse({ ...draft, transport: { ...draft.transport, signIn: { method: 'preregistered', clientId: ' ', hasSecret: false } } }).success).toBe(false);
+    expect(mcpConnectionDraftSchema.parse({ ...draft, transport: { type: 'sse', url: 'https://mcp.slack.test/sse', headers: [], signIn: { method: 'metadata-document' } } }).transport).toMatchObject({ signIn: { method: 'metadata-document' } });
+    expect(mcpConnectionDraftSchema.parse({ ...draft, transport: { type: 'http', url: 'https://mcp.slack.test/mcp', headers: [] } }).transport).not.toHaveProperty('signIn');
+  });
 });
