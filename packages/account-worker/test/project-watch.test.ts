@@ -16,6 +16,7 @@ import type { AutomationTurnReport } from '../src/project-automations.js';
 import { readRuntimeHistory, type RuntimeHistoryReadResult } from '../src/runtime-transcript-reader.js';
 import { RuntimeHistoryReadArgumentsSchema } from '@gitspace/protocol-runtime';
 import type { WorkspaceReport } from '@gitspace/protocol-workspace';
+import { recordPrompt, type TurnActor } from '../src/turn-starters.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -139,6 +140,41 @@ test('a steered instruction reaches the running turn at its next model call, and
       await f.settle();
       expect(f.requests).toEqual(['Run the tests.', 'Instruction from the project agent:\n\nAlso rename the bucket.']);
       expect(f.reports).toEqual([{ onDone: 'quiet', to: f.identity.projectId, report: { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, name: 'FEAT-33', requestId: 'start:steer', outcome: 'finished', excerpt: 'Tests pass, and the bucket is renamed.', source: { conversationId: expect.any(String), ordinal: expect.any(Number), characters: 38 } } }]);
+    } finally { await f.runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a person\'s prompt records its starter and MCP client, a steer joins the running turn\'s prompts, and a later prompt starts its own turn', async () => {
+  await runInDurableObject(room(), async (_instance, ctx) => {
+    const f = await watchFixture(ctx);
+    const maya = { principalId: 'p-maya', via: 'Pixel CLI', deviceId: 'device-maya' }, jules = { principalId: 'p-jules', via: null, deviceId: 'device-jules' };
+    const prompt = (requestId: string, text: string, actor: TurnActor) => recordPrompt(ctx.storage, f.runtime, { requestId, text, steer: true, actor, ...f.identity }, () => f.runtime.submit({ ...f.identity, requestId, text, whenBusy: 'steer' }, actor.deviceId ?? undefined));
+    try {
+      const tool = Promise.withResolvers<void>();
+      const first = f.call('bash', { command: 'pnpm test' }, tool.promise);
+      f.reply('Tests pass.');
+      expect((await prompt('maya-1', `Run the tests. ${'x'.repeat(200)}`, maya)).audit).toEqual({
+        actor: 'p-maya', action: 'prompt.submit', subject: null, via: 'Pixel CLI', viaDevice: 'device-maya', projectId: f.identity.projectId, workspaceId: f.identity.workspaceId,
+        detail: { turn: 'maya-1', excerpt: `Run the tests. ${'x'.repeat(125)}` },
+      });
+      await first.requested.promise;
+      expect((await prompt('jules-1', 'Also rename the bucket.', jules)).audit).toMatchObject({ actor: 'p-jules', action: 'prompt.steer', via: null, detail: { turn: 'maya-1' } });
+      tool.resolve();
+      await f.settle();
+      f.reply('Renamed.');
+      expect((await prompt('jules-2', 'Rename it back.', jules)).audit).toMatchObject({ action: 'prompt.submit', detail: { turn: 'jules-2' } });
+      await f.settle();
+      // A retried prompt records and audits nothing again.
+      expect((await prompt('jules-2', 'Rename it back.', jules)).audit).toBeNull();
+      expect(ctx.storage.sql.exec('SELECT request_id, principal_id, via, device_id FROM turn_starters ORDER BY rowid').toArray()).toEqual([
+        { request_id: 'maya-1', principal_id: 'p-maya', via: 'Pixel CLI', device_id: 'device-maya' },
+        { request_id: 'jules-2', principal_id: 'p-jules', via: null, device_id: 'device-jules' },
+      ]);
+      expect(ctx.storage.sql.exec('SELECT request_id, turn_id, principal_id FROM turn_prompts ORDER BY rowid').toArray()).toEqual([
+        { request_id: 'maya-1', turn_id: 'maya-1', principal_id: 'p-maya' },
+        { request_id: 'jules-1', turn_id: 'maya-1', principal_id: 'p-jules' },
+        { request_id: 'jules-2', turn_id: 'jules-2', principal_id: 'p-jules' },
+      ]);
     } finally { await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });

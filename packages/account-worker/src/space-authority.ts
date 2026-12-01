@@ -40,6 +40,8 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { cancelAutomationTurn, submitAutomationTurn } from './automation-turns.js';
+import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, type TurnActor } from './turn-starters.js';
+import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
 import { z } from 'zod';
@@ -211,7 +213,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake' }): Promise<RuntimeAccepted> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const runtime = await this.getRuntime(identity);
-    return startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy: input.whenBusy }), { name: input.name, from: input.from, onDone: input.onDone });
+    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, ...identity };
+    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy: input.whenBusy }), { name: input.name, from: input.from, onDone: input.onDone }))).result;
   }
 
   /** The turn the project agent or the stack's head started here; the runtime opens only while that turn runs. */
@@ -914,8 +917,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** Moves this workspace's phase within the phase rule (never ahead of the workspace it is stacked on, never behind one
    * stacked on it); the project records it after. `expected`, when given, is the phase the mover last read: a phase
-   * that changed since is refused. Repeating the current phase is never refused. */
-  async setWorkspacePhase(raw: unknown, phase: WorkspacePhase, expected?: WorkspacePhase): Promise<CloudWorkspaceDefinition> {
+   * that changed since is refused. Repeating the current phase is never refused. `by` moved it (an agent's move is its
+   * turn's starter's, `requestId` that turn); a move that changes the phase writes their audit row (best effort, Q-A6). */
+  async setWorkspacePhase(raw: unknown, phase: WorkspacePhase, expected?: WorkspacePhase, by: TurnActor & { requestId?: string | null } = SYSTEM_TURN_ACTOR): Promise<CloudWorkspaceDefinition> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const current = authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
     if (current.projectLifecycle === 'archived') throw new Error('Cannot write workspace for archived project');
@@ -930,6 +934,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const recorded = structuredClone(result);
     result[Symbol.dispose]();
     this.adopt(recorded);
+    if (current.phase !== phase) {
+      this.ctx.waitUntil(appendAuditBestEffort(this.env, {
+        actor: by.principalId, action: 'phase.move', subject: null, via: by.via, viaDevice: by.deviceId, projectId: identity.projectId, workspaceId: identity.workspaceId,
+        detail: { workspace: recorded.name, from: current.phase ?? 'plan', to: phase, turn: by.requestId ?? null },
+      }));
+    }
     return recorded;
   }
 
@@ -1097,10 +1107,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   async runtimeDraft(raw: unknown, actor: { deviceId: string }) { const input = RuntimeDraftSaveInputSchema.parse(raw); return (await this.getRuntime(input)).saveDraft(input, actor.deviceId); }
   /** A message naming captures (`capture://<id>`) reaches the agent with each one's summary after its text
-   * (`browser-capture-agent.ts`). */
-  async runtimeSubmit(raw: unknown, actor?: { deviceId: string }) {
+   * (`browser-capture-agent.ts`). `actor` is the person who sent it; a message with none (a machine's) is the system's. */
+  async runtimeSubmit(raw: unknown, actor: TurnActor = SYSTEM_TURN_ACTOR) {
     const input = RuntimeSubmitInputSchema.parse(raw), runtime = await this.getRuntime(input);
-    return runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, actor?.deviceId);
+    const deviceId = actor.deviceId ?? undefined;
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
+      async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
+    this.auditPrompt(audit, input);
+    return result;
+  }
+  /** A prompt's audit row, naming its workspace, written after the prompt is taken (best effort, Q-A6). */
+  private auditPrompt(audit: AuditChange | null, identity: RuntimeIdentity): void {
+    if (audit === null) return;
+    this.ctx.waitUntil((async () => {
+      const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).then(found => found?.name ?? null, () => null);
+      await appendAuditBestEffort(this.env, { ...audit, detail: { ...audit.detail, workspace } });
+    })());
   }
   /** You asked from your Chrome's saved-capture card (`browser-relay.ts`) for a capture's steps to be replayed: the main
    * conversation hears it (`capture-replay`) and replays it with web_browser. A capture this workspace does not keep is
@@ -1155,9 +1177,19 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** A finite JSON body: the events of one bounded read, never a held-open stream. */
   async runtimeEvents(raw: unknown): Promise<Response> { const input = RuntimeWatchInputSchema.parse(raw); return Response.json(await (await this.getRuntime(input)).events(input.after)); }
 
-  async runtimeSession(raw: unknown, actor: { canApprove: boolean; deviceId?: string }): Promise<Response> {
-    const input = RuntimeSessionInputSchema.parse(raw);
-    return Response.json(await (await this.getRuntime(input)).session(input.conversationId, input.command, actor.canApprove, actor.deviceId));
+  /** `by` is the person who sent the command; a command with none (a machine's, the inspector's) is the system's. A
+   * person's phase move is applied here, as them, before the runtime's own move finds the workspace already there. */
+  async runtimeSession(raw: unknown, actor: { canApprove: boolean; by?: TurnActor }): Promise<Response> {
+    const input = RuntimeSessionInputSchema.parse(raw), runtime = await this.getRuntime(input), by = actor.by ?? SYSTEM_TURN_ACTOR;
+    const deviceId = by.deviceId ?? undefined;
+    if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
+    if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId));
+    // A prompt sent with no request id gets one here, which its records and the conversation share.
+    const command = { ...input.command, requestId: input.command.requestId ?? crypto.randomUUID() };
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId },
+      () => runtime.session(input.conversationId, command, actor.canApprove, deviceId));
+    this.auditPrompt(audit, input);
+    return Response.json(result);
   }
   async runtimeServices(raw: unknown) {
     const input = RuntimeServiceInputSchema.parse(raw);
@@ -1458,7 +1490,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeAutomationSubmit(raw: unknown) {
     const input = RuntimeIdentitySchema.extend({ requestId: z.string().startsWith(AUTOMATION_REQUEST_PREFIX), text: z.string().min(1), role: z.string().min(1).optional(), whenBusy: z.enum(['steer', 'followUp']).default('steer') }).parse(raw);
     await this.runtimeAccess(input, true);
-    return submitAutomationTurn(this.ctx.storage, await this.getRuntime(input), { requestId: input.requestId, text: input.text, whenBusy: input.whenBusy, ...(input.role === undefined ? {} : { role: input.role }) });
+    const runtime = await this.getRuntime(input);
+    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, projectId: input.projectId, workspaceId: input.workspaceId };
+    return (await recordPrompt(this.ctx.storage, runtime, prompt, () => submitAutomationTurn(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, whenBusy: input.whenBusy, ...(input.role === undefined ? {} : { role: input.role }) }))).result;
   }
 
   /** A run's batch grew while its instruction waits in the inbox, behind the running turn or for its next tool boundary:

@@ -64,8 +64,9 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const submit = server.implement(runtimeSubmitContract).handler(observed('runtime.submit', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
-      return ok(await authority.runtimeSubmit(input, { deviceId }));
+      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
+      // An MCP client's prompt names the client by its device label (Q-A8).
+      return ok(await authority.runtimeSubmit(input, { principalId, via: device.kind === 'client' ? device.label : null, deviceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'submit cloud conversation', message: message(error) })); }
   }));
   const cancel = server.implement(runtimeCancelContract).handler(observed('runtime.cancel', async ({ input, errors }) => {
@@ -112,7 +113,8 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       // A prompt's or a staged answer's approval of a proposed plan moves the workspace into Code.
       const approvesPlan = resolved.type === 'prompt' || resolved.type === 'stageAnswer';
       const canApprove = deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && (!approvesPlan || refusal('phase.code') === null);
-      return ok(RuntimeSessionResultSchema.parse(await (await authority.runtimeSession({ ...input, command: resolved }, { deviceId, canApprove })).json()));
+      const by = { principalId, via: device.kind === 'client' ? device.label : null, deviceId };
+      return ok(RuntimeSessionResultSchema.parse(await (await authority.runtimeSession({ ...input, command: resolved }, { by, canApprove })).json()));
     } catch (error) { return err(errors.OperationFailed({ operation: 'control cloud session', message: message(error) })); }
   }));
   const services = server.implement(runtimeServicesContract).handler(observed('runtime.services', async ({ input, errors }) => {

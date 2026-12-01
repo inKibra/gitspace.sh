@@ -45,6 +45,8 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
+import { currentTurnStarter, principalRefusal } from './turn-starters.js';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
@@ -1018,8 +1020,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       }
       if (input.tool === 'space_phase') {
         const { phase } = RuntimeSpacePhaseArgumentsSchema.parse(input.args);
-        // The workspace object enforces the phase rule against its stack; the runtime's workspace document drives this agent.
-        const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase);
+        // The agent moves as the person who started its turn, with their project role; a turn no person started is the
+        // system's, which may move it. The workspace object enforces the phase rule against its stack; the runtime's
+        // workspace document drives this agent.
+        const starter = await currentTurnStarter(ctx.storage, options.runtime());
+        const refused = starter.principalId === SYSTEM_ACTOR ? null : await principalRefusal(env, starter.principalId, identity.projectId, `phase.${phase}`);
+        if (refused !== null) throw new Error(`This turn moves as the person who started it. ${refused}`);
+        const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, undefined, starter);
         await options.runtime().session(input.conversationId, { type: 'setWorkspacePhase', phase });
         return completed(input, workspace);
       }

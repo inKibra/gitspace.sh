@@ -14,6 +14,7 @@ import type { ProjectAuthorityDO } from './project-authority.js';
 import { refreshProjectRemote } from './project-remote.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 import { forgetTenantScope } from './tenant-store.js';
+import type { TurnActor } from './turn-starters.js';
 
 type ProjectAuthority = DurableObjectStub<ProjectAuthorityDO>;
 type SpaceAuthority = DurableObjectStub<SpaceAuthorityDO>;
@@ -826,9 +827,10 @@ export async function dismissCloudOperation(env: Env, userId: string, projectId:
 }
 
 /** Moves a workspace's phase within the phase rule: the workspace object applies it, then its project records it.
- * `expected` is the phase the mover last read; a phase that changed since is refused. */
-export async function setCloudWorkspacePhase(env: Env, userId: string, identity: RuntimeIdentity, phase: WorkspacePhase, expected?: WorkspacePhase): Promise<CloudWorkspaceDefinition> {
-  return accountObject(env.SPACE_AUTHORITY, `${userId}:${identity.workspaceId}`).setWorkspacePhase(identity, phase, expected);
+ * `expected` is the phase the mover last read; a phase that changed since is refused. `by` moved it; the system when
+ * absent. */
+export async function setCloudWorkspacePhase(env: Env, userId: string, identity: RuntimeIdentity, phase: WorkspacePhase, expected?: WorkspacePhase, by?: TurnActor & { requestId: string | null }): Promise<CloudWorkspaceDefinition> {
+  return accountObject(env.SPACE_AUTHORITY, `${userId}:${identity.workspaceId}`).setWorkspacePhase(identity, phase, expected, by);
 }
 
 /** How long a caller that needs a change done before it goes on (an agent's tool call, an automation) waits for it. */

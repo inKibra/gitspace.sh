@@ -34,6 +34,9 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_project_watch(id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)');
   // Automation runs submitted here whose turn's end has not reached the project's automations (automation-turns.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
+  // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
 }
 
 /** A workspace created from another workspace starts each repository the two share from that workspace's whole

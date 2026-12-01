@@ -23,6 +23,9 @@ import type { ProfileDecision } from '@gitspace/runtime-core/inference';
 import { GhostDO, type GhostAgentReply, type GhostAgentRequest } from '../src/ghost.js';
 import type { ChatterAuthor, ChatterPost } from '@gitspace/protocol/chatter-contract';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
+import { CredentialVaultDO } from '../src/application.js';
+import { actAs } from './principals.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 
@@ -446,6 +449,63 @@ test('the agent\'s space_phase keeps the phase rule: it never moves past the wor
     } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   expect((await authority.getWorkspace('phase-member'))?.phase).toBe('code');
+});
+
+/** A project with one workspace in Plan, and a Designer and an Engineer in it. */
+async function starterProject(projectId: string) {
+  await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(19)) });
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.bootstrap({ id: projectId, name: 'Starter rule', repositoryReference: null, baseBranch: 'main', createdBy: 'test' });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(project.revision, 'active'));
+  await authority.putWorkspace({ id: 'starter-workspace', projectId, kind: 'worktree', name: 'Gift cards', branch: 'gift-cards', phase: 'plan', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  const people = { designer: `p-designer-${crypto.randomUUID()}`, engineer: `p-engineer-${crypto.randomUUID()}` };
+  for (const [roleId, principalId] of Object.entries(people)) {
+    await actAs(`device-${principalId}`, principalId, 'member');
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  }
+  return { identity: RuntimeIdentitySchema.parse({ projectId, workspaceId: 'starter-workspace' }), people };
+}
+
+test('an agent moves the phase as the person who started its turn: a Designer\'s turn may not move into Code, an Engineer\'s may', async () => {
+  const { identity, people } = await starterProject('starter-role');
+  const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    try {
+      for (const [principalId, outcome] of [[people.designer, 'failed'], [people.engineer, 'completed']] as const) {
+        await recordPrompt(ctx.storage, runtime, { requestId: `turn-${principalId}`, text: 'Build it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, async () => undefined);
+        const result = await invoke('space_phase', { phase: 'code' });
+        expect(result.status, text(result)).toBe(outcome);
+        if (outcome === 'failed') expect(text(result)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Code');
+      }
+      await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action === 'phase.move')).toEqual([
+        expect.objectContaining({ actor: people.engineer, viaDevice: `device-${people.engineer}`, workspaceId: 'starter-workspace', detail: { workspace: 'Gift cards', from: 'plan', to: 'code', turn: `turn-${people.engineer}` } }),
+      ]));
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  audited.mockRestore();
+});
+
+test('an automation\'s turn moves the phase as the system, after a Designer\'s turn, and so does a turn with no recorded starter', async () => {
+  const { identity, people } = await starterProject('starter-system');
+  const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-system:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    try {
+      // A workspace whose turns were taken before starters were recorded moves as the system.
+      const unrecorded = await invoke('space_phase', { phase: 'review' });
+      expect(unrecorded.status, text(unrecorded)).toBe('completed');
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, async () => undefined);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, async () => undefined);
+      const moved = await invoke('space_phase', { phase: 'code' });
+      expect(moved.status, text(moved)).toBe('completed');
+      expect((await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).toBe('code');
+      await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action === 'phase.move').map(change => [change.actor, change.detail.to, change.detail.turn])).toEqual([
+        ['system', 'review', null], ['system', 'code', 'automation:nightly'],
+      ]));
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  audited.mockRestore();
 });
 
 test('agents write and edit their own workspace artifacts through drive:// in the cloud', async () => {

@@ -2119,6 +2119,21 @@ describe('project actions by project role', () => {
     expect(session.mock.calls.map(([, actor]) => actor.canApprove)).toEqual([false, true, true]);
   });
 
+  it('names the person who sent a prompt and, for an API client, the client by its device label', async () => {
+    const owner = await account(capabilities);
+    const client = await account(capabilities, 'client');
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockImplementation(() => Promise.reject(new Error('submitted')));
+    const session = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSession').mockImplementation(() => Promise.reject(new Error('reached the session')));
+    for (const fixture of [owner, client]) {
+      await call(fixture, 'runtime.submit', { projectId, workspaceId: spaceId, requestId: 'r-1', text: 'Ship it' });
+      await call(fixture, 'runtime.session', { projectId, workspaceId: spaceId, command: { type: 'prompt', text: 'Ship it' } });
+    }
+    const expected = [{ principalId: owner.userId, via: null, deviceId: owner.deviceId }, { principalId: owner.userId, via: 'Browser', deviceId: client.deviceId }];
+    expect(submitted.mock.calls.map(([, actor]) => actor)).toEqual(expected);
+    expect(session.mock.calls.map(([, actor]) => actor.by)).toEqual(expected);
+  });
+
   it('runs cloud/destroy only for a project role that approves the environment', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
