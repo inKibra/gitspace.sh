@@ -456,14 +456,14 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     } catch (error) { return err(errors.OperationFailed({ operation: 'assign inference profile', message: message(error) })); }
   });
 
-  const configuration = configurationCloudProcedures(env, userId, deviceId, origin);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, principalId, origin);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId);
   return server.router({
-    runtime: runtimeCloudProcedures(env, userId, deviceId),
+    runtime: runtimeCloudProcedures(env, userId, deviceId, principalId),
     inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
     speech: speechCloudProcedures(env, userId, deviceId),
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
-    chatter: chatterCloudProcedures(env, userId, deviceId),
+    chatter: chatterCloudProcedures(env, userId, deviceId, principalId),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, ...lifecycle.workspace }, incidents: { record: recordIncident },
@@ -471,8 +471,8 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     storageIncidents: storageIncidentProcedures(env, requireAdministration),
     github: githubCloudProcedures(env, requireAdministration),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
-    inspector: inspectorCloudProcedures(env, userId, currentDevice),
-    environment: { ...environmentCloudProcedures(env, userId, deviceId, currentDevice, () => requireAdministration('lifecycle.control')), state: environmentState },
+    inspector: inspectorCloudProcedures(env, userId, principalId, currentDevice),
+    environment: { ...environmentCloudProcedures(env, userId, deviceId, principalId, currentDevice, () => requireAdministration('lifecycle.control')), state: environmentState },
   });
 }
 

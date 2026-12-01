@@ -189,7 +189,8 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     case 'runtime.session': {
       if (operation === 'runtime.submit') return access.authority.runtimeSubmit(payload);
       if (operation === 'runtime.cancel') return access.authority.runtimeCancel(payload);
-      if (operation === 'runtime.answer') return access.authority.runtimeAnswer(payload, { deviceId: machineId, kind: 'machine', canApprove: false, lifecycleControl: false });
+      // A machine acts for no principal: it answers as itself, and approves nothing (no lifecycle control).
+      if (operation === 'runtime.answer') return access.authority.runtimeAnswer(payload, { deviceId: machineId, principalId: machineId, kind: 'machine', canApprove: false, lifecycleControl: false });
       const input = RuntimeSessionInputSchema.parse(payload);
       if (['setWorkspacePhase', 'saveAgentDefinition'].includes(input.command.type)) throw new Error('Administrative session changes require the direct device-signed cloud API');
       // Loaded here, not at startup: the account worker's startup is near Cloudflare's limit.

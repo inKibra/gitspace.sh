@@ -72,8 +72,9 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
   return { ...grant, createdAt: new Date(grant.createdAt), updatedAt: new Date(grant.updatedAt) };
 }
 
-/** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. */
-export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, origin: string) {
+/** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
+ * and automation exception changes name `principalId`, the principal the device acts as. */
+export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string, origin: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const secrets = accountObject(env.PROJECT_SECRETS, userId);
@@ -120,7 +121,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const putSecret = server.implement(putProjectSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.put({ ...input, updatedBy: deviceId }));
+      await project(input.projectId); return ok(await secrets.put({ ...input, updatedBy: principalId }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'putSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -141,7 +142,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const putAccountSecret = server.implement(putAccountSecretContract).handler(async ({ input, errors }) => {
     try {
-      return ok(await secrets.putAccount({ ...input, updatedBy: deviceId }));
+      return ok(await secrets.putAccount({ ...input, updatedBy: principalId }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'putAccountSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -276,7 +277,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const putGrant = server.implement(putProjectMcpGrantContract).handler(async ({ input, errors }) => {
     try {
-      await connection(input.connectionId); return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...input, createdBy: deviceId })));
+      await connection(input.connectionId); return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...input, createdBy: principalId })));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
@@ -588,7 +589,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const setAutomationException = server.implement(setAutomationExceptionContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).setException({ ...input, by: deviceId });
+      const outcome = await automations(input.projectId).setException({ ...input, by: principalId });
       if (outcome.status === 'ok') return ok({ exception: outcome.value });
       const refused = outcome.failure;
       if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));

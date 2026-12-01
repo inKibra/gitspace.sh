@@ -195,6 +195,17 @@ export class DeviceVerifier {
     return registry.userId;
   }
 
+  /**
+   * The principal a stored person attribution names; null without a registry. Attributions written before they named
+   * principals hold the acting device's ID, which resolves as `authorizeRequest` resolves it: through its issuer
+   * chain's `device_principal` rows, else to the owner. Any other ID that names no principal resolves the same way.
+   */
+  attributedPrincipal(id: string): string | null {
+    const registry = this.registry;
+    if (!registry) return null;
+    return id === registry.userId || registry.principals?.some((principal) => principal.principalId === id) ? id : this.principal(registry, id);
+  }
+
   /** `maxAgeMs` is the clock window: `SIGNED_UPLOAD_MAX_AGE_MS` only for a buffered `data.put`. */
   authorizeControl(request: unknown, capability: MachineCapability, maxAgeMs: number, now: number): DeviceVerdict<{ machineId: string; generation: number }> {
     if (!this.registry) return reject('VAULT_UNCONFIGURED', 'Vault is not configured', true);
@@ -433,4 +444,14 @@ export async function withDeviceAuthority<T>(env: Env, check: (view: DeviceAutho
     if (fresh) verdict = check(fresh, Date.now());
   }
   return verdict.status === 'ok' ? verdict : { status: 'error', error: verdict.error };
+}
+
+/**
+ * Folds stored person attributions (`DeviceVerifier.attributedPrincipal`) through the isolate's cached registry. A
+ * tenant whose vault has no registry maps no device to another principal, so every ID is then the owner's.
+ */
+export async function attributedPrincipals(env: Env): Promise<(id: string) => string> {
+  const view = await deviceAuthority(env).current();
+  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
+  return (id) => view.attributedPrincipal(id) ?? env.ACCOUNT_ID;
 }

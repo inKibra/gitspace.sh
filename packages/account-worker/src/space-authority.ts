@@ -1086,7 +1086,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * lifecycle control, before the card records the answer and the agent hears it. Approving the batch card of the project
    * agent or a stack's head (`project-answers.ts`) sends each of its answers, as that agent's for this person, before the
    * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. */
-  async runtimeAnswer(raw: unknown, actor: { deviceId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean }) {
+  async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean }) {
     const input = RuntimeAnswerInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const asked = (await runtime.snapshot()).questions.find(item => item.id === input.questionId);
@@ -1095,7 +1095,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const person = actor.kind !== 'machine';
     if (open && asked.kind === 'lifecycle-approval' && asked.lifecycle) {
       const choice = RuntimeLifecycleApprovalAnswerSchema.parse(input.answer);
-      if (choice !== 'not-now') await approveExecutionsAsPerson(this, input, { executionHashes: asked.lifecycle.scripts.map(script => script.hash), scope: choice, person: { deviceId: actor.deviceId, kind: actor.kind, lifecycleControl: actor.lifecycleControl } });
+      if (choice !== 'not-now') await approveExecutionsAsPerson(this, input, { executionHashes: asked.lifecycle.scripts.map(script => script.hash), scope: choice, person: { deviceId: actor.deviceId, principalId: actor.principalId, kind: actor.kind, lifecycleControl: actor.lifecycleControl } });
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.lifecycleControl, person });
     }
     if (open && asked.tool?.name === 'space_workspace') {

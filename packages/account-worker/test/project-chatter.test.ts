@@ -34,7 +34,7 @@ async function project() {
   return projectId;
 }
 
-/** A device enrolled with `scope`, and a signed single-call RPC. */
+/** A device enrolled with `scope`, and a signed single-call RPC carrying its device ID. */
 async function device(scope: DeviceScope, capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt']) {
   const userId = env.ACCOUNT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
@@ -45,13 +45,13 @@ async function device(scope: DeviceScope, capabilities: DeviceCapability[] = ['r
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Client', boundAt: Date.now(), signingPrivateKey: key });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
-  return async (path: string, input: unknown): Promise<unknown> => {
+  return Object.assign(async (path: string, input: unknown): Promise<unknown> => {
     const body = stringify({ v: 1, path, input });
     const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: key });
     const response = await SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature } }));
     const text = await response.text();
     return response.ok ? parse(text) : { status: 'error', http: response.status, text };
-  };
+  }, { deviceId: binding.deviceId });
 }
 
 describe('ProjectChatterDO', () => {
@@ -176,6 +176,32 @@ describe('chatter RPC', () => {
     expect(await workspace('chatter.watch', { projectId: mine })).toMatchObject({ status: 'error' });
     const reader = await device({ kind: 'project', projectId: mine }, ['rpc.read']);
     expect(await reader('chatter.post', { projectId: mine, id: 'y', topic: 'a topic', kind: 'status', text: 'hello' })).toMatchObject({ status: 'error' });
+  });
+
+  it('posts and files issues as the principal the device acts as: the owner, the account ID', async () => {
+    const projectId = await project();
+    const rpc = await device({ kind: 'project', projectId }, ['rpc.read', 'rpc.write', 'session.prompt', 'operator.decide']);
+    expect(await rpc('chatter.post', { projectId, id: 'broke', topic: 'proc watch failed', kind: 'tooling', text: 'proc watch lost the process' }))
+      .toMatchObject({ status: 'ok', value: { post: { author: { kind: 'person', id: env.ACCOUNT_ID } }, topic: { participants: [{ kind: 'person', id: env.ACCOUNT_ID }] } } });
+    expect(await rpc('chatter.fileIssue', { projectId, workspaceId: 'ws-a', key: 'proc watch failed', action: { kind: 'file', excerpt: 'what failed' } })).toMatchObject({ status: 'ok' });
+    expect((await env.ACCOUNT_STATE.getByName('account').listFiledIssues({})).find(issue => issue.id === `chatter:${projectId}:proc watch failed`)?.filedBy).toBe(env.ACCOUNT_ID);
+  });
+
+  it('counts a person once among a topic\'s participants, whether a post named their device (before posts named principals) or their principal', async () => {
+    const projectId = await project();
+    const rpc = await device({ kind: 'project', projectId });
+    const object = env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+    // A post an earlier worker wrote names the device.
+    await object.post({ projectId, id: 'before', topic: 'release notes', kind: 'status', text: 'Moving the changelog.', author: { kind: 'person', id: rpc.deviceId, name: 'Ada' } });
+    expect(await rpc('chatter.post', { projectId, id: 'after', topic: 'release notes', kind: 'status', text: 'Moved it.' }))
+      .toMatchObject({ status: 'ok', value: { topic: { posts: 2, participants: [{ kind: 'person', id: env.ACCOUNT_ID }] } } });
+    // An earlier worker may still list the device beside the principal; reading folds the two.
+    await runInDurableObject(object, (_instance, state) => {
+      const stored = z.array(z.unknown()).parse(JSON.parse(state.storage.sql.exec<{ participants_json: string }>("SELECT participants_json FROM chatter_topics WHERE key = 'release notes'").one().participants_json));
+      const participants = [...stored, { kind: 'person', id: rpc.deviceId, name: 'Ada', posts: 1, lastAt: new Date().toISOString() }];
+      state.storage.sql.exec("UPDATE chatter_topics SET participants_json = ? WHERE key = 'release notes'", JSON.stringify(participants));
+    });
+    expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { topics: [{ key: 'release notes', posts: 2, participants: [{ kind: 'person', id: env.ACCOUNT_ID }] }] } });
   });
 });
 

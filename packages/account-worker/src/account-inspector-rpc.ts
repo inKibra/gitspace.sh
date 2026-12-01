@@ -98,7 +98,8 @@ async function readCloudResource(env: Env, userId: string, source: InspectorClou
   })();
 }
 
-export function inspectorCloudProcedures(env: Env, userId: string, currentDevice: () => Promise<VerifiedDevice>) {
+/** Acceptances, gate waivers, rubric judgments and guide reviews name `principalId`, the principal the calling device acts as. */
+export function inspectorCloudProcedures(env: Env, userId: string, principalId: string, currentDevice: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   const availability = server.implement(inspectorAvailabilityContract).handler(async ({ input, errors }) => {
@@ -234,7 +235,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
       const caller = await currentDevice();
       if (!deviceHasCapability(caller, 'operator.decide')) return err(errors.InspectorState({ resource: 'goal', message: 'Only the person, or a client they let decide as them (operator.decide), accepts or reopens a requirement' }));
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const { goal, entry } = await source.context.setRequirementAcceptance({ ...input.input, ...source.identity }, caller.deviceId);
+      const { goal, entry } = await source.context.setRequirementAcceptance({ ...input.input, ...source.identity }, principalId);
       await source.authority.appendEvent({ scope: 'workspace', entity: 'goal', entityId: goal.id, revision: goal.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId: source.identity.spaceId } });
       return ok(goal);
@@ -264,7 +265,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
     try {
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const caller = requireDeviceAdministration(await currentDevice());
-      const value = await source.context.waiveWorkflowGate({ ...input.input, ...source.identity, actorId: caller.deviceId, actorKind: caller.kind === 'browser' ? 'human' : 'client' });
+      const value = await source.context.waiveWorkflowGate({ ...input.input, ...source.identity, actorId: principalId, actorKind: caller.kind === 'browser' ? 'human' : 'client' });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'workflow', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -293,7 +294,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
     try {
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const caller = requireDeviceAdministration(await currentDevice());
-      const value = await source.context.appendRubricJudgment({ ...input.input, ...source.identity, judgment: { ...input.input.judgment, actorId: caller.deviceId, actorKind: caller.kind === 'browser' ? 'human' : 'client', createdAt: new Date().toISOString() } });
+      const value = await source.context.appendRubricJudgment({ ...input.input, ...source.identity, judgment: { ...input.input.judgment, actorId: principalId, actorKind: caller.kind === 'browser' ? 'human' : 'client', createdAt: new Date().toISOString() } });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'rubric', entityId: value.id, revision: value.revision, operation: 'append', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -407,8 +408,9 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
   const markSectionRead = server.implement(inspectorMarkGuideSectionReadContract).handler(async ({ input, errors }) => {
     try {
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const caller = await currentDevice();
-      const value = await source.context.markGuideSectionRead({ ...input.input, ...source.identity, reviewerId: caller.deviceId });
+      // Throws once the device's grant is revoked or expired.
+      await currentDevice();
+      const value = await source.context.markGuideSectionRead({ ...input.input, ...source.identity, reviewerId: principalId });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -422,8 +424,8 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
   const setApproval = server.implement(inspectorSetGuideApprovalContract).handler(async ({ input, errors }) => {
     try {
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const caller = requireDeviceAdministration(await currentDevice());
-      const value = await source.context.setGuideApproval({ ...input.input, ...source.identity, reviewerId: caller.deviceId });
+      requireDeviceAdministration(await currentDevice());
+      const value = await source.context.setGuideApproval({ ...input.input, ...source.identity, reviewerId: principalId });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {

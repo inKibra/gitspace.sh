@@ -75,12 +75,13 @@ test('a person\'s message journals each decision it carried once, citing the mes
       await f.settle();
       const messageId = await f.messageId(text);
       expect(messageId).toBeDefined();
-      // The entries quote the message as people read it: the staged choice's data, sent for the agent, is left out.
+      // The entries quote the message as people read it: the staged choice's data, sent for the agent, is left out. They
+      // name the principal the sending device acts as: the owner, the account ID.
       const shown = 'Postgres already runs in production.\n\nDecided: Postgres (Storage engine)\nDecided: No cache';
       const citation = { conversationId: String(f.root.id), messageId, who: 'A person', at: expect.any(String), quote: shown };
       expect(await f.journal()).toEqual([
-        expect.objectContaining({ id: `message-decision:${String(f.root.id)}:${messageId}:0`, kind: 'decision', phase: 'code', title: 'Storage engine', body: shown, decisions: ['Decided: Postgres (Storage engine)'], createdBy: 'device-a', sectionId: 'storage', citations: [citation] }),
-        expect.objectContaining({ id: `message-decision:${String(f.root.id)}:${messageId}:1`, kind: 'decision', title: 'No cache', decisions: ['Decided: No cache'], createdBy: 'device-a', citations: [citation] }),
+        expect.objectContaining({ id: `message-decision:${String(f.root.id)}:${messageId}:0`, kind: 'decision', phase: 'code', title: 'Storage engine', body: shown, decisions: ['Decided: Postgres (Storage engine)'], createdBy: env.ACCOUNT_ID, sectionId: 'storage', citations: [citation] }),
+        expect.objectContaining({ id: `message-decision:${String(f.root.id)}:${messageId}:1`, kind: 'decision', title: 'No cache', decisions: ['Decided: No cache'], createdBy: env.ACCOUNT_ID, citations: [citation] }),
       ]);
       expect(f.sent).toHaveLength(1);
 

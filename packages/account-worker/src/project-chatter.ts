@@ -12,6 +12,7 @@ import {
   ChatterListenerSchema, SAMENESS_CANDIDATES, SAMENESS_TOPICS, chatterStrip, digestPicks, digestQuestion, pickDigest, projectDecider, samenessQuestion, samenessSuggestions, stripLevel, weighDigest,
   type ChatterListener, type ChatterMix, type DigestDecide, type TopicPick,
 } from './chatter-digest.js';
+import { attributedPrincipals } from './device-authority.js';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -212,7 +213,8 @@ export class ProjectChatterDO extends BudgetedDurableObject {
   }
 
   /** A page of the stream, oldest first (`ChatterPageCodec`). */
-  watch(input: { after?: number; before?: number; topic?: string; limit?: number }): ChatterPage {
+  async watch(input: { after?: number; before?: number; topic?: string; limit?: number }): Promise<ChatterPage> {
+    const fold = await attributedPrincipals(this.env);
     const limit = Math.min(input.limit ?? CHATTER_PAGE_EVENTS, CHATTER_PAGE_EVENTS);
     const key = input.topic === undefined ? null : this.resolve(normalizeChatterTopic(input.topic));
     const topic = key === null ? '' : 'AND topic_key = ?';
@@ -226,16 +228,17 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const more = rows.length > limit;
     const page = more ? (input.after !== undefined ? rows.slice(0, limit) : rows.slice(1)) : rows;
     const keys = [...new Set(page.map(row => row.topic_key).filter(Boolean))];
-    return { events: page.map(row => this.eventView(row)), topics: this.topicRows(keys).map(row => this.topicView(row)), cursor: this.cursor(), more };
+    return { events: page.map(row => this.eventView(row)), topics: this.topicRows(keys).map(row => this.topicView(row, fold)), cursor: this.cursor(), more };
   }
 
   /** The active topics (a post in the last 7 days, or an open issue), newest first; with `query`, every live topic
    * whose key contains it. */
-  topics(input: { query?: string; limit?: number }): ChatterTopic[] {
+  async topics(input: { query?: string; limit?: number }): Promise<ChatterTopic[]> {
+    const fold = await attributedPrincipals(this.env);
     const query = input.query === undefined ? '' : normalizeChatterTopic(input.query);
-    if (query === '') return this.active(Date.now(), Math.min(input.limit ?? CHATTER_ACTIVE_TOPICS, 100)).map(row => this.topicView(row));
+    if (query === '') return this.active(Date.now(), Math.min(input.limit ?? CHATTER_ACTIVE_TOPICS, 100)).map(row => this.topicView(row, fold));
     return this.rows<TopicRow>('SELECT * FROM chatter_topics WHERE alias_of IS NULL AND instr(key, ?) > 0 ORDER BY last_at DESC LIMIT ?', query, Math.min(input.limit ?? 20, 100))
-      .map(row => this.topicView(row));
+      .map(row => this.topicView(row, fold));
   }
 
   /**
@@ -246,12 +249,13 @@ export class ProjectChatterDO extends BudgetedDurableObject {
    * caller checked it is the project's) or an issue topic, which must be one here and is linked by its key after a merge.
    */
   async post(raw: { projectId: string; id: string; topic: string; kind: ChatterKind; text: string; author: ChatterAuthor; phase?: string | null; spot?: ChatterSpot | null; link?: ChatterLink | null }): Promise<ChatterOutcome<ChatterPostResult, ChatterInvalid>> {
+    const fold = await attributedPrincipals(this.env);
     const input = this.postSchema.parse(raw);
     const written = this.rows<EventRow>("SELECT * FROM chatter_events WHERE id = ? AND type = 'post'", input.id)[0];
     if (written) {
       const post = this.eventView(written);
       const topic = this.topicRow(written.topic_key);
-      if (post.type === 'post' && topic) return { status: 'ok', value: { post, topic: this.topicView(topic), similar: null, line: null } };
+      if (post.type === 'post' && topic) return { status: 'ok', value: { post, topic: this.topicView(topic, fold), similar: null, line: null } };
     }
     if (input.topic.trim().length > CHATTER_TOPIC_CHARACTERS) return invalid('topic', `A topic is at most ${CHATTER_TOPIC_CHARACTERS} characters`);
     const display = displayChatterTopic(input.topic);
@@ -277,10 +281,10 @@ export class ProjectChatterDO extends BudgetedDurableObject {
       const posted = this.insert({ id: input.id, at, type: 'post', topicKey: key, topic: display, author: input.author, kind: input.kind, text, change: null, phase: input.phase, spot: input.spot, link });
       if (existing) {
         this.ctx.storage.sql.exec('UPDATE chatter_topics SET last_at = ?, posts = posts + 1, participants_json = ? WHERE key = ?',
-          at, JSON.stringify(this.joined(this.participants(existing), input.author, 1, at)), key);
+          at, JSON.stringify(this.joined(this.participants(existing, fold), input.author, 1, at, fold)), key);
       } else {
         this.ctx.storage.sql.exec('INSERT INTO chatter_topics(key, display, first_at, last_at, posts, participants_json) VALUES (?, ?, ?, ?, 1, ?)',
-          key, display, at, at, JSON.stringify(this.joined([], input.author, 1, at)));
+          key, display, at, at, JSON.stringify(this.joined([], input.author, 1, at, fold)));
       }
       if (!opens) return posted;
       this.ctx.storage.sql.exec("UPDATE chatter_topics SET state = 'open', state_by = ?, state_at = ? WHERE key = ?", input.author.name, at, key);
@@ -293,7 +297,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const line = events.find(event => event.type === 'topic');
     const topic = this.topicRow(key);
     if (!post || post.type !== 'post' || !topic) throw new Error('Chatter post was not recorded');
-    return { status: 'ok', value: { post, topic: this.topicView(topic), similar: similar ? this.topicView(similar) : null, line: line?.type === 'topic' ? line : null } };
+    return { status: 'ok', value: { post, topic: this.topicView(topic, fold), similar: similar ? this.topicView(similar, fold) : null, line: line?.type === 'topic' ? line : null } };
   }
 
   /** An agent's post the hand-off check returned: a line under no topic naming who it asked (`to`), its text kept for
@@ -317,6 +321,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
    * its repeat count goes up.
    */
   async runtimeFailure(input: { projectId: string; workspace: { id: string; name: string }; source: string; message: string }): Promise<ChatterFailureResult> {
+    const fold = await attributedPrincipals(this.env);
     const topic = runtimeFailureChatterTopic(input.source, input.message);
     const key = this.resolve(normalizeChatterTopic(topic));
     const reference = `history://${input.workspace.id}`;
@@ -328,11 +333,11 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     ).length > 0;
     if (row && repeat) {
       const at = new Date().toISOString();
-      this.ctx.storage.sql.exec('UPDATE chatter_topics SET last_at = ?, repeats = repeats + 1, participants_json = ? WHERE key = ?', at, JSON.stringify(this.joined(this.participants(row), author, 0, at)), key);
+      this.ctx.storage.sql.exec('UPDATE chatter_topics SET last_at = ?, repeats = repeats + 1, participants_json = ? WHERE key = ?', at, JSON.stringify(this.joined(this.participants(row, fold), author, 0, at, fold)), key);
       await this.changed(input.projectId, this.cursor());
       const topicRow = this.topicRow(key);
       if (!topicRow) throw new Error('Chatter topic vanished');
-      return { kind: 'repeated', topic: this.topicView(topicRow) };
+      return { kind: 'repeated', topic: this.topicView(topicRow, fold) };
     }
     const text = input.message.trim().slice(0, CHATTER_TEXT_CHARACTERS) || 'The runtime reported a failure without a message.';
     const posted = await this.post({ projectId: input.projectId, id: crypto.randomUUID(), topic, kind: 'tooling', text, author, phase: null, spot: { tool: input.source, reference, machine: null } });
@@ -344,7 +349,8 @@ export class ProjectChatterDO extends BudgetedDurableObject {
    * `chatter_read`: one topic's row and posts (`topic`), or the issue topics (`issue`, `state`) or active topics with
    * the project's posts; posts newest first, of one `kind` and after an offset when given.
    */
-  read(input: { topic?: string; kind?: ChatterKind; issue?: boolean; state?: ChatterIssueState; after?: number; limit?: number }): ChatterRead {
+  async read(input: { topic?: string; kind?: ChatterKind; issue?: boolean; state?: ChatterIssueState; after?: number; limit?: number }): Promise<ChatterRead> {
+    const fold = await attributedPrincipals(this.env);
     const limit = Math.min(input.limit ?? READ_POSTS, CHATTER_PAGE_EVENTS);
     const key = input.topic === undefined ? null : this.resolve(normalizeChatterTopic(input.topic));
     const filters = ["type = 'post'", 'seq > ?'];
@@ -355,7 +361,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const topics = (key !== null ? this.topicRows([key])
       : input.state !== undefined ? this.rows<TopicRow>('SELECT * FROM chatter_topics WHERE alias_of IS NULL AND state = ? ORDER BY last_at DESC LIMIT 100', input.state)
       : input.issue === true ? this.rows<TopicRow>("SELECT * FROM chatter_topics WHERE alias_of IS NULL AND state IS NOT NULL ORDER BY state = 'open' DESC, last_at DESC LIMIT 100")
-      : this.active(Date.now(), CHATTER_ACTIVE_TOPICS)).map(row => this.topicView(row));
+      : this.active(Date.now(), CHATTER_ACTIVE_TOPICS)).map(row => this.topicView(row, fold));
     return {
       topics,
       posts: rows.slice(0, limit).flatMap(row => { const view = this.eventView(row); return view.type === 'post' ? [view] : []; }),
@@ -366,7 +372,8 @@ export class ProjectChatterDO extends BudgetedDurableObject {
 
   /** One workspace's issues: the issue topics it posted in (as its agent, as the project agent, or GitSpace for its
    * runtime), open first, then the most recently active; with each topic's latest tooling posts by it. */
-  issues(workspaceId: string): { topics: ChatterTopic[]; posts: ChatterPost[] } {
+  async issues(workspaceId: string): Promise<{ topics: ChatterTopic[]; posts: ChatterPost[] }> {
+    const fold = await attributedPrincipals(this.env);
     const topics = this.rows<TopicRow>(
       `SELECT * FROM chatter_topics WHERE alias_of IS NULL AND state IS NOT NULL
         AND EXISTS (SELECT 1 FROM json_each(participants_json) WHERE json_extract(value, '$.id') = ? AND json_extract(value, '$.kind') IN ${WORKSPACE_AUTHOR_KINDS})
@@ -380,29 +387,31 @@ export class ProjectChatterDO extends BudgetedDurableObject {
         WHERE rank <= ? ORDER BY seq DESC`,
       workspaceId, ...keys, ISSUE_POSTS,
     );
-    return { topics: topics.map(row => this.topicView(row)), posts: posts.flatMap(row => { const view = this.eventView(row); return view.type === 'post' ? [view] : []; }) };
+    return { topics: topics.map(row => this.topicView(row, fold)), posts: posts.flatMap(row => { const view = this.eventView(row); return view.type === 'post' ? [view] : []; }) };
   }
 
   /** An issue topic as filing reads it: its row and its latest tooling post's spot (the tool, reference and machine),
    * preferring the given workspace's. */
-  issue(key: string, workspaceId: string): { topic: ChatterTopic; spot: ChatterSpot | null } | null {
+  async issue(key: string, workspaceId: string): Promise<{ topic: ChatterTopic; spot: ChatterSpot | null } | null> {
+    const fold = await attributedPrincipals(this.env);
     const row = this.topicRow(this.resolve(normalizeChatterTopic(key)));
     if (!row || row.state === null) return null;
     const latest = this.rows<{ spot_json: string | null }>(
       "SELECT spot_json FROM chatter_events WHERE topic_key = ? AND type = 'post' AND spot_json IS NOT NULL ORDER BY author_id = ? DESC, seq DESC LIMIT 1", row.key, workspaceId,
     )[0];
-    return { topic: this.topicView(row), spot: latest?.spot_json ? ChatterSpotSchema.parse(JSON.parse(latest.spot_json)) : null };
+    return { topic: this.topicView(row, fold), spot: latest?.spot_json ? ChatterSpotSchema.parse(JSON.parse(latest.spot_json)) : null };
   }
 
   /** Records that a person filed an issue topic with GitSpace or opened its GitHub draft. */
   async filed(input: { projectId: string; key: string; filed: ChatterFiled }): Promise<ChatterTopic> {
+    const fold = await attributedPrincipals(this.env);
     const filed = ChatterFiledSchema.parse(input.filed);
     const key = this.resolve(normalizeChatterTopic(input.key));
     this.ctx.storage.sql.exec('UPDATE chatter_topics SET filed_json = ?, marked_json = NULL WHERE key = ?', JSON.stringify(filed), key);
     const row = this.topicRow(key);
     if (!row) throw new Error('Chatter topic vanished');
     await this.changed(input.projectId, this.cursor());
-    return this.topicView(row);
+    return this.topicView(row, fold);
   }
 
   /**
@@ -413,6 +422,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
    * are not the same, so the sameness check's suggestion for the pair goes and is never made again.
    */
   async act(input: { projectId: string; key: string; action: ChatterTopicAction; author: ChatterAuthor }): Promise<ChatterOutcome<ChatterActResult>> {
+    const fold = await attributedPrincipals(this.env);
     const action = ChatterTopicActionSchema.safeParse(input.action);
     if (!action.success) return invalid('action', action.error.issues[0]?.message ?? 'Unknown topic action');
     const author = ChatterAuthorSchema.parse(input.author);
@@ -427,13 +437,13 @@ export class ProjectChatterDO extends BudgetedDurableObject {
       if (from === null && state !== 'open') return invalid('action', 'A topic that is not an issue can only be opened');
       if (fixedIn !== null && state !== 'resolved') return invalid('action', 'A fixed-in commit goes with resolving');
       const fixed = state === 'resolved' ? fixedIn : row.fixed_in;
-      if (state === from && fixed === row.fixed_in) return { status: 'ok', value: { topic: this.topicView(row), line: null } };
+      if (state === from && fixed === row.fixed_in) return { status: 'ok', value: { topic: this.topicView(row, fold), line: null } };
       const seq = this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec('UPDATE chatter_topics SET state = ?, state_by = ?, state_at = ?, fixed_in = ? WHERE key = ?', state, author.name, at, fixed, row.key);
         return this.insert({ id, at, type: 'topic', topicKey: row.key, topic: row.display, author, kind: null, text: null, change: { kind: 'state', state, from, fixedIn: state === 'resolved' ? fixedIn : null }, phase: null, spot: null });
       });
       await this.changed(input.projectId, seq);
-      return this.acted(row.key, id);
+      return this.acted(row.key, id, fold);
     }
     if (action.data.kind === 'mark') {
       const row = this.topicRow(this.resolve(named));
@@ -444,7 +454,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
         return this.insert({ id, at, type: 'topic', topicKey: row.key, topic: row.display, author, kind: null, text: null, change: { kind: 'marked' }, phase: null, spot: null });
       });
       await this.changed(input.projectId, seq);
-      return this.acted(row.key, id);
+      return this.acted(row.key, id, fold);
     }
     if (action.data.kind === 'distinct') {
       const row = this.topicRow(this.resolve(named));
@@ -458,7 +468,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
         }
       });
       await this.changed(input.projectId, this.cursor());
-      return { status: 'ok', value: { topic: this.topicView(row), line: null } };
+      return { status: 'ok', value: { topic: this.topicView(row, fold), line: null } };
     }
     const source = this.topicRow(named);
     if (!source) return { status: 'error', failure: { kind: 'notFound', key: named } };
@@ -470,8 +480,8 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const seq = this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec('UPDATE chatter_events SET topic_key = ? WHERE topic_key = ?', into.key, source.key);
       this.ctx.storage.sql.exec('UPDATE chatter_topics SET alias_of = ? WHERE alias_of = ?', into.key, source.key);
-      let participants = this.participants(into);
-      for (const participant of this.participants(source)) participants = this.joined(participants, participant, participant.posts, participant.lastAt);
+      let participants = this.participants(into, fold);
+      for (const participant of this.participants(source, fold)) participants = this.joined(participants, participant, participant.posts, participant.lastAt, fold);
       const keepsState = into.state !== null;
       this.ctx.storage.sql.exec(
         'UPDATE chatter_topics SET first_at = ?, last_at = ?, posts = ?, repeats = ?, participants_json = ?, state = ?, state_by = ?, state_at = ?, fixed_in = ? WHERE key = ?',
@@ -485,7 +495,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
       return this.insert({ id, at, type: 'topic', topicKey: into.key, topic: into.display, author, kind: null, text: null, change: { kind: 'merge', from: source.key, fromDisplay: source.display }, phase: null, spot: null });
     });
     await this.changed(input.projectId, seq);
-    return this.acted(into.key, id);
+    return this.acted(into.key, id, fold);
   }
 
   /**
@@ -812,12 +822,12 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     return first === null ? this.cursor() : first - 1;
   }
 
-  private acted(key: string, id: string): ChatterOutcome<ChatterActResult> {
+  private acted(key: string, id: string, fold: (id: string) => string): ChatterOutcome<ChatterActResult> {
     const topic = this.topicRow(key);
     const line = this.rows<EventRow>('SELECT * FROM chatter_events WHERE id = ?', id)[0];
     if (!topic || !line) throw new Error('Chatter topic action was not recorded');
     const view = this.eventView(line);
-    return { status: 'ok', value: { topic: this.topicView(topic), line: view.type === 'topic' ? view : null } };
+    return { status: 'ok', value: { topic: this.topicView(topic, fold), line: view.type === 'topic' ? view : null } };
   }
 
   private insert(event: { id: string; at: string; type: ChatterEvent['type']; topicKey: string; topic: string; author: ChatterAuthor; kind: ChatterKind | null; text: string | null; change: ChatterChange | VolumeChange | { on: boolean } | null; phase: string | null; spot: ChatterSpot | null; to?: string; link?: ChatterLink | null }): number {
@@ -850,27 +860,31 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     return keys.length === 0 ? [] : this.rows<TopicRow>(`SELECT * FROM chatter_topics WHERE key IN (${keys.map(() => '?').join(',')})`, ...keys);
   }
 
-  private participants(row: TopicRow): Participant[] {
-    return this.participantsSchema.parse(JSON.parse(row.participants_json));
+  /** The topic's participants, a person's under the principal their stored ID folds to (`attributedPrincipals`): one
+   * who posted from their devices' IDs, before posts named principals, and as their principal is one participant. */
+  private participants(row: TopicRow, fold: (id: string) => string): Participant[] {
+    return this.participantsSchema.parse(JSON.parse(row.participants_json))
+      .reduce<Participant[]>((folded, entry) => this.joined(folded, entry, entry.posts, entry.lastAt, fold), []);
   }
 
-  /** `participants` with `author` counted `posts` more times, the most recent first. */
-  private joined(participants: readonly Participant[], author: ChatterAuthor, posts: number, at: string): Participant[] {
-    const known = participants.find(entry => entry.kind === author.kind && entry.id === author.id);
+  /** `participants` with `author` (a person under their folded principal) counted `posts` more times, the most recent first. */
+  private joined(participants: readonly Participant[], author: ChatterAuthor, posts: number, at: string, fold: (id: string) => string): Participant[] {
+    const id = author.kind === 'person' ? fold(author.id) : author.id;
+    const known = participants.find(entry => entry.kind === author.kind && entry.id === id);
     const others = participants.filter(entry => entry !== known);
     const lastAt = known && known.lastAt > at ? known.lastAt : at;
     const name = known && known.lastAt > at ? known.name : author.name;
-    return [...others, { kind: author.kind, id: author.id, name, posts: (known?.posts ?? 0) + posts, lastAt }].sort((left, right) => right.lastAt.localeCompare(left.lastAt));
+    return [...others, { kind: author.kind, id, name, posts: (known?.posts ?? 0) + posts, lastAt }].sort((left, right) => right.lastAt.localeCompare(left.lastAt));
   }
 
-  private topicView(row: TopicRow): ChatterTopic {
+  private topicView(row: TopicRow, fold: (id: string) => string): ChatterTopic {
     return {
       key: row.key,
       display: row.display,
       firstAt: new Date(row.first_at),
       lastAt: new Date(row.last_at),
       posts: row.posts,
-      participants: this.participants(row).map(({ kind, id, name }) => ({ kind, id, name })),
+      participants: this.participants(row, fold).map(({ kind, id, name }) => ({ kind, id, name })),
       state: issueState(row.state),
       stateBy: row.state_by,
       stateAt: row.state_at === null ? null : new Date(row.state_at),

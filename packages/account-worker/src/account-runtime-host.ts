@@ -1,4 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
+import { attributedPrincipals } from './device-authority.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { createDocumentMarkdown } from './document-markdown.js';
 import { createChatAttachmentRenditions } from './chat-attachments.js';
@@ -155,13 +156,15 @@ export async function createAccountWorkspaceRuntime(
     ...inference,
     workspacePhase,
     async setWorkspacePhase(phase, expected) { await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, expected); },
-    /** A plan's approval or rejection becomes a `decision` entry of the workspace journal, recorded by the person's device. */
+    /** A plan's approval or rejection becomes a `decision` entry of the workspace journal, naming the principal the
+     * person's device acts as. */
     async recordDecision(decision) {
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
+        const createdBy = (await attributedPrincipals(env))(decision.deviceId);
         const entry = await accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId])).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
-          outcome: null, decisions: decision.decisions, evidence: [], createdBy: decision.deviceId,
+          outcome: null, decisions: decision.decisions, evidence: [], createdBy,
         });
         await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId: owned.spaceId } });
       } catch (error) { console.error('Plan decision was not journaled', { workspaceId: identity.workspaceId, conversationId: decision.conversationId, error }); }

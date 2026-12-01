@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { attributedPrincipals } from './device-authority.js';
 import {
   INSPECTOR_EVIDENCE_HISTORY_LIMIT,
   appendJournalEntryInputSchema,
@@ -169,6 +170,7 @@ interface ReviewerStateRow extends Record<string, SqlStorageValue> {
   updated_at: string;
 }
 interface ReadSectionRow extends Record<string, SqlStorageValue> {
+  reviewer_id: string;
   section_id: string;
 }
 interface GuideRevisionRow extends Record<string, SqlStorageValue> {
@@ -231,7 +233,8 @@ export class SpaceContextDO extends BudgetedDurableObject {
     return identity;
   }
 
-  getOverview(input: InspectorIdentity, reviewContext?: ReviewAnchorContext): InspectorOverview {
+  async getOverview(input: InspectorIdentity, reviewContext?: ReviewAnchorContext): Promise<InspectorOverview> {
+    const fold = await attributedPrincipals(this.env);
     const identity = this.requireIdentity(input);
     const context = reviewContext === undefined ? undefined : reviewAnchorContextSchema.parse(reviewContext);
     const journal = this.listJournal(identity);
@@ -244,7 +247,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
       workflow: this.readWorkflow(identity),
       rubric: this.readRubric(identity),
       journal: { entries: journal.length, openPhaseRunId: openPhase?.phase_run_id ?? null, recent: journal.slice(-25).reverse() },
-      changeGuide: this.readChangeGuide(identity),
+      changeGuide: this.readChangeGuide(identity, fold),
       review: { total: threads.length, unresolved: threads.filter((thread) => !thread.resolved).length },
     });
   }
@@ -614,19 +617,21 @@ export class SpaceContextDO extends BudgetedDurableObject {
   }
 
   /** The guide at `revision`, the latest when absent; null when the workspace has no guide or no such revision. */
-  getChangeGuide(input: InspectorIdentity, revision?: number): ChangeGuideView | null {
+  async getChangeGuide(input: InspectorIdentity, revision?: number): Promise<ChangeGuideView | null> {
+    const fold = await attributedPrincipals(this.env);
     const identity = this.requireIdentity(input);
-    if (revision === undefined) return this.readChangeGuide(identity);
+    if (revision === undefined) return this.readChangeGuide(identity, fold);
     const guide = this.ctx.storage.sql.exec<GuideRow>(`SELECT ${GUIDE_COLUMNS} FROM inspector_guide_revisions WHERE revision = ?`, revision).toArray()[0];
-    return guide ? this.guideView(identity, guide) : null;
+    return guide ? this.guideView(identity, guide, fold) : null;
   }
 
-  /** Every stored guide revision, newest first. */
-  listGuideRevisions(input: InspectorIdentity): ChangeGuideRevisionSummary[] {
+  /** Every stored guide revision, newest first; a reader's devices and principal are one reader (`attributedPrincipals`). */
+  async listGuideRevisions(input: InspectorIdentity): Promise<ChangeGuideRevisionSummary[]> {
+    const fold = await attributedPrincipals(this.env);
     this.requireIdentity(input);
-    const readers = new Map<number, string[]>();
-    for (const row of this.ctx.storage.sql.exec<GuideReaderRow>('SELECT DISTINCT revision, reviewer_id FROM inspector_guide_section_reads ORDER BY revision, reviewer_id').toArray()) {
-      readers.set(row.revision, [...readers.get(row.revision) ?? [], row.reviewer_id]);
+    const readers = new Map<number, Set<string>>();
+    for (const row of this.ctx.storage.sql.exec<GuideReaderRow>('SELECT DISTINCT revision, reviewer_id FROM inspector_guide_section_reads').toArray()) {
+      readers.set(row.revision, (readers.get(row.revision) ?? new Set()).add(fold(row.reviewer_id)));
     }
     return this.ctx.storage.sql.exec<GuideRevisionRow>(
       'SELECT r.revision, r.head_commit, r.base_ref, r.base_commit, r.title, r.created_at, r.created_by, (SELECT COUNT(*) FROM inspector_guide_sections s WHERE s.revision = r.revision) AS section_count FROM inspector_guide_revisions r ORDER BY r.revision DESC',
@@ -639,11 +644,16 @@ export class SpaceContextDO extends BudgetedDurableObject {
       createdAt: row.created_at,
       createdBy: row.created_by,
       sectionCount: row.section_count,
-      readerIds: readers.get(row.revision) ?? [],
+      readerIds: [...readers.get(row.revision) ?? []].sort(),
     }));
   }
 
-  putChangeGuide(input: PutChangeGuideInput): ChangeGuideView {
+  async putChangeGuide(input: PutChangeGuideInput): Promise<ChangeGuideView> {
+    const fold = await attributedPrincipals(this.env);
+    return this.writeChangeGuide(input, fold);
+  }
+
+  private writeChangeGuide(input: PutChangeGuideInput, fold: (id: string) => string): ChangeGuideView {
     const parsed = putChangeGuideInputSchema.parse(withThemeColours(input));
     const fields: MarkdownField[] = [['guide.intro', parsed.guide.intro]];
     const diagrams: MarkdownField[] = [];
@@ -676,14 +686,14 @@ export class SpaceContextDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('INSERT INTO inspector_guide_sections (revision, section_id, ordinal, value_json) VALUES (?, ?, ?, ?)', revision, section.id, ordinal, JSON.stringify(section));
       }
       this.bump();
-      return this.readChangeGuide(identity)!;
+      return this.readChangeGuide(identity, fold)!;
     });
   }
 
   /** Adds or replaces one section as a new guide revision; the other sections and the guide's other parts carry over. */
-  putChangeGuideSection(input: PutChangeGuideSectionInput): ChangeGuideView {
+  async putChangeGuideSection(input: PutChangeGuideSectionInput): Promise<ChangeGuideView> {
     const parsed = putChangeGuideSectionInputSchema.parse(input);
-    return this.editChangeGuide(parsed, (sections) => {
+    return this.editChangeGuide(parsed, await attributedPrincipals(this.env), (sections) => {
       const at = sections.findIndex((section) => section.id === parsed.section.id);
       if (parsed.position === undefined) return at === -1 ? [...sections, parsed.section] : sections.with(at, parsed.section);
       return placeGuideSection(sections.filter((section) => section.id !== parsed.section.id), parsed.section, parsed.position);
@@ -691,31 +701,32 @@ export class SpaceContextDO extends BudgetedDurableObject {
   }
 
   /** Removes one section as a new guide revision. */
-  removeChangeGuideSection(input: RemoveChangeGuideSectionInput): ChangeGuideView {
+  async removeChangeGuideSection(input: RemoveChangeGuideSectionInput): Promise<ChangeGuideView> {
     const parsed = removeChangeGuideSectionInputSchema.parse(input);
-    return this.editChangeGuide(parsed, (sections) => {
+    return this.editChangeGuide(parsed, await attributedPrincipals(this.env), (sections) => {
       requireGuideSection(sections, parsed.sectionId);
       return sections.filter((section) => section.id !== parsed.sectionId);
     });
   }
 
   /** Moves one section in the reading order as a new guide revision. */
-  moveChangeGuideSection(input: MoveChangeGuideSectionInput): ChangeGuideView {
+  async moveChangeGuideSection(input: MoveChangeGuideSectionInput): Promise<ChangeGuideView> {
     const parsed = moveChangeGuideSectionInputSchema.parse(input);
-    return this.editChangeGuide(parsed, (sections) => placeGuideSection(sections.filter((section) => section.id !== parsed.sectionId), requireGuideSection(sections, parsed.sectionId), parsed.position));
+    return this.editChangeGuide(parsed, await attributedPrincipals(this.env), (sections) => placeGuideSection(sections.filter((section) => section.id !== parsed.sectionId), requireGuideSection(sections, parsed.sectionId), parsed.position));
   }
 
-  /** Writes the latest guide with its sections changed by `edit` as the next revision, through `putChangeGuide`. */
-  private editChangeGuide(input: InspectorIdentity & { expectedRevision: number; createdBy: string }, edit: (sections: ChangeGuideSection[]) => ChangeGuideSection[]): ChangeGuideView {
-    const current = this.readChangeGuide(this.requireIdentity(input));
+  /** Writes the latest guide with its sections changed by `edit` as the next revision, through `writeChangeGuide`. */
+  private editChangeGuide(input: InspectorIdentity & { expectedRevision: number; createdBy: string }, fold: (id: string) => string, edit: (sections: ChangeGuideSection[]) => ChangeGuideSection[]): ChangeGuideView {
+    const current = this.readChangeGuide(this.requireIdentity(input), fold);
     if (!current) throw new InspectorStateError('Change Guide does not exist; put the whole guide first');
     this.assertRevision('change-guide', input.expectedRevision, current.revision);
     const { projectId, spaceId, revision, reviewerStates, createdAt, baseCommit, ...guide } = current;
     if (baseCommit === null) throw new InspectorStateError('This Change Guide predates recorded base commits; put the whole guide to edit it');
-    return this.putChangeGuide({ projectId, spaceId, expectedRevision: revision, guide: { ...guide, baseCommit, sections: edit(current.sections), createdBy: input.createdBy } });
+    return this.writeChangeGuide({ projectId, spaceId, expectedRevision: revision, guide: { ...guide, baseCommit, sections: edit(current.sections), createdBy: input.createdBy } }, fold);
   }
 
-  markGuideSectionRead(input: MarkGuideSectionReadInput): ChangeGuideView {
+  async markGuideSectionRead(input: MarkGuideSectionReadInput): Promise<ChangeGuideView> {
+    const fold = await attributedPrincipals(this.env);
     const parsed = markGuideSectionReadInputSchema.parse(input);
     const identity = this.requireIdentity(parsed);
     return this.ctx.storage.transactionSync(() => {
@@ -729,11 +740,14 @@ export class SpaceContextDO extends BudgetedDurableObject {
       );
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (?, ?, ?, ?)', guide.revision, parsed.reviewerId, parsed.sectionId, timestamp);
       this.bump();
-      return this.readChangeGuide(identity)!;
+      return this.readChangeGuide(identity, fold)!;
     });
   }
 
-  setGuideApproval(input: SetGuideApprovalInput): ChangeGuideView {
+  /** The decision is the reviewer's latest: their rows under other IDs that fold to the same principal (their devices',
+   * written before attribution named principals) give way to it, their reads moving to this row. */
+  async setGuideApproval(input: SetGuideApprovalInput): Promise<ChangeGuideView> {
+    const fold = await attributedPrincipals(this.env);
     const parsed = setGuideApprovalInputSchema.parse(input);
     const identity = this.requireIdentity(parsed);
     return this.ctx.storage.transactionSync(() => {
@@ -743,8 +757,15 @@ export class SpaceContextDO extends BudgetedDurableObject {
         'INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET head_commit = excluded.head_commit, decision = excluded.decision, note = excluded.note, updated_at = excluded.updated_at',
         guide.revision, guide.head_commit, parsed.reviewerId, parsed.decision, parsed.note, timestamp,
       );
+      const principal = fold(parsed.reviewerId);
+      for (const { reviewer_id: other } of this.ctx.storage.sql.exec<GuideReaderRow>('SELECT revision, reviewer_id FROM inspector_guide_reviewer_state WHERE revision = ? AND reviewer_id <> ?', guide.revision, parsed.reviewerId).toArray()) {
+        if (fold(other) !== principal) continue;
+        this.ctx.storage.sql.exec('UPDATE OR IGNORE inspector_guide_section_reads SET reviewer_id = ? WHERE revision = ? AND reviewer_id = ?', parsed.reviewerId, guide.revision, other);
+        this.ctx.storage.sql.exec('DELETE FROM inspector_guide_section_reads WHERE revision = ? AND reviewer_id = ?', guide.revision, other);
+        this.ctx.storage.sql.exec('DELETE FROM inspector_guide_reviewer_state WHERE revision = ? AND reviewer_id = ?', guide.revision, other);
+      }
       this.bump();
-      return this.readChangeGuide(identity)!;
+      return this.readChangeGuide(identity, fold)!;
     });
   }
 
@@ -1120,25 +1141,39 @@ export class SpaceContextDO extends BudgetedDurableObject {
     return latest;
   }
 
-  private readChangeGuide(identity: InspectorIdentity): ChangeGuideView | null {
+  private readChangeGuide(identity: InspectorIdentity, fold: (id: string) => string): ChangeGuideView | null {
     const guide = this.latestGuideRow();
-    return guide ? this.guideView(identity, guide) : null;
+    return guide ? this.guideView(identity, guide, fold) : null;
   }
 
-  private guideView(identity: InspectorIdentity, guide: GuideRow): ChangeGuideView {
+  /**
+   * Reviewer rows are keyed by the ID that wrote them: a device's before attribution named principals, the principal's
+   * since. Rows whose IDs `fold` to one principal are one reviewer, who read every section any of them read; their
+   * decision is the latest (by `updated_at`) that is not pending, else the latest pending one.
+   */
+  private guideView(identity: InspectorIdentity, guide: GuideRow, fold: (id: string) => string): ChangeGuideView {
     const sections = this.ctx.storage.sql.exec<JsonOrdinalRow>('SELECT ordinal, value_json FROM inspector_guide_sections WHERE revision = ? ORDER BY ordinal', guide.revision)
       .toArray().map((row) => JSON.parse(row.value_json));
-    const reviewerStates = this.ctx.storage.sql.exec<ReviewerStateRow>('SELECT reviewer_id, decision, note, updated_at FROM inspector_guide_reviewer_state WHERE revision = ? ORDER BY reviewer_id', guide.revision)
-      .toArray().map((state) => ({
-        reviewerId: state.reviewer_id,
-        revision: guide.revision,
-        headCommit: guide.head_commit,
-        readSectionIds: this.ctx.storage.sql.exec<ReadSectionRow>('SELECT section_id FROM inspector_guide_section_reads WHERE revision = ? AND reviewer_id = ? ORDER BY read_at, section_id', guide.revision, state.reviewer_id)
-          .toArray().map((read) => read.section_id),
-        decision: state.decision,
-        note: state.note,
-        updatedAt: state.updated_at,
-      }));
+    const reads = new Map<string, Set<string>>();
+    for (const read of this.ctx.storage.sql.exec<ReadSectionRow>('SELECT reviewer_id, section_id FROM inspector_guide_section_reads WHERE revision = ? ORDER BY read_at, section_id', guide.revision).toArray()) {
+      const reviewerId = fold(read.reviewer_id);
+      reads.set(reviewerId, (reads.get(reviewerId) ?? new Set()).add(read.section_id));
+    }
+    const states = new Map<string, ReviewerStateRow>();
+    for (const state of this.ctx.storage.sql.exec<ReviewerStateRow>('SELECT reviewer_id, decision, note, updated_at FROM inspector_guide_reviewer_state WHERE revision = ? ORDER BY updated_at', guide.revision).toArray()) {
+      const reviewerId = fold(state.reviewer_id);
+      const earlier = states.get(reviewerId);
+      states.set(reviewerId, earlier && earlier.decision !== 'pending' && state.decision === 'pending' ? { ...earlier, updated_at: state.updated_at } : state);
+    }
+    const reviewerStates = [...states].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([reviewerId, state]) => ({
+      reviewerId,
+      revision: guide.revision,
+      headCommit: guide.head_commit,
+      readSectionIds: [...reads.get(reviewerId) ?? []],
+      decision: state.decision,
+      note: state.note,
+      updatedAt: state.updated_at,
+    }));
     return changeGuideViewSchema.parse({
       ...identity,
       revision: guide.revision,

@@ -17,8 +17,9 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { mintServiceToken, revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from './service-tokens.js';
 
-/** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. */
-export function environmentCloudProcedures(env: Env, userId: string, deviceId: string, currentDevice: () => Promise<VerifiedDevice>, requireLifecycleControl: () => Promise<VerifiedDevice>) {
+/** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. A
+ * lifecycle actor is `principalId` (who approves) on `deviceId` (`machineId`, where from). */
+export function environmentCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string, currentDevice: () => Promise<VerifiedDevice>, requireLifecycleControl: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (spaceId: string) => {
@@ -80,7 +81,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       return view(spaceId, state);
     }
     const device = await currentDevice();
-    const result = await space.mutateLifecycleState(identity, mutation, { actorId: deviceId, machineId: deviceId, kind: device.kind, lifecycleControl: false });
+    const result = await space.mutateLifecycleState(identity, mutation, { actorId: principalId, machineId: deviceId, kind: device.kind, lifecycleControl: false });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);
     return view(spaceId, result.state);
   };
@@ -119,7 +120,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
         if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) throw new EnvironmentError('ContentChanged', 'Execution preview does not match its content hash');
       }
     }
-    const result = await space.mutateLifecycleState(identity, input, { actorId: deviceId, machineId: deviceId, kind: device.kind, lifecycleControl: true });
+    const result = await space.mutateLifecycleState(identity, input, { actorId: principalId, machineId: deviceId, kind: device.kind, lifecycleControl: true });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);
     return view(spaceId, result.state);
   };
@@ -150,7 +151,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     try {
       const device = await requireLifecycleControl();
       const { space, identity } = await authorityFor(input.spaceId);
-      const actor = { actorId: deviceId, machineId: deviceId, kind: device.kind, lifecycleControl: true };
+      const actor = { actorId: principalId, machineId: deviceId, kind: device.kind, lifecycleControl: true };
       let result = await space.mutateLifecycleState(identity, { op: 'cancel', runId: input.runId }, actor);
       if (result.status === 'error') return err(errors.EnvironmentFailure(result.failure));
       let run = result.state.runs.find((entry) => entry.id === input.runId);

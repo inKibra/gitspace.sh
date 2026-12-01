@@ -133,6 +133,13 @@ describe('workspace environment', () => {
     expect(approvedBrowserSites(await p.get('project'))).toEqual([{ pattern: 'bank.example', level: 'full' }]);
   });
 
+  it('replaces a project approval a device made, before approvals named principals, with its principal\'s: one approval per script, shared with every workspace', async () => {
+    const p = await project();
+    await p.mutate('workspace', { op: 'approval', scope: 'project', executionHash: hash, approved: true }, { ...human, actorId: env.ACCOUNT_ID });
+    expect((await p.authority.environmentShared()).approvals).toEqual([expect.objectContaining({ executionHash: hash, approvedBy: env.ACCOUNT_ID })]);
+    expect((await p.get('other')).approvals).toEqual([expect.objectContaining({ scope: 'project', executionHash: hash, approvedBy: env.ACCOUNT_ID })]);
+  });
+
   it('requires new workspace approval after removing and re-adding an origin even with automatic policy', async () => {
     const p = await project();
     const wildcard = { pattern: '*', hash: await browserOriginHash('*') };

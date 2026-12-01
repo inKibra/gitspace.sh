@@ -32,7 +32,8 @@ export async function requireRuntimeAccess(
   return { device, ...await requireWorkspaceAccess(env, userId, input, capability !== 'rpc.read') };
 }
 
-export function runtimeCloudProcedures(env: Env, userId: string, deviceId: string) {
+/** `principalId` is who a person's lifecycle approval through an answer names; drafts and sessions stay the device's. */
+export function runtimeCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   // Every procedure answers a result; one holding an error is logged as failed.
   const observed = <A extends { input: object }, R extends { isErr(): boolean }>(operation: string, handler: (args: A) => Promise<R>) => (args: A) => observeRuntimeRequest(
@@ -73,7 +74,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   const answer = server.implement(runtimeAnswerContract).handler(observed('runtime.answer', async ({ input, errors }) => {
     try {
       const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, input, 'session.prompt');
-      return ok(await authority.runtimeAnswer(input, { deviceId, kind: device.kind, canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin'), lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') }));
+      return ok(await authority.runtimeAnswer(input, { deviceId, principalId, kind: device.kind, canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin'), lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'answer cloud conversation', message: message(error) })); }
   }));
   const session = server.implement(runtimeSessionContract).handler(observed('runtime.session', async ({ input, errors }) => {

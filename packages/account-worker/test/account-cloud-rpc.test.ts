@@ -219,7 +219,8 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     const approved = await SELF.fetch(fixture.request(single('environment.approve', { spaceId, executionHash: hash, scope: 'workspace' })));
     expect(approved.status, await approved.clone().text()).toBe(200);
     expect(parse(await approved.text())).toMatchObject({ status: 'ok', value: { executions: [{ content, approval: 'workspace' }] } });
-    expect((await space.getLifecycleState(spaceIdentity)).approvals[0]?.approvedBy).toBe(fixture.deviceId);
+    // The approval names the principal the device acts as: the owner, the account ID.
+    expect((await space.getLifecycleState(spaceIdentity)).approvals[0]?.approvedBy).toBe(fixture.userId);
     const policy = await space.mutateLifecycleState(spaceIdentity, { op: 'policy', automatic: true }, actor);
     if (policy.status === 'error') throw new Error(policy.failure.message);
     const running = await space.mutateLifecycleState(spaceIdentity, { op: 'claim', runId: 'provision', phase: 'cloud/provision', profile: 'base', executionHashes: [hash], generation: null, rerun: false }, actor);
@@ -312,14 +313,14 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
     });
-    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl }); };
+    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl }); };
     const questions = async () => RuntimeSnapshotSchema.parse(await (await placement.runtimeSnapshot(identity)).json()).questions;
     await answer('declined', 'not-now', false);
     await expect(answer('approved', scope, false)).rejects.toThrow('lifecycle control');
     expect((await placement.getLifecycleState(identity)).approvals).toEqual([]);
     expect((await questions()).map(question => question.answer)).toEqual(['not-now', null]);
     await answer('approved', scope, true);
-    expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.deviceId }]);
+    expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.userId }]);
     expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope]);
   });
 
@@ -352,7 +353,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
 });
 
 describe('Inspector administrative authority', () => {
-  it('rejects ordinary client approvals and records a delegated client rather than its claimed reviewer', async () => {
+  it('rejects ordinary client approvals and records the principal a delegated client acts as rather than its claimed reviewer', async () => {
     const owner = await account(['rpc.read', 'rpc.write', 'account.admin', 'operator.decide'], 'client');
     const ordinary = await account(['rpc.read', 'rpc.write'], 'client');
     const administrator = await account(['rpc.read', 'rpc.write', 'account.admin'], 'client');
@@ -366,21 +367,32 @@ describe('Inspector administrative authority', () => {
     } })).toMatchObject({ status: 'ok' });
     const waiver = { ...identity, expectedRevision: 1, gateId: 'gate', waiverId: 'waiver', reason: 'Owner delegated this review', actorId: 'forged-browser', actorKind: 'human' };
     expect(await invoke(ordinary, 'inspector.workflow.waiveGate', waiver)).toMatchObject({ status: 'error' });
-    expect(await invoke(owner, 'inspector.workflow.waiveGate', waiver)).toMatchObject({ status: 'ok', value: { nodes: [{ waivers: [{ actorId: owner.deviceId, actorKind: 'client' }] }] } });
+    expect(await invoke(owner, 'inspector.workflow.waiveGate', waiver)).toMatchObject({ status: 'ok', value: { nodes: [{ waivers: [{ actorId: owner.userId, actorKind: 'client' }] }] } });
+    expect(await invoke(owner, 'inspector.rubric.put', { ...identity, expectedRevision: 0, rubric: {
+      id: 'rubric', title: 'Review', description: '', updatedBy: 'author',
+      criteria: [{ id: 'human', title: 'Human review', description: 'A person reviews the change.', workflowNodeId: null, requirementIds: [], judge: { kind: 'human' }, evidence: [] }],
+    } })).toMatchObject({ status: 'ok' });
+    const judgment = { id: 'judgment', kind: 'human', verdict: 'pass', summary: 'Reviewed.', actorId: 'forged-browser', evidence: [], createdAt: new Date().toISOString() };
+    expect(await invoke(owner, 'inspector.rubric.appendJudgment', { ...identity, expectedRevision: 1, criterionId: 'human', judgment }))
+      .toMatchObject({ status: 'ok', value: { criteria: [{ judgments: [{ actorId: owner.userId, actorKind: 'client' }] }] } });
     const headCommit = 'a'.repeat(40);
     expect(await invoke(owner, 'inspector.guide.put', { ...identity, expectedRevision: 0, guide: {
       headCommit, baseRef: 'main', baseCommit: 'b'.repeat(40), title: 'Review', createdBy: 'author',
       sections: [{ id: 'section', title: 'Change', kind: 'risk', explanation: 'Changed behavior', why: 'Permission boundary', exhibits: [], requirementIds: [] }],
     } })).toMatchObject({ status: 'ok' });
     const review = { ...identity, revision: 1, headCommit, reviewerId: 'forged-browser' };
-    expect(await invoke(owner, 'inspector.guide.markSectionRead', { ...review, sectionId: 'section' })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.deviceId }] } });
+    expect(await invoke(owner, 'inspector.guide.markSectionRead', { ...review, sectionId: 'section' })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.userId }] } });
+    // Stored, not only read back folded: the rows name the principal.
+    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([owner.userId, projectId, spaceId]));
+    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT DISTINCT reviewer_id FROM inspector_guide_section_reads').toArray())).toEqual([{ reviewer_id: owner.userId }]);
     expect((await SELF.fetch(ordinary.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
     // Approving a guide decides as the person: account administration alone does not.
     expect((await SELF.fetch(administrator.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
-    expect(await invoke(owner, 'inspector.guide.setApproval', { ...review, decision: 'approved', note: null })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.deviceId, decision: 'approved' }] } });
+    expect(await invoke(owner, 'inspector.guide.setApproval', { ...review, decision: 'approved', note: null })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.userId, decision: 'approved' }] } });
+    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray())).toEqual([{ reviewer_id: owner.userId }]);
   });
 
-  it('lets only the person, or a client they let decide as them, accept a requirement, recorded as the deciding device', async () => {
+  it('lets only the person, or a client they let decide as them, accept a requirement, recorded as the principal the deciding device acts as', async () => {
     const person = await account();
     const client = await account(['rpc.read', 'rpc.write', 'account.admin'], 'client');
     const delegate = await account(['rpc.read', 'rpc.write', 'operator.decide'], 'client');
@@ -393,7 +405,7 @@ describe('Inspector administrative authority', () => {
     } })).toMatchObject({ status: 'ok' });
     const accept = { ...identity, expectedRevision: 1, requirementId: 'saved', accepted: true };
     expect((await SELF.fetch(client.request(single('inspector.requirement.setAcceptance', { expectedGeneration: 0, input: accept })))).status).toBe(403);
-    expect(await invoke(delegate, 'inspector.requirement.setAcceptance', accept)).toMatchObject({ status: 'ok', value: { revision: 2, requirements: [{ status: 'accepted', acceptedBy: delegate.deviceId }] } });
+    expect(await invoke(delegate, 'inspector.requirement.setAcceptance', accept)).toMatchObject({ status: 'ok', value: { revision: 2, requirements: [{ status: 'accepted', acceptedBy: delegate.userId }] } });
     expect(await invoke(person, 'inspector.requirement.setAcceptance', { ...accept, expectedRevision: 2, accepted: false })).toMatchObject({ status: 'ok', value: { revision: 3 } });
   });
 });
@@ -444,17 +456,42 @@ describe('Change Guide revisions', () => {
     expect(revisions).toMatchObject({ status: 'ok' });
     expect(revisions.value).toEqual([
       { revision: 2, headCommit: second.headCommit, baseRef: 'develop', baseCommit: second.baseCommit, title: 'Second pass', createdAt: expect.any(String), createdBy: 'narrator-b', sectionCount: 3, readerIds: [] },
-      { revision: 1, headCommit: first.headCommit, baseRef: 'main', baseCommit: first.baseCommit, title: 'First pass', createdAt: expect.any(String), createdBy: 'narrator-a', sectionCount: 2, readerIds: [person.deviceId] },
+      { revision: 1, headCommit: first.headCommit, baseRef: 'main', baseCommit: first.baseCommit, title: 'First pass', createdAt: expect.any(String), createdBy: 'narrator-a', sectionCount: 2, readerIds: [person.userId] },
     ]);
 
     const older = await read('inspector.guide.get', { revision: 1 });
-    expect(older).toMatchObject({ status: 'ok', value: { revision: 1, headCommit: first.headCommit, title: 'First pass', reviewerStates: [{ reviewerId: person.deviceId, readSectionIds: ['kept'] }] } });
+    expect(older).toMatchObject({ status: 'ok', value: { revision: 1, headCommit: first.headCommit, title: 'First pass', reviewerStates: [{ reviewerId: person.userId, readSectionIds: ['kept'] }] } });
     expect(older.value.sections.map((entry: { id: string; explanation: string }) => [entry.id, entry.explanation])).toEqual([['kept', 'Old'], ['dropped', 'Gone later']]);
     const latest = await read('inspector.guide.get', {});
     expect(latest).toMatchObject({ status: 'ok', value: { revision: 2, reviewerStates: [] } });
     expect(latest.value.sections.map((entry: { id: string }) => entry.id)).toEqual(['kept', 'added', 'third']);
 
     expect(await read('inspector.guide.get', { revision: 7 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/inspector-state', data: { message: 'Change Guide revision 7 does not exist' } } });
+  });
+
+  it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and approval until they decide again', async () => {
+    const person = await account();
+    const { projectId, spaceId } = await inspectorWorkspace(person.userId);
+    everyCommitInCloud();
+    const invoke = async (path: string, input: unknown) => parse(await (await SELF.fetch(person.request(single(path, { expectedGeneration: 0, input })))).text());
+    const identity = { projectId, spaceId };
+    const headCommit = 'a'.repeat(40);
+    const sections = ['first', 'second'].map(id => ({ id, title: `Section ${id}`, kind: 'behavior', explanation: 'Changed', why: '', exhibits: [], requirementIds: [] }));
+    expect(await invoke('inspector.guide.put', { ...identity, expectedRevision: 0, guide: { headCommit, baseRef: 'main', baseCommit: 'b'.repeat(40), title: 'Review', createdBy: 'narrator', sections } })).toMatchObject({ status: 'ok' });
+    // An earlier worker keyed the person's review by their device.
+    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([person.userId, projectId, spaceId]));
+    await runInDurableObject(context, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (1, ?, ?, 'approved', 'Looks right', '2026-11-01T00:00:00.000Z')", headCommit, person.deviceId);
+      state.storage.sql.exec("INSERT INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (1, ?, 'first', '2026-11-01T00:00:00.000Z')", person.deviceId);
+    });
+    expect(await invoke('inspector.guide.markSectionRead', { ...identity, revision: 1, headCommit, reviewerId: person.deviceId, sectionId: 'second' }))
+      .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'approved', note: 'Looks right', readSectionIds: ['first', 'second'] }] } });
+    expect(parse(await (await SELF.fetch(person.request(single('inspector.guide.revisions', { spaceId, expectedGeneration: 0 })))).text()))
+      .toMatchObject({ status: 'ok', value: [{ revision: 1, readerIds: [person.userId] }] });
+    // A new decision is the reviewer's latest, even back to pending: the device's row gives way to it.
+    expect(await invoke('inspector.guide.setApproval', { ...identity, revision: 1, headCommit, reviewerId: person.deviceId, decision: 'pending', note: null }))
+      .toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: person.userId, decision: 'pending', note: null, readSectionIds: ['first', 'second'] }] } });
+    expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT reviewer_id FROM inspector_guide_reviewer_state').toArray().map(row => row.reviewer_id))).toEqual([person.userId]);
   });
 
   it('edits one section at a time over RPC, each a new revision, refusing a stale revision', async () => {
@@ -516,14 +553,15 @@ describe('account cloud RPC without machines', () => {
     expect(await rpc('configuration.values.put', { scope: 'project', projectId, name: 'REGION', value: 'project' })).toMatchObject({ status: 'ok', value: { global: { REGION: 'global' }, project: { REGION: 'project' } } });
     expect(await authority.getEnvironmentValues()).toEqual({ REGION: 'project' });
     expect(await rpc('configuration.values.put', { scope: 'project', name: 'REGION', value: 'bad' })).toMatchObject({ status: 'error' });
-    expect(await rpc('secrets.account.put', { name: 'TOKEN', value: 'private-secret-value' })).toMatchObject({ status: 'ok', value: { name: 'TOKEN', grants: [] } });
+    // Secret changes name the principal the device acts as: the owner, the account ID.
+    expect(await rpc('secrets.account.put', { name: 'TOKEN', value: 'private-secret-value' })).toMatchObject({ status: 'ok', value: { name: 'TOKEN', grants: [], updatedBy: fixture.userId } });
     expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({});
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId: 'foreign-project', projectSpaceEnabled: true, workspacesEnabled: true })).toMatchObject({ status: 'error' });
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId, projectSpaceEnabled: false, workspacesEnabled: true })).toMatchObject({ status: 'ok', value: { grants: [{ projectId, projectSpaceEnabled: false, workspacesEnabled: true }] } });
     expect(await secrets.materialize(projectId, ['TOKEN'], null)).toEqual({});
     expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({ TOKEN: 'private-secret-value' });
     expect(await rpc('environment.get', { spaceId })).toMatchObject({ status: 'ok', value: { secretMetadata: [{ name: 'TOKEN', source: 'account' }], values: { effective: { REGION: 'project' } } } });
-    expect(await rpc('secrets.put', { projectId, name: 'TOKEN', value: 'project-override' })).toMatchObject({ status: 'ok' });
+    expect(await rpc('secrets.put', { projectId, name: 'TOKEN', value: 'project-override' })).toMatchObject({ status: 'ok', value: { updatedBy: fixture.userId } });
     expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({ TOKEN: 'project-override' });
     expect(await rpc('secrets.account.revoke', { name: 'TOKEN', projectId })).toMatchObject({ status: 'ok', value: { grants: [] } });
     expect(await rpc('secrets.delete', { projectId, name: 'TOKEN' })).toMatchObject({ status: 'ok', value: { deleted: true } });
@@ -556,7 +594,7 @@ describe('account cloud RPC without machines', () => {
     expect(await rpc('mcp.connections.create', { connection: draft })).toMatchObject({ status: 'ok', value: { id: 'plugin', revision: 1 } });
     expect(await rpc('mcp.connections.list')).toMatchObject({ status: 'ok', value: [{ id: 'plugin', createdAt: expect.any(Date) }] });
     expect(await rpc('mcp.grants.list', { projectId })).toMatchObject({ status: 'ok', value: [] });
-    expect(await rpc('mcp.grants.put', { projectId, connectionId: 'plugin', enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 })).toMatchObject({ status: 'ok', value: { projectId, workspacesEnabled: true, projectSpaceEnabled: false, revision: 1 } });
+    expect(await rpc('mcp.grants.put', { projectId, connectionId: 'plugin', enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 })).toMatchObject({ status: 'ok', value: { projectId, workspacesEnabled: true, projectSpaceEnabled: false, revision: 1, createdBy: fixture.userId } });
     expect(await rpc('mcp.grants.put', { projectId: 'foreign', connectionId: 'plugin', enabled: true, projectSpaceEnabled: true, workspacesEnabled: true, expectedRevision: 0 })).toMatchObject({ status: 'error' });
     const automationDraft = { name: 'Review', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: spaceId, instruction: 'Review what {{requested_by}} asked for' }, enabled: true };
     const created = z.object({ status: z.literal('ok'), value: z.object({ id: z.string(), projectId: z.string(), revision: z.number(), createdBy: z.string(), proposal: z.null() }) }).parse(await rpc('automations.create', { projectId, draft: automationDraft }));
@@ -567,6 +605,7 @@ describe('account cloud RPC without machines', () => {
     expect(await rpc('automations.list', { projectId: 'foreign' })).toMatchObject({ status: 'error' });
     const queued = z.object({ status: z.literal('ok'), value: z.object({ id: z.string() }) }).parse(await rpc('automations.runNow', { projectId, automationId: created.value.id }));
     expect(await rpc('automations.runs', { projectId, automationId: created.value.id })).toMatchObject({ status: 'ok', value: [{ id: queued.value.id, projectId, automationId: created.value.id, trigger: 'manual', workspaceId: spaceId }] });
+    expect(await rpc('automations.exceptions.set', { projectId, automationId: created.value.id, workspaceId: spaceId, phase: 'code', enabled: false })).toMatchObject({ status: 'ok', value: { exception: { enabled: false, by: fixture.userId } } });
     // The overview reads the account index, which the project's automations object updated.
     expect(await rpc('automations.overview', {})).toMatchObject({ status: 'ok', value: { projects: expect.arrayContaining([expect.objectContaining({ projectId, total: 1, on: 1 })]), runs: expect.arrayContaining([expect.objectContaining({ id: queued.value.id })]) } });
     expect(await env.FLEET_CATALOG.getByName(fixture.userId).listMachines()).toEqual([]);

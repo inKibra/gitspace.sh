@@ -16,8 +16,9 @@ class ChatterProjectMissing extends Error {}
 
 /** A project's Chatter for people (docs/CHATTER-DESIGN.md §7–8). The account RPC admits `chatter.*` for project-scoped
  * and several-projects devices; here the device's scope must reach the call's project, and the project must be the
- * account's. A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`. */
-export function chatterCloudProcedures(env: Env, userId: string, deviceId: string) {
+ * account's. A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`. Posts, topic actions and
+ * filed issues name the principal the device acts as. */
+export function chatterCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -30,10 +31,10 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
     if (!(await projects.list()).some(entry => entry.id === projectId)) throw new ChatterProjectMissing();
     return { object: accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`), device };
   };
-  /** The person who connected this device, as their posts and topic actions name them. */
+  /** The person this device acts as, as their posts and topic actions name them. */
   const person = async (): Promise<ChatterAuthor> => {
     const { profile } = await principalObject(env.USER_SETTINGS, userId).get(deviceId);
-    return { kind: 'person', id: deviceId, name: profile.displayName.trim() || profile.handle || 'a person' };
+    return { kind: 'person', id: principalId, name: profile.displayName.trim() || profile.handle || 'a person' };
   };
 
   const watch = server.implement(chatterWatchContract).handler(async ({ input, errors }) => {
@@ -104,7 +105,7 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
         // Keyed by the topic, so filing it again replaces the account's copy with the newer excerpt.
         await accountObject(env.ACCOUNT_STATE, 'account').fileIssue({
           id: `chatter:${input.projectId}:${topic.key}`, projectId: input.projectId, workspaceId: input.workspaceId, title: topic.display, excerpt: action.excerpt,
-          tool: spot?.tool ?? null, model: 'unattributed', historyRef: spot?.reference ?? `history://${input.workspaceId}`, createdAt: topic.firstAt.toISOString(), filedAt: at, filedBy: deviceId,
+          tool: spot?.tool ?? null, model: 'unattributed', historyRef: spot?.reference ?? `history://${input.workspaceId}`, createdAt: topic.firstAt.toISOString(), filedAt: at, filedBy: principalId,
         });
       } else {
         const reference = action.target === 'gitspace' ? GITSPACE_SOURCE_REPOSITORY : (await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject()))?.repositoryReference;
