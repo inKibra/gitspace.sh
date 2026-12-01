@@ -1,0 +1,44 @@
+// The person a turn runs as (TEAMS-DESIGN §6, §7): the starter of the turn a conversation's model request belongs to,
+// kept on that request's inference admission (`runtime-inference.ts`). A prompt's admission takes its turn's starter
+// from the turn records (`turn-starters.ts`), which a steer joins; a child conversation's takes its parent's. A
+// request no person started (an automation's, the project agent's, a machine's, or one admitted before admissions
+// kept their actor) runs as the system.
+import { z } from 'zod';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+
+/** Who an admission runs as: `turnId` is the request id of the turn they started. */
+export const AdmissionActorSchema = z.object({ principalId: z.string(), via: z.string().nullable(), deviceId: z.string().nullable(), turnId: z.string() });
+export type AdmissionActor = z.infer<typeof AdmissionActorSchema>;
+
+/** The person a conversation acts as now. `system`: no person started its turn, so it uses team resources only;
+ * `turnId`: the request id of its turn, null when no recorded prompt started it. */
+export interface ActingPerson {
+  readonly principalId: string;
+  readonly via: string | null;
+  readonly deviceId: string | null;
+  readonly turnId: string | null;
+  readonly system: boolean;
+}
+
+/** A key of the inference admission records this object keeps. */
+export const inferenceKey = (kind: string, ...parts: string[]) => `runtime-inference:${JSON.stringify([kind, ...parts])}`;
+
+/** The actor of the prompt `requestId`: the starter of the turn it started or, as a steer, joined; null when no prompt
+ * with that request id was recorded. */
+export function promptActor(storage: DurableObjectStorage, requestId: string): AdmissionActor | null {
+  const row = storage.sql.exec<{ turn_id: string; principal_id: string; via: string | null; device_id: string | null }>(
+    'SELECT s.request_id AS turn_id, s.principal_id, s.via, s.device_id FROM turn_prompts p JOIN turn_starters s ON s.request_id = p.turn_id WHERE p.request_id=?', requestId,
+  ).toArray()[0];
+  return row === undefined ? null : { principalId: row.principal_id, via: row.via, deviceId: row.device_id, turnId: row.turn_id };
+}
+
+const ActiveAdmissionSchema = z.object({ actor: AdmissionActorSchema.optional() });
+
+/** The person `conversationId` acts as: the actor of the admission its running model request is bound to. A queued
+ * prompt's admission is not bound until its turn runs, so it never answers for the turn running before it. */
+export async function actingFor(storage: DurableObjectStorage, conversationId: string): Promise<ActingPerson> {
+  const stored = await storage.get<unknown>(inferenceKey('active', conversationId));
+  const actor = stored === undefined ? undefined : ActiveAdmissionSchema.parse(stored).actor;
+  if (actor === undefined) return { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
+  return { ...actor, system: actor.principalId === SYSTEM_ACTOR };
+}

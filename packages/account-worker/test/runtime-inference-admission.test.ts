@@ -1,3 +1,4 @@
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
@@ -8,9 +9,15 @@ import { createModels } from '@earendil-works/pi-ai';
 import { createConversationLifecycle } from '@gitspace/runtime-core';
 import { createSessionControls, type SessionControlServices } from '@gitspace/runtime-core/session-controls';
 import { createAttemptRunner } from '@gitspace/runtime-core/inference';
+import type { RuntimeTurn } from '@gitspace/runtime-workspace-do';
+import { recordPrompt, type TurnActor } from '../src/turn-starters.js';
+import { actingFor } from '../src/acting-person.js';
+import { workspaceAdmissions } from './admissions.js';
 
 /** No test here sends a model request; attempts would run in this isolate. */
 const noImages = createAttemptRunner();
+/** No prompt was recorded: every admission here runs as the system. */
+const noPrompts = () => null;
 
 async function sessionFixture(runtime: Pick<SessionControlServices, 'admitInference'> & { session: Pick<SessionControlServices, 'catalog' | 'reload'> }) {
   const storage = new MemoryStorage();
@@ -64,7 +71,7 @@ describe('durable inference selection intent', () => {
     const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env;
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('A workspace runtime reads its models from the vault, never from the network'); });
     const identity = RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' });
-    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages);
+    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts);
     const catalog = await runtime.session.catalog();
     const first = catalog.models[0]!;
     const second = catalog.models.find(model => model.id !== first.id)!;
@@ -83,8 +90,8 @@ describe('durable inference selection intent', () => {
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'removed', selection: { kind: 'explicit', provider: 'openai', modelId: 'removed' } })).rejects.toThrow('openai/removed is not available');
     // A reopened instance knows a conversation's admitted model before any hook binds it only when it restored the
     // conversation as retrying: pi checks the model of a request a reset interrupted first.
-    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages)).models.getModel('openai', first.id)).toBeUndefined();
-    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages);
+    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts)).models.getModel('openai', first.id)).toBeUndefined();
+    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages, noPrompts);
     expect(recovered.models.getModel('openai', first.id)).toMatchObject({ provider: 'openai', id: first.id });
     expect(await recovered.admitInference({ conversationId: 'conversation', requestId: 'first' })).toEqual(admitted);
     const recoveredCatalog = await recovered.session.catalog();
@@ -118,7 +125,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
     const historical = await runtime.session.catalog();
     expect(historical.models.some(model => model.provider === 'anthropic')).toBe(true);
     expect(historical.roles).toEqual([]);
@@ -156,7 +163,7 @@ describe('durable inference selection intent', () => {
       cloudResolveCredential: rejectMutation, cloudCredentialFailure: rejectMutation,
     };
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(rejectMutation);
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
     const catalog = await runtime.session.catalog();
     expect(catalog).toEqual({
       models: [{ provider: 'studio', id: 'custom-chat:0', name: 'Custom Chat', contextWindow: 32768, unavailable: null }],
@@ -185,6 +192,7 @@ describe('durable inference selection intent', () => {
       RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }),
       [],
       noImages,
+      noPrompts,
     );
     const f = await sessionFixture(runtime);
     try {
@@ -223,7 +231,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
     const model = (await runtime.session.catalog()).models[0]!;
     profile = { ...profile, settings: { 'modelRoles.default': `openai/${model.id}` } };
     // Each listed view asks the vault for its accounts once when the router lists available models.
@@ -248,4 +256,57 @@ describe('durable inference selection intent', () => {
     expect(runtime.models.getModel('openai', model.id)).toMatchObject({ provider: 'openai', id: model.id });
   });
 
+});
+
+describe('the person an admission runs as', () => {
+  const identity = { projectId: 'project', workspaceId: 'workspace' };
+  const maya: TurnActor = { principalId: 'person-maya', via: null, deviceId: 'device-maya' };
+  const jules: TurnActor = { principalId: 'person-jules', via: 'Claude Code', deviceId: 'device-jules' };
+  /** The runtime's turns: Maya's is running, no other is. */
+  const runningTurn: RuntimeTurn = { state: 'running' };
+  const turns = { turn: async (requestId: string) => requestId === 'turn-maya' ? runningTurn : null };
+
+  it('a prompt runs as the person who started its turn, a steer as the starter of the turn it joins, and a retried request as it was first admitted', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { open, run } = await workspaceAdmissions(ctx, identity);
+      const prompt = (requestId: string, actor: TurnActor, steer: boolean) => recordPrompt(ctx.storage, turns, { requestId, text: 'Go on', steer, actor, ...identity }, () => run('root', requestId));
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ principalId: 'system', via: null, deviceId: null, turnId: null, system: true });
+      await prompt('turn-maya', maya, false);
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+      await prompt('steer-jules', jules, true);
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+      await prompt('turn-jules', jules, false);
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...jules, turnId: 'turn-jules', system: false });
+      // A retry of the steer after a reset reads its admission, not the turn records or the conversation's latest
+      // turn: with the records gone and Jules's turn last, it still runs as Maya.
+      ctx.storage.sql.exec('DELETE FROM turn_prompts');
+      ctx.storage.sql.exec('DELETE FROM turn_starters');
+      await run('root', 'steer-jules', await open());
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+    });
+  });
+
+  it('a child runs as its parent, a queued turn does not answer for the running one, and two conversations keep their own starters', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { inference, run } = await workspaceAdmissions(ctx, identity);
+      await recordPrompt(ctx.storage, turns, { requestId: 'turn-maya', text: 'Build it', steer: false, actor: maya, ...identity }, () => run('root', 'turn-maya'));
+      await run('child', 'spawn', inference, 'root');
+      expect(await actingFor(ctx.storage, 'child')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+      // Jules's prompt waits behind Maya's turn: admitted, not yet running.
+      await recordPrompt(ctx.storage, turns, { requestId: 'turn-jules', text: 'Then test it', steer: false, actor: jules, ...identity }, () => inference.admitInference({ conversationId: 'root', requestId: 'turn-jules' }));
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+      await recordPrompt(ctx.storage, turns, { requestId: 'turn-side', text: 'Look at this', steer: false, actor: jules, ...identity }, () => run('side', 'turn-side'));
+      expect(await actingFor(ctx.storage, 'side')).toEqual({ ...jules, turnId: 'turn-side', system: false });
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...maya, turnId: 'turn-maya', system: false });
+      await run('root', 'turn-jules');
+      expect(await actingFor(ctx.storage, 'root')).toEqual({ ...jules, turnId: 'turn-jules', system: false });
+    });
+  });
+
+  it('a refused prompt leaves no turn records', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      await expect(recordPrompt(ctx.storage, turns, { requestId: 'turn-refused', text: 'Go', steer: false, actor: maya, ...identity }, async () => { throw new Error('Refused'); })).rejects.toThrow('Refused');
+      expect(ctx.storage.sql.exec('SELECT request_id FROM turn_prompts UNION ALL SELECT request_id FROM turn_starters').toArray()).toEqual([]);
+    });
+  });
 });

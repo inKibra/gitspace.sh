@@ -45,7 +45,8 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { currentTurnStarter, principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { actingFor } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { COMMIT_ATTRIBUTION_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
@@ -199,7 +200,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // Comments the agent or you make here: tabs showing the Browser tab, the main conversation (a person's comment) and
     // the relay (the thread's share viewers and the workspace's Chromes) hear of each.
     comments: {
-      ownerName: () => browserShareAccount(env).name(),
+      // The owner's comments show the account's name; a teammate's their display name, else their email.
+      personName: async principalId => {
+        if (principalId === env.ACCOUNT_ID) return browserShareAccount(env).name();
+        const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(candidate => candidate.principalId === principalId);
+        return person?.displayName ?? person?.email ?? '';
+      },
       announce: written => announceComment({
         live: () => { ctx.waitUntil(notifyBrowsers(env, [{ ...workspaceLiveKey(identity.workspaceId, 'page-comments', identity.projectId), version: Date.now() }])); },
         event: event => options.runtime().browserEvent(event),
@@ -404,7 +410,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
         // A command commits as its turn's people on a machine that can (`COMMIT_ATTRIBUTION_FEATURE`).
-        const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, runtime) : {};
+        const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, await actingFor(ctx.storage, input.conversationId)) : {};
         dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
@@ -1028,10 +1034,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         // The agent moves as the person who started its turn, with their project role; a turn no person started is the
         // system's, which may move it. The workspace object enforces the phase rule against its stack; the runtime's
         // workspace document drives this agent.
-        const starter = await currentTurnStarter(ctx.storage, options.runtime());
-        const refused = starter.principalId === SYSTEM_ACTOR ? null : await principalRefusal(env, starter.principalId, identity.projectId, `phase.${phase}`);
+        const starter = await actingFor(ctx.storage, input.conversationId);
+        const refused = starter.system ? null : await principalRefusal(env, starter.principalId, identity.projectId, `phase.${phase}`);
         if (refused !== null) throw new Error(`This turn moves as the person who started it. ${refused}`);
-        const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, undefined, starter);
+        const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, undefined, { principalId: starter.principalId, via: starter.via, deviceId: starter.deviceId, requestId: starter.turnId });
         await options.runtime().session(input.conversationId, { type: 'setWorkspacePhase', phase });
         return completed(input, workspace);
       }

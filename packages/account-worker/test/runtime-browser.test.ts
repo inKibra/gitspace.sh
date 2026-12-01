@@ -137,6 +137,8 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   const env = { ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'account-relay', RELAY: { getByName: () => relayObject ?? relay }, BROWSER_SESSION, ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: async (body: RuntimeBrowserAuthorityCertificateBody) => signRuntimeBrowserAuthorityCertificate(body, signingRoot.privateKey) }) }, FLEET_CATALOG: { getByName: () => ({ getMachine: async (id: string) => machines.get(id) ?? null }) } };
   /** The workspace's running services at their workspace URLs. */
   const services: WorkspaceServiceUrl[] = [];
+  /** The people whose comments the fixture names, by principal. */
+  const names: Record<string, string> = { account: 'Brad', 'person-maya': 'Maya' };
   const authority = createRuntimeBrowserAuthority({ storage, env, identity, runtime: () => runtime, async selectExecution(args, candidates) {
     const machineId = args.on ?? state.defaultMachineId;
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
@@ -145,7 +147,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), revision: state.revision }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
-  comments: { ownerName: async () => 'Brad', announce: written => announceComment({ live: () => {}, event: event => runtime.browserEvent(event), relay: async thread => { relayed.push(thread); } }, written) } });
+  comments: { personName: async principalId => names[principalId] ?? '', announce: written => announceComment({ live: () => {}, event: event => runtime.browserEvent(event), relay: async thread => { relayed.push(thread); } }, written) } });
   const input = { tool: 'browser', args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', source: 'relay', url: 'https://example.com/' }), conversationId: String(root.id), taskId: 'task', requestId: 'request', attemptId: 'attempt', replay: 'unsafe' as const };
   return { authority, input, state, dispatches, sessions, attachments, machines, machineAnswers, attachment, pairing, knownPairings, forgottenPairings, offlinePairings, storage, drive, files, machineFiles, moved, shares, shareCalls, controlCalls, closedCloudTabs, cloudHeld, browserEvents, relayed, runtime, services, skills };
 }
@@ -682,7 +684,7 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
   const said = async (args: object, attemptId: string) => { const [part] = (await call(args, attemptId)).content; return part?.type === 'text' ? part.text : ''; };
   const started = await write({ op: 'comment', source, page, anchor, text: 'This price is wrong' });
   const threadId = started.root.id;
-  // The Browser tab's session command names no person: the comment is the owner's (the fixture's account id).
+  // A session command no person sent comments as the owner (the fixture's account id).
   expect(started).toEqual({ root: { id: threadId, threadId, parentId: null, source, page, anchor, by: { kind: 'person', name: 'Brad', guest: false, principalId: 'account' }, text: 'This price is wrong', createdAt: expect.any(String), resolved: null }, replies: [] });
   expect(await said({ action: 'commentReply', threadId, text: 'Fixed in the next commit' }, 'reply')).toBe(`Your reply is in thread ${threadId}; people see it from the agent on the page, in the Browser tab and in share viewers.`);
   // A subagent reads the threads but neither replies nor resolves; a guest never resolves.
@@ -716,6 +718,15 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
   expect((await workspaceCommentThreads(f.storage, { status: 'all', url: 'https://example.com/pricing' })).map(thread => thread.root.id)).toEqual([threadId]);
   expect(await workspaceCommentThreads(f.storage, { status: 'all', url: 'https://example.com/other' })).toEqual([]);
   expect(f.dispatches).toEqual([]); expect(f.sessions).toEqual([]);
+});
+
+test('a comment from the Browser tab names the person who sent the session command', async () => {
+  const f = await fixture();
+  const write = { op: 'comment' as const, source: { kind: 'chrome' as const, pairingId: f.pairing.pairingId }, page: { url: 'https://example.com/pricing', title: 'Pricing' }, anchor: { role: 'button', name: 'Buy', selector: '#buy', box: { x: 0.5, y: 0.25, w: 0.1, h: 0.05 } }, text: 'Too dear' };
+  const started = RuntimeBrowserCommentThreadSchema.parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'commentWrite', write }, 'person-maya'));
+  expect(started.root.by).toEqual({ kind: 'person', name: 'Maya', guest: false, principalId: 'person-maya' });
+  const reply = RuntimeBrowserCommentThreadSchema.parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'commentWrite', write: { op: 'reply', threadId: started.root.id, text: 'Agreed' } }, 'account'));
+  expect(reply.replies.map(item => item.by)).toEqual([{ kind: 'person', name: 'Brad', guest: false, principalId: 'account' }]);
 });
 
 test('comments kept before threads read as thread roots for the agent and the Browser tab and take replies; the workspace keeps the newest 2000 threads and tells the Browser tab of each change', async () => {

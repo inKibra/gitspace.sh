@@ -14,6 +14,7 @@ import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { workersAiImage } from './workers-ai-images.js';
 import { workersAiDecisions } from './workers-ai-decisions.js';
 import { acrossRelease } from './release-worker.js';
+import { AdmissionActorSchema, inferenceKey as key, type AdmissionActor } from './acting-person.js';
 
 export type RuntimeModelHelperInput = { operation: 'completion' | 'judge'; args: z.infer<typeof RuntimeJsonSchema>; conversationId: string; signal?: AbortSignal };
 export type RuntimeModelHelper = (input: RuntimeModelHelperInput) => Promise<z.infer<typeof RuntimeJsonSchema>>;
@@ -47,14 +48,15 @@ const CLOUDFLARE_SEARCH_TIMEOUT_MS = 30_000;
 const MODEL_SEARCH_TIMEOUT_MS = 120_000;
 /** The agent tool each Service runs, by its setting: `SERVICE_OFF` there and the profile's conversations are not offered it. */
 const SERVICE_TOOLS: Readonly<Record<string, string>> = { search: 'web_search', images: 'generate_image' };
-const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional() });
+/** `actor`: who the request runs as (`acting-person.ts`); an admission with none runs as the system. */
+const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional() });
 type Admission = z.infer<typeof admissionSchema>;
 const pinSchema = z.object({ credentialId: z.string() });
-const key = (kind: string, ...parts: string[]) => `runtime-inference:${JSON.stringify([kind, ...parts])}`;
 
 /** Only the Workspace DO calls this factory; no bearer or refresh token enters runtime state. `retrying` names the
- * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens. */
-export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner) {
+ * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens.
+ * `promptActor`: the actor of a recorded prompt by its request id, null for a request no prompt made. */
+export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner, promptActor: (requestId: string) => AdmissionActor | null) {
   // A stub per call: this outlives any one, and one that saw an error stays broken.
   const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const scopes = new WeakMap<AbortSignal, { admission: Admission; models: Models }>();
@@ -198,6 +200,10 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       if (existing !== undefined) admission = admissionSchema.parse(existing);
       else {
         const inherited = input.parentConversationId ? await active(input.parentConversationId) : null;
+        // A prompt runs as its turn's starter, a child as its parent; any other request (a compaction, a continue)
+        // belongs to the turn its conversation is running.
+        const current = inherited === null ? await ctx.storage.get<unknown>(key('active', input.conversationId)) : undefined;
+        const actor = promptActor(input.requestId) ?? inherited?.actor ?? (current === undefined ? undefined : admissionSchema.parse(current).actor);
         const resolved = inherited ?? await vault().resolveCloudInference(identity.projectId);
         const selection = input.selection ?? inherited?.selection ?? { kind: 'default' };
         const models = await catalog(resolved.profile);
@@ -208,7 +214,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         const selected = inherited && !input.selection ? { model: inherited.model, thinking: inherited.thinking, role: inherited.role }
           : selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, models), role: 'default' }
           : await resolveModelSelection(resolved.profile.settings, models, selection);
-        admission = admissionSchema.parse({ requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, assignmentRevision: resolved.assignmentRevision, selection, ...selected });
+        admission = admissionSchema.parse({ requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, assignmentRevision: resolved.assignmentRevision, selection, ...selected, ...(actor === undefined ? {} : { actor }) });
         await ctx.storage.put(admissionKey, admission);
       }
       await admit(input.conversationId, admission);

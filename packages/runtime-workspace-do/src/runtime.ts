@@ -97,7 +97,8 @@ export type WorkspaceRuntime = {
    * deltas after it, or a reset when it is ahead, expired or further behind than one read returns. */
   events(after: number | null): Promise<RuntimeWatchEvent[]>;
   wake(): Promise<void>;
-  session(conversationId: string | undefined, command: RuntimeSessionCommand, canApprove?: boolean, deviceId?: string): Promise<RuntimeSessionResult>;
+  /** `deviceId` and `by`: the device and principal of the person who sent the command, when a person sent it. */
+  session(conversationId: string | undefined, command: RuntimeSessionCommand, canApprove?: boolean, deviceId?: string, by?: string): Promise<RuntimeSessionResult>;
   /** The one status summary of this workspace. */
   status(): Promise<RuntimeWorkspaceStatus>;
   cacheReady(attachmentId: string, generation: number): Promise<void>;
@@ -779,11 +780,11 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     },
     lfsRoots: () => cloudFiles.lfsRoots(),
     reconcileLfsSources: objects => cloudFiles.reconcileLfsSources(objects),
-    async session(conversationId, command, canApprove = false, deviceId) {
+    async session(conversationId, command, canApprove = false, deviceId, by) {
       if (deviceId !== undefined && command.type === 'prompt') options.personPrompted?.();
       const clearsDraft = deviceId !== undefined && command.type === 'prompt' && command.draftRevision !== undefined && (conversationId === undefined || conversationId === String(runtime.root.id));
       const wakesTasks = ['prompt', 'answerAsk', 'compact', 'promoteQueuedMessage', 'resume', 'continue'].includes(command.type);
-      const result = await controls.execute(conversationId, command, canApprove, deviceId);
+      const result = await controls.execute(conversationId, command, canApprove, deviceId, by);
       if (clearsDraft && command.type === 'prompt' && command.draftRevision !== undefined) { await drafts.clear(command.draftRevision, deviceId, command.draftText); publish(); await line; }
       if (wakesTasks) harness.resume();
       return result;

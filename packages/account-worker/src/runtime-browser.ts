@@ -132,9 +132,9 @@ export type RuntimeBrowserAuthorityOptions = {
   drive(): CaptureDrive;
   /** Moves a file on an attached machine (`machinePath`, inside its /tmp) to the workspace's drive at `path`. */
   fromMachine(input: { conversationId: string; machineId: string; machinePath: string; path: string; mediaType: string }): Promise<void>;
-  /** Comments (`browser-comments.ts`): the account's name, as its owner's comments show it, and what follows each
-   * change made here (`announceComment`). */
-  comments: { ownerName(): Promise<string>; announce(written: CommentWritten): Promise<void> };
+  /** Comments (`browser-comments.ts`): a person's name, as their comments show it, and what follows each change made
+   * here (`announceComment`). */
+  comments: { personName(principalId: string): Promise<string>; announce(written: CommentWritten): Promise<void> };
   /** The working copy's commit holding `file` (a repository path), null when it does not: a capture's skill is saved
    * at it. */
   skillCommit(file: string): Promise<string | null>;
@@ -589,7 +589,8 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if ('needsGroup' in connected) throw new Error('That Chrome did not keep this workspace’s group; connect the link again');
     return connected.connected;
   }
-  async function manage(conversationId: string, machineId: string | undefined, command: RuntimeBrowserManagement) {
+  /** `by`: the principal of the person who sent the session command; a command no person sent acts as the owner. */
+  async function manage(conversationId: string, machineId: string | undefined, command: RuntimeBrowserManagement, by: string = env.ACCOUNT_ID) {
     if (command.action === 'overview') return overview(conversationId);
     if (command.action === 'captures') return captureViews(options.drive());
     if (command.action === 'captureStart' || command.action === 'captureStop') return capture(conversationId, command);
@@ -621,8 +622,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (command.action === 'comments') return commentViews(command);
     if (command.action === 'commentWrite') {
       if (!command.write) throw new Error('A comment change names what changes');
-      // A session command names no person: the Browser tab comments as the owner (the account id) until step 2's session principal.
-      const written = await writeWorkspaceComment(storage, command.write, { kind: 'person', name: (await options.comments.ownerName()).slice(0, 60).trim() || 'You', guest: false, principalId: env.ACCOUNT_ID });
+      const written = await writeWorkspaceComment(storage, command.write, { kind: 'person', name: (await options.comments.personName(by)).slice(0, 60).trim() || 'You', guest: false, principalId: by });
       await options.comments.announce(written);
       return written.thread;
     }

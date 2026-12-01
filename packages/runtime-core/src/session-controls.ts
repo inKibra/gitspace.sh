@@ -119,8 +119,8 @@ export type SessionControlServices = Pick<RuntimeHarnessOptions, 'admitInference
   /** The current version of each drive file a person's message embeds, by address (media-pins.ts); never throws. */
   mediaVersions?(text: string): Promise<Record<string, string>>;
   /** Answers each management command with what it returns; `stop`, `closeTab` and `focusTab` return nothing (null);
-   * `tabGroup` the group's id. */
-  browser?(conversationId: string, machineId: string | undefined, command: RuntimeBrowserManagement): Promise<RuntimeBrowserStatus | RuntimeBrowserArtifactPage | RuntimeBrowserOverview | RuntimeBrowserPreview | RuntimeBrowserCaptureView | RuntimeBrowserCaptureView[] | RuntimeBrowserShare | RuntimeBrowserShare[] | RuntimeBrowserConnectedTab | RuntimeBrowserCommentThreadView[] | RuntimeBrowserCommentThread | RuntimeBrowserCaptureShare | RuntimeBrowserCaptureShare[] | string | null>;
+   * `tabGroup` the group's id. `by`: the principal of the person who sent the session command, when a person sent it. */
+  browser?(conversationId: string, machineId: string | undefined, command: RuntimeBrowserManagement, by?: string): Promise<RuntimeBrowserStatus | RuntimeBrowserArtifactPage | RuntimeBrowserOverview | RuntimeBrowserPreview | RuntimeBrowserCaptureView | RuntimeBrowserCaptureView[] | RuntimeBrowserShare | RuntimeBrowserShare[] | RuntimeBrowserConnectedTab | RuntimeBrowserCommentThreadView[] | RuntimeBrowserCommentThread | RuntimeBrowserCaptureShare | RuntimeBrowserCaptureShare[] | string | null>;
 };
 /** How the answer `answers` from a question's card closes `question`. An ask_takeover card is answered only by Not now:
  * Take over is browserTakeOver, and a held tab's card ends at its handback. A secure-input request is answered here only
@@ -220,8 +220,9 @@ export function createSessionControls(services: SessionControlServices) {
     const planView: SessionControlView['plan'] = inEffect ? { status: 'approved', revision: plan?.revision ?? 0, summary: inEffect.text, steps: inEffect.steps } : plan && plan.status !== 'draft' ? { status: plan.status, revision: plan.revision ?? 0, summary: plan.text, steps: plan.steps ?? [] } : null;
     return { sessionId: String(target.id), ...(catalog.inference ? { inference: catalog.inference } : {}), role: child?.role ?? state.role ?? intended?.id ?? null, roleLabel: child ? child.role : catalog.roles.find(role => role.id === (state.role ?? intended?.id))?.label ?? null, roles: catalog.roles.map(role => ({ ...role, current: role.id === state.role })), provider: child?.model?.provider ?? agent.model?.provider ?? intended?.provider ?? null, models: catalog.models, model: child?.model?.modelId ?? agent.model?.modelId ?? intended?.model ?? null, thinking: child ? child.thinking : intended ? (state.thinkingSelection?.source === 'conversation' ? state.thinkingSelection.thinking : intended.thinking) ?? null : agent.thinkingLevel, fastMode: state.fastMode, planMode: !child && workspace?.phase === 'plan', context, cost, todos: todos ? [{ name: 'Workspace', tasks: todos.items.map(item => ({ content: item.text, status: item.status === 'active' ? 'in_progress' : item.status, blocker: null, ...(item.planStep ? { planStep: item.planStep } : {}) })) }] : [], queue: { steering: queueText('steer'), followUp: queueText('followUp') }, historyAnchorId: history.anchorId, history: boundSessionControl({ history: history.prompts }).history, goal, pendingAsk: pending ? { id: pending.id, source: 'ask-tool', links: [], questions: [{ id: pending.id, question: pending.prompt, header: null, options: pending.choices.map(label => ({ label, description: null, preview: null })), multi: false, recommended: null, written: true }] } : null, plan: planView };
   }
-  /** `deviceId`: the signed-in device that sent the command, when a person sent it; Take over records it as the tab's holder. */
-  async function execute(id: string | undefined, command: RuntimeSessionCommand, canApprove = false, deviceId?: string): Promise<RuntimeSessionResult> {
+  /** `deviceId`: the signed-in device that sent the command, when a person sent it; Take over records it as the tab's
+   * holder. `by`: that person's principal; a comment they write names them. */
+  async function execute(id: string | undefined, command: RuntimeSessionCommand, canApprove = false, deviceId?: string, by?: string): Promise<RuntimeSessionResult> {
     let target = await conversation(id);
     const child = (await harness.snapshot(AgentDefinitionContextDoc, target.id, ctx))?.child;
     if (child && !['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'stop', 'commentLookup'].includes(command.type)) {
@@ -292,7 +293,7 @@ export function createSessionControls(services: SessionControlServices) {
         const write: RuntimeBrowserCommentWrite = command.type === 'browserCommentReply' ? { op: 'reply', threadId: command.threadId, text: command.text }
           : command.type === 'browserCommentResolve' ? { op: 'resolve', threadId: command.threadId, ...(command.reopen === undefined ? {} : { reopen: command.reopen }) }
             : { op: 'comment', source: command.source, page: command.page, anchor: command.anchor, text: command.text };
-        return { control: await control(target), browserComment: RuntimeBrowserCommentThreadSchema.parse(await services.browser(id, undefined, { action: 'commentWrite', write })) };
+        return { control: await control(target), browserComment: RuntimeBrowserCommentThreadSchema.parse(await services.browser(id, undefined, { action: 'commentWrite', write }, by)) };
       }
       // Your Chrome's workspace group from the Browser tab: Stop, Close tab (a cloud tab too) and Focus in Chrome.
       case 'browserStop': case 'browserCloseTab': case 'browserFocusTab': {

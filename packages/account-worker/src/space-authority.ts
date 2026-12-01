@@ -1246,7 +1246,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeSessionInputSchema.parse(raw), runtime = await this.getRuntime(input), by = actor.by ?? SYSTEM_TURN_ACTOR;
     const deviceId = by.deviceId ?? undefined;
     if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
-    if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId));
+    if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
     // A prompt sent with no request id gets one here, which its records and the conversation share.
     const command = { ...input.command, requestId: input.command.requestId ?? crypto.randomUUID() };
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId },

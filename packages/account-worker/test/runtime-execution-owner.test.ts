@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createModels, createAssistantMessageEventStream, type ToolCall, type AssistantMessage } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -24,10 +24,12 @@ import { GhostDO, type GhostAgentReply, type GhostAgentRequest } from '../src/gh
 import type { ChatterAuthor, ChatterPost } from '@gitspace/protocol/chatter-contract';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
+import { workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { actAs } from './principals.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
+afterEach(() => { vi.restoreAllMocks(); });
 
 async function ownerFixture(ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '') {
     const files = new Map([['hello.txt', 'cloud original\n'], ['src/a.ts', 'one\n'], ['src/nested/b.md', 'two\n'], ['other/c.ts', 'three\n']]);
@@ -472,10 +474,11 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
   const { identity, people } = await starterProject('starter-role');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
     try {
       for (const [principalId, outcome] of [[people.designer, 'failed'], [people.engineer, 'completed']] as const) {
-        await recordPrompt(ctx.storage, runtime, { requestId: `turn-${principalId}`, text: 'Build it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, async () => undefined);
+        await recordPrompt(ctx.storage, runtime, { requestId: `turn-${principalId}`, text: 'Build it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, () => run(String(root.id), `turn-${principalId}`));
         const result = await invoke('space_phase', { phase: 'code' });
         expect(result.status, text(result)).toBe(outcome);
         if (outcome === 'failed') expect(text(result)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Code');
@@ -492,13 +495,14 @@ test('an automation\'s turn moves the phase as the system, after a Designer\'s t
   const { identity, people } = await starterProject('starter-system');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-system:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
     try {
       // A workspace whose turns were taken before starters were recorded moves as the system.
       const unrecorded = await invoke('space_phase', { phase: 'review' });
       expect(unrecorded.status, text(unrecorded)).toBe('completed');
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, async () => undefined);
-      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, async () => undefined);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
       const moved = await invoke('space_phase', { phase: 'code' });
       expect(moved.status, text(moved)).toBe('completed');
       expect((await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).toBe('code');
@@ -519,7 +523,8 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
     expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
   }
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-commits:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'commit-cache', machineId: 'commit-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
@@ -532,7 +537,7 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
       return dispatch && { principal: dispatch.principal, coAuthors: dispatch.coAuthors };
     };
     try {
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Build it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, async () => undefined);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Build it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
       // The engineer and a person with no Git identity steered the designer's turn; the designer steered it too.
       for (const [requestId, principalId, at] of [['steer-engineer', people.engineer, 1], ['steer-silent', silent, 2], ['steer-designer', people.designer, 3]] as const) {
         ctx.storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, NULL, NULL, ?)', requestId, 'turn-designer', principalId, Date.now() + at);
@@ -547,7 +552,7 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
       expect(await sent()).toEqual({ principal: undefined, coAuthors: undefined });
       // An automation's turn credits no one.
       attach(['bash', 'commit-attribution']);
-      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, async () => undefined);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
       expect(await sent()).toEqual({ principal: undefined, coAuthors: undefined });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
@@ -561,13 +566,14 @@ test('a note a holder sent credits its writer as a co-author of the turn it star
     expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
   }
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-note:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'note-cache', machineId: 'note-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution'], updatedAt: new Date().toISOString(), online: true });
     ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
     try {
       // The designer, holding the handle, sent the engineer's note as their prompt.
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-note', text: '(note from Jules, sent by Maya)\n\nUse the holds table', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity, note: { noteId: 'note-1', author: people.engineer } }, async () => undefined);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-note', text: '(note from Jules, sent by Maya)\n\nUse the holds table', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity, note: { noteId: 'note-1', author: people.engineer } }, () => run(String(root.id), 'turn-note'));
       const result = await invoke('bash', { command: 'git commit -am change' });
       expect(result.status, text(result)).toBe('completed');
       const dispatch = machine.mock.calls.at(-1)?.[0];
@@ -576,6 +582,25 @@ test('a note a holder sent credits its writer as a co-author of the turn it star
         coAuthors: [{ principalId: people.engineer, git: { name: 'Jules Engineer', email: `${people.engineer}@example.invalid` } }],
       });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a turn waiting in the queue does not lend its starter to the running turn\'s tool call', async () => {
+  const { identity, people } = await starterProject('starter-queued');
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-queued:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { inference, run } = await workspaceAdmissions(ctx, identity);
+    try {
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
+      // The engineer's prompt is admitted behind the designer's running turn.
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Build it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => inference.admitInference({ conversationId: String(root.id), requestId: 'turn-engineer' }));
+      const refused = await invoke('space_phase', { phase: 'code' });
+      expect(refused.status, text(refused)).toBe('failed');
+      expect(text(refused)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Code');
+      await run(String(root.id), 'turn-engineer');
+      const moved = await invoke('space_phase', { phase: 'code' });
+      expect(moved.status, text(moved)).toBe('completed');
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
 

@@ -12,6 +12,7 @@ import { createRuntimeServices, type RuntimeIdentity } from './runtime-services.
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { workspaceBrowsersDocument } from './runtime-browser.js';
 import { createCloudRuntimeInference, historyJudgment } from './runtime-inference.js';
+import { promptActor } from './acting-person.js';
 import { z } from 'zod';
 import { parseRuntimeSettings, projectRepositories, RUNTIME_SETTING_DEFAULTS, type CloudProjectSummary } from '@gitspace/protocol';
 import { createRuntimeRuleServices } from './runtime-instructions.js';
@@ -118,8 +119,8 @@ export async function createAccountWorkspaceRuntime(
   const tasksTable = ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").toArray().length > 0;
   const retrying = tasksTable ? ctx.storage.sql.exec<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM tasks WHERE status != 'terminal' AND background = 0").toArray().map(row => String(row.conversation_id)) : [];
   const images = await createRuntimeImages(env, identity.workspaceId);
-  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity.workspaceId));
-  // Runtime configuration is the account's, whichever principal a session acts for (step 2's session principal).
+  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity.workspaceId), requestId => promptActor(ctx.storage, requestId));
+  // Runtime configuration is a team resource: the account's, whoever a turn or session acts as.
   const configuration = await accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
   const settings = { ...RUNTIME_SETTING_DEFAULTS, ...parseRuntimeSettings(JSON.parse(configuration.content || '{}')) };
   const judge = (conversationId: string, state: string, questions: Record<string, string>) => historyJudgment(args => inference.modelHelper({ conversationId, operation: 'judge', args }), state, questions);

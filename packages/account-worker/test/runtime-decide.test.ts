@@ -68,7 +68,7 @@ it('decides with the profile\'s Decisions service on the AI binding, falls back 
     yield { type: 'done', reason: 'stop', message: reply };
   };
   const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run } } as unknown as Env;
-  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt);
+  const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, () => null);
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, decisions?: string) => {
     profile = { ...profile, revision, settings: { 'modelRoles.default': `anthropic/${chat.id}`, 'modelRoles.fast': `anthropic/${chat.id}`, ...(decisions === undefined ? {} : { decisions }) } };
