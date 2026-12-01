@@ -16,7 +16,7 @@ const LIST_LIMIT = 50;
 const EXPORT_PAGE = 2_000;
 /** Characters of body one export part stops after, keeping its answer under the RPC's 1 MiB limit. */
 const EXPORT_PART_CHARACTERS = 512_000;
-const CSV_COLUMNS = ['at', 'actor', 'via', 'group', 'action', 'projectId', 'workspaceId', 'subject', 'confirmedWith', 'text'] as const;
+const CSV_COLUMNS = ['at', 'actor', 'via', 'group', 'action', 'projectId', 'workspaceId', 'subject', 'confirmedWith', 'text', 'outcome'] as const;
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -52,11 +52,11 @@ export function auditCloudProcedures(env: Env, userId: string, viewer: { princip
     const at = new Date(entry.at).toISOString();
     if (entry.redacted) {
       return { id: entry.id, at, actorId: null, actor: '', via: null, group: entry.group, action: entry.action, projectId: entry.projectId, workspaceId: null, subject: null, confirmedWith: false,
-        text: `Activity in ${projectName(entry.projectId ?? '')}, a project you’re not in`, redacted: true };
+        text: `Activity in ${projectName(entry.projectId ?? '')}, a project you’re not in`, redacted: true, outcome: entry.outcome };
     }
     const sentence = auditSentence(entry, names);
     return { id: entry.id, at, actorId: entry.actor, actor: sentence.actor, via: entry.via, group: entry.group, action: entry.action, projectId: entry.projectId, workspaceId: entry.workspaceId,
-      subject: entry.subject, confirmedWith: entry.confirmedWith !== null, text: sentence.text, redacted: false };
+      subject: entry.subject, confirmedWith: entry.confirmedWith !== null, text: sentence.text, redacted: false, outcome: entry.outcome };
   };
 
   const list = server.implement(listAuditContract).handler(async ({ input, errors }) => {

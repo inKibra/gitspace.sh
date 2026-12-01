@@ -59,6 +59,8 @@ describe('Settings addresses', () => {
     expect(productRouteFromLocation({ pathname: '/settings', search: '?page=machines' })).toBe('settings');
     expect(settingsPageFromLocation({ pathname: '/settings', search: '?page=machines' })).toBe('machines');
     expect(canonical('/settings?page=machines')).toBeNull();
+    expect(settingsPageFromLocation({ pathname: '/settings', search: '?page=audit' })).toBe('audit');
+    expect(settingsUrl('audit').search).toBe('?page=audit');
     expect(settingsPageFromLocation({ pathname: '/settings', search: '' })).toBe('profile');
     expect(canonical('/settings?page=nothing')).toBe('/settings?page=profile');
   });

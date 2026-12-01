@@ -4,11 +4,18 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { DeploymentStatusView, LaunchProgressView, UserSettings } from '@gitspace/protocol';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import { deploymentStatusFixture } from './App.js';
 import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './settings/pages.js';
 
 vi.mock('./rpc-client.js', () => ({ rpcClient: {} }));
+/** The viewer `useViewer` answers. */
+const session = vi.hoisted(() => {
+  const state: { role: AccountRole } = { role: 'owner' };
+  return state;
+});
+vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }) }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';
@@ -35,11 +42,21 @@ describe('Settings as a full page', () => {
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('[data-settings-group="you"]')?.textContent).toContain('You · Robin Meadowlark');
     expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Passkeys and devices', 'MCP clients']);
-    expect(labels(root, 'account')).toEqual(['People & roles', 'Inference', 'Plugins', 'Skills', 'Secrets & values', 'Machines', 'Runtime', 'Domains', 'Source', 'GitHub']);
+    expect(labels(root, 'account')).toEqual(['People & roles', 'Audit log', 'Inference', 'Plugins', 'Skills', 'Secrets & values', 'Machines', 'Runtime', 'Domains', 'Source', 'GitHub']);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
+  });
+
+  it('lists the Audit log for Owners and Admins, and never for a Member', () => {
+    const root = document.createElement('div');
+    for (const role of ['owner', 'admin', 'member'] as const) {
+      session.role = role;
+      root.innerHTML = renderToStaticMarkup(frame('people'));
+      expect(root.querySelector('[data-settings-nav="audit"]')?.getAttribute('href') ?? null).toBe(role === 'member' ? null : '/settings?page=audit');
+    }
+    session.role = 'owner';
   });
 
   it('shows a moved page as its own surface, and Save changes only where a page edits the settings draft', () => {

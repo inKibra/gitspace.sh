@@ -2678,7 +2678,7 @@ describe('team management', () => {
     const ExportSchema = z.object({ format: z.string(), body: z.string(), rows: z.number(), cursor: z.object({ after: z.number(), exported: z.number() }).nullable(), truncated: z.boolean() });
     const csv = ExportSchema.parse(await value(owner, 'audit.export', { filter: { from, group: 'team' }, format: 'csv' }));
     expect(csv).toMatchObject({ format: 'csv', rows: 3, cursor: null, truncated: false });
-    expect(csv.body.split('\r\n')).toEqual(['at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text', expect.stringContaining(',project.member.join,'), expect.stringContaining(`,domain.add,,,,false,Allowed invitations to @${domain}`), expect.stringContaining(`,project.member.add,${projectId},`)]);
+    expect(csv.body.split('\r\n')).toEqual(['at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text,outcome', expect.stringContaining(',project.member.join,'), expect.stringContaining(`,domain.add,,,,false,Allowed invitations to @${domain},done`), expect.stringContaining(`,project.member.add,${projectId},`)]);
     const json = ExportSchema.parse(await value(admin, 'audit.export', { filter: { from, actor: env.ACCOUNT_ID }, format: 'json' }));
     expect(z.array(z.object({ action: z.string() })).parse(JSON.parse(json.body))).toEqual([expect.objectContaining({ action: 'project.member.add' })]);
   });
@@ -2690,7 +2690,7 @@ describe('team management', () => {
     const PartSchema = z.object({ body: z.string(), rows: z.number(), cursor: z.object({ after: z.number(), exported: z.number() }).nullable(), truncated: z.boolean() });
     let part = PartSchema.parse(await value(owner, 'audit.export', { filter: { actor }, format: 'csv' }));
     let rows = part.rows;
-    expect(part.body.split('\r\n')[0]).toBe('at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text');
+    expect(part.body.split('\r\n')[0]).toBe('at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text,outcome');
     while (part.cursor !== null) {
       expect(part.truncated).toBe(false);
       part = PartSchema.parse(await value(owner, 'audit.export', { filter: { actor }, format: 'csv', cursor: part.cursor }));

@@ -1,7 +1,7 @@
 // Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then your own
 // pages, then the account's. Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -10,6 +10,9 @@ import {
   DefaultsSettings, GitHubSettings, GitSettings, HostnameSettings, MachineSettings, McpAccessSettings, PasskeysAndDevicesSettings, ProfileSettings, RuntimeSettingsEditor,
   RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
 } from '../SettingsPage.js';
+import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
+import { useViewer } from '../SynchronizationProvider.js';
+import { AuditLogPage } from './audit.js';
 import { FullPage, NavGroup, NavItem } from './frame.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 
@@ -24,13 +27,17 @@ export interface SettingsFrameProps extends SettingsPageProps {
   onBack(): void;
 }
 
-interface PageBase { group: 'you' | 'account'; icon: IconComponent }
+/** `action`: the account action a viewer needs to see the page; others never see its nav entry. */
+interface PageBase { group: 'you' | 'account'; icon: IconComponent; action?: AccountAction }
 /** A page of settings sections, under a header with its label and description. */
 interface SectionsPage extends PageBase { description: string; Page: ComponentType<SettingsPageProps>; Actions: ComponentType<SettingsPageProps> }
 type SettingsPageEntry = SectionsPage | (PageBase & { surface: SettingsSurfaceId });
 
 function RuntimeActions(props: SettingsPageProps) {
   return <><SaveState {...props} /><RuntimeSyncBadge runtimeSync={props.runtimeSync} /></>;
+}
+function NoActions() {
+  return null;
 }
 function RuntimeAdvanced(props: SettingsPageProps) {
   return <RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" />;
@@ -43,6 +50,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys, connected browsers and API clients; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
   people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
+  audit: { group: 'account', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
   inference: { group: 'account', icon: glyph(Stars01), surface: 'inference' },
   plugins: { group: 'account', icon: glyph(PuzzlePiece01), surface: 'plugins' },
   skills: { group: 'account', icon: glyph(BookOpen01), surface: 'skills' },
@@ -58,7 +66,12 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
 export function SettingsPage({ page, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
   const you = `You · ${props.settings.profile.displayName.trim() || 'you'}`;
   const entry = SETTINGS_PAGES[page];
-  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id).map((candidate) =>
+  const viewer = useViewer();
+  const visible = (candidate: SettingsPageId) => {
+    const action = SETTINGS_PAGES[candidate].action;
+    return action === undefined || (viewer !== null && whyAccount(viewer.accountRole, action) === null);
+  };
+  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate)).map((candidate) =>
     <NavItem key={candidate} id={candidate} label={SETTINGS_PAGE_LABELS[candidate]} icon={SETTINGS_PAGES[candidate].icon} href={`/settings?${SETTINGS_PAGE_PARAM}=${candidate}`} active={candidate === page} onOpen={() => onOpenPage(candidate)} />);
   const nav = <>
     <NavGroup id="you" title={you}>{group('you')}</NavGroup>

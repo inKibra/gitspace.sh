@@ -51,6 +51,7 @@ import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccoun
 import { projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
+import { namedTargets, openBatchAudit } from './audit-batch.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
@@ -522,11 +523,6 @@ async function procedurePolicyRefusal(env: Env, userId: string, items: readonly 
   return projectPolicyRefusal(env, userId, items, caller);
 }
 
-const namedId = z.string().min(1).optional().catch(undefined);
-const NamedTargets = z.object({ projectId: namedId, workspaceId: namedId, spaceId: namedId });
-/** The ids a call names: at its top level, and in an inspector write's `input`. */
-const CallTargets = NamedTargets.extend({ input: NamedTargets.optional().catch(undefined) });
-
 /** The project half of the policy: each call's project actions (`projectActionsFor`) in every project its input names,
  * by `projectId` or by a workspace id (`workspaceId`, `spaceId`) the index places; a base workspace's id is its
  * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
@@ -537,13 +533,7 @@ async function projectPolicyRefusal(env: Env, userId: string, items: readonly { 
   const calls = items.flatMap((item) => {
     const actions = isGitSpaceProcedurePath(item.path) ? projectActionsFor(item.path, item.input) : [];
     if (actions.length === 0) return [];
-    const named = CallTargets.safeParse(item.input).data;
-    const levels = named === undefined ? [] : [named, named.input];
-    return [{
-      actions,
-      projects: levels.flatMap((level) => level?.projectId ?? []),
-      workspaces: levels.flatMap((level) => [level?.workspaceId, level?.spaceId].filter((id) => id !== undefined)),
-    }];
+    return [{ actions, ...namedTargets(item.input) }];
   });
   if (calls.length === 0) return null;
   const index = accountObject(env.USER_PROJECTS, userId);
@@ -565,10 +555,11 @@ async function projectPolicyRefusal(env: Env, userId: string, items: readonly { 
 }
 
 /** A signed batch is answered by cloud authority or forwarded untouched to the
- * one machine explicitly named by every call. There is no default machine. */
+ * one machine explicitly named by every call. There is no default machine. A forwarded batch's audit rows are written
+ * ahead; `settle` confirms them from the machine's answer. */
 export type AccountRpcRoute =
   | { kind: 'response'; response: Response; procedures?: readonly string[]; target?: 'cloud' }
-  | { kind: 'machine'; procedures: readonly string[]; machine: FleetMachineDefinition };
+  | { kind: 'machine'; procedures: readonly string[]; machine: FleetMachineDefinition; settle(response: Response): Promise<void> };
 
 /** Called after the account's active-state and tenant-hostname checks. */
 export async function handleAccountCloudRpc(request: Request, env: Env, userId: string): Promise<AccountRpcRoute> {
@@ -618,6 +609,23 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (authorized.value.joinPending) await applyTeamJoins(env, userId, { principalId: authorized.value.principalId });
   const refused = await procedurePolicyRefusal(env, userId, items, authorized.value);
   if (refused) return reject(403, refused.code, refused.message);
+  /** Answers the admitted batch, on `machine` or in the cloud, its audit rows written ahead (`audit-batch.ts`). */
+  const answer = async (machine: FleetMachineDefinition | null): Promise<AccountRpcRoute> => {
+    const audit = await openBatchAudit(env, userId, items, authorized.value);
+    if (!audit) return reject(503, 'AUDIT_UNAVAILABLE', 'The audit log could not record this change, so nothing was changed; try again');
+    if (machine) return { kind: 'machine', procedures, machine, settle: (response) => audit.settle(response) };
+    const handler = createFetchHandler({
+      router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER)), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+      // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
+      onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
+        console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
+      },
+    });
+    const response = await handler(request);
+    await audit.settle(response);
+    response.headers.set('cache-control', 'private, no-store');
+    return { kind: 'response', response, procedures, target: 'cloud' };
+  };
   const terminals = items.filter((item) => accountRpcAuthority(item.path) === 'machine' && item.path.startsWith('terminals.'));
   if (terminals.length > 0) {
     // A terminal runs where the caller chose; it never follows a placement holder or an arbitrary online machine.
@@ -634,7 +642,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     }
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (machine?.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'TERMINAL_MACHINE_OFFLINE', `Machine ${target.machineId} is not online`);
-    return { kind: 'machine', procedures, machine };
+    return answer(machine);
   }
   const named = items.filter((item) => accountRpcAuthority(item.path) === 'machine');
   if (named.length > 0) {
@@ -648,20 +656,11 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this account`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
-    return { kind: 'machine', procedures, machine };
+    return answer(machine);
   }
   // A browser decides as the person; any other device only when granted `operator.decide`.
   if (items.some(item => requiresOperatorDecision(item.path, item.input)) && !deviceHasCapability(authorized.value.device, 'operator.decide')) {
     return reject(403, 'RPC_FORBIDDEN', 'Deciding as the person requires the operator.decide permission');
   }
-  const handler = createFetchHandler({
-    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER)), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
-    // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
-    onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
-      console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
-    },
-  });
-  const response = await handler(request);
-  response.headers.set('cache-control', 'private, no-store');
-  return { kind: 'response', response, procedures, target: 'cloud' };
+  return answer(null);
 }

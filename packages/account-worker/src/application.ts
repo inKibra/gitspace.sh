@@ -4541,7 +4541,9 @@ async function routeAccountRpc(request: Request, env: Env): Promise<RoutedAccoun
   }
   const route = await handleAccountCloudRpc(request, env, userId);
   if (route.kind === 'response') return route;
-  return { response: await proxyAccountMachineRpc(request, env, userId, route.machine), procedures: route.procedures, target: route.machine.id };
+  const response = await proxyAccountMachineRpc(request, env, userId, route.machine);
+  await route.settle(response);
+  return { response, procedures: route.procedures, target: route.machine.id };
 }
 
 const SLOW_RPC_BATCH_MS = 5_000;

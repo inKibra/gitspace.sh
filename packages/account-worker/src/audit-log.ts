@@ -1,6 +1,8 @@
 // The account audit log (TEAMS-DESIGN §4, §9; Teams step 4): one object per account, named by the account id, holding
 // every recorded change for a year. Writers append rows keyed by a `uid`, so a retried append (the vault's outbox,
 // a prompt row's retry) adds nothing. Reads are filtered pages newest first, scoped to what the caller may see.
+// The RPC layer writes its rows ahead of the call as `pending` and confirms them after (`audit-batch.ts`): a pending
+// row is never read as done; one left unconfirmed past `AUDIT_PENDING_UNKNOWN_MS` reads with outcome `unknown`.
 import type { AuditFilter } from '@gitspace/protocol/rpc-contract';
 import { AUDIT_RETENTION_MS, AuditDetailSchema, isAuditAction, isAuditGroup, type AuditEntry } from '@gitspace/protocol/audit';
 import { BudgetedDurableObject } from './storage-quarantine.js';
@@ -9,19 +11,23 @@ import { BudgetedDurableObject } from './storage-quarantine.js';
 const PRUNE_BATCH = 5_000;
 const PRUNE_EVERY_MS = 24 * 60 * 60_000;
 const PRUNE_AGAIN_MS = 60_000;
+/** How long a pending row stays unread: longer than any RPC call runs. After it, the row reads as `unknown`. */
+export const AUDIT_PENDING_UNKNOWN_MS = 5 * 60_000;
 
 /** What a reader may see: every row, or (an Admin) account-wide rows and those of `projectIds`; other projects' rows
  * are redacted, and filters on who or what never match them. */
 export type AuditScope = { readonly kind: 'all' } | { readonly kind: 'projects'; readonly projectIds: readonly string[] };
-/** A row as read. A redacted row keeps its time, group, action's group and project; who and what are blank. */
+/** A row as read. A redacted row keeps its time, group, action's group and project; who and what are blank.
+ * `outcome`: `unknown` for a pending row whose call never confirmed it. */
 export interface AuditLogRow extends AuditEntry {
   readonly id: number;
   readonly redacted: boolean;
+  readonly outcome: 'done' | 'unknown';
 }
 
 interface Row extends Record<string, SqlStorageValue> {
   id: number; uid: string; at: number; actor: string; via: string | null; via_device: string | null; group_kind: string; action: string;
-  project_id: string | null; workspace_id: string | null; subject: string | null; confirmed_with: string | null; detail_json: string;
+  project_id: string | null; workspace_id: string | null; subject: string | null; confirmed_with: string | null; detail_json: string; outcome: string;
 }
 
 export class AccountAuditDO extends BudgetedDurableObject {
@@ -42,7 +48,8 @@ export class AccountAuditDO extends BudgetedDurableObject {
           workspace_id TEXT,
           subject TEXT,
           confirmed_with TEXT,
-          detail_json TEXT NOT NULL
+          detail_json TEXT NOT NULL,
+          outcome TEXT NOT NULL DEFAULT 'done'
         );
         CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
         CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor, at);
@@ -54,18 +61,26 @@ export class AccountAuditDO extends BudgetedDurableObject {
     });
   }
 
-  /** Appends `entries`, keeping the first row of each `uid`. Returns how many were new. */
-  append(entries: readonly AuditEntry[]): number {
+  /** Appends `entries` as `outcome`, keeping the first row of each `uid`. Returns how many were new. */
+  append(entries: readonly AuditEntry[], outcome: 'done' | 'pending' = 'done'): number {
     let added = 0;
     this.ctx.storage.transactionSync(() => {
       for (const entry of entries) {
         added += this.ctx.storage.sql.exec(
-          'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, JSON.stringify(entry.detail),
+          'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, detail_json, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, JSON.stringify(entry.detail), outcome,
         ).toArray().length;
       }
     });
     return added;
+  }
+
+  /** Settles pending rows: those of `done` become done, those of `failed` are deleted. */
+  confirm(input: { done: readonly string[]; failed: readonly string[] }): void {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("UPDATE audit SET outcome = 'done' WHERE outcome = 'pending' AND uid IN (SELECT value FROM json_each(?))", JSON.stringify(input.done));
+      this.ctx.storage.sql.exec("DELETE FROM audit WHERE outcome = 'pending' AND uid IN (SELECT value FROM json_each(?))", JSON.stringify(input.failed));
+    });
   }
 
   /** The rows matching `filter` in `scope`, newest first, after row `cursor`; `cursor` continues when the page is full. */
@@ -75,6 +90,9 @@ export class AccountAuditDO extends BudgetedDurableObject {
     const bindings: SqlStorageValue[] = [];
     const visible = scope.kind === 'all' ? null : JSON.stringify(scope.projectIds);
     if (input.cursor !== null) { where.push('id < ?'); bindings.push(input.cursor); }
+    // A pending row's call may still be running; past that, whether it changed anything is unknown.
+    where.push("(outcome = 'done' OR at < ?)");
+    bindings.push(Date.now() - AUDIT_PENDING_UNKNOWN_MS);
     if (filter.group !== undefined) { where.push('group_kind = ?'); bindings.push(filter.group); }
     if (filter.projectId === null) where.push('project_id IS NULL');
     else if (filter.projectId !== undefined) { where.push('project_id = ?'); bindings.push(filter.projectId); }
@@ -93,9 +111,10 @@ export class AccountAuditDO extends BudgetedDurableObject {
       rows: rows.flatMap((row): AuditLogRow[] => {
         if (!isAuditAction(row.action) || !isAuditGroup(row.group_kind)) return [];
         const redacted = seen !== null && row.project_id !== null && !seen.has(row.project_id);
+        const outcome = row.outcome === 'done' ? 'done' : 'unknown';
         return [redacted
-          ? { id: row.id, uid: row.uid, at: row.at, actor: '', via: null, viaDevice: null, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: null, subject: null, confirmedWith: null, detail: {}, redacted }
-          : { id: row.id, uid: row.uid, at: row.at, actor: row.actor, via: row.via, viaDevice: row.via_device, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: row.workspace_id, subject: row.subject, confirmedWith: row.confirmed_with, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)), redacted }];
+          ? { id: row.id, uid: row.uid, at: row.at, actor: '', via: null, viaDevice: null, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: null, subject: null, confirmedWith: null, detail: {}, redacted, outcome }
+          : { id: row.id, uid: row.uid, at: row.at, actor: row.actor, via: row.via, viaDevice: row.via_device, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: row.workspace_id, subject: row.subject, confirmedWith: row.confirmed_with, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)), redacted, outcome }];
       }),
       cursor: rows.length === input.limit ? rows[rows.length - 1]?.id ?? null : null,
     };

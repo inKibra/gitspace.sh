@@ -8,6 +8,7 @@ import {
 import { Check, CheckCircle } from '@untitledui/icons';
 import type { ComponentProps, ReactNode } from 'react';
 import { isTaggedError } from 'result-rpc';
+import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 
 /** A refusal's own words: the server's message when it gave one, else what failed. */
@@ -45,6 +46,14 @@ export function Row({ title, description, extra, children, index }: { title: Rea
 export function Act({ reason, children, ...props }: ComponentProps<typeof Button> & { reason: string | null }) {
   if (!reason) return <Button {...props}>{children}</Button>;
   return <Tooltip content={reason}><span data-refused={reason}><Button {...props} disabled>{children}</Button></span></Tooltip>;
+}
+
+/** A person's name as a record shows it: `name` as the record resolved it, so a removed person keeps theirs, marked
+ * Removed when `person` (their current row) says so; “(you)” for the viewer. */
+export function UserName({ name, person, you = false }: { name: string; person?: PersonView; you?: boolean }) {
+  return <span className="inline-flex items-center gap-1.5" data-user-name={person?.principalId}>
+    <span>{name}{you ? ' (you)' : ''}</span>{person?.status === 'removed' ? <Badge size="compact" color="gray">Removed</Badge> : null}
+  </span>;
 }
 
 export function Pill({ children, tone = 'gray' }: { children: ReactNode; tone?: 'gray' | 'blue' | 'violet' | 'amber' }) {

@@ -2027,7 +2027,8 @@ export const AuditFilterCodec = wire.object({
 export type AuditFilter = InputOf<typeof AuditFilterCodec>;
 /** One row of the audit log, newest first. `actor` and `text` are its sentence (`auditSentence`) with names resolved:
  * removed people keep theirs. `redacted`: a row in a project the caller (an Admin) is not in; it keeps its time, group
- * and project and drops who and what. `confirmedWith`: the row's change took a passkey step-up. */
+ * and project and drops who and what. `confirmedWith`: the row's change took a passkey step-up. `outcome`: `done`, or
+ * `unknown` for a call recorded before it ran whose answer never confirmed it (the Worker stopped during the call). */
 export const AuditRowCodec = wire.object({
   id: wire.integer({ min: 1 }),
   at: wire.string,
@@ -2042,6 +2043,7 @@ export const AuditRowCodec = wire.object({
   confirmedWith: wire.boolean,
   text: wire.string,
   redacted: wire.boolean,
+  outcome: wire.enum(['done', 'unknown']),
 });
 export type AuditRow = InputOf<typeof AuditRowCodec>;
 /** A page of the audit log for Owners and Admins (TEAMS-DESIGN §9): `cursor` continues after the page's last row. An
