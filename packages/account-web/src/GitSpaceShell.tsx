@@ -6,9 +6,12 @@ import type { RuntimeMessageDecision, SessionControlView as RuntimeSessionContro
 import type { CommentAnchor, SentAnswer } from '@gitspace/protocol-runtime/comments';
 import type { WorkspaceStatusColor, WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import type { RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
+import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import {
   Badge,
   Button,
+  CheckboxGroup,
+  CheckboxItem,
   Dialog,
   DropdownContent,
   DropdownLabel,
@@ -165,7 +168,7 @@ export interface SessionControlsProps {
 }
 
 export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null }
-export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[] }
+export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[] }
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
 
 export interface GitSpaceShellProps {
@@ -646,11 +649,22 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
   </Dialog>;
 }
 
-export function CreateWorkspaceDialog({ projectId, workspaces, initialPhase = 'plan', note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
+/** Source kinds that name one repository's object; a workspace of several repositories cannot start from them. */
+const SINGLE_REPOSITORY_SOURCES: Record<CreateWorkspaceInput['sourceKind'], boolean> = { base: false, branch: false, workspace: false, 'pull-request': true, tag: true, commit: true };
+
+/** The "Create from source" dialog. A project of several repositories (`repositories`) gets a checklist of them, every
+ * one checked at first, each with the folder `workspaceLayoutOf` gives it; the selection is sent as `repositories`. */
+export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces, initialPhase = 'plan', note, onOpenChange, onSubmit, pending, error }: { projectId: string | null; /** The project's repositories; a checklist shows when there are several. */ repositories?: ProjectLifecycleView['repositories']; workspaces: readonly WorkspacePickerItem[]; initialPhase?: WorkspaceView['phase']; /** A line under the title, such as where a ghost's draft goes. */ note?: string; onOpenChange(open: boolean): void; onSubmit(input: CreateWorkspaceInput): Promise<void>; pending: boolean; error: string | null }) {
   const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: '', branch: '', sourceRef: '' });
   const [sourceKind, setSourceKind] = useState<CreateWorkspaceInput['sourceKind']>('base');
   const [phase, setPhase] = useState<WorkspaceView['phase']>(initialPhase);
   const [dependsOn, setDependsOn] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[]>(() => repositories.map((entry) => entry.id));
+  const checklist = repositories.length > 1;
+  const selected = repositories.filter((entry) => chosen.includes(entry.id)).map((entry) => entry.id);
+  const layout = checklist && selected.length ? workspaceLayoutOf(repositories, selected) : [];
+  const several = selected.length > 1;
+  const blockedSource = several && SINGLE_REPOSITORY_SOURCES[sourceKind];
   const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
   const candidates = workspaces.filter((workspace) => workspace.projectId === projectId && !workspace.closedAt);
   const source = sourceKind === 'workspace' ? candidates.find((workspace) => workspace.id === form.sourceRef || workspace.name === form.sourceRef) ?? null : null;
@@ -658,20 +672,37 @@ export function CreateWorkspaceDialog({ projectId, workspaces, initialPhase = 'p
   // Only the source workspace limits the phase: it becomes the stack parent, and a workspace is never ahead of its
   // parent. Waits-on is a planning label and never does.
   const ahead = source && source.phase != null && PHASES.indexOf(source.phase) < PHASES.indexOf(phase) ? source : null;
+  const canCreate = !pending && ahead === null && (!checklist || selected.length > 0) && !blockedSource;
+  const singleSourceReason = 'Pull request, tag and commit sources name one repository’s object; with several repositories, start from the base branch, a branch or another workspace.';
   return <Dialog open={projectId !== null} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
     <DialogContent>
       <DialogHeader><DialogTitle>Create from source</DialogTitle><DialogDescription>Start a workspace from a branch, pull request, tag, commit, or another workspace.</DialogDescription></DialogHeader>
       {note ? <p role="note" className="text-caption text-muted-foreground">{note}</p> : null}
-      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (projectId && !pending) void onSubmit({ projectId, name: form.name, branch: form.branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id) }); }}>
+      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (projectId && canCreate) void onSubmit({ projectId, name: form.name, branch: form.branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id), ...checklist ? { repositories: selected } : {} }); }}>
         <InputGroup>
           <InputField index={0} label="Name" value={form.name} onChange={set('name')} required autoFocus />
           <InputField index={1} label="Branch" placeholder="feature/my-change" value={form.branch} onChange={set('branch')} required />
-          <InputField index={2} label="Source reference" placeholder="main, workspace id, PR number, tag, or SHA" value={form.sourceRef} onChange={set('sourceRef')} error={error ?? undefined} />
+          <InputField index={2} label="Source reference" placeholder="main, workspace id, PR number, tag, or SHA" value={form.sourceRef} onChange={set('sourceRef')} error={checklist ? undefined : error ?? undefined} />
         </InputGroup>
         <div className="grid grid-cols-2 gap-3">
-          <Select value={sourceKind} onValueChange={(value) => setSourceKind(value as CreateWorkspaceInput['sourceKind'])}><SelectTrigger aria-label="Source" />{selectOptions([{ value: 'base', label: 'Base branch' }, { value: 'branch', label: 'Branch' }, { value: 'workspace', label: 'Workspace' }, { value: 'pull-request', label: 'Pull request' }, { value: 'tag', label: 'Tag' }, { value: 'commit', label: 'Commit' }])}</Select>
+          <Select value={sourceKind} onValueChange={(value) => setSourceKind(value as CreateWorkspaceInput['sourceKind'])}><SelectTrigger aria-label="Source" />{selectOptions([{ value: 'base', label: 'Base branch' }, { value: 'branch', label: 'Branch' }, { value: 'workspace', label: 'Workspace' }, { value: 'pull-request', label: 'Pull request', disabled: several }, { value: 'tag', label: 'Tag', disabled: several }, { value: 'commit', label: 'Commit', disabled: several }])}</Select>
           <Select value={phase} onValueChange={(value) => setPhase(value as WorkspaceView['phase'])}><SelectTrigger aria-label="Phase" />{selectOptions(PHASES.map((item) => ({ value: item, label: PHASE_LABEL[item] })))}</Select>
         </div>
+        {several ? <p className={blockedSource ? 'text-caption text-destructive' : 'text-caption text-muted-foreground'}>{singleSourceReason}</p> : null}
+        {checklist ? <section className="flex flex-col gap-2" aria-label="Repositories">
+          <span className="text-caption font-medium text-muted-foreground">Repositories · checked out at creation, fixed after</span>
+          {repositories.map((entry) => {
+            const folder = layout.find((item) => item.repoId === entry.id)?.path;
+            return <div key={entry.id} className="flex flex-col gap-0.5">
+              <CheckboxGroup checkedIndices={new Set(folder ? [0] : [])}>
+                <CheckboxItem index={0} label={entry.id} checked={folder !== undefined} onToggle={() => { if (!pending) setChosen((current) => current.includes(entry.id) ? current.filter((id) => id !== entry.id) : [...current, entry.id]); }} />
+              </CheckboxGroup>
+              <p className="pl-7 text-caption text-muted-foreground">{folder === undefined ? 'Not checked out' : folder === '.' ? 'At the workspace root' : <>In <span className="font-mono">{folder}/</span></>}{entry.url ? <> · <span className="font-mono">{entry.url}</span></> : null}</p>
+            </div>;
+          })}
+          {selected.length ? null : <p className="text-caption text-destructive">Choose at least one repository.</p>}
+          {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+        </section> : null}
         {sourceKind === 'workspace' ? <section className="flex flex-col gap-2">
           <span className="text-caption font-medium text-muted-foreground">{source ? <>Stacked on <strong className="text-foreground">{source.name}</strong> · <span className="font-mono">{source.branch}</span></> : 'Stacked on'}</span>
           {source ? null : <WorkspacePicker workspaces={candidates} onPick={set('sourceRef')} label="Pick the source workspace" placeholder="Search for the workspace to stack on" empty="No open workspaces to stack on." />}
@@ -689,7 +720,7 @@ export function CreateWorkspaceDialog({ projectId, workspaces, initialPhase = 'p
       </form>
       <DialogFooter>
         <Button variant="secondary" type="button" disabled={pending} onClick={() => onOpenChange(false)}>Cancel</Button>
-        <Button type="submit" form="create-workspace-form" variant="primary" loading={pending} disabled={pending || ahead !== null}>{pending ? 'Creating workspace…' : 'Create workspace'}</Button>
+        <Button type="submit" form="create-workspace-form" variant="primary" loading={pending} disabled={!canCreate}>{pending ? 'Creating workspace…' : 'Create workspace'}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
@@ -1028,7 +1059,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       setCreateError(null);
       try { await onCreateProject(input); setNewProject(false); } catch (failure) { setCreateError(rpcErrorMessage(failure, 'Create project')); } finally { createPendingRef.current = false; setCreatePending(false); }
     }} /> : null}
-    {onCreateWorkspace ? <CreateWorkspaceDialog key={newWorkspaceFor ? `${newWorkspaceFor.projectId}:${newWorkspaceFor.phase}` : 'closed'} projectId={newWorkspaceFor?.projectId ?? null} initialPhase={newWorkspaceFor?.phase} {...newWorkspaceFor?.draft ? { note: 'The ghost’s draft goes into the new workspace’s composer; nothing is sent until you send it.' } : {}} workspaces={workspaces.map((item) => item.id === workspace.id ? { ...item, ...selectedSummary } : item)} onOpenChange={(open) => { if (!open) { setNewWorkspaceFor(null); setCreateError(null); } }} pending={createPending} error={createError} onSubmit={async (input) => {
+    {onCreateWorkspace ? <CreateWorkspaceDialog key={newWorkspaceFor ? `${newWorkspaceFor.projectId}:${newWorkspaceFor.phase}` : 'closed'} projectId={newWorkspaceFor?.projectId ?? null} repositories={projects?.find((item) => item.id === newWorkspaceFor?.projectId)?.repositories} initialPhase={newWorkspaceFor?.phase} {...newWorkspaceFor?.draft ? { note: 'The ghost’s draft goes into the new workspace’s composer; nothing is sent until you send it.' } : {}} workspaces={workspaces.map((item) => item.id === workspace.id ? { ...item, ...selectedSummary } : item)} onOpenChange={(open) => { if (!open) { setNewWorkspaceFor(null); setCreateError(null); } }} pending={createPending} error={createError} onSubmit={async (input) => {
       if (createPendingRef.current) return;
       createPendingRef.current = true;
       setCreatePending(true);

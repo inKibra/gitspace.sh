@@ -129,7 +129,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
     <DirectoryCoverage projects={projects} directory={directory} loading={loading} onRefresh={onRefresh} />
     <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions}
       joinable={joinable?.accountRole === 'admin' && joinable.projects.length ? <JoinableProjects projects={joinable.projects} onJoin={joinable.onJoin} /> : null} />
-    {actions.onCreateWorkspace && newWorkspaceProject ? <CreateWorkspaceDialog key={newWorkspaceProject} projectId={newWorkspaceProject} workspaces={workspaces} pending={pending} error={error} onOpenChange={(next) => { if (!next) clearCreate(); }} onSubmit={async (input) => {
+    {actions.onCreateWorkspace && newWorkspaceProject ? <CreateWorkspaceDialog key={newWorkspaceProject} projectId={newWorkspaceProject} repositories={projects.find((project) => project.id === newWorkspaceProject)?.repositories} workspaces={workspaces} pending={pending} error={error} onOpenChange={(next) => { if (!next) clearCreate(); }} onSubmit={async (input) => {
       if (pendingRef.current) return;
       pendingRef.current = true; setPending(true); setError(null);
       try { await actions.onCreateWorkspace!(input); clearCreate(); onRefresh(); }
@@ -277,7 +277,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
       {joinable}
     </div>
     {onCreateProject ? <CreateProjectDialog open={projectDialog} onOpenChange={(open) => { setProjectDialog(open); if (!open) setError(null); }} pending={pending} error={projectDialog ? error : null} onSubmit={(input) => run(() => onCreateProject(input), () => setProjectDialog(false))} /> : null}
-    {onCreateWorkspace ? <CreateWorkspaceDialog key={workspaceDialog ?? 'closed'} projectId={workspaceDialog} workspaces={workspaces} onOpenChange={(open) => { if (!open) { setWorkspaceDialog(null); setError(null); } }} pending={pending} error={workspaceDialog ? error : null} onSubmit={(input) => run(() => onCreateWorkspace(input), () => setWorkspaceDialog(null))} /> : null}
+    {onCreateWorkspace ? <CreateWorkspaceDialog key={workspaceDialog ?? 'closed'} projectId={workspaceDialog} repositories={projects.find((project) => project.id === workspaceDialog)?.repositories} workspaces={workspaces} onOpenChange={(open) => { if (!open) { setWorkspaceDialog(null); setError(null); } }} pending={pending} error={workspaceDialog ? error : null} onSubmit={(input) => run(() => onCreateWorkspace(input), () => setWorkspaceDialog(null))} /> : null}
   </PageCanvas>;
 }
 
