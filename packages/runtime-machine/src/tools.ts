@@ -59,6 +59,7 @@ export async function machineFilePath(root: string, path: string): Promise<strin
 /**
  * Applies the checkout's committed `.gitspace/bundle.json` terminal section; an unreadable or invalid bundle adds nothing.
  * Path entries must exist and resolve (through symlinks) inside the canonical checkout or home; others are dropped.
+ * The bundle is read at the workspace root, which is the first repository's root (multi-repo flag 6).
  */
 export async function checkoutTerminalEnvironment(rootPath: string, inherited: Record<string, string>): Promise<Record<string, string>> {
   const json = await checkoutPath(rootPath, '.gitspace/bundle.json').then(path => readFile(path, 'utf8')).catch(() => null);

@@ -171,3 +171,34 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     expect(git(fullArtifacts, 'rev-parse', `refs/gitspace/commits/${side}`)).toBe(side);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('publish_commit runs git in the first repository\'s root, not the workspace folder above it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'publish-mount-'));
+  try {
+    // A workspace folder holding two repositories: it is no repository itself.
+    const workspace = join(root, 'workspace');
+    git(root, 'init', '-q', '-b', 'main', join(workspace, 'web'));
+    git(root, 'init', '-q', '-b', 'main', join(workspace, 'api'));
+    writeFileSync(join(workspace, 'web', 'a.txt'), 'web');
+    git(join(workspace, 'web'), 'add', '.'); git(join(workspace, 'web'), 'commit', '-qm', 'web');
+    const commit = git(join(workspace, 'web'), 'rev-parse', 'HEAD');
+    const published: string[] = [];
+    const operations = machineOperationalTools({
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      gitRemote: { async publishRef(input) { published.push(input.repositoryPath); } },
+      get originEnvironment() { return unexpected(); },
+    });
+    const attachment = RuntimeAttachmentSchema.parse({
+      projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
+      checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString(),
+    });
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'c', conversationKind: 'main',
+      taskId: 't', requestId: 'r', attemptId: 'publish:web', tool: 'publish_commit', args: { commit }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const local = { attachment, rootPath: workspace, executionSecret: 'secret', prerequisitesComplete: true, repositories: [{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }] };
+    // The commit is in `web`, so it is published without reaching the origin.
+    await operations.publish_commit!(dispatch, local, new AbortController().signal);
+    expect(published).toEqual([join(workspace, 'web')]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

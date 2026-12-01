@@ -5,6 +5,7 @@ import { artifactObjectKey, DATA_PUT_MAX_BYTES, driveUploadObjectKey } from '@gi
 import { RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
 import { driveTransferOperation } from '../src/drive-transfer.js';
+import { checkoutRootOf } from '@gitspace/protocol/workspace-repositories';
 import { fakeDataEndpoint } from './data-endpoint-fake.js';
 
 const roots: string[] = [];
@@ -12,7 +13,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 
 const sha256 = (bytes: Uint8Array): `sha256:${string}` => `sha256:${new Bun.CryptoHasher('sha256').update(bytes).digest('hex')}`;
 
-async function fixture() {
+async function fixture(repositories?: LocalAttachment['repositories']) {
   const checkout = await mkdtemp('/tmp/drive-transfer-checkout-');
   const scratch = await mkdtemp('/tmp/drive-transfer-scratch-');
   roots.push(checkout, scratch);
@@ -20,7 +21,7 @@ async function fixture() {
   const accountId = 'account-1';
   const scopeId = 'space:workspace-1';
   const operation = driveTransferOperation({ blobs: data.store, accountId });
-  const local = { rootPath: checkout } as LocalAttachment;
+  const local = { rootPath: checkout, repositories } as LocalAttachment;
   const run = (args: Record<string, unknown>) => operation(RuntimeToolDispatchSchema.parse({
     version: 1, projectId: 'project-1', workspaceId: 'workspace-1', machineId: 'm-1', attachmentId: 'a-1', generation: 1,
     conversationId: 'c-1', conversationKind: 'main', taskId: 't-1', requestId: 'r-1', attemptId: 'tool:1', tool: 'drive_transfer', args,
@@ -110,4 +111,12 @@ test('paths outside the checkout and /tmp are refused both ways', async () => {
   await expect(run({ direction: 'toMachine', path: '/etc/gitspace-planted.zip', scopeId, blobHash, size: zip.byteLength })).rejects.toThrow('Absolute paths must be inside /tmp');
   await expect(run({ direction: 'toMachine', path: '../escape.zip', scopeId, blobHash, size: zip.byteLength })).rejects.toThrow('Path leaves authorized checkout');
   await expect(run({ direction: 'fromMachine', path: '/etc/hostname', scopeId })).rejects.toThrow('Absolute paths must be inside /tmp');
+});
+
+test('a workspace path under the second repository lands in that repository\'s root', async () => {
+  const repositories = [{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'services/api' }];
+  const { run, storeAsAccount, checkout, scopeId } = await fixture(repositories);
+  const blobHash = storeAsAccount(zip);
+  await run({ direction: 'toMachine', path: 'services/api/vendor/Timeless.zip', scopeId, blobHash, size: zip.byteLength });
+  expect(new Uint8Array(await readFile(join(checkoutRootOf(repositories, checkout, 'api'), 'vendor/Timeless.zip')))).toEqual(zip);
 });

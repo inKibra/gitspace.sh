@@ -171,7 +171,8 @@ function parseService(value: unknown): WorkspaceServiceDefinition {
   const ingress = record.ingress === undefined ? [] : resolveServiceIngress({ name: record.name, ports }, record.ingress);
   return { name: record.name, command: record.command, args: record.args === undefined ? [] : validateStringArray(record.args, `Service ${record.name} args`), cwd, env: envRecord, ports, ingress };
 }
-/** A checkout's `.gitspace/services.json`, or null when it has none. */
+/** A checkout's `.gitspace/services.json`, or null when it has none. It is read at the workspace root, which is the
+ * first repository's root (multi-repo flag 6). */
 export async function readServicesJson(rootPath: string): Promise<string | null> {
   return readFile(join(rootPath, '.gitspace', 'services.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
 }

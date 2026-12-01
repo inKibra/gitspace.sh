@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
-import type { LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
@@ -158,7 +158,7 @@ export class SharedGitIdentityCoordinator {
   async originEnvironment(checkout: LocalAttachment): Promise<Record<string, string>> {
     const access = await this.github.access(checkout.attachment);
     if (access.kind === 'ssh') {
-      const origin = await git(['-C', checkout.rootPath, 'remote', 'get-url', 'origin']);
+      const origin = await git(['-C', checkpointRepository(checkout).root, 'remote', 'get-url', 'origin']);
       if (origin.code !== 0) throw new Error(`The checkout's origin is unavailable: ${origin.stderr}`);
       return this.gitEnvironment(origin.stdout);
     }
@@ -196,7 +196,7 @@ export class SharedGitIdentityCoordinator {
     const sshCommand = this.sshCommand();
     const failures: string[] = [];
     await forEachConcurrent(checkouts, APPLY_CONCURRENCY, async (checkout) => {
-      const repository = checkout.rootPath;
+      const repository = checkpointRepository(checkout).root;
       try {
         await this.route(checkout, sshCommand);
         if (settings.git.authorName) await setConfig(repository, 'user.name', settings.git.authorName);
@@ -212,7 +212,7 @@ export class SharedGitIdentityCoordinator {
   /** The checkout's origin route: a covered origin over HTTPS with installation tokens only, any other through the
    *  account SSH key. */
   private async route(checkout: LocalAttachment, sshCommand: string): Promise<void> {
-    const repository = checkout.rootPath;
+    const repository = checkpointRepository(checkout).root;
     const access = await this.github.access(checkout.attachment);
     if (access.kind === 'github-app') {
       // Agents' plain fetch, push and LFS reach a covered origin over HTTPS with installation tokens only.

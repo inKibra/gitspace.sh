@@ -35,6 +35,10 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   }
   /** Each assignments read: the workspace it named, or null for the machine's. */
   const reads: Array<string | null> = [];
+  /** Repository lists the cloud sends with a workspace's source; a workspace without one has no source. */
+  const repositoryLists = new Map<string, Array<{ repoId: string; path: string }>>();
+  /** Every heartbeat payload the machine sent. */
+  const heartbeats: Array<Record<string, unknown>> = [];
   /** Workspaces whose next reads never answer (until the read's own deadline). */
   const hanging = new Set<string>();
   /** Workspaces whose ready announcements the cloud refuses. */
@@ -58,7 +62,11 @@ async function fleet(workspaceDeadlineMs = 60_000) {
         reads.push(workspace?.workspaceId ?? null);
         if (!workspace || hanging.has(workspace.workspaceId)) await never(signal);
         const listed = [...attachments.values()].filter(item => item.state !== 'detached' && (!workspace || item.workspaceId === workspace.workspaceId));
-        return schema.parse({ assignments: listed.map(attachment => ({ grant: { attachment, executionSecret: 'secret' }, source: null })) });
+        const source = (workspaceId: string) => {
+          const repositories = repositoryLists.get(workspaceId);
+          return repositories ? { ref: 'a'.repeat(40), commit: 'a'.repeat(40), requiresFiltersOrSubmodules: false, origin: null, repositories } : null;
+        };
+        return schema.parse({ assignments: listed.map(attachment => ({ grant: { attachment, executionSecret: 'secret' }, source: source(attachment.workspaceId) })) });
       }
       if (operation === 'runtime.attachment.ready') {
         const attachment = byAttachment(payload);
@@ -68,7 +76,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
         return schema.parse({ attachment: ready });
       }
       if (operation === 'runtime.attachment.cache.request') return schema.parse({});
-      if (operation === 'runtime.heartbeat') return schema.parse({ attachment: byAttachment(payload) });
+      if (operation === 'runtime.heartbeat') { heartbeats.push(payload); return schema.parse({ attachment: byAttachment(payload) }); }
       if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
@@ -89,7 +97,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
-    runtime, clock, reads, hanging, refusingReady,
+    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats,
     /** Puts a checkout on disk for the workspace, so its attach can complete. */
     checkout: async (workspaceId: string) => {
       const path = join(spaces, projectId, workspaceId);
@@ -153,4 +161,21 @@ test('using a workspace whose assignments read timed out says which read failed,
   await expect(clock.until(used, 8_000)).rejects.toThrow(/The workspace checkout on this machine is not ready: .*the machine's assignments read for this workspace failed at \d{4}-\d\d-\d\dT[\d:.]+Z: Reading the assignments of workspace workspace-3 timed out after 0\.05 s; the next use of the workspace reads them again/u);
   // The use read that workspace alone, never waiting on the machine-wide read that still hangs.
   expect(reads).toEqual(['workspace-3']);
+}, 15_000);
+
+test('an assignment whose first repository is not at the workspace root is refused before any checkout is acquired', async () => {
+  const { runtime, clock, repositoryLists, heartbeats } = await fleet();
+  repositoryLists.set('workspace-4', [{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }]);
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-4' }), 8_000);
+  expect(runtime.journal.attachments().some(item => item.attachment.workspaceId === 'workspace-4')).toBe(false);
+  expect(JSON.stringify(heartbeats)).toContain('Workspace workspace-4: first repository must be mounted at \'.\' until acquisition supports subfolder mounts');
+}, 15_000);
+
+test('a checkout keeps the repository list its assignment sent', async () => {
+  const { runtime, clock, repositoryLists, checkout, local } = await fleet();
+  await checkout('workspace-5');
+  repositoryLists.set('workspace-5', [{ repoId: 'origin', path: '.' }]);
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-5' }), 8_000);
+  expect(local('workspace-5')).toBe('ready');
+  expect(runtime.journal.attachments().find(item => item.attachment.workspaceId === 'workspace-5')?.repositories).toEqual([{ repoId: 'origin', path: '.' }]);
 }, 15_000);

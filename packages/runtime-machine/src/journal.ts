@@ -1,9 +1,20 @@
 import { Database } from 'bun:sqlite';
-import { RuntimeAttachmentSchema, RuntimeToolResultSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeToolResultSchema, WorkspaceRepositorySchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { checkoutRootOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { z } from 'zod';
 
-const LocalAttachmentSchema = z.object({ attachment: RuntimeAttachmentSchema, rootPath: z.string().min(1), executionSecret: z.string().min(1), prerequisitesComplete: z.boolean() });
+/** `repositories`: the workspace's repositories from its assignment; absent means the default, one repository at `.`. */
+const LocalAttachmentSchema = z.object({ attachment: RuntimeAttachmentSchema, rootPath: z.string().min(1), executionSecret: z.string().min(1), prerequisitesComplete: z.boolean(), repositories: z.array(WorkspaceRepositorySchema).optional() });
 export type LocalAttachment = z.infer<typeof LocalAttachmentSchema>;
+
+/** The repository the checkout's source and checkpoint belong to, and its Git root: the workspace's first repository.
+ * `list` is the workspace's repositories. */
+export function checkpointRepository(local: LocalAttachment): { list: WorkspaceRepository[]; repo: WorkspaceRepository; root: string } {
+  const list = workspaceRepositories(local);
+  const repo = list[0];
+  if (!repo) throw new Error(`Workspace ${local.attachment.workspaceId} has no repositories`);
+  return { list, repo, root: checkoutRootOf(list, local.rootPath, repo.repoId) };
+}
 const RowSchema = z.object({ payload: z.string() });
 
 /** The machine's local checkouts (one row per attachment), staged AST proposals, and the results of commands finished

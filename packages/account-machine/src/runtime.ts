@@ -161,6 +161,7 @@ export async function startMachineRuntime() {
   const gitRemote = new ArtifactsGitRemote({
     credentials: (binding, scope, signal) => cloudRuntime.call('runtime.repository.credentials', { ...binding, scope }, repositoryCredentialsSchema, signal),
   });
+  // The project's origin is its one repository's: a workspace's source and checkpoint are its first repository's.
   const lfsOrigin = async (checkout: LocalAttachment) => {
     const project = await authority.getProject(checkout.attachment.projectId);
     if (!project) throw new Error('LFS project is unavailable');

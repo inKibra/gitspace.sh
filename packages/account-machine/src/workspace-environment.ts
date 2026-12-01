@@ -87,6 +87,7 @@ export class WorkspaceEnvironmentManager {
     }
     const available = (attachment !== undefined || !cloudOnly)
       && await stat(space.rootPath).then((entry) => entry.isDirectory(), (error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? false : Promise.reject(error));
+    // The bundle and lifecycle scripts are read at the workspace root, which is the first repository's root (multi-repo flag 6).
     const source = available ? await readFile(join(space.rootPath, '.gitspace', 'bundle.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error)) : null;
     const bundle = source !== null ? parseEnvironmentBundleJson(source)
       : lifecycle.bundleJson !== null ? parseEnvironmentBundleJson(lifecycle.bundleJson)

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { daemonClientForProject, type DaemonBrokerClient, type DaemonRequest } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
-import { checkoutPath, checkoutTerminalEnvironment, inheritedCommandEnvironment, runSupervisorCommand, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutPath, checkoutTerminalEnvironment, checkpointRepository, inheritedCommandEnvironment, runSupervisorCommand, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import type { LocalHttpService, WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, runningHttpService } from './cache-services.js';
@@ -28,13 +28,14 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       if (String(dispatch.workspaceId) !== String(dispatch.projectId)) throw new Error('Refs are imported through the project base checkout');
       const { ref } = RuntimeImportRefArgumentsSchema.parse(dispatch.args);
       const owned = `refs/gitspace/import/${createHash('sha256').update(dispatch.attemptId).digest('hex').slice(0, 32)}`;
-      await runGit(local.rootPath, ['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', 'origin', `+${ref}:${owned}`], { ...await options.originEnvironment(local), GIT_LFS_SKIP_SMUDGE: '1' }, signal);
+      const { root } = checkpointRepository(local);
+      await runGit(root, ['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', 'origin', `+${ref}:${owned}`], { ...await options.originEnvironment(local), GIT_LFS_SKIP_SMUDGE: '1' }, signal);
       try {
-        const commit = await runGit(local.rootPath, ['rev-parse', '--verify', `${owned}^{commit}`], {}, signal);
-        await options.gitRemote.publishRef({ binding: { projectId: dispatch.projectId, repository: `project-${dispatch.projectId}` }, repositoryPath: local.rootPath, ref, commit });
+        const commit = await runGit(root, ['rev-parse', '--verify', `${owned}^{commit}`], {}, signal);
+        await options.gitRemote.publishRef({ binding: { projectId: dispatch.projectId, repository: `project-${dispatch.projectId}` }, repositoryPath: root, ref, commit });
         return [{ type: 'text', text: JSON.stringify({ ref, commit }) }];
       } finally {
-        await runGit(local.rootPath, ['update-ref', '-d', owned], {}, AbortSignal.timeout(10_000)).catch(() => undefined);
+        await runGit(root, ['update-ref', '-d', owned], {}, AbortSignal.timeout(10_000)).catch(() => undefined);
       }
     },
     // A commit the checkout lacks is fetched into a private ref, removed once published: the checkout's HEAD, index and
@@ -43,18 +44,19 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
     publish_commit: async (dispatch, local, signal) => {
       const { commit } = RuntimePublishCommitArgumentsSchema.parse(dispatch.args);
       const ref = `refs/gitspace/commits/${commit}`;
-      const present = await runGit(local.rootPath, ['cat-file', '-e', `${commit}^{commit}`], {}, signal).then(() => true, () => false);
+      const { root } = checkpointRepository(local);
+      const present = await runGit(root, ['cat-file', '-e', `${commit}^{commit}`], {}, signal).then(() => true, () => false);
       const owned = `refs/gitspace/import/${createHash('sha256').update(dispatch.attemptId).digest('hex').slice(0, 32)}`;
       try {
         if (!present) {
-          const shallow = await runGit(local.rootPath, ['rev-parse', '--is-shallow-repository'], {}, signal) === 'true';
-          await runGit(local.rootPath, ['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', ...shallow ? ['--depth=1'] : [], 'origin', `+${commit}:${owned}`], { ...await options.originEnvironment(local), GIT_LFS_SKIP_SMUDGE: '1' }, signal)
+          const shallow = await runGit(root, ['rev-parse', '--is-shallow-repository'], {}, signal) === 'true';
+          await runGit(root, ['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', ...shallow ? ['--depth=1'] : [], 'origin', `+${commit}:${owned}`], { ...await options.originEnvironment(local), GIT_LFS_SKIP_SMUDGE: '1' }, signal)
             .catch((error: unknown) => { throw new Error(`Commit ${commit} is not in this checkout and its origin did not serve it: ${error instanceof Error ? error.message : String(error)}`); });
         }
-        await options.gitRemote.publishRef({ binding: { projectId: dispatch.projectId, repository: `workspace-${dispatch.workspaceId}` }, repositoryPath: local.rootPath, ref, commit });
+        await options.gitRemote.publishRef({ binding: { projectId: dispatch.projectId, repository: `workspace-${dispatch.workspaceId}` }, repositoryPath: root, ref, commit });
         return [{ type: 'text', text: JSON.stringify({ ref, commit }) }];
       } finally {
-        if (!present) await runGit(local.rootPath, ['update-ref', '-d', owned], {}, AbortSignal.timeout(10_000)).catch(() => undefined);
+        if (!present) await runGit(root, ['update-ref', '-d', owned], {}, AbortSignal.timeout(10_000)).catch(() => undefined);
       }
     },
     mcp_discover: async (dispatch, local, signal) => {

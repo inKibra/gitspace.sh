@@ -19,6 +19,9 @@ export type AttachmentPreparation = {
   } | null;
   /** The workspace's standard checkout path. */
   canonicalPath: string;
+  /** The workspace's repositories from its assignment; absent means the default. Acquisition clones at
+   * `canonicalPath`, so the first repository must be at `.`. */
+  repositories?: LocalAttachment['repositories'];
   deadlineAt: string;
   signal: AbortSignal;
   /** `acquired`: this preparation created the checkout (a new one, or one an unfinished acquisition left), so it holds
@@ -54,7 +57,7 @@ export async function prepareMachineAttachment(journal: ExecutorJournal, options
     if (!entry.isDirectory() || entry.isSymbolicLink() || await realpath(rootPath) !== rootPath) throw new Error('Checkout must be a physical directory');
     exists = true;
   } catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }
-  const local: LocalAttachment = { attachment: { ...attachment, state: 'attaching' }, rootPath, executionSecret, prerequisitesComplete: false };
+  const local: LocalAttachment = { attachment: { ...attachment, state: 'attaching' }, rootPath, executionSecret, prerequisitesComplete: false, repositories: options.repositories };
   journal.installAttachment(local);
   if (exists && await unfinishedAcquisition(rootPath, git)) {
     // An acquisition that failed part way (a submodule, LFS) never became a checkout: acquire it again.
