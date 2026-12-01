@@ -3,9 +3,35 @@
 // `GitSpace-Conversation` trailer. The command's environment carries all of it: `GIT_AUTHOR_*` and `GIT_COMMITTER_*`,
 // and a `core.hooksPath` of wrapper hooks whose `prepare-commit-msg` adds the trailers. Git runs that hook even under
 // `--no-verify`. Every wrapper first runs the repository's own hook of its name, so the repository's hooks still run.
+// A command sent as its person (TEAMS-DESIGN §11) also reaches GitHub as them: `GH_TOKEN` and a github.com credential
+// helper that asks for their token by the command's attempt.
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RuntimeToolDispatch } from '@gitspace/protocol-runtime';
+import type { PersonGitHub } from './github-credential-helper.js';
+import { GITHUB_HELPER, GITHUB_HTTP_PATH } from './shared-git-identity.js';
+
+/** `environment` with `entries` after the `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` pairs it has. Git reads them over
+ * every configuration file, the repository's included. */
+function withGitConfig(environment: Record<string, string>, entries: ReadonlyArray<readonly [key: string, value: string]>): Record<string, string> {
+  const count = Number(environment.GIT_CONFIG_COUNT ?? 0);
+  const added: Record<string, string> = { GIT_CONFIG_COUNT: String(count + entries.length) };
+  for (const [index, [key, value]] of entries.entries()) {
+    added[`GIT_CONFIG_KEY_${count + index}`] = key;
+    added[`GIT_CONFIG_VALUE_${count + index}`] = value;
+  }
+  return { ...environment, ...added };
+}
+
+/**
+ * `environment` for a command that reaches GitHub as its person: `GH_TOKEN` when their own token reaches the
+ * checkout's first repository (`gh` uses it), and, for git, a github.com credential helper that asks for their token by
+ * the command's attempt for the repository git names. An empty helper value first drops every helper configured before
+ * it, the checkout's installation-token helper and any keychain or `gh` helper included.
+ */
+export function personGitHubEnvironment(environment: Record<string, string>, github: PersonGitHub): Record<string, string> {
+  return withGitConfig({ ...environment, ...(github.token === null ? {} : { GH_TOKEN: github.token }) }, [[GITHUB_HELPER, ''], [GITHUB_HELPER, github.helper], [GITHUB_HTTP_PATH, 'true']]);
+}
 
 /** The committer of every attributed commit. */
 const COMMITTER = { name: 'GitSpace', email: 'agent@gitspace.sh' };
@@ -64,10 +90,9 @@ export function commitAttributionEnvironment(dispatch: Pick<RuntimeToolDispatch,
   trailers.push(`GitSpace-Conversation: ${dispatch.conversationId}`);
   const count = Number(environment.GIT_CONFIG_COUNT ?? 0);
   return {
-    ...environment,
+    ...withGitConfig(environment, [['core.hooksPath', hooks]]),
     ...(principal.git ? { GIT_AUTHOR_NAME: principal.git.name, GIT_AUTHOR_EMAIL: principal.git.email } : {}),
     GIT_COMMITTER_NAME: COMMITTER.name, GIT_COMMITTER_EMAIL: COMMITTER.email,
-    GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: 'core.hooksPath', [`GIT_CONFIG_VALUE_${count}`]: hooks,
     GITSPACE_GIT_CONFIG_COUNT: String(count), GITSPACE_COMMIT_TRAILERS: trailers.join('\n'),
   };
 }

@@ -1,8 +1,10 @@
+import { z } from 'zod';
 import { createServer } from 'node:http';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { GitHubRepositoryTokenSchema, MachineOriginAccessSchema, type MachineOriginAccess } from '@gitspace/protocol/github';
+import { GitHubAttemptTokenSchema, GitHubRepositoryTokenSchema, MachineOriginAccessSchema, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { RuntimeOriginAccessInputSchema, type RuntimeAttachment } from '@gitspace/protocol-runtime';
+import { RuntimeGitHubTokenInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { checkpointRepositories, extraRepoId, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 
@@ -19,17 +21,31 @@ export interface GitHubCheckoutAccess {
   helper(attachment: CheckoutLease, repoId?: string): string;
 }
 
+/** A command's own GitHub (`github` on its dispatch): the credential helper command that asks for its person's token by
+ * the dispatch's attempt, and that person's token for the checkout's first repository for `GH_TOKEN`, null when the
+ * account answered with the App's installation token (they connected nothing that reaches it). */
+export interface PersonGitHub { helper: string; token: string | null }
+export interface GitHubAttemptAccess {
+  attempt(attachment: CheckoutLease, attemptId: string): Promise<PersonGitHub>;
+}
+
 /** The grant a repository's helper command carries; the bridge answers only while that attachment generation is held,
  * and only for that repository's origin. The first repository's grant names no repository. */
 function grantOf(attachment: CheckoutLease, repoId?: string): string {
   return Buffer.from([attachment.attachmentId, attachment.generation, ...repoId === undefined ? [] : [repoId]].join(':')).toString('base64url');
 }
+/** A command's grant (`a.` and its attachment, generation and attempt): the bridge answers while that attachment
+ * generation is held, and the account only for a dispatch it sent that attachment with `github`. */
+const ATTEMPT_GRANT = 'a.';
+const AttemptGrantSchema = z.tuple([z.string().min(1), z.number().int().nonnegative(), z.string().min(1)]);
 
 // Git runs `<helper> <grant> get|store|erase`. Only `get` answers; nothing is stored, so `store` and `erase` do nothing.
+// The checkout's `useHttpPath` makes git name the repository path, which a command's grant asks for.
 const SCRIPT = `#!/bin/sh
 [ "$2" = get ] || exit 0
-while IFS= read -r line; do [ -n "$line" ] || break; done
-token=$(curl --fail --silent --show-error --unix-socket "\${0%/*}/github.sock" "http://localhost/$1") || exit 1
+path=
+while IFS= read -r line; do [ -n "$line" ] || break; case $line in path=*) path=\${line#path=};; esac; done
+token=$(curl --fail --silent --show-error --get --data-urlencode "path=$path" --unix-socket "\${0%/*}/github.sock" "http://localhost/$1") || exit 1
 printf "username=x-access-token\\npassword=%s\\n\\n" "$token"
 `;
 
@@ -37,7 +53,7 @@ printf "username=x-access-token\\npassword=%s\\n\\n" "$token"
  * installation token narrowed to the origin of the grant's repository; the token exists only in this response and
  * git's memory. Git's credential protocol does not say whether it fetches or pushes, so a ready checkout asks for
  * `write`. */
-export async function createGitHubCredentialHelper(root: string, cloud: Pick<CloudRuntimeClient, 'call'>, checkouts: () => readonly LocalAttachment[]): Promise<GitHubCheckoutAccess & { close(): Promise<void> }> {
+export async function createGitHubCredentialHelper(root: string, cloud: Pick<CloudRuntimeClient, 'call'>, checkouts: () => readonly LocalAttachment[]): Promise<GitHubCheckoutAccess & GitHubAttemptAccess & { close(): Promise<void> }> {
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
   const socket = join(root, 'github.sock');
@@ -47,7 +63,21 @@ export async function createGitHubCredentialHelper(root: string, cloud: Pick<Clo
   await chmod(helper, 0o700);
   const server = createServer((request, response) => {
     void (async () => {
-      const grant = (request.url ?? '').slice(1);
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      const grant = url.pathname.slice(1);
+      if (request.method === 'GET' && grant.startsWith(ATTEMPT_GRANT)) {
+        const [attachmentId, generation, attemptId] = AttemptGrantSchema.parse(JSON.parse(Buffer.from(grant.slice(ATTEMPT_GRANT.length), 'base64url').toString()));
+        const checkout = checkouts().find(local => local.attachment.attachmentId === attachmentId && local.attachment.generation === generation);
+        if (!checkout) { response.writeHead(403).end(); return; }
+        // `owner/name` from git's `owner/name.git`; absent, the checkout's first repository's origin.
+        const repository = (url.searchParams.get('path') ?? '').replace(/^\/+/u, '').replace(/\/+$/u, '').replace(/\.git$/u, '');
+        const issued = await cloud.call('runtime.repository.githubToken', RuntimeGitHubTokenInputSchema.parse({
+          ...checkout.attachment, attemptId, access: checkout.attachment.state === 'ready' ? 'write' : 'read', ...repository === '' ? {} : { repository },
+        }), GitHubAttemptTokenSchema);
+        if (Date.parse(issued.expiresAt) <= Date.now() + 60_000 || /[\r\n]/u.test(issued.token)) throw new Error('Invalid GitHub token');
+        response.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(issued.token);
+        return;
+      }
       const granted = request.method === 'GET' ? checkouts().flatMap(local => checkpointRepositories(local).map(target => ({ local, repoId: extraRepoId(local, target) })))
         .find(({ local, repoId }) => grantOf(local.attachment, repoId) === grant) : undefined;
       if (!granted) { response.writeHead(403).end(); return; }
@@ -67,6 +97,15 @@ export async function createGitHubCredentialHelper(root: string, cloud: Pick<Clo
   return {
     access: (attachment, repoId) => cloud.call('runtime.repository.originAccess', RuntimeOriginAccessInputSchema.parse({ ...attachment, repoId }), MachineOriginAccessSchema),
     helper: (attachment, repoId) => `!"${helper.replaceAll('"', '\\"')}" ${grantOf(attachment, repoId)}`,
+    async attempt(attachment, attemptId) {
+      const grant = `${ATTEMPT_GRANT}${Buffer.from(JSON.stringify([attachment.attachmentId, attachment.generation, attemptId])).toString('base64url')}`;
+      // `GH_TOKEN` waits on the account; without an answer the command runs without it, and git asks again.
+      const issued = await cloud.call('runtime.repository.githubToken', RuntimeGitHubTokenInputSchema.parse({ ...attachment, attemptId, access: 'read' }), GitHubAttemptTokenSchema).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'github_person_token_failed', attemptId, message: error instanceof Error ? error.message : String(error) }));
+        return null;
+      });
+      return { helper: `!"${helper.replaceAll('"', '\\"')}" ${grant}`, token: issued === null || issued.source === 'installation' || /[\r\n]/u.test(issued.token) ? null : issued.token };
+    },
     async close(): Promise<void> {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       await rm(socket, { force: true });

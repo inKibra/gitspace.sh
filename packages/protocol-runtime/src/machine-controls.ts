@@ -25,6 +25,9 @@ export const RuntimeRepositoryCredentialsSchema = z.object({ remote: z.url(), pl
 /** A checkout's origin access (`runtime.repository.originAccess`): `repoId` names the workspace repository whose origin
  * is meant; absent, the workspace's first (what machines from before several repositories send). */
 export const RuntimeOriginAccessInputSchema = RuntimeAttachmentLeaseSchema.extend({ repoId: z.string().min(1).optional() });
-/** An installation token for the checkout's covered origin. Git's credential protocol does not say whether it fetches
- * or pushes, so a ready checkout asks for `write` and any other for `read`. */
-export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.extend({ access: z.enum(['read', 'write']) });
+/** A token for one of the checkout's GitHub origins. Git's credential protocol does not say whether it fetches or
+ * pushes, so a ready checkout asks for `write` and any other for `read`. Without `attemptId` it is the App's
+ * installation token for a covered origin. With `attemptId` (a dispatch of this checkout's with `github` set) it is the
+ * dispatch's person's token (`GitHubAttemptToken`): `repository` (`owner/name`) names the origin when git named it,
+ * else `repoId` or the first repository's. */
+export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.extend({ access: z.enum(['read', 'write']), attemptId: z.string().min(1).optional(), repository: z.string().min(3).max(141).optional() });

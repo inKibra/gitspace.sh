@@ -462,6 +462,7 @@ export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPa
       {gitIdentity ? <InputCopy value={gitIdentity.publicKey} label="Copy GitSpace public key" /> : null}
       <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">GitHub as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. Your GitHub account still needs access to the repository.</p>
     </Group>
+    <PersonGitHubSettings />
   </>;
 }
 
@@ -1375,38 +1376,82 @@ export type GitHubAction =
   | { kind: 'dismiss-uninstalled'; installationId: number }
   | { kind: 'clear-removed' }
   /** A request this browser made on GitHub that came back without GitSpace's state; `projectId` when it started there. */
-  | { kind: 'record-request'; projectId: string | null }
-  /** The person's own GitHub login; null forgets the saved one. */
-  | { kind: 'set-login'; login: string | null };
-/** The person's own GitHub login. Workspace agents post on GitHub as the person, so automations deliver nothing it
- * posts; without a saved login, a user-owned App's owner stands in. */
-function GitHubPersonLogin({ person, onGitHubAction }: { person: GitHubPerson } & Pick<SettingsPageProps, 'onGitHubAction'>) {
-  const [login, setLogin] = useState(person.login ?? '');
-  const [saving, setSaving] = useState(false);
+  | { kind: 'record-request'; projectId: string | null };
+/** Git identity › GitHub: the caller's own GitHub (`github.person.*`). GitHub's sign-in returns to this page with
+ * `github-sign-in`, which it finishes once (`github.person.connect`), or with `github=error` and `message`. */
+function PersonGitHubSettings() {
+  const [person, setPerson] = useState<GitHubPerson | null>(null);
+  const [login, setLogin] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setLogin(person.login ?? ''), [person.login]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const started = useRef(false);
+  const run = async (operation: string, call: () => Promise<{ status: 'ok'; value: GitHubPerson } | { status: 'error'; error: unknown }>, done: string | null = null): Promise<void> => {
+    setBusy(operation);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await call();
+      if (result.status === 'error') throw result.error;
+      setPerson(result.value);
+      setLogin(result.value.login ?? '');
+      setNotice(done);
+    } catch (cause) { setError(rpcErrorMessage(cause, operation)); }
+    finally { setBusy(null); }
+  };
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const url = new URL(window.location.href);
+    const state = url.searchParams.get('github-sign-in');
+    const refused = url.searchParams.get('github') === 'error' ? url.searchParams.get('message') ?? 'GitHub did not finish the sign-in.' : null;
+    for (const name of ['github-sign-in', 'github', 'message']) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, '', url.href);
+    void run(state ? 'Connect your GitHub' : 'Read your GitHub', () => state ? rpcClient.github.person.connect({ state }) : rpcClient.github.person.get({}), state ? 'GitHub connected' : null)
+      .then(() => { if (refused) setError(refused); });
+  }, []);
+  const signIn = async () => {
+    setBusy('Sign in with GitHub');
+    setError(null);
+    const opened = await rpcClient.github.person.signIn({});
+    if (opened.status === 'error') { setError(rpcErrorMessage(opened.error, 'Sign in with GitHub')); setBusy(null); return; }
+    window.location.assign(opened.value.url);
+  };
+  const appUser = person?.tokens.find((entry) => entry.kind === 'app-user');
+  const fineGrained = person?.tokens.find((entry) => entry.kind === 'fine-grained');
   const trimmed = login.trim();
   const invalid = trimmed !== '' && !GitHubLoginSchema.safeParse(trimmed).success;
-  const unchanged = person.source !== 'app-owner' && trimmed === (person.login ?? '');
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try { await onGitHubAction({ kind: 'set-login', login: trimmed === '' ? null : trimmed }); }
-    catch (cause) { setError(rpcErrorMessage(cause, 'Save GitHub login')); }
-    finally { setSaving(false); }
-  };
-  return <section className="flex flex-col gap-2" aria-label="Your GitHub login">
-    <SettingRows>
-      <SettingRow title="Your GitHub login" description={<>Workspace agents post on GitHub as you, so automations never deliver what this login posts.{person.source === 'app-owner' ? <> This one is from your GitHub App&apos;s owner.</> : null}</>}>
+  const unchanged = person?.source !== 'app-owner' && trimmed === (person?.login ?? '');
+  const connected = (entry: { login: string; connectedAt: string }) => <>@{entry.login} · connected {formatRelativeTime(new Date(entry.connectedAt))}</>;
+  return <Group title="GitHub">
+    <p className="text-caption text-muted-foreground">Agent commands in turns you start reach GitHub as you, on machines whose release supports it: with your sign-in where the team&apos;s GitHub App is installed, else your fine-grained token where it reaches the repository, else with the App. Your token is also their <code>GH_TOKEN</code>, for <code>gh</code>. Once you connect, a push the App would make for you is refused where your own login can&apos;t push.</p>
+    {person === null && busy !== null ? <EmptyState icon={icon(GitPullRequest, 20)} title="Loading your GitHub…" description="Asking GitSpace Cloud what you connected." /> : <SettingRows>
+      <SettingRow title="Sign in with GitHub" description={appUser ? connected(appUser) : person?.appName ? <>Through {person.appName}, for the repositories it is installed on.</> : 'The team has no GitHub App to sign in with.'}>
+        {appUser
+          ? <Button variant="secondary" size="compact" loading={busy === 'Disconnect your sign-in'} disabled={busy !== null} onClick={() => void run('Disconnect your sign-in', () => rpcClient.github.person.disconnect({ kind: 'app-user' }), 'Sign-in disconnected')}>Disconnect</Button>
+          : <Button variant="secondary" size="compact" loading={busy === 'Sign in with GitHub'} disabled={busy !== null || !person?.appName} onClick={() => void signIn()}>Sign in with GitHub</Button>}
+      </SettingRow>
+      <SettingRow title="Fine-grained token" description={fineGrained ? connected(fineGrained) : 'A fine-grained personal access token (github_pat_…) from GitHub › Settings › Developer settings, for repositories the App does not cover.'}>
+        {fineGrained
+          ? <Button variant="secondary" size="compact" loading={busy === 'Disconnect your token'} disabled={busy !== null} onClick={() => void run('Disconnect your token', () => rpcClient.github.person.disconnect({ kind: 'fine-grained' }), 'Token disconnected')}>Disconnect</Button>
+          : <span className="flex flex-wrap items-center gap-2">
+            <TextField label="Fine-grained token" type="password" value={token} placeholder="github_pat_…" autoComplete="off" onChange={(value) => { setToken(value); setError(null); }} />
+            <Button variant="secondary" size="compact" loading={busy === 'Save your token'} disabled={busy !== null || token.trim() === ''} onClick={() => void run('Save your token', () => rpcClient.github.person.token.set({ token }), 'Token connected').then(() => setToken(''))}>Save</Button>
+          </span>}
+      </SettingRow>
+      <SettingRow title="Your GitHub login" description={<>Agents may post on GitHub as you, so automations never deliver what this login posts. Signing in saves the account you sign in as.{person?.source === 'app-owner' ? <> This one is from your GitHub App&apos;s owner.</> : null}</>}>
         <span className="flex flex-wrap items-center gap-2">
           <TextField label="Your GitHub login" value={login} placeholder="your-login" autoComplete="off" onChange={(value) => { setLogin(value); setError(null); }} />
-          <Button variant="secondary" size="compact" loading={saving} disabled={saving || invalid || unchanged} onClick={() => void save()}>Save</Button>
+          <Button variant="secondary" size="compact" loading={busy === 'Save GitHub login'} disabled={busy !== null || invalid || unchanged} onClick={() => void run('Save GitHub login', () => rpcClient.github.person.set({ login: trimmed === '' ? null : trimmed }))}>Save</Button>
         </span>
       </SettingRow>
-    </SettingRows>
+    </SettingRows>}
+    <p className="text-caption text-muted-foreground">Disconnecting forgets a token here; GitHub keeps its authorization until you revoke it there.</p>
     {invalid ? <p role="alert" className="text-caption text-destructive">A GitHub login has letters, digits and hyphens, at most 39, and starts with a letter or digit.</p> : null}
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
-  </section>;
+    {notice ? <p role="status" className="text-caption text-foreground">{notice}</p> : null}
+  </Group>;
 }
 const GITHUB_TILES = new Map<string, IconComponent>();
 /** An account's tile: its initial, one component per letter so rows keep their icons across renders. */
@@ -1472,7 +1517,7 @@ export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall,
   };
   const banner = callback ? <p role={callback.error ? 'alert' : 'status'} className={`${shape.container} bg-surface-2 px-3 py-2 text-body shadow-surface-1 ${callback.error ? 'text-destructive' : 'text-foreground'}`}>{callback.text}</p> : null;
   if (!github) return <>{banner}<Group title="GitHub App"><EmptyState icon={icon(GitPullRequest, 20)} title="Loading GitHub…" description="Asking GitSpace Cloud for your GitHub App." /></Group></>;
-  if (!github.app) return <>{banner}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} /><GitHubPersonLogin person={github.person} onGitHubAction={onGitHubAction} /></>;
+  if (!github.app) return <>{banner}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} /></>;
   const app = github.app;
   let index = 0;
   const rows = [
@@ -1531,7 +1576,6 @@ export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall,
   return <>
     {banner}
     <GitHubAppSummary app={app} onStartGitHubInstall={onStartGitHubInstall} onRotateGitHubKey={onRotateGitHubKey} />
-    <GitHubPersonLogin person={github.person} onGitHubAction={onGitHubAction} />
     <Group title="Organizations">
       {rows.length ? <SettingRows>{rows}</SettingRows> : <EmptyState icon={icon(GitPullRequest, 20)} title="Not installed yet" description="Install the App on GitHub and choose its repositories. GitSpace projects whose remote is one of them link automatically." />}
       {github.removed[0]

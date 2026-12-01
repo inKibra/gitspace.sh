@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant, type ControlOperation } from '@gitspace/protocol';
-import { RuntimeAttachInputSchema, RuntimeAttachmentReadyInputSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -345,6 +345,47 @@ describe('signed checkout origin access', () => {
     expect((await f.origin({ repoId: 'docs' })).status).toBe(400);
     expect((await f.token('read', { repoId: 'docs' })).status).toBe(400);
     expect(f.tokens).toHaveBeenCalledTimes(1);
+  });
+
+  /** A bash dispatch the workspace keeps, as the dispatch builder sends it to this machine's checkout. */
+  async function keep(f: { authority: DurableObjectStub<SpaceAuthorityDO>; lease: { machineId: string; attachmentId: string; generation: number } }, attemptId: string, sent: Record<string, unknown>) {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId, workspaceId, ...f.lease, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId,
+      tool: 'bash', args: { command: 'git push' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe', ...sent,
+    });
+    await runInDurableObject(f.authority, (_instance, state) => {
+      state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), Date.parse('2099-01-02T00:00:00.000Z'));
+    });
+  }
+
+  it('answers a command sent as its person with that person\'s token, by its attempt, for the origin git names', async () => {
+    const f = await originFixture('https://github.com/Owner/Repo');
+    const own = { token: 'github_pat_ada', expiresAt: '2099-01-01T00:00:00.000Z', source: 'fine-grained' as const };
+    const person = vi.spyOn(GitHubAppDO.prototype, 'personRepositoryToken').mockResolvedValue(own);
+    const ada = { principalId: 'ada', git: null };
+    await keep(f, 'attempt-ada', { principal: ada, github: { mode: 'person' } });
+    await keep(f, 'attempt-plain', { principal: ada });
+    await keep(f, 'attempt-elsewhere', { principal: ada, github: { mode: 'person' }, attachmentId: 'another-attachment' });
+    expect(await (await f.token('read', { attemptId: 'attempt-ada' })).json()).toEqual({ status: 'ok', value: own });
+    expect(person).toHaveBeenLastCalledWith('ada', 'Owner/Repo', 'read');
+    // Git names the origin in its own case; only an origin of the workspace's repositories is answered.
+    expect(await (await f.token('read', { attemptId: 'attempt-ada', repository: 'owner/repo' })).json()).toEqual({ status: 'ok', value: own });
+    expect((await f.token('read', { attemptId: 'attempt-ada', repository: 'someone/else' })).status).toBe(400);
+    // A command sent without its person, one sent to another checkout, and one never sent get nothing.
+    for (const attemptId of ['attempt-plain', 'attempt-elsewhere', 'attempt-unknown']) {
+      expect({ attemptId, status: (await f.token('read', { attemptId })).status }).toEqual({ attemptId, status: 400 });
+    }
+    // A push still needs a ready checkout.
+    expect((await f.token('write', { attemptId: 'attempt-ada' })).status).toBe(400);
+    expect(person).toHaveBeenCalledTimes(2);
+    expect(f.tokens).not.toHaveBeenCalled();
+  });
+
+  it('gives a command whose person has no GitHub of their own the installation token', async () => {
+    const f = await originFixture('https://github.com/Owner/Repo');
+    await keep(f, 'attempt-bo', { principal: { principalId: 'bo', git: null }, github: { mode: 'person' } });
+    expect(await (await f.token('read', { attemptId: 'attempt-bo' })).json()).toEqual({ status: 'ok', value: { ...installationToken, source: 'installation' } });
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
   });
 });
 

@@ -924,8 +924,7 @@ function GitSpaceProduct() {
         : action.kind === 'uninstall' ? await rpcClient.github.installation.uninstall({ installationId: action.installationId })
           : action.kind === 'dismiss-uninstalled' ? await rpcClient.github.uninstalled.dismiss({ installationId: action.installationId })
             : action.kind === 'record-request' ? await rpcClient.github.request.record(action.projectId === null ? {} : { projectId: action.projectId })
-              : action.kind === 'set-login' ? await rpcClient.github.person.set({ login: action.login })
-                : await rpcClient.github.removed.clear({});
+              : await rpcClient.github.removed.clear({});
     if (result.status === 'error') throw result.error;
     await githubQuery.refetch();
   };

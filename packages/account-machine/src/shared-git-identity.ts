@@ -12,9 +12,10 @@ import { forEachConcurrent } from './release-objects.js';
 
 const SSH_REWRITE = 'url.git@github.com:.insteadOf';
 /** A covered checkout's only credential helper for github.com, asked per repository path. An empty value first drops
- * the helpers configured before it: a keychain or `gh` helper would answer with someone's own token, or store this one. */
-const GITHUB_HELPER = 'credential.https://github.com.helper';
-const GITHUB_HTTP_PATH = 'credential.https://github.com.useHttpPath';
+ * the helpers configured before it: a keychain or `gh` helper would answer with someone's own token, or store this one.
+ * A command sent as its person replaces it the same way (`personGitHubEnvironment`). */
+export const GITHUB_HELPER = 'credential.https://github.com.helper';
+export const GITHUB_HTTP_PATH = 'credential.https://github.com.useHttpPath';
 /** Checkouts routed at once: each reads its origin access from its workspace's cloud object, then runs a few `git
  *  config` processes. One at a time, Desktop's 77 checkouts took 51.6 s (2026-11-02). */
 const APPLY_CONCURRENCY = 8;

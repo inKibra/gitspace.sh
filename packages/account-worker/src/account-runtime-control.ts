@@ -6,7 +6,7 @@ import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeGitHubTokenInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
-import { githubRepositoryOf, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
+import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
@@ -14,6 +14,7 @@ import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
 import { updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
+import { acrossRelease } from './release-worker.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -63,10 +64,12 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
 }
 
 /** How this machine's checkout reaches the origin of one of its workspace's repositories (`repoId`, else the first), and
- * the installation tokens it uses there. Authorized like a checkout's repository lease: this machine's current
- * attachment at its generation, never a detached one; pushing (`write`) needs a ready one. An origin no installation
- * covers is the account SSH key's, and gets no token. */
-async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken> {
+ * the tokens it uses there. Authorized like a checkout's repository lease: this machine's current attachment at its
+ * generation, never a detached one; pushing (`write`) needs a ready one. Without `attemptId`, an origin no installation
+ * covers is the account SSH key's and gets no token. With `attemptId`, a command this attachment runs as its person
+ * (`runtimeAttemptPerson`) gets that person's token for the GitHub origin git named (`repository`), else the one
+ * `repoId` names (`GitHubAppDO.personRepositoryToken`). */
+async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different account');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
   const input = token ?? RuntimeOriginAccessInputSchema.parse(payload);
@@ -82,7 +85,21 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
   const list = workspaceRepositories(access.workspace);
   const repoId = input.repoId ?? list[0]?.repoId;
   if (!list.some(repo => repo.repoId === repoId)) throw new Error(`Repository ${repoId} is not in the workspace`);
-  const reference = projectRepositories(project).find(entry => entry.id === repoId)?.url ?? null;
+  const urls = projectRepositories(project);
+  const reference = urls.find(entry => entry.id === repoId)?.url ?? null;
+  const attemptId = token?.attemptId;
+  if (token && attemptId !== undefined) {
+    const principalId = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId }));
+    const origins = list.flatMap(repo => {
+      const url = urls.find(entry => entry.id === repo.repoId)?.url;
+      const named = url === undefined || url === null ? null : githubRepositoryOf(url);
+      return named === null ? [] : [named];
+    });
+    const asked = token.repository === undefined ? null : GitHubRepositoryNameSchema.parse(token.repository).toLowerCase();
+    const repository = asked === null ? (reference === null ? null : githubRepositoryOf(reference)) : origins.find(origin => origin.toLowerCase() === asked) ?? null;
+    if (repository === null) throw new Error(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
+    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access));
+  }
   const origin = reference === null ? null : await originAccess(env, reference);
   if (!token) return origin?.kind === 'github-app' ? { kind: 'github-app', repository: origin.repository } : { kind: 'ssh' };
   if (origin?.kind !== 'github-app') {

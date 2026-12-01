@@ -23,6 +23,7 @@ import { questionState, type RuntimeSecureFillResult, type WorkspaceState, type 
 import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
+import { savedToolDispatch } from './runtime-services.js';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
 import { HistorySearchRequestSchema, RuntimeTranscriptRangeSchema, type HistoryWorkspaceHits } from '@gitspace/runtime-core/history';
@@ -1293,6 +1294,19 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!runtime.attachments.list().some(item => item.machineId === input.machineId && item.attachmentId === input.attachmentId && item.generation === input.generation && item.state !== 'detached')) throw new Error('Browser authority requires active owned assignment');
     const { algorithm, publicKey } = await accountObject(this.env.ACCOUNT_STATE, this.env.ACCOUNT_ID).browserTrust();
     return { algorithm, publicKey };
+  }
+
+  /** The person a machine's command reaches GitHub as (`runtime.repository.githubToken` with `attemptId`): the
+   * `principal` of a dispatch this workspace keeps for that machine's attachment at its generation, sent with `github`. */
+  async runtimeAttemptPerson(raw: unknown): Promise<string> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
+    // Opening the runtime opens the kept dispatches.
+    await this.getRuntime(input);
+    const dispatch = savedToolDispatch(this.ctx.storage, input.attemptId);
+    if (!dispatch?.github || !dispatch.principal || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
+      throw new Error('This command was not sent to reach GitHub as its person');
+    }
+    return dispatch.principal.principalId;
   }
 
   async runtimeSnapshotCommit(raw: unknown) {

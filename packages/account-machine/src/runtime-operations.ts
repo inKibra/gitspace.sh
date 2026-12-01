@@ -12,7 +12,8 @@ import type { MachineMcpCoordinator } from './local-mcp.js';
 import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools } from '@gitspace/protocol-runtime';
 import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { workspaceProcessVisible } from './workspace-process.js';
-import { commitAttributionEnvironment } from './commit-attribution.js';
+import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-attribution.js';
+import type { GitHubAttemptAccess } from './github-credential-helper.js';
 
 
 async function runGit(cwd: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
@@ -30,8 +31,9 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
   return target;
 }
 
-/** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string }): Record<string, ExecutorOperationHandler> {
+/** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
+ * as its person (`github` on its dispatch) reaches GitHub as them. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess }): Record<string, ExecutorOperationHandler> {
   return {
     // Fetches into a private ref and publishes from there: the base checkout's HEAD, index and branches never change.
     // The first repository's project repository is `project-<projectId>`; another's is the base workspace's copy of it.
@@ -104,7 +106,9 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         z.object({ op: z.enum(['logs', 'cancel']), attemptId: z.string().min(1), lines: z.number().int().positive().max(10_000).optional(), head: z.boolean().optional(), cursor: z.number().int().nonnegative().optional() }).strict(),
       ]).parse(dispatch.args);
       if ('command' in args) {
-        const env = commitAttributionEnvironment(dispatch, await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId }), options.commitHooks);
+        const checkout = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+        const own = dispatch.github ? personGitHubEnvironment(checkout, await options.github.attempt(local.attachment, dispatch.attemptId)) : checkout;
+        const env = commitAttributionEnvironment(dispatch, own, options.commitHooks);
         const result = await runSupervisorCommand({ application: '/bin/bash', args: ['-c', args.command], cwd: args.cwd ? await checkoutPath(local.rootPath, args.cwd) : local.rootPath, env, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
         return [{ type: 'text', text: JSON.stringify(result) }];
       }

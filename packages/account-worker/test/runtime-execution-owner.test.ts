@@ -558,6 +558,44 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
   });
 });
 
+test('a bash dispatch reaches GitHub as its turn\'s person once they connected GitHub, only to a machine that can', async () => {
+  const { identity, people } = await starterProject('starter-github');
+  // Only the engineer connected GitHub.
+  const connected = vi.spyOn(CredentialVaultDO.prototype, 'githubPersonTokens').mockImplementation(principalId => principalId === people.engineer
+    ? [{ kind: 'fine-grained', login: 'eli-engineer', expiresAt: null, connectedAt: '2026-11-30T00:00:00.000Z' }] : []);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-github:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
+    const attach = (capabilities: string[]) => {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'github-cache', machineId: 'github-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    };
+    const sent = async () => {
+      const result = await invoke('bash', { command: 'gh pr create --fill' });
+      expect(result.status, text(result)).toBe('completed');
+      const dispatch = machine.mock.calls.at(-1)?.[0];
+      return dispatch && { person: dispatch.principal?.principalId, github: dispatch.github };
+    };
+    try {
+      attach(['bash', 'commit-attribution', 'person-github']);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Open the pull request', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
+      // The designer connected nothing: the checkout's helper and the App's installation token, as before.
+      expect(await sent()).toEqual({ person: people.designer, github: undefined });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Open the pull request', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => run(String(root.id), 'turn-engineer'));
+      expect(await sent()).toEqual({ person: people.engineer, github: { mode: 'person' } });
+      // A machine that does not report the feature would refuse the field.
+      attach(['bash', 'commit-attribution']);
+      expect(await sent()).toEqual({ person: people.engineer, github: undefined });
+      // An automation's turn acts for no one.
+      attach(['bash', 'commit-attribution', 'person-github']);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
+      expect(await sent()).toEqual({ person: undefined, github: undefined });
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  connected.mockRestore();
+});
+
 test('a note a holder sent credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {
   const { identity, people } = await starterProject('starter-note');
   for (const [principalId, name] of [[people.designer, 'Maya Designer'], [people.engineer, 'Jules Engineer']] as const) {

@@ -506,7 +506,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
-    github: githubCloudProcedures(env),
+    github: githubCloudProcedures(env, principalId),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },

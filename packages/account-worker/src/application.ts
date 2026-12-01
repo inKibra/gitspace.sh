@@ -109,7 +109,8 @@ import {
 import { refreshCredential, ProviderRefreshError, type StoredOAuthCredential } from './providers.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp-oauth.js';
-import { githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
+import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
+import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
 import {
   InspectorConflictError,
@@ -508,6 +509,32 @@ function githubSecretContext(appId: number, field: 'private-key' | 'webhook-secr
 /** A shared-guide reader's GitHub session lasts at most this long. */
 const GITHUB_READER_SECONDS = 8 * 60 * 60;
 const githubReaderSessionSchema = z.object({ token: z.string().min(1), login: z.string().min(1), expiresAt: z.number().int() }).strict();
+/** GitHub's OAuth token endpoint's answer to a code or refresh grant; an App that expires user tokens adds the refresh
+ * token and both lifetimes. */
+const githubUserGrantSchema = z.object({
+  access_token: z.string().min(1), expires_in: z.number().int().positive().optional(),
+  refresh_token: z.string().min(1).optional(), refresh_token_expires_in: z.number().int().positive().optional(),
+});
+/** What `github_person_tokens.sealed_json` seals. */
+const githubPersonSecretSchema = z.object({ token: z.string().min(1), refreshToken: z.string().min(1).nullable() }).strict();
+/** A person's App user token is refreshed when less than this remains of it. */
+const GITHUB_PERSON_REFRESH_MARGIN_MS = 5 * 60_000;
+interface GitHubPersonTokenRow extends Record<string, SqlStorageValue> {
+  principal_id: string;
+  kind: GitHubPersonTokenKind;
+  login: string;
+  sealed_json: string;
+  revision: number;
+  expires_at: number | null;
+  refresh_expires_at: number | null;
+  created_at: number;
+}
+/** A person's GitHub token opened for one use; `expiresAt` null when GitSpace knows no expiry. */
+export interface GitHubPersonToken { kind: GitHubPersonTokenKind; login: string; token: string; expiresAt: number | null }
+/** Sealing context: binds a person's token to them, its kind and its revision. */
+function githubPersonContext(principalId: string, kind: GitHubPersonTokenKind, revision: number): string {
+  return `github-person:${principalId}:${kind}:${revision}`;
+}
 function ownedBuffer(bytes: Uint8Array): ArrayBuffer {
   const owned = new Uint8Array(bytes.byteLength);
   owned.set(bytes);
@@ -606,6 +633,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Refreshes in flight, one per credential; see `singleFlight`. */
   private readonly profileRefreshes = new Map<string, Promise<void>>();
   private readonly legacyRefreshes = new Map<string, Promise<StoredVaultOAuthCredential>>();
+  /** A person's App user token refreshes in flight, one per person (`openGitHubPersonTokens`). */
+  private readonly githubPersonRefreshes = new Map<string, Promise<GitHubPersonToken>>();
   /** Public invitation lookups per client in the current window (`teamInvitePreview`). */
   private readonly inviteLookups = new Map<string, { startedAt: number; count: number }>();
   /** A device credential changed: this isolate's registry drops its view, the relay rechecks its machine sockets and
@@ -698,6 +727,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           sealed_client_secret TEXT NOT NULL,
           revision INTEGER NOT NULL,
           updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS github_person_tokens (
+          principal_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('app-user', 'fine-grained')),
+          login TEXT NOT NULL,
+          sealed_json TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          expires_at INTEGER,
+          refresh_expires_at INTEGER,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (principal_id, kind)
         );
         CREATE TABLE IF NOT EXISTS mcp_connections (
           id TEXT PRIMARY KEY, label TEXT NOT NULL, device_id TEXT NOT NULL, sealed_key TEXT NOT NULL,
@@ -1717,6 +1757,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         this.audit({ actor: join.createdBy, action: 'project.member.add', subject: join.principalId, detail: { projectId: project.projectId, roleId: project.roleId, inviteId: input.inviteId } });
       }
       return true;
+        sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ?', principalId);
     });
   }
 
@@ -2670,24 +2711,113 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return verifyGitHubSignature((await this.openGitHubApp()).webhookSecret, body, signature);
   }
 
+  /** One grant at GitHub's OAuth token endpoint with the App's client secret: a user-authorization `code` or a
+   * `refresh_token`. `refused` is the error when GitHub answers without a token. */
+  private async githubUserGrant(grant: Readonly<Record<string, string>>, refused: string): Promise<z.infer<typeof githubUserGrantSchema>> {
+    const secrets = await this.openGitHubApp();
+    const response = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST', signal: AbortSignal.timeout(10_000),
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'GitSpace' },
+      body: JSON.stringify({ ...grant, client_secret: secrets.clientSecret }),
+    });
+    const answer = githubUserGrantSchema.safeParse(await response.json().catch(() => null));
+    if (!response.ok || !answer.success) throw new Error(refused);
+    return answer.data;
+  }
+
   /** Exchanges a reader's GitHub App user-authorization code for their token, sealed with their login and expiry into
    * the cookie that carries it. The vault keeps nothing. The sealing context binds the cookie to this App. */
   async sealGitHubReader(clientId: string, code: string, redirectUri: string): Promise<{ sealed: string; expiresAt: number }> {
     const config = this.config();
     if (!config) throw new Error('This account has no credential vault');
-    const secrets = await this.openGitHubApp();
-    const response = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST', signal: AbortSignal.timeout(10_000),
-      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'GitSpace' },
-      body: JSON.stringify({ client_id: clientId, client_secret: secrets.clientSecret, code, redirect_uri: redirectUri }),
+    const answer = await this.githubUserGrant({ client_id: clientId, code, redirect_uri: redirectUri }, 'GitHub did not accept this sign-in. Open the shared link again.');
+    const user = await githubRequest('/user', { token: answer.access_token, schema: z.object({ login: z.string().min(1) }) });
+    const expiresAt = Date.now() + Math.min(answer.expires_in ?? GITHUB_READER_SECONDS, GITHUB_READER_SECONDS) * 1000;
+    const session = JSON.stringify({ token: answer.access_token, login: user.login, expiresAt });
+    const appId = this.githubAppRow()?.app_id;
+    if (appId === undefined) throw new Error('This account has no GitHub App');
+    return { sealed: await sealVaultText(session, credentialProtocolBase64.decode(config.vault_key), `github-reader:${appId}`), expiresAt };
+  }
+
+  /** Exchanges a person's GitHub App user-authorization code for their App user token and keeps it as theirs, with its
+   * refresh token when the App expires user tokens. Returns the GitHub login it signs in as. */
+  async connectGitHubPerson(principalId: string, clientId: string, code: string, redirectUri: string): Promise<{ login: string }> {
+    const answer = await this.githubUserGrant({ client_id: clientId, code, redirect_uri: redirectUri }, 'GitHub did not accept this sign-in. Connect GitHub again.');
+    const user = await githubRequest('/user', { token: answer.access_token, schema: z.object({ login: GitHubLoginSchema }) });
+    await this.storeGitHubPersonToken(principalId, 'app-user', user.login, answer);
+    return { login: user.login };
+  }
+
+  /** Keeps a fine-grained personal access token as the person's once GitHub names its login. */
+  async setGitHubPersonToken(principalId: string, token: string): Promise<{ login: string }> {
+    const value = token.trim();
+    if (!value.startsWith('github_pat_')) throw new Error('A fine-grained personal access token starts with github_pat_');
+    const user = await githubRequest('/user', { token: value, schema: z.object({ login: GitHubLoginSchema }) }).catch((error: unknown) => {
+      throw error instanceof GitHubApiError && error.status === 401 ? new Error('GitHub did not accept this token') : error;
     });
-    const answer = z.object({ access_token: z.string().min(1), expires_in: z.number().int().positive().optional() })
-      .safeParse(await response.json().catch(() => null));
-    if (!response.ok || !answer.success) throw new Error('GitHub did not accept this sign-in. Open the shared link again.');
-    const user = await githubRequest('/user', { token: answer.data.access_token, schema: z.object({ login: z.string().min(1) }) });
-    const expiresAt = Date.now() + Math.min(answer.data.expires_in ?? GITHUB_READER_SECONDS, GITHUB_READER_SECONDS) * 1000;
-    const session = JSON.stringify({ token: answer.data.access_token, login: user.login, expiresAt });
-    return { sealed: await sealVaultText(session, credentialProtocolBase64.decode(config.vault_key), `github-reader:${secrets.appId}`), expiresAt };
+    await this.storeGitHubPersonToken(principalId, 'fine-grained', user.login, { access_token: value });
+    return { login: user.login };
+  }
+
+  /** Forgets one of the person's tokens; GitHub keeps the authorization until they revoke it there. */
+  removeGitHubPersonToken(principalId: string, kind: GitHubPersonTokenKind): void {
+    this.ctx.storage.sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ? AND kind = ?', principalId, kind);
+  }
+
+  /** The person's tokens, never their values: App user token first. */
+  githubPersonTokens(principalId: string): GitHubPersonTokenView[] {
+    return this.githubPersonRows(principalId).map(row => ({
+      kind: row.kind, login: row.login, expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString(), connectedAt: new Date(row.created_at).toISOString(),
+    }));
+  }
+
+  /** The person's usable tokens, App user token first. An App user token close to expiry is refreshed first with the
+   * App's `clientId` (once per person at a time); one that is expired and cannot be refreshed is left out. */
+  async openGitHubPersonTokens(principalId: string, clientId: string | null): Promise<GitHubPersonToken[]> {
+    const config = this.config();
+    if (!config) return [];
+    const vaultKey = credentialProtocolBase64.decode(config.vault_key);
+    const opened = await Promise.all(this.githubPersonRows(principalId).map(async (row): Promise<GitHubPersonToken | null> => {
+      const secret = githubPersonSecretSchema.parse(JSON.parse(await openVaultText(row.sealed_json, vaultKey, githubPersonContext(principalId, row.kind, row.revision))));
+      if (row.expires_at === null || row.expires_at - Date.now() > GITHUB_PERSON_REFRESH_MARGIN_MS) return { kind: row.kind, login: row.login, token: secret.token, expiresAt: row.expires_at };
+      if (secret.refreshToken === null || clientId === null || (row.refresh_expires_at !== null && row.refresh_expires_at <= Date.now())) return null;
+      const refreshToken = secret.refreshToken;
+      let refreshing = this.githubPersonRefreshes.get(principalId);
+      if (!refreshing) {
+        refreshing = (async () => {
+          const answer = await this.githubUserGrant({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refreshToken }, 'GitHub did not refresh this sign-in');
+          const expiresAt = await this.storeGitHubPersonToken(principalId, 'app-user', row.login, answer);
+          return { kind: 'app-user' as const, login: row.login, token: answer.access_token, expiresAt };
+        })().finally(() => this.githubPersonRefreshes.delete(principalId));
+        this.githubPersonRefreshes.set(principalId, refreshing);
+      }
+      return refreshing.catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'github_person_refresh_failed', principalId, message: error instanceof Error ? error.message : String(error) }));
+        return null;
+      });
+    }));
+    return opened.filter(token => token !== null);
+  }
+
+  private githubPersonRows(principalId: string): GitHubPersonTokenRow[] {
+    return this.ctx.storage.sql.exec<GitHubPersonTokenRow>('SELECT * FROM github_person_tokens WHERE principal_id = ? ORDER BY kind', principalId).toArray();
+  }
+
+  /** Seals a person's token (and refresh token) under its next revision; returns when the token expires, or null. */
+  private async storeGitHubPersonToken(principalId: string, kind: GitHubPersonTokenKind, login: string, grant: z.infer<typeof githubUserGrantSchema>): Promise<number | null> {
+    const config = this.config();
+    if (!config) throw new Error('This account has no credential vault');
+    const now = Date.now();
+    const revision = (this.githubPersonRows(principalId).find(row => row.kind === kind)?.revision ?? 0) + 1;
+    const secret = { token: grant.access_token, refreshToken: grant.refresh_token ?? null } satisfies z.infer<typeof githubPersonSecretSchema>;
+    const sealed = await sealVaultText(JSON.stringify(secret), credentialProtocolBase64.decode(config.vault_key), githubPersonContext(principalId, kind, revision));
+    const expiresAt = grant.expires_in === undefined ? null : now + grant.expires_in * 1000;
+    this.ctx.storage.sql.exec(`
+      INSERT INTO github_person_tokens(principal_id, kind, login, sealed_json, revision, expires_at, refresh_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(principal_id, kind) DO UPDATE SET login=excluded.login, sealed_json=excluded.sealed_json, revision=excluded.revision,
+        expires_at=excluded.expires_at, refresh_expires_at=excluded.refresh_expires_at
+    `, principalId, kind, login, sealed, revision, expiresAt, grant.refresh_token_expires_in === undefined ? null : now + grant.refresh_token_expires_in * 1000, now);
+    return expiresAt;
   }
 
   /** The reader a cookie names, or null when it is malformed, sealed for another App, or expired. */

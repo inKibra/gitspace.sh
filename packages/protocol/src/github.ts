@@ -121,15 +121,32 @@ export const GitHubUninstalledInstallationViewSchema = z.object({
 });
 export type GitHubUninstalledInstallationView = z.infer<typeof GitHubUninstalledInstallationViewSchema>;
 
-/** The person's own GitHub login. Workspace agents post on GitHub as the person (they run `gh` signed in as them), so
- * automations deliver nothing this login authored. `source`: saved in Settings, or the owner of a user-owned App when
- * nothing is saved; null login when neither is known. */
-export const GitHubPersonSchema = z.object({ login: GitHubLoginSchema.nullable(), source: z.enum(['settings', 'app-owner']).nullable() });
+/** How a person connected GitHub: signing in with the account's App (`app-user`, a user token that reaches only
+ * repositories the App is installed on) or a fine-grained personal access token (`fine-grained`). */
+export const GitHubPersonTokenKindSchema = z.enum(['app-user', 'fine-grained']);
+export type GitHubPersonTokenKind = z.infer<typeof GitHubPersonTokenKindSchema>;
+/** A connected token, never its value: the GitHub login it signs in as, when it expires (null: GitHub named no expiry),
+ * and when it was connected. */
+export const GitHubPersonTokenViewSchema = z.object({ kind: GitHubPersonTokenKindSchema, login: GitHubLoginSchema, expiresAt: z.string().datetime().nullable(), connectedAt: z.string().datetime() });
+export type GitHubPersonTokenView = z.infer<typeof GitHubPersonTokenViewSchema>;
+/** A person's own GitHub. `login`: the login agents may post as for them, so automations deliver nothing it authored;
+ * `source`: saved by them (in Settings, or by connecting), or, for the account's first Owner, the owner of a user-owned
+ * App when nothing is saved; null login when neither is known. `tokens`: what they connected, used for their agent
+ * commands on machines that support it before the App's installation token. `appName`: the account's App they sign
+ * in with, null when the account has none. */
+export const GitHubPersonSchema = z.object({
+  login: GitHubLoginSchema.nullable(), source: z.enum(['settings', 'app-owner']).nullable(),
+  tokens: z.array(GitHubPersonTokenViewSchema), appName: z.string().nullable(),
+});
 export type GitHubPerson = z.infer<typeof GitHubPersonSchema>;
+/** Which token a person's agent command got for a repository (TEAMS-DESIGN §11): their App user token, then their
+ * fine-grained token, then the App's installation token. */
+export const GitHubTokenSourceSchema = z.enum(['app-user', 'fine-grained', 'installation']);
+export const GitHubAttemptTokenSchema = GitHubRepositoryTokenSchema.extend({ source: GitHubTokenSourceSchema });
+export type GitHubAttemptToken = z.infer<typeof GitHubAttemptTokenSchema>;
 
 export const GitHubStateSchema = z.object({
   app: GitHubAppViewSchema.nullable(),
-  person: GitHubPersonSchema,
   installations: z.array(GitHubInstallationViewSchema),
   /** Oldest first. */
   requests: z.array(GitHubInstallRequestViewSchema),
@@ -188,7 +205,8 @@ export type GitHubRemoteReach = z.infer<typeof GitHubRemoteReachSchema>;
 export const GitHubAppManifestFormSchema = z.object({ action: z.string().url(), manifest: z.string().min(2).max(16_384) });
 export type GitHubAppManifestForm = z.infer<typeof GitHubAppManifestFormSchema>;
 
-export const GitHubStateCodec = wire.serializable((value): value is GitHubState => GitHubStateSchema.safeParse(value).success, { id: 'gitspace/github-state/v3', jsonSchema: GitHubStateSchema });
+export const GitHubStateCodec = wire.serializable((value): value is GitHubState => GitHubStateSchema.safeParse(value).success, { id: 'gitspace/github-state/v4', jsonSchema: GitHubStateSchema });
+export const GitHubPersonCodec = wire.serializable((value): value is GitHubPerson => GitHubPersonSchema.safeParse(value).success, { id: 'gitspace/github-person/v1', jsonSchema: GitHubPersonSchema });
 export const GitHubProjectAccessCodec = wire.serializable((value): value is GitHubProjectAccess => GitHubProjectAccessSchema.safeParse(value).success, { id: 'gitspace/github-project-access/v5', jsonSchema: GitHubProjectAccessSchema });
 export const GitHubRepositoryReachCodec = wire.serializable((value): value is GitHubRepositoryReach => GitHubRepositoryReachSchema.safeParse(value).success, { id: 'gitspace/github-repository-reach/v1', jsonSchema: GitHubRepositoryReachSchema });
 export const GitHubRemoteReachCodec = wire.serializable((value): value is GitHubRemoteReach => GitHubRemoteReachSchema.safeParse(value).success, { id: 'gitspace/github-remote-reach/v1', jsonSchema: GitHubRemoteReachSchema });

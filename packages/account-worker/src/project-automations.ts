@@ -61,6 +61,7 @@ import { AutomationEventSchema, automationEventName, automationMessageEvent, des
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
+import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -79,9 +80,9 @@ const BATCH_MAX_MS = 10 * 60_000;
 const SETTLE_RECHECK_MS = 30_000;
 /** The events a review bot still working on a pull request holds: its reviews and comments. */
 const FEEDBACK_EVENTS: Readonly<Record<string, true>> = { pull_request_review: true, pull_request_review_comment: true, issue_comment: true };
-/** Workspace agents post on GitHub as the person (they run `gh` signed in as them) or as this account's GitHub App, so
- * what either authored is never delivered to a workspace: it may be an agent's own post. */
-const OWN_ACCOUNT_SKIP = 'Skipped: posted from your account while agents post as you';
+/** Workspace agents post on GitHub as a person of the account (they run `gh` signed in as them) or as this account's
+ * GitHub App, so what any of them authored is never delivered to a workspace: it may be an agent's own post. */
+const OWN_ACCOUNT_SKIP = 'Skipped: posted from a GitHub account agents post as';
 const OWN_APP_SKIP = 'Skipped: posted by this account\'s GitHub App, which agents post as';
 const MAX_NAME = 120;
 const MAX_INSTRUCTION = 16_000;
@@ -541,8 +542,8 @@ interface EventContext {
   sentTo: Map<string, string>;
   /** The project's repositories as GitHub `owner/name`, first first; `''` for one not on GitHub. */
   repositories(): Promise<string[]>;
-  /** The person's own GitHub login, or null when GitSpace does not know it. */
-  ownLogin(): Promise<string | null>;
+  /** The GitHub logins agents may post as: each person's saved login (`GitHubAppDO.ownLogins`), lowercased. */
+  ownLogins(): Promise<ReadonlySet<string>>;
 }
 
 /** Remembers one call's promise: the first call runs it. */
@@ -1408,7 +1409,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       bot,
       sentTo: new Map(),
       repositories,
-      ownLogin: once(async () => (await github.person()).login),
+      ownLogins: once(async () => new Set((await acrossRelease(() => github.ownLogins())).map(login => login.toLowerCase()))),
       trust: once(async () => {
         const actor = event.actor;
         // Choosing to watch a repository trusts what its maintainers publish (docs/AUTOMATIONS-DESIGN.md §4a).
@@ -1544,7 +1545,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const pending = automation.conditions.map(condition => ({ label: conditionLabel(condition, context.bot), passed: null }));
     if ((automation.action.kind === 'sendToLinked' || automation.action.kind === 'messageWorkspace') && event.actor !== null) {
       const own = event.fromApp ? `@${event.actor} is this account's GitHub App, which agents post as`
-        : (await context.ownLogin())?.toLowerCase() === event.actor.toLowerCase() ? `@${event.actor} is your GitHub account, and agents post as you` : null;
+        : (await context.ownLogins()).has(event.actor.toLowerCase()) ? `@${event.actor} is the GitHub account of someone on this team, which agents post as` : null;
       if (own !== null) return { ...failedPlan(event.fromApp ? OWN_APP_SKIP : OWN_ACCOUNT_SKIP, 'skipped'), checks: [{ label: own, passed: false }, ...pending], timeline: [own] };
     }
     const trust = await context.trust();

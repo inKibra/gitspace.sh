@@ -229,6 +229,16 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `personal.providers.apiKey.set` | `rpc.write` | F | T | F | F | Tool | Stores a key as the caller's own account; the key never enters responses or logs. |
 | `personal.providers.usage` | `rpc.read` | T | - | - | T | Tool | The caller's own accounts; reads may contact provider APIs. |
 
+### github.person
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `github.person.get` | `rpc.read` | T | - | - | F | Tool | The caller's own GitHub: saved login and connected tokens (kind, login, connected at), never a token value. |
+| `github.person.set` | `rpc.write` | F | F | T | F | Tool | Saves the caller's own login (requires `operator.decide` and `account.admin`); automations skip what any saved login authored. |
+| `github.person.signIn`<br>`github.person.connect` | `rpc.write` | F | F | F | T | Excluded | Signing in with the App is a browser redirect; `connect` finishes only the caller's own sign-in state. |
+| `github.person.token.set` | `rpc.write` | F | T | T | T | Tool | Stores a fine-grained token as the caller's after GitHub names its login; the token never enters responses or logs. |
+| `github.person.disconnect` | `rpc.write` | F | T | T | F | Tool | Forgets one of the caller's tokens; GitHub keeps the authorization. |
+
 ### devices
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |

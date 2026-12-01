@@ -61,8 +61,9 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
 /** The Settings page the URL shows. */
 export const SETTINGS_PAGE_PARAM = 'page';
 /** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
- * `tab`. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. */
-const SETTINGS_PAGE_STATE = ['profile', 'tab', 'pair', 'resume', 'manage', 'setup', 'github', 'message'] as const;
+ * `tab`. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome.
+ * Git identity: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. */
+const SETTINGS_PAGE_STATE = ['profile', 'tab', 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in'] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */

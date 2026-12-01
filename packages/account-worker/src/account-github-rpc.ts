@@ -1,20 +1,23 @@
 import { accountObject } from './account-objects.js';
 import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonSetContract,
+  githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonConnectContract,
+  githubPersonDisconnectContract, githubPersonGetContract, githubPersonSetContract, githubPersonSignInContract, githubPersonTokenSetContract,
   githubProjectAccessContract, githubRemoteAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract,
   githubStateContract, githubUninstalledDismissContract,
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { remoteDefaultBranch } from './cloud-project.js';
+import { acrossRelease } from './release-worker.js';
 import { settleCopiedProject } from './cloud-workspace-lifecycle.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** The tenant's GitHub App; creating, installing, keeping, uninstalling and rotating its key change what GitHub lets
- * GitSpace do, so they require account administration, which the account RPC checks before dispatch. */
-export function githubCloudProcedures(env: Env) {
+ * GitSpace do, so they require account administration, which the account RPC checks before dispatch. `person.*` is the
+ * caller's own GitHub (`principalId`), never anyone else's. */
+export function githubCloudProcedures(env: Env, principalId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const state = server.implement(githubStateContract).handler(async ({ errors }) => {
@@ -57,9 +60,33 @@ export function githubCloudProcedures(env: Env) {
     try { return ok(await github.clearRemoved()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'clear removed GitHub installations', message: message(error) })); }
   });
+  const getPerson = server.implement(githubPersonGetContract).handler(async ({ errors }) => {
+    try { return ok(await github.person(principalId)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read your GitHub', message: message(error) })); }
+  });
   const setPerson = server.implement(githubPersonSetContract).handler(async ({ input, errors }) => {
-    try { return ok(await github.setPerson(input.login)); }
+    try { return ok(await github.setPerson(principalId, input.login)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'save your GitHub login', message: message(error) })); }
+  });
+  const signIn = server.implement(githubPersonSignInContract).handler(async ({ errors }) => {
+    try { return ok(await acrossRelease(() => github.startPersonSignIn(principalId))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'sign in with GitHub', message: message(error) })); }
+  });
+  const connect = server.implement(githubPersonConnectContract).handler(async ({ input, errors }) => {
+    try { return ok(await acrossRelease(() => github.connectPerson(principalId, input.state))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'connect your GitHub', message: message(error) })); }
+  });
+  const setToken = server.implement(githubPersonTokenSetContract).handler(async ({ input, errors }) => {
+    try {
+      await acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).setGitHubPersonToken(principalId, input.token));
+      return ok(await github.person(principalId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'save your GitHub token', message: message(error) })); }
+  });
+  const disconnect = server.implement(githubPersonDisconnectContract).handler(async ({ input, errors }) => {
+    try {
+      await acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).removeGitHubPersonToken(principalId, input.kind));
+      return ok(await github.person(principalId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'disconnect your GitHub', message: message(error) })); }
   });
   const projectAccess = server.implement(githubProjectAccessContract).handler(async ({ input, errors }) => {
     try {
@@ -84,7 +111,8 @@ export function githubCloudProcedures(env: Env) {
   });
   return {
     state, app: { start: startApp, rotateKey }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
-    installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved }, person: { set: setPerson }, projectAccess,
+    installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved },
+    person: { get: getPerson, set: setPerson, signIn, connect, token: { set: setToken }, disconnect }, projectAccess,
     repositoryAccess, remoteAccess,
   };
 }

@@ -26,7 +26,7 @@ test('a cache accepts the human run the account authorized, including interactiv
   const operations = machineOperationalTools({
     environments: { async acceptRun(spaceId, request, _local, principalId) { accepted.push({ spaceId, request, principalId }); return run; } },
     get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
-    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); },
+    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({
     projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine',
@@ -69,7 +69,7 @@ test('import_ref publishes the origin ref the base checkout fetched, leaving its
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, repository: input.binding.repository }); } },
-      originEnvironment: async () => ({}), get commitHooks() { return unexpected(); },
+      originEnvironment: async () => ({}), get commitHooks() { return unexpected(); }, get github() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'project', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -119,7 +119,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     let originReads = 0;
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
-      gitRemote, originEnvironment: async () => { originReads++; return {}; }, get commitHooks() { return unexpected(); },
+      gitRemote, originEnvironment: async () => { originReads++; return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -188,7 +188,7 @@ test('publish_commit runs git in the first repository\'s root, not the workspace
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push(input.repositoryPath); } },
-      get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); },
+      get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -226,7 +226,7 @@ test('import_ref and publish_commit with `repo` act on that repository of a two-
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, binding: input.binding, repositoryPath: input.repositoryPath }); } },
-      originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; }, get commitHooks() { return unexpected(); },
+      originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'project', attachmentId: 'cache', machineId: 'machine', generation: 1,

@@ -93,7 +93,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
-import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
+import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1413,11 +1413,52 @@ export const githubRemovedClearContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Save the person's own GitHub login (null forgets it): automations deliver nothing it authored. */
+/** The caller's own GitHub: the login agents may post as for them, and the tokens they connected (never a value). */
+export const githubPersonGetContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(GitHubPersonCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Save the caller's own GitHub login (null forgets it): automations deliver nothing it authored. */
 export const githubPersonSetContract = gitspaceRpc
   .procedure()
   .input(wire.object({ login: wire.nullable(wire.string) }))
-  .output(GitHubStateCodec)
+  .output(GitHubPersonCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Start signing the caller in with the account's GitHub App: the browser opens `url` on GitHub, which returns to
+ * `/github/callback` and then to Settings › Git identity with `github-sign-in=<state>` for `github.person.connect`. */
+export const githubPersonSignInContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ url: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Finish the caller's sign-in `state` (only theirs): GitHub's code becomes their App user token, kept as theirs. */
+export const githubPersonConnectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ state: wire.string }))
+  .output(GitHubPersonCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Store a fine-grained personal access token as the caller's, after GitHub names its login. */
+export const githubPersonTokenSetContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ token: wire.string }))
+  .output(GitHubPersonCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Forget one of the caller's connected tokens. */
+export const githubPersonDisconnectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ kind: wire.enum(['app-user', 'fine-grained']) }))
+  .output(GitHubPersonCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -3546,7 +3587,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     installation: { confirm: githubInstallationConfirmContract, uninstall: githubInstallationUninstallContract },
     uninstalled: { dismiss: githubUninstalledDismissContract },
     removed: { clear: githubRemovedClearContract },
-    person: { set: githubPersonSetContract },
+    person: { get: githubPersonGetContract, set: githubPersonSetContract, signIn: githubPersonSignInContract, connect: githubPersonConnectContract, token: { set: githubPersonTokenSetContract }, disconnect: githubPersonDisconnectContract },
     projectAccess: githubProjectAccessContract,
     repositoryAccess: githubRepositoryAccessContract,
     remoteAccess: githubRemoteAccessContract,

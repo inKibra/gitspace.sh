@@ -284,9 +284,15 @@ export const machineProtocolInputSchema = z.object({
  * author, GitSpace as committer, `Co-authored-by` and `GitSpace-Conversation` trailers. The cloud sends those fields only
  * to an attachment whose machine reports it. */
 export const COMMIT_ATTRIBUTION_FEATURE = 'commit-attribution';
+/** The feature of a machine that runs an agent command with its turn's person's own GitHub (TEAMS-DESIGN §11): for a
+ * dispatch with `github: { mode: 'person' }` it asks the account for that person's token by the dispatch's attempt,
+ * sets `GH_TOKEN` to it and, through `GIT_CONFIG_*`, makes the command's only github.com credential helper one that asks
+ * by the attempt too. The cloud sends `github` only to an attachment whose machine reports it; any other keeps its
+ * checkout's helper and the App's installation tokens. */
+export const PERSON_GITHUB_FEATURE = 'person-github';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

@@ -295,10 +295,11 @@ describe('automations on GitHub events', () => {
     expect(later).toMatchObject({ automationName: 'Review feedback to its workspace', state: 'skipped', outcome: 'Skipped: already sent to search-work by Mentions of @gitspace-test' });
   });
 
-  it('never delivers what the person\'s own GitHub login posted, whichever automation would send it to a workspace', async () => {
+  it('never delivers what a person\'s own GitHub login posted, whichever automation would send it to a workspace', async () => {
     const { projectId, searchId, automations, send, runs } = await installed(['jules', 'dana']);
     await vi.waitFor(async () => expect((await automations.list(projectId)).automations).toHaveLength(DEFAULT_NAMES.length));
-    expect((await env.GITHUB_APP.getByName(env.ACCOUNT_ID).setPerson('@jules')).person).toEqual({ login: 'jules', source: 'settings' });
+    // A Member's login, saved by them: agents post as any person of the account.
+    expect(await env.GITHUB_APP.getByName(env.ACCOUNT_ID).setPerson('member-jules', '@jules')).toEqual({ login: 'jules', source: 'settings', tokens: [], appName: expect.any(String) });
     automationValue(await automations.create({ projectId, draft: { name: 'Comments to search', enabled: true, trigger: { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Read it.' } } }));
     await send('pull_request', { action: 'opened', sender: { login: 'jules' }, pull_request: pull(14, { author: 'jules', head: 'feature/search' }) });
 
@@ -309,11 +310,11 @@ describe('automations on GitHub events', () => {
     const recorded = await runs();
     expect(recorded.filter(run => run.state !== 'skipped')).toEqual([]);
     expect(recorded.map(run => [run.automationName, run.event, run.outcome])).toEqual(expect.arrayContaining([
-      ['Review feedback to its workspace', 'pull_request_review.submitted', 'Skipped: posted from your account while agents post as you'],
-      ['Review feedback to its workspace', 'pull_request_review_comment.created', 'Skipped: posted from your account while agents post as you'],
-      ['Comments to search', 'issue_comment.created', 'Skipped: posted from your account while agents post as you'],
+      ['Review feedback to its workspace', 'pull_request_review.submitted', 'Skipped: posted from a GitHub account agents post as'],
+      ['Review feedback to its workspace', 'pull_request_review_comment.created', 'Skipped: posted from a GitHub account agents post as'],
+      ['Comments to search', 'issue_comment.created', 'Skipped: posted from a GitHub account agents post as'],
     ]));
-    expect(recorded.find(run => run.automationName === 'Comments to search')?.checks[0]).toEqual({ label: '@jules is your GitHub account, and agents post as you', passed: false });
+    expect(recorded.find(run => run.automationName === 'Comments to search')?.checks[0]).toEqual({ label: '@jules is the GitHub account of someone on this team, which agents post as', passed: false });
 
     // Another person's comment still reaches the workspace.
     await send('pull_request_review_comment', lineComment(602, 'Please also cover null.', 'dana', 502));

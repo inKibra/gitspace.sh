@@ -8,6 +8,7 @@ import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { checkpointRepositories, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { SharedGitIdentityCoordinator, type GitIdentityCloud } from '../src/shared-git-identity.js';
 import { createGitHubCredentialHelper, type GitHubCheckoutAccess } from '../src/github-credential-helper.js';
+import { personGitHubEnvironment } from '../src/commit-attribution.js';
 import { CloudControlError } from '../src/cloud-runtime-client.js';
 
 const roots: string[] = [];
@@ -150,6 +151,8 @@ process.exit(await child.exited);
 });
 
 const TOKEN = 'ghs_installationTokenForOwnerRepo';
+/** The person's own token, which the account answers a command's attempt with. */
+const PERSON_TOKEN = 'github_pat_personTokenForOwnerRepo';
 const settings: UserSettings = {
   version: 1, revision: 1, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' },
   git: { authorName: 'Brad', authorEmail: 'brad@example.com' },
@@ -184,7 +187,7 @@ async function coveredFixture() {
       // A workspace's `lib` repository has its own origin, which the App covers.
       if (operation === 'runtime.repository.originAccess' && payload.repoId === 'lib') return schema.parse({ kind: 'github-app', repository: 'Owner/Lib' });
       if (operation === 'runtime.repository.originAccess') return schema.parse(state.covered ? { kind: 'github-app', repository: 'Owner/Repo' } : { kind: 'ssh' });
-      if (operation === 'runtime.repository.githubToken') return schema.parse({ token: TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+      if (operation === 'runtime.repository.githubToken') return schema.parse({ token: payload.attemptId === undefined ? TOKEN : PERSON_TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), source: payload.attemptId === undefined ? 'installation' : 'fine-grained' });
       throw new Error(`Unexpected control operation ${operation}`);
     },
   };
@@ -193,7 +196,7 @@ async function coveredFixture() {
   const coordinator = new SharedGitIdentityCoordinator(new FakeGitCloud(), root, () => state.held, github);
   await coordinator.start();
   return {
-    root, store, repository, state, coordinator, run,
+    root, store, repository, state, coordinator, run, github,
     local: async (key: string) => (await run(repository, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1),
     fill: (cwd: string, extra: Record<string, string> = {}) => run(cwd, ['credential', 'fill'], extra, 'protocol=https\nhost=github.com\npath=Owner/Repo.git\n\n'),
     tokenRequests: () => requests.filter(request => request.operation === 'runtime.repository.githubToken').map(request => request.payload),
@@ -209,6 +212,26 @@ function files(directory: string): string[] {
 }
 
 describe('checkout origin routes', () => {
+  it('answers a command sent as its person by its attempt, for the repository git names, only while its checkout is held', async () => {
+    const f = await coveredFixture();
+    await f.coordinator.apply(settings);
+    const [held] = f.state.held;
+    if (!held) throw new Error('The fixture holds no checkout');
+    const person = await f.github.attempt(held.attachment, 'attempt-7');
+    const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3 };
+    // GH_TOKEN: the person's token for the checkout's first repository.
+    expect(person.token).toBe(PERSON_TOKEN);
+    expect(f.tokenRequests()).toEqual([{ ...lease, attemptId: 'attempt-7', access: 'read' }]);
+    // Git, with the command's environment, asks the command's helper, which asks by the attempt for the path git named.
+    const filled = await f.fill(f.repository, personGitHubEnvironment({}, person));
+    expect(filled.stdout).toContain(`password=${PERSON_TOKEN}\n`);
+    expect(f.tokenRequests().at(-1)).toEqual({ ...lease, attemptId: 'attempt-7', access: 'write', repository: 'Owner/Repo' });
+    // The checkout let go of: nothing.
+    f.state.held = [];
+    expect((await f.fill(f.repository, personGitHubEnvironment({}, person))).stdout).not.toContain('password=');
+    expect(f.tokenRequests()).toHaveLength(2);
+  });
+
   it('reaches a covered origin only with installation tokens and an uncovered one only with the account SSH key', async () => {
     const f = await coveredFixture();
     f.state.covered = false;

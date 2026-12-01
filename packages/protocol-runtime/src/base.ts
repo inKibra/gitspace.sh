@@ -21,10 +21,17 @@ export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(
 /** A person a turn's commits credit; `git` is null when they have no complete personal Git identity. */
 export const RuntimeTurnPersonSchema = z.strictObject({ principalId: z.string().min(1), git: RuntimeGitIdentitySchema.nullable() });
 export type RuntimeTurnPerson = z.infer<typeof RuntimeTurnPersonSchema>;
+/** How a dispatch's command reaches GitHub (TEAMS-DESIGN §11). `person`: its turn's person connected GitHub of their
+ * own, so the machine asks the account for a token by the dispatch's attempt; the account answers with the person's
+ * App user token, else their fine-grained token, else the App's installation token. Only a mode: tokens are never in a
+ * dispatch, which the workspace keeps. */
+export const RuntimeDispatchGitHubSchema = z.strictObject({ mode: z.literal('person') });
 /** `principal`: the person who started the dispatch's turn, the author of the commits it makes; `coAuthors`: the other
  * people who prompted that turn (TEAMS-DESIGN §9). Both are absent for a turn no person started, from a cloud older
- * than them, and to a machine that does not report `commit-attribution`; its commits keep the checkout's identity. */
-export const RuntimeToolDispatchSchema = z.object({ version: z.literal(1), ...identity, machineId: RuntimeMachineIdSchema, attachmentId: z.string().min(1), generation: z.number().int().nonnegative(), conversationId: z.string().min(1), conversationKind: z.enum(['main', 'subagent']), taskId: z.string().min(1), requestId: z.string().min(1), attemptId: z.string().min(1), parentAttemptId: z.string().min(1).optional(), browserAuthorization: RuntimeBrowserAuthorizationSchema.optional(), snapshot: RuntimeGitCheckpointSchema.optional(), principal: RuntimeTurnPersonSchema.optional(), coAuthors: z.array(RuntimeTurnPersonSchema).max(64).optional(), tool: z.string().min(1), args: RuntimeJsonSchema, deadlineAt: z.iso.datetime(), replay: z.enum(['safe', 'unsafe']) }).strict();
+ * than them, and to a machine that does not report `commit-attribution`; its commits keep the checkout's identity.
+ * `github`: absent unless the turn's person connected GitHub and the machine reports `person-github`; without it a
+ * command uses its checkout's credential helper. */
+export const RuntimeToolDispatchSchema = z.object({ version: z.literal(1), ...identity, machineId: RuntimeMachineIdSchema, attachmentId: z.string().min(1), generation: z.number().int().nonnegative(), conversationId: z.string().min(1), conversationKind: z.enum(['main', 'subagent']), taskId: z.string().min(1), requestId: z.string().min(1), attemptId: z.string().min(1), parentAttemptId: z.string().min(1).optional(), browserAuthorization: RuntimeBrowserAuthorizationSchema.optional(), snapshot: RuntimeGitCheckpointSchema.optional(), principal: RuntimeTurnPersonSchema.optional(), coAuthors: z.array(RuntimeTurnPersonSchema).max(64).optional(), github: RuntimeDispatchGitHubSchema.optional(), tool: z.string().min(1), args: RuntimeJsonSchema, deadlineAt: z.iso.datetime(), replay: z.enum(['safe', 'unsafe']) }).strict();
 export const RuntimeBrowserExecutionSchema = z.strictObject({ pairingId: z.string().uuid(), name: z.string().min(1).max(128) });
 export type RuntimeBrowserExecution = z.infer<typeof RuntimeBrowserExecutionSchema>;
 const result = { requestId: z.string().min(1), attemptId: z.string().min(1), content: z.array(RuntimeContentSchema), browser: RuntimeBrowserExecutionSchema.optional() };

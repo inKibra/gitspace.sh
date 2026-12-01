@@ -91,7 +91,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
   const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
-    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); },
+    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
@@ -112,6 +112,59 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
     expect(existsSync(join(repo, '.git', 'hooked'))).toBe(true);
     // A cloud older than attribution sends no fields: the checkout's identity, no trailers.
     expect(await run('older-cloud', {})).toEqual({ header: 'Account Owner <owner@example.invalid>|Account Owner <owner@example.invalid>', message: 'Hold the slot' });
+  } finally {
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('a command sent as its person carries their GH_TOKEN, and git asks only their helper for github.com', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'person-github-'));
+  const repo = join(root, 'repo');
+  const env = { PATH: Bun.env.PATH ?? '', HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
+  git(root, env, 'init', '-q', '-b', 'main', repo);
+  // The checkout's own helper answers with the installation token, configured as `SharedGitIdentityCoordinator` does:
+  // an empty value first drops the helpers configured before it.
+  git(repo, env, 'config', 'credential.https://github.com.helper', '');
+  git(repo, env, 'config', '--add', 'credential.https://github.com.helper', '!f() { echo username=x-access-token; echo password=installation-token; }; f');
+  const asked: string[] = [];
+  const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
+    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); },
+    commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
+    // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named).
+    github: { async attempt(attachment, attemptId) {
+      asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`);
+      return { helper: '!f() { while read -r line && [ -n "$line" ]; do case $line in path=*) echo "path seen ${line#path=}" >&2;; esac; done; echo username=x-access-token; echo password=person-token; }; f', token: 'github_pat_person' };
+    } },
+  });
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const run = async (attemptId: string, sent: object) => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation-7', conversationKind: 'main',
+      taskId: 't', requestId: attemptId, attemptId, ...sent, tool: 'bash',
+      args: { command: 'echo "token=${GH_TOKEN:-none}"; printf "protocol=https\\nhost=github.com\\npath=acme-labs/widgets.git\\n\\n" | git credential fill 2>&1 | grep -E "^password=|path seen"' },
+      deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const [result] = await operations.bash!(dispatch, local, new AbortController().signal);
+    return result?.type === 'text' ? JSON.parse(result.text) : null;
+  };
+  try {
+    const person = await run('as-person', { principal: turn.principal, github: { mode: 'person' } });
+    expect(person).toMatchObject({ exitCode: 0 });
+    expect(JSON.stringify(person)).toContain('token=github_pat_person');
+    // Only the person's helper answers, and git names the repository to it.
+    expect(JSON.stringify(person)).toContain('path seen acme-labs/widgets.git');
+    expect(JSON.stringify(person)).toContain('password=person-token');
+    expect(JSON.stringify(person)).not.toContain('installation-token');
+    expect(asked).toEqual(['cache:1:as-person']);
+    // A dispatch without `github` keeps the checkout's helper and sets no GH_TOKEN.
+    const plain = JSON.stringify(await run('plain', { principal: turn.principal }));
+    expect(plain).toContain('token=none');
+    expect(plain).toContain('password=installation-token');
+    expect(asked).toEqual(['cache:1:as-person']);
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
