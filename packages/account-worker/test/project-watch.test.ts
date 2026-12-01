@@ -97,7 +97,7 @@ async function watchFixture(ctx: DurableObjectState) {
       }
     } finally { observation.detach(); }
   };
-  return { identity, runtime, root, reply, call, requests, reports, published, automationReports, wakes, reported: () => reported.promise, settle, start, submit, automate, asked, progress: () => projectProgress(ctx.storage, async () => runtime) };
+  return { identity, runtime, root, reply, call, requests, reports, published, automationReports, wakes, waits, reported: () => reported.promise, settle, start, submit, automate, asked, progress: () => projectProgress(ctx.storage, async () => runtime) };
 }
 
 const room = () => env.SPACE_AUTHORITY.getByName(`project-watch:${crypto.randomUUID()}`);
@@ -141,6 +141,22 @@ test('a steered instruction reaches the running turn at its next model call, and
       expect(f.requests).toEqual(['Run the tests.', 'Instruction from the project agent:\n\nAlso rename the bucket.']);
       expect(f.reports).toEqual([{ onDone: 'quiet', to: f.identity.projectId, report: { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, name: 'FEAT-33', requestId: 'start:steer', outcome: 'finished', excerpt: 'Tests pass, and the bucket is renamed.', source: { conversationId: expect.any(String), ordinal: expect.any(Number), characters: 38 } } }]);
     } finally { await f.runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('closing the runtime with a rebuild queued drops the rebuild: nothing it was waiting on fails', async () => {
+  await runInDurableObject(room(), async (_instance, ctx) => {
+    const f = await watchFixture(ctx);
+    await f.settle();
+    const committed = Promise.withResolvers<void>();
+    const observation = f.runtime.harness.observeCommits({ end() {}, advance() { committed.resolve(); } });
+    const notice = f.runtime.notice('Desktop went offline.');
+    await committed.promise;
+    observation.detach();
+    // The notice's commit queued a rebuild; the harness closes before it runs.
+    await f.runtime.harness.close(BACKGROUND_CONTEXT);
+    await notice;
+    expect((await Promise.allSettled(f.waits)).filter(outcome => outcome.status === 'rejected')).toEqual([]);
   });
 });
 

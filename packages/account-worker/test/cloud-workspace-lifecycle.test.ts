@@ -649,6 +649,9 @@ describe('cloud workspace lifecycle with no machines', () => {
       await failure(() => runInDurableObject(space(), (_instance, state) => { state.abort('reset'); }));
     };
     await space().runtimeSnapshot(identity);
+    // Opening leaves a runtime wake due at once (code_search indexing), run whenever the platform's alarm fires. A
+    // refused start's retry never postpones an earlier wake, so the wake checked below would be that one until it fired.
+    await runInDurableObject(space(), (_instance, state) => { state.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner='runtime'"); });
     const firstAt = Date.now();
     await reset(0, firstAt);
     expect(await failure(() => space().runtimeSnapshot(identity))).toBe(`This workspace failed to start 1 time in a row (last: reset while runtime open: rebuilding the snapshot); it tries again at ${new Date(firstAt + 5_000).toISOString()}`);

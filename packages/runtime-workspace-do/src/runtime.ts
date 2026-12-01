@@ -368,6 +368,9 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   options.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attach_notices(attachment_id TEXT NOT NULL, generation INTEGER NOT NULL, conversation_id TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(attachment_id, generation, conversation_id))');
   let line = Promise.resolve();
   let publicationPending = false;
+  /** Set when the harness begins to close: a rebuild reads the harness, so none starts after that. */
+  let closing = false;
+  harness.subscribeClose(() => { closing = true; });
   /** The comment lookup's revision the newest rebuild read: a lookup change that leaves it shows nothing new. */
   let lookupRevision = 0;
   // The snapshot is rebuilt from current state at startup (below), from an empty placeholder at the stored cursor so
@@ -611,11 +614,14 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   function publish() {
     // Keep at most one rebuild queued behind the active one. Commits during a rebuild
     // queue its successor; readers await a finite captured publication, not future work.
-    if (publicationPending) return;
+    // Once the harness is closing no rebuild is queued or started, and one it cuts short ends without a snapshot: its
+    // reads fail with "Session is closed", and no reader remains for what it would publish.
+    if (publicationPending || closing) return;
     publicationPending = true;
     const next = line.catch(error => { publishing.failed(error); }).then(async () => {
       publicationPending = false;
-      await reads.within('rebuild', rebuild);
+      if (closing) return;
+      await reads.within('rebuild', rebuild).catch((error: unknown) => { if (!closing) throw error; });
       publishing.succeeded();
     });
     line = next;
