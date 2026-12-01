@@ -168,7 +168,7 @@ export interface SessionControlsProps {
   onReadHistory?(request: SessionHistoryPageRequest, signal: AbortSignal): Promise<SessionHistoryPage>;
 }
 
-export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null }
+export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null; /** The project's other repositories, each in its own folder beside the first; absent for a project of one. */ extraRepositoryUrls?: string[] }
 export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[] }
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
 
@@ -588,9 +588,15 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
  * Create or import a project. A repository address goes through the "Connect repositories" step first: GitSpace reads
  * the remote's default branch and how it will reach it (`github.remoteAccess`), and only then creates. A private GitHub
  * repository the App does not cover creates once the App covers it (Check again) or the person picks the machine way in;
- * an SSH origin off GitHub creates with the machine way in. One repository only.
+ * an SSH origin off GitHub creates with the machine way in. Once the first is checked, more repositories can be
+ * connected, each one GitSpace Cloud reads itself; every workspace then holds each repository in its own folder
+ * (`workspaceLayoutOf`). A project's repositories are fixed at creation.
  */
 export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, error }: { open: boolean; onOpenChange(open: boolean): void; onSubmit(input: CreateProjectInput): Promise<void>; pending: boolean; error: string | null }) {
+  const [extras, setExtras] = useState<readonly { url: string; defaultBranch: string | null }[]>([]);
+  const [extraAddress, setExtraAddress] = useState('');
+  const [extraError, setExtraError] = useState<string | null>(null);
+  const [addingExtra, setAddingExtra] = useState(false);
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [baseBranch, setBaseBranch] = useState('');
@@ -616,6 +622,24 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
     finally { setChecking(false); }
   };
   const reachable = checked !== null && (checked.access.state === 'ready' || checked.access.state === 'needs-machine' || checked.access.state === 'awaits-copy' || viaMachine);
+  // Folders as every workspace will hold them: the first repository's included once others are connected.
+  const layout = checked !== null && extras.length ? workspaceLayoutOf([checked, ...extras].map((entry, index) => ({ id: String(index), url: entry.url, path: '.' }))) : [];
+  const addExtra = async () => {
+    const typedExtra = extraAddress.trim();
+    if (!typedExtra || addingExtra) return;
+    setAddingExtra(true);
+    setExtraError(null);
+    try {
+      const result = await rpcClient.github.remoteAccess({ url: typedExtra });
+      if (result.status === 'error') { setExtraError(rpcErrorMessage(result.error, 'Check repository')); return; }
+      const { url, defaultBranch, access } = result.value;
+      if (url === checked?.url || extras.some((entry) => entry.url === url)) { setExtraError('This repository is already connected.'); return; }
+      if (access.state !== 'ready') { setExtraError(`GitSpace Cloud can't read ${url}. A repository after the first must be public or covered by your GitHub App: copying one in through a machine works for a project's first repository only.`); return; }
+      setExtras((current) => [...current, { url, defaultBranch }]);
+      setExtraAddress('');
+    } catch (cause) { setExtraError(rpcErrorMessage(cause, 'Check repository')); }
+    finally { setAddingExtra(false); }
+  };
   const canCreate = typed === '' || (reachable && branch !== '');
   const openGitHubSettings = () => {
     onOpenChange(false);
@@ -628,7 +652,7 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
         event.preventDefault();
         if (pending || checking) return;
         if (typed !== '' && checked === null) void check();
-        else if (canCreate) void onSubmit({ name: name.trim(), baseBranch: branch || null, repositoryUrl: checked?.url ?? null });
+        else if (canCreate) void onSubmit({ name: name.trim(), baseBranch: branch || null, repositoryUrl: checked?.url ?? null, ...checked && extras.length ? { extraRepositoryUrls: extras.map((entry) => entry.url) } : {} });
       }}>
         <InputGroup>
           <InputField index={0} label="Project name" placeholder="My project" value={name} onChange={setName} required autoFocus />
@@ -649,6 +673,19 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
               }} />
             {checked.defaultBranch === null && reachable ? <p className="text-caption text-muted-foreground">GitSpace can't read this repository's default branch. Enter the branch to import.</p> : null}
           </>}
+        {checked !== null && reachable ? <section aria-label="More repositories" className="flex flex-col gap-2">
+          <span className="text-caption font-medium text-muted-foreground">More repositories (optional) · fixed once the project is created</span>
+          {extras.length ? <ul className="flex flex-col gap-1">
+            {[checked, ...extras].map((entry, index) => <li key={entry.url} className="flex items-center gap-2 text-caption">
+              <span className="min-w-0 flex-1 truncate"><span className="font-mono text-foreground">{layout[index]?.path}/</span> · <span className="font-mono">{entry.url}</span>{index === 0 ? ' · first' : entry.defaultBranch ? ` · ${entry.defaultBranch}` : null}</span>
+              {index === 0 ? null : <Button variant="ghost" size="icon-compact" type="button" aria-label={`Remove ${entry.url}`} disabled={pending} onClick={() => setExtras((current) => current.filter((item) => item.url !== entry.url))}><XClose width={12} height={12} strokeWidth={1.5} /></Button>}
+            </li>)}
+          </ul> : <p className="text-caption text-muted-foreground">Connect another repository to put each one in its own folder of every workspace. Each must be public or covered by your GitHub App.</p>}
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1"><InputGroup><InputField index={0} label="Another repository address" placeholder="https://github.com/owner/repository" value={extraAddress} onChange={(value) => { setExtraAddress(value); setExtraError(null); }} error={extraError ?? undefined} /></InputGroup></div>
+            <Button variant="secondary" type="button" loading={addingExtra} disabled={addingExtra || pending || extraAddress.trim() === ''} onClick={() => void addExtra()}>{addingExtra ? 'Checking…' : 'Connect'}</Button>
+          </div>
+        </section> : null}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       </form>
       <DialogFooter>

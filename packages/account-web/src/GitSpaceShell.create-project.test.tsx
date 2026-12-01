@@ -118,3 +118,26 @@ it('creates a new empty repository without a check', async () => {
   expect(rpc.remoteAccess).not.toHaveBeenCalled();
   expect(onSubmit).toHaveBeenCalledWith({ name: 'Scratch', baseBranch: null, repositoryUrl: null });
 });
+
+it('connects more repositories the cloud reads, each in its own folder, and refuses one it cannot read', async () => {
+  const reach: Record<string, unknown> = {
+    'meadowlark/api': { url: 'https://github.com/meadowlark/api.git', defaultBranch: 'main', access: { state: 'ready' } },
+    'meadowlark/ledger': { url: 'https://github.com/meadowlark/ledger.git', defaultBranch: null, access: { state: 'needs-app', repository: 'meadowlark/ledger', organization: 'meadowlark', appName: 'GitSpace tenant', bridge: null, branches: [], awaitsCopy: false } },
+    'riverbend/api': { url: 'https://github.com/riverbend/api.git', defaultBranch: 'trunk', access: { state: 'ready' } },
+  };
+  rpc.remoteAccess.mockImplementation(async ({ url }) => ({ status: 'ok', value: reach[url] }));
+  await type(0, 'Meadowlark');
+  await type(1, 'meadowlark/api');
+  await press('Check repository');
+  const section = () => document.body.querySelector('[aria-label="More repositories"]')?.textContent ?? '';
+  await type(3, 'meadowlark/ledger');
+  await press('Connect');
+  expect(section()).toContain("GitSpace Cloud can't read https://github.com/meadowlark/ledger.git");
+  await type(3, 'riverbend/api');
+  await press('Connect');
+  // Two repositories named api: the second's folder is api-2.
+  expect(section()).toContain('api/ · https://github.com/meadowlark/api.git · first');
+  expect(section()).toContain('api-2/ · https://github.com/riverbend/api.git · trunk');
+  await press('Create project');
+  expect(onSubmit).toHaveBeenCalledWith({ name: 'Meadowlark', baseBranch: 'main', repositoryUrl: 'https://github.com/meadowlark/api.git', extraRepositoryUrls: ['https://github.com/riverbend/api.git'] });
+});

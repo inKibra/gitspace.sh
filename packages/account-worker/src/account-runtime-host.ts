@@ -235,11 +235,22 @@ export async function createAccountWorkspaceRuntime(
     repositories: () => workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {}),
     attachmentRenditions,
     imageUrl: images.url,
-    // Every repository's first checkpoint is on the workspace branch, in its own Artifacts repository.
+    // Every repository's first checkpoint is on the workspace branch, in its own Artifacts repository. A base workspace's
+    // other repositories are the project-level copies of them (`projectCode`): each is imported first and starts on its
+    // own base branch.
     initialCheckpoint: async repo => {
       const branchRef = await ref();
-      const list = workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {});
-      return code.initialCheckpoint(artifactsRepositoryOf(list, identity.workspaceId, repo.repoId), identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage, repositoryKey(list, repo)));
+      const current = metadata();
+      const list = workspaceRepositories(current);
+      const name = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
+      if (current.kind === 'base' && repo.repoId !== list[0]?.repoId) {
+        const project = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getProject();
+        const entry = project && projectRepositories(project).find(candidate => candidate.id === repo.repoId);
+        if (!project || !entry) throw new Error(`${repo.repoId} is not a repository of project ${identity.projectId}`);
+        await ensureProjectCodeRepository(env, code, project, entry.id);
+        return code.initialCheckpoint(name, identity.workspaceId, entry.baseBranch);
+      }
+      return code.initialCheckpoint(name, identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage, repositoryKey(list, repo)));
     },
     settings,
     retainedRules: createRuntimeRuleServices({ code, repository, ref }),

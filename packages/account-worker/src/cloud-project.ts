@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
-import { cloudResourceId, normalizeRemoteRepositoryUrl, type CloudProjectOperation, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
+import { cloudResourceId, normalizeRemoteRepositoryUrl, type CloudProjectOperation, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
+import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import type { SpaceView } from '@gitspace/protocol/rpc-contract';
 import { emptyRelations, emptyStack, emptyWorkspaceStatus, validateStack, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
@@ -52,19 +53,22 @@ export async function remoteDefaultBranch(env: Env, repository: string): Promise
 /**
  * Creates a project entirely in the cloud: its authority, base workspace, and directory entry. No machine is involved;
  * the project repository is created (or a public remote imported) when its first workspace runtime opens, and a
- * repository Artifacts cannot import is seeded by a machine the user attaches.
+ * repository Artifacts cannot import is seeded by a machine the user attaches. `extraRepositoryUrls`: the other
+ * repositories of a project of several (`connectedRepositories`); its base workspace then holds each repository in its
+ * own folder from the start.
  */
-export async function createCloudProject(env: Env, userId: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
+export async function createCloudProject(env: Env, userId: string, input: { name: string; baseBranch: string | null; repositoryUrl: string | null; extraRepositoryUrls?: readonly string[] }): Promise<{ project: CloudProjectSummary; operation: CloudProjectOperation }> {
   const name = input.name.trim();
   if (!name || name.length > 160) throw new Error('Enter a project name of at most 160 characters.');
   const repositoryReference = input.repositoryUrl?.trim() ? normalizeRemoteRepositoryUrl(input.repositoryUrl) : null;
   const baseBranch = input.baseBranch?.trim() || (repositoryReference ? await remoteDefaultBranch(env, repositoryReference) : 'main');
   if (!baseBranch) throw new Error("GitSpace can't read this repository's default branch, so it may be private. Enter its base branch to import it.");
   if (baseBranch.startsWith('-') || /[\s\u0000-\u001f\u007f]/u.test(baseBranch)) throw new Error('Enter a valid base branch name.');
+  const repositories = await connectedRepositories(env, userId, repositoryReference, baseBranch, input.extraRepositoryUrls ?? []);
   const projectId = cloudResourceId(name);
   const index = accountObject(env.USER_PROJECTS, userId);
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
-  const provisioning = await authority.bootstrap({ id: projectId, name, repositoryReference, baseBranch, createdBy: 'account' });
+  const provisioning = await authority.bootstrap({ id: projectId, name, repositoryReference, baseBranch, repositories, createdBy: 'account' });
   if (provisioning.lifecycle !== 'provisioning' || provisioning.revision !== 1) throw new Error(`Project ${projectId} already exists`);
   try {
     const created = await authority.createOperation({
@@ -101,6 +105,43 @@ export async function createCloudProject(env: Env, userId: string, input: { name
     }
     throw error;
   }
+}
+
+/** At most this many repositories in a project: a workspace's list holds 64. */
+const PROJECT_REPOSITORY_LIMIT = 64;
+
+/**
+ * The repositories of a project of several (the "Connect repositories" step): the first at `first` and `baseBranch`,
+ * then each of `extras` at its origin's default branch. Each has its folder (`workspaceLayoutOf`: the repository's
+ * name, `-2` on a collision) and an id, `'origin'` for the first and the folder name for the others. Every extra must
+ * be one the cloud reads itself (public, or covered by the GitHub App): copying a repository in through a machine
+ * serves the first repository only. Undefined for a project of one.
+ */
+async function connectedRepositories(env: Env, userId: string, first: string | null, baseBranch: string, extras: readonly string[]): Promise<ProjectRepository[] | undefined> {
+  if (!extras.length) return undefined;
+  if (first === null) throw new Error('Enter the first repository\'s address before connecting others: a project with a new GitSpace-managed repository has that one repository.');
+  const urls = extras.map(url => normalizeRemoteRepositoryUrl(url));
+  if (new Set([first, ...urls]).size !== urls.length + 1) throw new Error('Connect each repository once.');
+  if (urls.length + 1 > PROJECT_REPOSITORY_LIMIT) throw new Error(`A project holds at most ${PROJECT_REPOSITORY_LIMIT} repositories.`);
+  const app = accountObject(env.GITHUB_APP, userId);
+  const entries: ProjectRepository[] = [{ id: 'origin', url: first, path: '.', baseBranch }];
+  for (const url of urls) {
+    const access = await app.remoteAccess(url);
+    if (access.state !== 'ready') throw new Error(`GitSpace Cloud can't read ${url}. A repository after the first must be public or covered by your GitHub App: copying one in through a machine works for a project's first repository only.`);
+    const branch = await remoteDefaultBranch(env, url);
+    if (branch === null) throw new Error(`GitSpace can't read the default branch of ${url}.`);
+    entries.push({ id: String(entries.length), url, path: '.', baseBranch: branch });
+  }
+  const layout = workspaceLayoutOf(entries);
+  const ids = new Set(['origin']);
+  return entries.map((entry, index) => {
+    const path = layout[index]!.path;
+    if (index === 0) return { ...entry, path };
+    let id = path;
+    for (let suffix = 2; ids.has(id); suffix += 1) id = `${path}-${suffix}`;
+    ids.add(id);
+    return { ...entry, id, path };
+  });
 }
 
 /** A read Cloudflare reports as safe to repeat (`retryable`: the object was reset, as by a storage fault) runs once more. */

@@ -116,7 +116,7 @@ it('disables pull request, tag and commit sources while several repositories are
 });
 
 it('shows the server’s refusal as it is', async () => {
-  const refusal = 'Create workspace: A workspace with origin, payments cannot be created yet: GitSpace creates workspaces of the project\'s first repository (origin) only, until creating and checking out the others is built.';
+  const refusal = 'Create workspace: docs is not a repository of the project; it has origin, payments';
   await render(two, refusal);
   expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(refusal);
 });

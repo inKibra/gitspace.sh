@@ -154,6 +154,12 @@ describe('cloud workspace lifecycle with no machines', () => {
     const repositories = JSON.stringify([{ repoId: 'origin', path: '.' }]);
     expect(await runInDurableObject(authority, (_instance, state) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', workspaceId).one().repositories_json)).toBe(repositories);
     expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
+    // A project of one repository records no list, and its base workspace holds that repository at `.`.
+    expect(project.repositories).toEqual([{ id: 'origin', url: null, path: '.', baseBranch: 'main' }]);
+    expect(await runInDurableObject(authority, (_instance, state) => [
+      state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM project').one().repositories_json,
+      state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', project.id).one().repositories_json,
+    ])).toEqual([null, null]);
     expect((await authority.listOperations()).find(operation => operation.workspaceId === workspaceId)?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
     expect(await index.locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBe(project.id);
     // The person who created it holds its handle (Q-H2), and the log says so.
@@ -279,7 +285,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await ready(create({ name: 'Base by name', branch: 'base-by-name', sourceKind: 'base', sourceRef: 'origin/main' }))).toMatchObject({ operation: { state: 'succeeded' } });
   });
 
-  it('creates a workspace of the first repository from a project of three, and refuses any other selection before anything enters the catalog', async () => {
+  it('creates a workspace of any subset of a project of three, and refuses an empty or unknown selection before anything enters the catalog', async () => {
     const { userId, client, project, authority, ready } = await cloudProject('Repository selection');
     const getProject = ProjectAuthorityDO.prototype.getProject;
     vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
@@ -290,17 +296,21 @@ describe('cloud workspace lifecycle with no machines', () => {
         { id: 'docs', url: 'https://github.com/acme/docs.git', path: 'docs', baseBranch: 'main' },
       ] };
     });
-    const create = (change: Partial<Parameters<typeof client.workspace.create>[0]>) => client.workspace.create({ projectId: project.id, name: 'Chosen', branch: 'chosen', sourceKind: 'base', sourceRef: '', ...change });
-    const notYet = { status: 'error', error: { data: { message: expect.stringContaining('cannot be created yet') } } };
-    expect(await create({ repositories: ['origin', 'web'] })).toMatchObject(notYet);
-    expect(await create({ repositories: ['web'] })).toMatchObject(notYet);
-    // Omitted: every project repository.
-    expect(await create({})).toMatchObject(notYet);
-    expect(await create({ repositories: [] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('at least one repository') } } });
-    expect(await create({ repositories: ['origin', 'nobody'] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('nobody is not a repository of the project') } } });
+    const create = (name: string, change: Partial<Parameters<typeof client.workspace.create>[0]>) => client.workspace.create({ projectId: project.id, name, branch: 'chosen', sourceKind: 'base', sourceRef: '', ...change });
+    expect(await create('Nothing', { repositories: [] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('at least one repository') } } });
+    expect(await create('Nobody', { repositories: ['origin', 'nobody'] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('nobody is not a repository of the project') } } });
     expect((await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree')).toEqual([]);
+    const listOf = async (name: string, change: Partial<Parameters<typeof client.workspace.create>[0]>) => {
+      const queued = await create(name, change);
+      if (queued.status === 'error') throw queued.error;
+      return (await authority.getWorkspace(queued.value.workspace.id))?.repositories;
+    };
+    expect(await listOf('Two of three', { repositories: ['web', 'origin'] })).toEqual([{ repoId: 'origin', path: 'origin' }, { repoId: 'web', path: 'web' }]);
+    expect(await listOf('Docs only', { repositories: ['docs'] })).toEqual([{ repoId: 'docs', path: '.' }]);
+    // Omitted: every project repository.
+    expect(await listOf('Every one', {})).toEqual([{ repoId: 'origin', path: 'origin' }, { repoId: 'web', path: 'web' }, { repoId: 'docs', path: 'docs' }]);
 
-    const created = await ready(create({ repositories: ['origin'] }));
+    const created = await ready(create('Chosen', { repositories: ['origin'] }));
     expect(created.operation).toMatchObject({ state: 'succeeded' });
     const repositories = JSON.stringify([{ repoId: 'origin', path: '.' }]);
     expect(await runInDurableObject(authority, (_instance, state) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', created.workspace.id).one().repositories_json)).toBe(repositories);
@@ -321,8 +331,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     const projectWeb = artifactsRepositoryOf(workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'origin' }, { repoId: 'web', path: 'web' }] }), project.id, 'web');
     artifacts.refs.set(`${projectWeb} refs/heads/trunk`, commit('5'));
     const list = [{ repoId: 'origin', path: 'app' }, { repoId: 'web', path: 'web' }];
-    // `createCloudWorkspace` refuses several repositories until machines acquire them: the definition is recorded as
-    // a failed creation and Retry runs the creation path.
+    // Each definition is recorded as a failed creation with its own layout (the first repository at `app`), and Retry
+    // runs the creation path.
     const define = async (id: string, change: { sourceKind: 'base' | 'workspace'; sourceRef: string }) => {
       await authority.putWorkspace({ id, projectId: project.id, kind: 'worktree', name: id, branch: id, phase: 'plan', ...change, sourceCommit: null, lifecycle: 'failed', goalId: null, repositories: list, expectedRevision: 0 });
       await index.putWorkspaceLocation(id, project.id);
@@ -366,6 +376,72 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: stackedId, name: stackedWeb, donor: projectWeb, source: web, start: commit('5') });
     expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${stackedId}`), (_instance, stored) => [readSourceCheckpoint(stored.storage, ''), readSourceCheckpoint(stored.storage, 'web')]))
       .toEqual([state.repositories.origin?.checkpoint, state.repositories.web?.checkpoint]);
+  });
+
+  it('creates a project of two repositories whose base workspace holds both in subfolders, its workspaces taking both or a subset, and refuses an extra the cloud cannot read', async () => {
+    const artifacts = cloudArtifacts();
+    const { userId, client } = await account();
+    // Public repositories advertise their default branch; a private one GitSpace's App does not cover refuses.
+    const packet = (line: string) => (line.length + 4).toString(16).padStart(4, '0') + line;
+    const defaults: Record<string, string> = { 'api.git': 'main', 'web.git': 'trunk' };
+    network.use(http.get('https://github.com/meadowlark/:name/info/refs', ({ params }) => {
+      const branch = defaults[String(params.name)];
+      return branch
+        ? new HttpResponse(packet('# service=git-upload-pack\n') + '0000' + packet(`${commit('1')} HEAD\0symref=HEAD:refs/heads/${branch}\n`) + '0000')
+        : new HttpResponse(null, { status: 404 });
+    }));
+    const importProject = vi.mocked(ArtifactsCodeStore.prototype.importProject);
+
+    expect(await client.project.create({ name: 'Refused', baseBranch: null, repositoryUrl: 'meadowlark/api', extraRepositoryUrls: ['meadowlark/ledger'] }))
+      .toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining("GitSpace Cloud can't read https://github.com/meadowlark/ledger.git") } } });
+    expect((await env.USER_PROJECTS.getByName(userId).list()).map(project => project.name)).not.toContain('Refused');
+
+    const created = await client.project.create({ name: 'Two repositories', baseBranch: null, repositoryUrl: 'meadowlark/api', extraRepositoryUrls: ['https://github.com/meadowlark/web'] });
+    if (created.status === 'error') throw created.error;
+    const project = created.value.project;
+    expect(project.repositories).toEqual([
+      { id: 'origin', url: 'https://github.com/meadowlark/api.git', path: 'api', baseBranch: 'main' },
+      { id: 'web', url: 'https://github.com/meadowlark/web.git', path: 'web', baseBranch: 'trunk' },
+    ]);
+    const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${project.id}`);
+    const baseList = [{ repoId: 'origin', path: 'api' }, { repoId: 'web', path: 'web' }];
+    expect((await authority.getWorkspace(project.id))?.repositories).toEqual(baseList);
+
+    // The base workspace's copy of the extra is its project-level copy, imported from its origin at its own base branch.
+    const projectWeb = artifactsRepositoryOf(baseList, project.id, 'web');
+    artifacts.refs.set(`project-${project.id} refs/heads/main`, commit('1'));
+    artifacts.refs.set(`${projectWeb} refs/heads/trunk`, commit('5'));
+    const identity = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: project.id });
+    expect(await env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`).runtimeRepositoryState(identity, baseList[0]!)).toMatchObject({ repositories: {
+      origin: { path: 'api', branch: 'main', head: commit('1') },
+      web: { path: 'web', branch: 'trunk', head: commit('5') },
+    } });
+    expect(importProject).toHaveBeenCalledWith({ projectId: project.id, repository: projectWeb }, { url: 'https://github.com/meadowlark/web.git', branch: 'trunk' }, null);
+
+    const settle = (operationId: string) => vi.waitFor(async () => {
+      await runDurableObjectAlarm(authority);
+      const operation = await authority.getOperation(operationId);
+      if (operation.state !== 'succeeded' && operation.state !== 'failed') throw new Error(`Operation ${operationId} is ${operation.state}`);
+      return operation;
+    }, { timeout: 10_000, interval: 20 });
+    const create = async (name: string, repositories?: string[]) => {
+      const queued = await client.workspace.create({ projectId: project.id, name, branch: name.toLowerCase().replaceAll(' ', '-'), sourceKind: 'base', sourceRef: '', ...repositories ? { repositories } : {} });
+      if (queued.status === 'error') throw queued.error;
+      expect((await settle(queued.value.operation.id)).state).toBe('succeeded');
+      return queued.value.workspace.id;
+    };
+    const both = await create('Both');
+    expect((await authority.getWorkspace(both))?.repositories).toEqual(baseList);
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: both, name: `workspace-${both}`, donor: `workspace-${project.id}`, source: `project-${project.id}`, start: commit('1') });
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: both, name: artifactsRepositoryOf(baseList, both, 'web'), donor: projectWeb, source: projectWeb, start: commit('5') });
+    expect(await env.SPACE_AUTHORITY.getByName(`${userId}:${both}`).runtimeRepositoryState({ projectId: project.id, workspaceId: both }, baseList[0]!)).toMatchObject({ repositories: {
+      origin: { path: 'api', branch: 'both', head: commit('1') },
+      web: { path: 'web', branch: 'both', head: commit('5') },
+    } });
+
+    const webOnly = await create('Web only', ['web']);
+    expect((await authority.getWorkspace(webOnly))?.repositories).toEqual([{ repoId: 'web', path: '.' }]);
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: webOnly, name: `workspace-${webOnly}`, donor: projectWeb, source: projectWeb, start: commit('5') });
   });
 
   it('imports a branch a private origin refuses through a machine holding the base checkout, and says so when none is ready', async () => {

@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { Result } from 'better-result';
-import { cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type RemoteBranchState } from '@gitspace/protocol';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type ProjectRepository, type RemoteBranchState } from '@gitspace/protocol';
+import { workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { OriginNeedsMachineError } from './origin-access.js';
 import { readOriginHeads } from './project-remote.js';
 import { runQueuedOperation } from './cloud-workspace-lifecycle.js';
@@ -183,6 +183,8 @@ interface ProjectIndexRow extends Record<string, SqlStorageValue>, RemoteColumns
   updated_at: string;
   role: typeof GITSPACE_SOURCE_PROJECT_ROLE | null;
   source_json: string | null;
+  /** A project of several repositories: its `ProjectRepository` list as JSON, recorded at creation; null for one. */
+  repositories_json: string | null;
 }
 
 interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
@@ -336,6 +338,8 @@ export class ProjectMcpGrantRevisionConflictError extends Error {
 }
 
 function projectSummary(row: ProjectIndexRow): CloudProjectSummary {
+  // The first entry's address and base branch are the project's own columns, which `setRepository` and `setBaseBranch` move.
+  const stored = row.repositories_json ? cloudProjectSummarySchema.shape.repositories.parse(JSON.parse(row.repositories_json)) : undefined;
   return {
     id: row.project_id,
     name: row.name,
@@ -346,7 +350,8 @@ function projectSummary(row: ProjectIndexRow): CloudProjectSummary {
     source: row.source_json ? JSON.parse(row.source_json) as GitSpaceSourceProvenance : null,
     revision: row.revision,
     remote: remoteState(row),
-    repositories: projectRepositories({ repositoryReference: row.repository_reference, baseBranch: row.base_branch }),
+    repositories: stored?.map((entry, index) => index === 0 ? { ...entry, url: row.repository_reference, baseBranch: row.base_branch } : entry)
+      ?? projectRepositories({ repositoryReference: row.repository_reference, baseBranch: row.base_branch }),
     archivedAt: row.archived_at,
     updatedAt: row.updated_at,
   };
@@ -529,7 +534,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         -- workspace is seeded once even when no one was given it.
         CREATE TABLE IF NOT EXISTS handle_seeds(workspace_id TEXT PRIMARY KEY,seeded_at INTEGER NOT NULL);
       `);
-      for (const column of ['role TEXT', 'source_json TEXT']) {
+      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -1490,7 +1495,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     // An origin check does not revise the project, so of two summaries at one revision the later check wins.
     const laterRemote = 'excluded.revision>user_projects.revision OR excluded.remote_checked_at>=COALESCE(user_projects.remote_checked_at,\'\')';
     this.ctx.storage.sql.exec(
-      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,repositories_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id) DO UPDATE SET
          name=excluded.name,
          lifecycle=excluded.lifecycle,
@@ -1501,6 +1506,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
          updated_at=excluded.updated_at,
          role=COALESCE(user_projects.role,excluded.role),
          source_json=COALESCE(excluded.source_json,user_projects.source_json),
+         repositories_json=COALESCE(excluded.repositories_json,user_projects.repositories_json),
          remote_head=CASE WHEN ${laterRemote} THEN excluded.remote_head ELSE user_projects.remote_head END,
          remote_checked_at=CASE WHEN ${laterRemote} THEN excluded.remote_checked_at ELSE user_projects.remote_checked_at END,
          remote_behind=CASE WHEN ${laterRemote} THEN excluded.remote_behind ELSE user_projects.remote_behind END
@@ -1518,6 +1524,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       input.remote?.head ?? null,
       input.remote?.checkedAt ?? null,
       input.remote ? Number(input.remote.behind) : null,
+      input.repositories && input.repositories.length > 1 ? JSON.stringify(input.repositories) : null,
     );
     const row = this.ctx.storage.sql.exec<ProjectIndexRow>(
       'SELECT * FROM user_projects WHERE project_id=?',
@@ -1803,7 +1810,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           `);
         });
       }
-      for (const column of ['role TEXT', 'source_json TEXT']) {
+      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE project ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -1971,11 +1978,14 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return result;
   }
 
+  /** `repositories`: a project of several repositories, its whole list (`ProjectRepository`), the first being
+   * `repositoryReference` at `baseBranch`; recorded once, here. */
   async bootstrap(input: {
     id: string;
     name: string;
     repositoryReference: string | null;
     baseBranch: string;
+    repositories?: readonly ProjectRepository[];
     createdBy: string;
   }): Promise<CloudProjectSummary> {
     const project = this.bootstrapProject(input);
@@ -1990,6 +2000,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     name: string;
     repositoryReference: string | null;
     baseBranch: string;
+    repositories?: readonly ProjectRepository[];
     createdBy: string;
   }): CloudProjectSummary {
     return this.commit('project', input.id, () => {
@@ -2000,7 +2011,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     }
     const now = new Date().toISOString();
     this.ctx.storage.sql.exec(
-      'INSERT OR IGNORE INTO project(project_id,name,repository_reference,base_branch,lifecycle,revision,archived_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO project(project_id,name,repository_reference,base_branch,lifecycle,revision,archived_at,created_at,updated_at,repositories_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
       input.id,
       input.name,
       input.repositoryReference,
@@ -2010,6 +2021,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       null,
       now,
       now,
+      input.repositories && input.repositories.length > 1 ? JSON.stringify(input.repositories) : null,
     );
     return this.requireProject();
     });
@@ -2347,10 +2359,13 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       if (this.ctx.storage.sql.exec('SELECT workspace_id FROM deleted_workspaces WHERE workspace_id=?', project.id).toArray().length) throw new Error('Deleted base identity cannot be republished');
       // Active describes the cloud definition, not an attached working copy.
       const lifecycle = project.lifecycle === 'cloud-only' ? 'active' : project.lifecycle;
+      // A project of several repositories has its base workspace in their subfolders from the start; one of one
+      // records no list (its repository at `.`).
+      const repositories = project.repositories && project.repositories.length > 1 ? JSON.stringify(workspaceLayoutOf(project.repositories)) : null;
       this.ctx.storage.sql.exec(
-        `INSERT INTO workspaces(workspace_id,project_id,kind,name,branch,phase,source_kind,source_ref,source_commit,lifecycle,goal_id,revision,archived_at,created_at,updated_at)
-         VALUES(?,?,'base',?,?,NULL,'base',?,NULL,?,NULL,1,?,?,?)`,
-        project.id, project.id, project.name, project.baseBranch, project.baseBranch, lifecycle, project.archivedAt, project.updatedAt, project.updatedAt,
+        `INSERT INTO workspaces(workspace_id,project_id,kind,name,branch,phase,source_kind,source_ref,source_commit,lifecycle,goal_id,revision,archived_at,created_at,updated_at,repositories_json)
+         VALUES(?,?,'base',?,?,NULL,'base',?,NULL,?,NULL,1,?,?,?,?)`,
+        project.id, project.id, project.name, project.baseBranch, project.baseBranch, lifecycle, project.archivedAt, project.updatedAt, project.updatedAt, repositories,
       );
       return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', project.id).one());
     });

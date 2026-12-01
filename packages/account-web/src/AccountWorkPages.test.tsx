@@ -319,6 +319,27 @@ it('lists the project\'s one repository in Settings › Repositories with its ad
   expect([...document.body.querySelectorAll('button')].some((button) => /add/i.test(button.textContent ?? ''))).toBe(false);
 });
 
+it('lists a project of several repositories read-only in Settings › Repositories, each with its folder and base branch', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/meadowlark/api.git', baseBranch: 'main', repositories: [
+    { id: 'origin', url: 'https://github.com/meadowlark/api.git', path: 'api', baseBranch: 'main' },
+    { id: 'web', url: 'https://github.com/meadowlark/web.git', path: 'web', baseBranch: 'trunk' },
+  ] };
+  rpc.repositoryAccess.mockClear();
+  rpc.repositoryAccess.mockResolvedValue({ status: 'ok', value: project.repositories!.map((entry) => ({ id: entry.id, url: entry.url, access: { state: 'ready' } })) });
+  await settings(project.id, 'repositories', [project]);
+  const section = document.body.querySelector<HTMLElement>('[aria-label="Repositories"]')!;
+  await vi.waitFor(() => expect(section.querySelectorAll('[role="group"]')).toHaveLength(2));
+  const [api, web] = [...section.querySelectorAll('[role="group"]')].map((row) => row.textContent ?? '');
+  expect(api).toContain('api/');
+  expect(api).toContain('Origin');
+  expect(web).toContain('https://github.com/meadowlark/web.git');
+  expect(web).toContain('web/');
+  expect(web).toContain('trunk');
+  expect(web).not.toContain('Origin');
+  // Neither address nor base branch changes here.
+  expect([...section.querySelectorAll('button')].map((button) => button.textContent)).not.toContain('Change');
+});
+
 it('shows the GitHub App install for a private repository the App does not cover in Settings › Repositories', async () => {
   const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/acme/vault.git' };
   const section = await openRepositories(project, { state: 'needs-app', repository: 'acme/vault', organization: 'acme', appName: 'GitSpace App', bridge: null, branches: ['main'], awaitsCopy: false });

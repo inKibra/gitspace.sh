@@ -374,9 +374,10 @@ function useSettingChange(action: string) {
   return { editing, pending, error, open: () => { setError(null); setEditing(true); }, cancel: () => setEditing(false), save };
 }
 
-/** Project settings › Repositories: each of the project's repositories (`github.repositoryAccess`; today the origin
- * alone, and no way to add another) with its address, base branch and origin, and how GitSpace reaches it. One GitSpace
- * cannot reach shows the ways in, the project page's access card; `onAttachMachine` opens the project's Environment. */
+/** Project settings › Repositories: each of the project's repositories (`github.repositoryAccess`) with its address,
+ * base branch and origin, and how GitSpace reaches it. One GitSpace cannot reach shows the ways in, the project page's
+ * access card; `onAttachMachine` opens the project's Environment. A project of several repositories, connected at
+ * creation, lists them read-only with each one's folder in every workspace; the origin rows are its first's. */
 export function ProjectRepositories({ project, operations, onSetBaseBranch, machines, onAttachMachine }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[]; onSetBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch']; machines: readonly CopyMachine[]; onAttachMachine(): void }) {
   const [repositories, setRepositories] = useState<readonly GitHubRepositoryReach[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -390,16 +391,26 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
     });
     return () => { current = false; };
   }, [project.id, project.repositoryReference, reads]);
+  const several = (project.repositories?.length ?? 1) > 1;
   return <section aria-label="Repositories" className="flex flex-col">
     {error ? <p role="alert" className="py-3 text-caption text-destructive">{error}</p> : repositories === null ? <p className="py-3 text-caption text-muted-foreground">Loading repositories…</p> : null}
-    {(repositories ?? []).map((repository) => {
+    {(repositories ?? []).map((repository, index) => {
       const access = repository.access;
       const bridged = access.state !== 'ready' && access.state !== 'awaits-copy' && !access.awaitsCopy ? access.bridge : null;
       // The project page's rule: what it walls off until there is a way in, this shows the ways in for.
       const walled = access.state === 'ready' || bridged ? null : access.state !== 'needs-machine' || access.awaitsCopy ? access : null;
+      const entry = project.repositories?.find((candidate) => candidate.id === repository.id);
       return <div key={repository.id} role="group" aria-label={repository.url ?? 'No origin'} className="flex flex-col border-b border-border last:border-b-0">
-        <ProjectRepositoryRow project={project} url={repository.url} />
-        <ProjectBaseBranchRow project={project} operations={operations} onSetBaseBranch={onSetBaseBranch} />
+        {several && entry
+          ? <>
+              <SettingRow label="Repository" value={<span className="truncate font-mono text-caption">{repository.url ?? 'No origin'}</span>} />
+              <SettingRow label="Folder" hint="Where every workspace holds this repository. A project's repositories are connected when it is created and stay as they are." value={<span className="font-mono text-caption">{entry.path}/</span>} />
+              <SettingRow label="Base branch" hint="The branch new workspaces start this repository from, read from its origin when the project was created." value={<span className="font-mono text-caption">{entry.baseBranch}</span>} />
+            </>
+          : <>
+              <ProjectRepositoryRow project={project} url={repository.url} />
+              <ProjectBaseBranchRow project={project} operations={operations} onSetBaseBranch={onSetBaseBranch} />
+            </>}
         {repository.url === null ? null : <SettingRow label="Reached" hint="How GitSpace reads this repository: itself (public, or through your GitHub App), through one of your machines with the account SSH key, or not yet."
           value={access.state === 'ready'
             ? <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="green">GitSpace Cloud</Badge><span className="text-caption text-muted-foreground">Public, or through your GitHub App</span></span>
@@ -411,8 +422,10 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
           actions={!walled && !bridged && access.state === 'needs-machine' ? <Button variant="ghost" size="compact" onClick={onAttachMachine}>Attach a machine</Button> : null} />}
         {walled ? <div className="py-3"><RepositoryAccessCard access={walled} copy={{ machines, onCopy: async (machineId, progress) => { await copyProjectInAndAttach(project.id, machineId, progress); setReads((count) => count + 1); } }}
           onInstall={() => startProjectGitHubInstall(project.id)} onOpenSettings={() => navigateProductUrl(settingsUrl('github'))} onAttachMachine={onAttachMachine} /></div> : null}
-        <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
-        <ProjectOriginCheckRow project={project} />
+        {index === 0 ? <>
+          <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
+          <ProjectOriginCheckRow project={project} />
+        </> : null}
       </div>;
     })}
   </section>;

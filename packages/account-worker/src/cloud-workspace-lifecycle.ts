@@ -400,8 +400,6 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const project = await requireActiveProject(authority, input.projectId);
   const available = projectRepositories(project);
   const repositories = workspaceLayoutOf(available, input.repositories);
-  // Creation makes every repository of the list, but machines check out only the project's first repository at `.`.
-  if (repositories.length > 1 || repositories[0]?.repoId !== available[0]?.id) throw new Error(`A workspace with ${repositories.map(repo => repo.repoId).join(', ')} cannot be created yet: GitSpace creates workspaces of the project's first repository (${available[0]?.id}) only, until creating and checking out the others is built.`);
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);

@@ -11,7 +11,7 @@ import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { requireWorkspaceAccess } from './runtime-access.js';
-import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
+import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
 import { updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease } from './release-worker.js';
@@ -188,12 +188,15 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
         && (input.generation === undefined || item.generation === input.generation))) throw new Error('Repository lease requires current checkout ownership');
     }
     // Each repository exists after its first lease: only a missing one is created. The first is forked from the project
-    // (which may import the origin and asks the GitHub App whether it covers it); another is created empty, and the
-    // machine's first publication fills it. Machines lease them on every sync.
+    // (which may import the origin and asks the GitHub App whether it covers it); a base workspace's other repository
+    // is the project-level copy of it, imported from its origin; any other is created empty, and the machine's first
+    // publication fills it. Machines lease them on every sync.
     const code = new ArtifactsCodeStore(env.ARTIFACTS);
     return code.credentials(repository, input.scope).catch(async (error: unknown) => {
       if (!ArtifactsNotFoundSchema.safeParse(error).success) throw error;
+      const project = access.workspace.kind === 'base' ? await accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`).getProject() : null;
       if (repo === list[0]) await ensureRuntimeCodeRepository(env, userId, identity);
+      else if (project) await ensureProjectCodeRepository(env, code, project, repo.repoId);
       else await code.ensureEmptyRepository(repository, `GitSpace workspace ${identity.workspaceId} repository ${repo.repoId}`);
       return code.credentials(repository, input.scope);
     });

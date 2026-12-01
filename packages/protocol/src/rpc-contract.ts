@@ -758,6 +758,9 @@ export const createProjectContract = gitspaceRpc
     name: wire.string,
     baseBranch: wire.nullable(wire.string),
     repositoryUrl: wire.nullable(wire.string),
+    /** The project's other repositories, each in its own folder of every workspace beside the first; each must be one
+     * GitSpace Cloud reads itself (public, or covered by the GitHub App). Set only at creation. */
+    extraRepositoryUrls: wire.optional(wire.array(wire.string)),
   }))
   .output(wire.object({ project: ProjectLifecycleViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ OperationFailed: rpcErrors.operationFailed })

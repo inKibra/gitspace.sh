@@ -129,7 +129,10 @@ In a multi-repo project this applies per repository whose access is "a machine w
 ## 13. Build order
 
 1. **Repositories list** in the project model, Project settings › Repositories and the "Connect repositories" step,
-   with reachability and the fix.
+   with reachability and the fix. A project gets several repositories only at creation: the step connects the extras
+   (each one the cloud reads itself), the project records the list, and its base workspace holds every repository in
+   its own folder from the start. An existing one-repository project never gains another; Settings lists a
+   multi-repository project's repositories read-only.
 2. **Mount paths:** every path reader and writer (file tools, Change Guide paths, comments on files, Drive transfers to
    and from machines, LFS) resolves through the workspace's repository list; existing workspaces are one entry at `.`.
 3. **State row** in the workspace's SQLite store with compare-and-swap after each checkpoint push.
