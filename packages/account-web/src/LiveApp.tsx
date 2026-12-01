@@ -29,6 +29,7 @@ import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ProjectSettingsPage } from './settings/project.js';
+import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
@@ -1316,6 +1317,16 @@ const accountSecretsApi: Omit<ProjectSecretsProps, 'projects'> = {
   deleteValue: async (target, name) => { await configurationResult(rpcClient.configuration.values.delete({ ...target, name })); },
 };
 
+const projectMembersApi: ProjectMembersApi = {
+  members: (projectId) => configurationResult(rpcClient.projects.members.list({ projectId })),
+  people: () => configurationResult(rpcClient.people.list({})),
+  roles: () => configurationResult(rpcClient.projectRoles.list({})),
+  add: (projectId, principalId, roleId) => configurationResult(rpcClient.projects.members.add({ projectId, principalId, roleId })),
+  setRole: (projectId, principalId, roleId) => configurationResult(rpcClient.projects.members.setRole({ projectId, principalId, roleId })),
+  remove: (projectId, principalId) => configurationResult(rpcClient.projects.members.remove({ projectId, principalId })),
+  join: (projectId) => configurationResult(rpcClient.projects.members.join({ projectId })),
+};
+
 /** `refreshGraph` reads a project's relation graph again, so the sidebar shows an operation's stack moves once it ends. */
 function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDirectoryContext>>, confirmLfs: ConfirmLfsTransition, refreshGraph: (projectId: string) => Promise<void>): AccountWorkActions {
   const inspectTarget = async (spaceId: string): Promise<InspectorView> => {
@@ -1442,8 +1453,11 @@ function AccountWork() {
   const account = useContext(AccountDirectoryContext);
   const actions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
+  const viewer = useViewer();
+  const joinable = useAccountDirectorySnapshot().value?.joinable ?? [];
   if (!account || !actions) throw new Error('Account work pages require the account directory and actions');
-  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} operations={operations} />;
+  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} operations={operations}
+    joinable={viewer ? { projects: joinable, accountRole: viewer.accountRole, onJoin: projectMembersApi.join } : undefined} />;
 }
 
 /** A project's settings: Repositories and Inference from the account directory, the rest the app's own pages scoped to
@@ -1453,6 +1467,8 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const actions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
   const machines = useRetainedQueryValue(useAccountMachines(), 'account-machines');
+  const viewer = useViewer();
+  const joinable = useAccountDirectorySnapshot().value?.joinable ?? [];
   if (!account || !actions) throw new Error('Project settings require the account directory and actions');
   const project = account.projects.find((candidate) => candidate.id === projectId);
   const name = project?.name ?? projectId;
@@ -1467,6 +1483,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   };
   return <ProjectSettingsPage projects={account.projects} loading={account.loading} projectId={projectId} page={page} operations={operations} onSetBaseBranch={actions.onSetProjectBaseBranch}
     machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} surfaces={surfaces}
+    members={viewer ? { viewer, api: projectMembersApi } : null} joinable={viewer?.accountRole === 'admin' ? joinable : []}
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 

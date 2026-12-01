@@ -1,7 +1,7 @@
 // Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then your own
 // pages, then the account's. Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01 } from '@untitledui/icons';
+import { BookOpen01, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -11,6 +11,7 @@ import {
   RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
 } from '../SettingsPage.js';
 import { FullPage, NavGroup, NavItem } from './frame.js';
+import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 
 /** The pages the app renders with their own data, canvas and header. */
 export type SettingsSurfaceId = 'inference' | 'plugins' | 'skills' | 'secrets';
@@ -41,6 +42,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys, connected browsers and API clients; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
+  people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   inference: { group: 'account', icon: glyph(Stars01), surface: 'inference' },
   plugins: { group: 'account', icon: glyph(PuzzlePiece01), surface: 'plugins' },
   skills: { group: 'account', icon: glyph(BookOpen01), surface: 'skills' },

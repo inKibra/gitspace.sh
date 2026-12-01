@@ -9,6 +9,7 @@ import { liveNotices, liveState, useLiveChanges } from './live-notices.js';
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
 import { InferenceStateCodec } from '@gitspace/protocol/inference';
 import { settingsStateContract } from '@gitspace/protocol/rpc-contract';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import { ACCOUNT_GROUP, savedCopy, schemaForm, type SavedCopy } from './first-paint-cache.js';
 
 // Account-wide states every page reads once on load: the tab's first socket opening does not read them again.
@@ -57,13 +58,14 @@ export function useAccountSettings() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);
   return readSnapshot(snapshot, (value) => value.user);
 }
-/** The person looking: `principalId`, the principal this browser acts as, and the account `owner`'s principal with the
- * name their profile gives (null when it gives none). Null until settings arrive from a worker that names principals. */
-export interface Viewer { principalId: string; owner: { principalId: string; name: string | null } }
+/** The person looking: `principalId`, the principal this browser acts as, their `accountRole` (owner from a worker that
+ * predates roles), and the account `owner`'s principal with the name their profile gives (null when it gives none).
+ * Null until settings arrive from a worker that names principals. */
+export interface Viewer { principalId: string; accountRole: AccountRole; owner: { principalId: string; name: string | null } }
 export function useViewer(): Viewer | null {
   const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
   if (!value?.principalId || !value.accountId) return null;
-  return { principalId: value.principalId, owner: { principalId: value.accountId, name: value.user.profile.displayName.trim() || value.user.profile.handle } };
+  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: value.user.profile.displayName.trim() || value.user.profile.handle } };
 }
 export function useAccountGitIdentity() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);

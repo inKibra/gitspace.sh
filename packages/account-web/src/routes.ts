@@ -35,7 +35,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 };
 
 /** Settings' pages, in the order its nav lists them. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'passkeys', 'mcp', 'inference', 'plugins', 'skills', 'secrets', 'machines', 'runtime', 'domains', 'source', 'github'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'skills', 'secrets', 'machines', 'runtime', 'domains', 'source', 'github'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
@@ -43,6 +43,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   defaults: 'Defaults',
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
+  people: 'People & roles',
   inference: 'Inference',
   plugins: 'Plugins',
   skills: 'Skills',
@@ -55,8 +56,8 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
 };
 /** The Settings page the URL shows. */
 export const SETTINGS_PAGE_PARAM = 'page';
-/** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. Plugins: `tab`,
- * `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. */
+/** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
+ * `tab`. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. */
 const SETTINGS_PAGE_STATE = ['profile', 'tab', 'pair', 'resume', 'manage', 'setup', 'github', 'message'] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
@@ -64,9 +65,10 @@ const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inferenc
 const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['repositories', 'inference', 'plugins', 'secrets', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
+  members: 'Members',
   repositories: 'Repositories',
   inference: 'Inference',
   plugins: 'Plugins',

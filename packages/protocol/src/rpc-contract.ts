@@ -1514,15 +1514,17 @@ export const setRuntimeSettingContract = gitspaceRpc
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** Settings after `after`, bounded; read again on each `settings` live notice. */
 /** The settings a tab shows; read again on each `settings` live notice. `user` is the account owner's, whose principal is
- * `accountId`; `principalId` is the principal the requesting device acts as. Workers before principals send neither. */
+ * `accountId`; `principalId` is the principal the requesting device acts as and `accountRole` its account role. Workers
+ * before principals send none of them; workers before roles send no `accountRole`. */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.object({
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
-    accountId: wire.optional(wire.string), principalId: wire.optional(wire.string),
+    accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -1716,7 +1718,6 @@ export const revokeDeviceContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** A person of the account (TEAMS-DESIGN §3). `email`: null for the owner, who has none until they add one.
  * `passkeys`: their active passkeys, and `lastPasskeyUse` when one last confirmed anything. */
 export const PersonViewCodec = wire.object({

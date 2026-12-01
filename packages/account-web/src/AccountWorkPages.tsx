@@ -1,7 +1,7 @@
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { rpcClient } from './rpc-client.js';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
-import { Archive, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
+import { Archive, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isGitSpaceSourceRepository, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
 import { AccountSidebarContext, type SidebarSpaceSummary } from './AppSidebar.js';
@@ -15,6 +15,9 @@ import { useToasts, type Toast } from './toasts.js';
 import { checkProjectOrigin, copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
+import type { JoinableProject } from '@gitspace/protocol/account-directory';
+import type { AccountRole } from '@gitspace/protocol/teams';
+import { JoinProjectDialog } from './settings/members.js';
 
 export interface AccountWorkPagesProps {
   projects: readonly ProjectLifecycleView[];
@@ -30,6 +33,8 @@ export interface AccountWorkPagesProps {
   };
   /** Every project's operations its views show (the account directory's), newest first. */
   operations?: readonly CloudProjectOperation[];
+  /** The projects an Admin is not in, by name and member count only, and joining one as Lead. */
+  joinable?: { projects: readonly JoinableProject[]; accountRole: AccountRole; onJoin(projectId: string): Promise<unknown> };
 }
 
 interface AccountWorkspace extends WorkspaceGraphItem {
@@ -94,7 +99,7 @@ function DirectoryCoverage({ projects, directory, loading, onRefresh }: Pick<Acc
 }
 
 export function AccountWorkPages(props: AccountWorkPagesProps) {
-  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, operations = [] } = props;
+  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, operations = [], joinable } = props;
   const accountSidebar = useContext(AccountSidebarContext);
   const current = useRef(props);
   current.current = props;
@@ -122,7 +127,8 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
   useLayoutEffect(() => () => { accountSidebar?.(null); }, [accountSidebar]);
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <DirectoryCoverage projects={projects} directory={directory} loading={loading} onRefresh={onRefresh} />
-    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions} />
+    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions}
+      joinable={joinable?.accountRole === 'admin' && joinable.projects.length ? <JoinableProjects projects={joinable.projects} onJoin={joinable.onJoin} /> : null} />
     {actions.onCreateWorkspace && newWorkspaceProject ? <CreateWorkspaceDialog key={newWorkspaceProject} projectId={newWorkspaceProject} workspaces={workspaces} pending={pending} error={error} onOpenChange={(next) => { if (!next) clearCreate(); }} onSubmit={async (input) => {
       if (pendingRef.current) return;
       pendingRef.current = true; setPending(true); setError(null);
@@ -139,11 +145,33 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
     }} /> : null}
   </div>;
 }
-function ProjectsView({ projects, workspaces, directory, operations, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace }: {
+
+/** For an Admin, the projects they aren't in: a name-only card each, with Join project. */
+function JoinableProjects({ projects, onJoin }: { projects: readonly JoinableProject[]; onJoin(projectId: string): Promise<unknown> }) {
+  const [joining, setJoining] = useState<JoinableProject | null>(null);
+  return <section aria-label="Projects you’re not in" className="flex flex-col gap-3">
+    <div className="flex flex-col gap-1">
+      <h2 className="text-title font-semibold text-foreground">Projects you’re not in</h2>
+      <p className="max-w-3xl text-caption text-muted-foreground">As an Admin you see only the projects you’re a member of: not their workspaces, conversations or members. Join project adds you as Lead; its member list marks that you joined, and the audit log records it.</p>
+    </div>
+    <CardGroup orientation="inline" border="outlined" separated>
+      {projects.map((project, index) => <Card key={project.projectId} index={index} size="compact" data-joinable={project.projectId}>
+        <CardHeader>
+          <CardTitle><span className="flex items-center gap-2">{project.name}<Badge size="compact" color="gray">Not a member</Badge></span></CardTitle>
+          <CardDescription>{project.memberCount} {project.memberCount === 1 ? 'member' : 'members'}</CardDescription>
+        </CardHeader>
+        <CardFooter><Button variant="secondary" size="compact" leadingIcon={glyph(FolderPlus)} onClick={() => setJoining(project)}>Join project</Button></CardFooter>
+      </Card>)}
+    </CardGroup>
+    {joining ? <JoinProjectDialog project={{ id: joining.projectId, name: joining.name }} onJoin={() => onJoin(joining.projectId)} onJoined={() => navigateProductUrl(projectSettingsUrl(joining.projectId, 'members'))} onClose={() => setJoining(null)} /> : null}
+  </section>;
+}
+function ProjectsView({ projects, workspaces, directory, operations, joinable, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace }: {
   projects: readonly ProjectLifecycleView[];
   workspaces: readonly AccountWorkspace[];
   directory: Directory;
   operations: readonly CloudProjectOperation[];
+  joinable: ReactNode;
   onOpen: (workspace: AccountWorkspace) => void;
   onOpenProject?: (projectId: string) => void;
   onReleaseMachines?: AccountWorkPagesProps['actions']['onReleaseMachines'];
@@ -246,6 +274,7 @@ function ProjectsView({ projects, workspaces, directory, operations, onOpen, onO
         </section>;
       })}
       {!visible.length ? <EmptyState title="No projects" description={filter === 'archived' ? 'Nothing is archived.' : 'Create a project or import a repository to start.'} /> : null}
+      {joinable}
     </div>
     {onCreateProject ? <CreateProjectDialog open={projectDialog} onOpenChange={(open) => { setProjectDialog(open); if (!open) setError(null); }} pending={pending} error={projectDialog ? error : null} onSubmit={(input) => run(() => onCreateProject(input), () => setProjectDialog(false))} /> : null}
     {onCreateWorkspace ? <CreateWorkspaceDialog key={workspaceDialog ?? 'closed'} projectId={workspaceDialog} workspaces={workspaces} onOpenChange={(open) => { if (!open) { setWorkspaceDialog(null); setError(null); } }} pending={pending} error={workspaceDialog ? error : null} onSubmit={(input) => run(() => onCreateWorkspace(input), () => setWorkspaceDialog(null))} /> : null}

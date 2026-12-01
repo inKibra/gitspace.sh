@@ -148,7 +148,7 @@ it('loads cloud session usage without a cache and retains it when a cache is att
 it('reviews as the principal the account settings say this browser acts as, once they say it, and sends it with a guide read', async () => {
   await act(() => root.render(<Toasts><RuntimeInspector context={runtimeContext({})} /></Toasts>));
   expect(container.textContent).toContain('Reading account settings');
-  viewer.current = { principalId: 'principal-member', owner: { principalId: 'principal-owner', name: 'Avery Quill' } };
+  viewer.current = { principalId: 'principal-member', accountRole: 'member', owner: { principalId: 'principal-owner', name: 'Avery Quill' } };
   await act(() => root.render(<Toasts><RuntimeInspector context={runtimeContext({})} /></Toasts>));
   expect(container.textContent).toContain('Reviewing as principal-member');
   markSectionRead.mockResolvedValue({ status: 'ok', value: null });

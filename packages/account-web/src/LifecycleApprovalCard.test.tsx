@@ -11,7 +11,7 @@ import type { Viewer } from './SynchronizationProvider.js';
 
 const viewer = vi.hoisted((): { current: Viewer | null } => ({ current: null }));
 vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => viewer.current }));
-const owner: Viewer = { principalId: 'principal-owner', owner: { principalId: 'principal-owner', name: 'Avery Quill' } };
+const owner: Viewer = { principalId: 'principal-owner', accountRole: 'owner', owner: { principalId: 'principal-owner', name: 'Avery Quill' } };
 
 const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
 const block: ToolCallBlock = { id: 'main:tool:call-1', type: 'tool-call', toolCallId: 'call-1', tool: 'environment', status: 'running', args: { method: 'runPhase', phase: 'machine/prepare', runId: 'prepare-1' } };
@@ -54,7 +54,7 @@ it('shows each script on the environment call, a changed one as its diff against
   expect(container.textContent).toContain('environment');
 });
 
-const member: Viewer = { principalId: 'principal-member', owner: owner.owner };
+const member: Viewer = { principalId: 'principal-member', accountRole: 'member', owner: owner.owner };
 it.each<[string, Viewer | null, string, string]>([
   ['the owner, by their profile\'s name, to a member', member, 'principal-owner', 'Avery Quill'],
   ['the owner whose profile gives no name, to themself, as you', { ...owner, owner: { ...owner.owner, name: null } }, 'principal-owner', 'you'],

@@ -35,7 +35,7 @@ describe('Settings as a full page', () => {
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('[data-settings-group="you"]')?.textContent).toContain('You · Robin Meadowlark');
     expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Passkeys and devices', 'MCP clients']);
-    expect(labels(root, 'account')).toEqual(['Inference', 'Plugins', 'Skills', 'Secrets & values', 'Machines', 'Runtime', 'Domains', 'Source', 'GitHub']);
+    expect(labels(root, 'account')).toEqual(['People & roles', 'Inference', 'Plugins', 'Skills', 'Secrets & values', 'Machines', 'Runtime', 'Domains', 'Source', 'GitHub']);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');

@@ -1,6 +1,7 @@
+import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
-import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
-import { createBrowserClient } from 'result-rpc/client';
+import { createRoutedTransport, tagRpcProcedures } from '@gitspace/protocol/routed-transport';
+import { createBrowserClient, fetchTransport } from 'result-rpc/client';
 import { currentDevice, deviceRejected } from './device-session.js';
 import { createDeviceSignedFetch } from './device.js';
 
@@ -26,3 +27,8 @@ export const rpcClient = createBrowserClient({
     for (const listener of updateListeners) listener();
   },
 });
+
+/** A client whose calls carry one passkey step-up (`x-gitspace-step-up`), for the one change the proof names. */
+export function stepUpRpcClient(proof: string) {
+  return createBrowserClient({ contract: gitspaceContract, transport: fetchTransport({ url: homeRpcUrl, fetch: tagRpcProcedures(signedFetch), headers: { [STEP_UP_HEADER]: proof } }) });
+}
