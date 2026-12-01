@@ -46,6 +46,7 @@ function verifier(value: DeviceRegistrySnapshot): DeviceVerifier {
     rootPublicKey: value.rootPublicKey,
     machine: (machineId) => value.machines.find((candidate) => candidate.machineId === machineId) ?? null,
     device: (deviceId) => value.devices.find((candidate) => candidate.binding.deviceId === deviceId) ?? null,
+    devicePrincipal: (deviceId) => value.devicePrincipals?.find((row) => row.deviceId === deviceId)?.principalId ?? null,
   });
 }
 
@@ -168,13 +169,70 @@ describe('isolate device authority cache', () => {
     };
     const view = await new DeviceAuthorityCache(async () => snapshot(registry([device], [machine], people))).current();
     expect(view?.registry?.principals).toEqual(people.principals);
-    expect(view?.registry?.devicePrincipals).toEqual(people.devicePrincipals);
+    expect(view?.registry?.devicePrincipal(device.binding.deviceId)).toBe('helper');
   });
 
   it('loads a snapshot from a vault older than the principal tables', async () => {
     const view = await new DeviceAuthorityCache(async () => snapshot(registry([device]))).current();
     expect(view?.registry?.principals).toBeUndefined();
-    expect(view?.registry?.devicePrincipals).toBeUndefined();
+    expect(view?.registry?.devicePrincipal(device.binding.deviceId)).toBeNull();
     expect(view?.registry?.device(device.binding.deviceId)).toEqual(device);
+  });
+});
+
+describe('request principal', () => {
+  const parentKey = ed25519.utils.randomSecretKey();
+  const parentInvite = signDeviceInvite({ ...invite.invite, inviteId: crypto.randomUUID(), canDelegate: true }, rootKey);
+  const parent: DeviceGrantRecord = {
+    invite: parentInvite, generation: 1, revokedAt: null,
+    binding: createDeviceBinding({
+      inviteId: parentInvite.invite.inviteId, deviceId: crypto.randomUUID(), label: 'Parent', boundAt: Date.now(),
+      signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(parentKey)), signingPrivateKey: parentKey,
+    }),
+  };
+  const childKey = ed25519.utils.randomSecretKey();
+  const childInvite = signDeviceInvite({ ...invite.invite, inviteId: crypto.randomUUID(), kind: 'client' }, parentKey, { kind: 'device', deviceId: parent.binding.deviceId });
+  const child: DeviceGrantRecord = {
+    invite: childInvite, generation: 1, revokedAt: null,
+    binding: createDeviceBinding({
+      inviteId: childInvite.invite.inviteId, deviceId: crypto.randomUUID(), label: 'Child', boundAt: Date.now(),
+      signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(childKey)), signingPrivateKey: childKey,
+    }),
+  };
+  const owner: PrincipalRecord = { principalId: userId, kind: 'person', displayName: null, createdAt: 1 };
+  const helper: PrincipalRecord = { principalId: 'helper', kind: 'bot', displayName: 'Helper', createdAt: 2 };
+  const other: PrincipalRecord = { principalId: 'other', kind: 'person', displayName: 'Other', createdAt: 3 };
+
+  async function principalOf(value: DeviceRegistrySnapshot, deviceId: string, signingPrivateKey: Uint8Array): Promise<string | null> {
+    const view = await new DeviceAuthorityCache(async () => snapshot(value)).current();
+    const body = new TextEncoder().encode('{"v":1}');
+    const now = Date.now();
+    const authorized = view?.authorizeRequest({
+      header: signRpcRequest({ deviceId, signingPrivateKey, method: 'POST', path: '/rpc', body, timestamp: now }),
+      method: 'POST', target: '/rpc', body, capabilities: ['rpc.read'], accountScope: true,
+    }, now);
+    return authorized?.status === 'ok' ? authorized.value.principalId : null;
+  }
+
+  it('resolves a device with no mapping row to the owner', async () => {
+    const people = { principals: [owner, helper], devicePrincipals: [{ deviceId: parent.binding.deviceId, principalId: 'helper' }] };
+    expect(await principalOf(registry([device, parent], [machine], people), binding.deviceId, deviceKey)).toBe(userId);
+  });
+
+  it('resolves a mapped device to its principal', async () => {
+    const people = { principals: [owner, helper], devicePrincipals: [{ deviceId: binding.deviceId, principalId: 'helper' }] };
+    expect(await principalOf(registry([device], [machine], people), binding.deviceId, deviceKey)).toBe('helper');
+  });
+
+  it('gives a delegated device the principal of the nearest mapped issuer', async () => {
+    const inherited = { principals: [owner, helper], devicePrincipals: [{ deviceId: parent.binding.deviceId, principalId: 'helper' }] };
+    expect(await principalOf(registry([parent, child], [machine], inherited), child.binding.deviceId, childKey)).toBe('helper');
+    const own = { principals: [owner, helper, other], devicePrincipals: [...inherited.devicePrincipals, { deviceId: child.binding.deviceId, principalId: 'other' }] };
+    expect(await principalOf(registry([parent, child], [machine], own), child.binding.deviceId, childKey)).toBe('other');
+  });
+
+  it('resolves every device to the owner on a snapshot from a vault older than the principal tables', async () => {
+    expect(await principalOf(registry([device]), binding.deviceId, deviceKey)).toBe(userId);
+    expect(await principalOf(registry([parent, child]), child.binding.deviceId, childKey)).toBe(userId);
   });
 });

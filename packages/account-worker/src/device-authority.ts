@@ -87,7 +87,8 @@ export interface DeviceRegistry {
   readonly userId: string;
   readonly rootPublicKey: string;
   readonly principals?: readonly PrincipalRecord[];
-  readonly devicePrincipals?: readonly DevicePrincipalRecord[];
+  /** The principal a device was admitted under; null when the device has no row. */
+  devicePrincipal(deviceId: string): string | null;
   machine(machineId: string): MachineCredential | null;
   device(deviceId: string): DeviceGrantRecord | null;
 }
@@ -178,6 +179,22 @@ export class DeviceVerifier {
     });
   }
 
+  /**
+   * The principal a verified device acts as: the nearest device in its issuer chain
+   * with a `device_principal` row, else the owner (the account ID). Read from the
+   * registry on every request, never memoized: a mapping change does not change the chain key.
+   */
+  private principal(registry: DeviceRegistry, deviceId: string): string {
+    let current: string | null = deviceId;
+    for (let depth = 0; current !== null && depth <= MAX_DELEGATION_DEPTH; depth++) {
+      const mapped = registry.devicePrincipal(current);
+      if (mapped !== null) return mapped;
+      const record = this.resolve(current);
+      current = record?.invite.issuer.kind === 'device' ? record.invite.issuer.deviceId : null;
+    }
+    return registry.userId;
+  }
+
   /** `maxAgeMs` is the clock window: `SIGNED_UPLOAD_MAX_AGE_MS` only for a buffered `data.put`. */
   authorizeControl(request: unknown, capability: MachineCapability, maxAgeMs: number, now: number): DeviceVerdict<{ machineId: string; generation: number }> {
     if (!this.registry) return reject('VAULT_UNCONFIGURED', 'Vault is not configured', true);
@@ -210,7 +227,7 @@ export class DeviceVerifier {
     capabilities: readonly DeviceCapability[];
     browserOnly?: boolean;
     accountScope: boolean;
-  }, now: number): DeviceVerdict<{ device: VerifiedDevice; bodySha256: string }> {
+  }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; bodySha256: string }> {
     if (!this.registry) return reject('RPC_FORBIDDEN', 'Account credential authority does not own this tenant', true);
     const header = input.header ? decodeSignedRpcHeader(input.header) : null;
     if (!header) return reject('RPC_UNAUTHORIZED', 'Device signature is missing or invalid');
@@ -226,7 +243,7 @@ export class DeviceVerifier {
       return reject('RPC_FORBIDDEN', 'Device is out of scope or lacks permission');
     }
     if (Math.abs(now - header.timestamp) > SIGNED_REQUEST_MAX_AGE_MS) return reject(SIGNED_REQUEST_EXPIRED_CODE, SIGNED_REQUEST_EXPIRED_MESSAGE);
-    return { status: 'ok', value: { device, bodySha256: header.bodySha256 } };
+    return { status: 'ok', value: { device, principalId: this.principal(this.registry, device.deviceId), bodySha256: header.bodySha256 } };
   }
 
   /**
@@ -289,13 +306,14 @@ export class DeviceAuthorityView extends DeviceVerifier {
 function snapshotRegistry(snapshot: DeviceRegistrySnapshot): DeviceRegistry {
   const machines = new Map(snapshot.machines.map((machine) => [machine.machineId, machine]));
   const devices = new Map(snapshot.devices.map((record) => [record.binding.deviceId, record]));
+  const devicePrincipals = new Map((snapshot.devicePrincipals ?? []).map((row) => [row.deviceId, row.principalId]));
   return {
     userId: snapshot.userId,
     rootPublicKey: snapshot.rootPublicKey,
     principals: snapshot.principals,
-    devicePrincipals: snapshot.devicePrincipals,
     machine: (machineId) => machines.get(machineId) ?? null,
     device: (deviceId) => devices.get(deviceId) ?? null,
+    devicePrincipal: (deviceId) => devicePrincipals.get(deviceId) ?? null,
   };
 }
 

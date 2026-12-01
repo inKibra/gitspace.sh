@@ -84,7 +84,8 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 }
 
 
-function accountRouter(env: Env, userId: string, deviceId: string, origin: string) {
+/** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for unmapped devices). */
+function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, origin: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   const settings = principalObject(env.USER_SETTINGS, userId);
@@ -548,7 +549,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     return reject(403, 'RPC_FORBIDDEN', 'Deciding as the person requires the operator.decide permission');
   }
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, authorized.value.device.deviceId, env.ACCOUNT_URL), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, env.ACCOUNT_URL), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));

@@ -1049,6 +1049,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         return row ? machineCredential(row) : null;
       },
       device: (deviceId) => this.deviceGrant(deviceId),
+      devicePrincipal: (deviceId) => this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM device_principal WHERE device_id = ?', deviceId).toArray()[0]?.principal_id ?? null,
     } : null);
   }
 
@@ -1165,9 +1166,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Browser-only account management this vault still owns: invitations, pairing and MCP setup. */
-  private authorizeBrowserRequest(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string }> {
+  private authorizeBrowserRequest(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string; principalId: string }> {
     const authorized = this.verifier().authorizeRequest({ ...input, method: 'POST', browserOnly: true, accountScope: true }, Date.now());
-    return authorized.status === 'ok' ? { status: 'ok', value: { deviceId: authorized.value.device.deviceId } } : { status: 'error', error: authorized.error };
+    return authorized.status === 'ok' ? { status: 'ok', value: { deviceId: authorized.value.device.deviceId, principalId: authorized.value.principalId } } : { status: 'error', error: authorized.error };
   }
 
   /** Current tenant-local authority, including issuer revocation and expiration. */
