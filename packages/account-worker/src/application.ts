@@ -3009,7 +3009,7 @@ async function launchRelease(env: Env, userId: string, payload: Record<string, u
   const releases = tenantReleases(env, userId);
   const launched = await releases.launch(input);
   if (!launched) throw new ReleaseNotFoundError(input.sha);
-  if (launched.record.status.worker !== 'pending') { await releases.finishLaunch(launched.record, input.targets); return launched; }
+  if (!input.targets.includes('worker')) { await releases.finishLaunch(launched.record, input.targets); return launched; }
   const outcome = await deployReleaseWorker(env, userId, launched.record);
   const record = await releases.setWorkerStatus(input.sha, outcome) ?? launched.record;
   await releases.finishLaunch(record, input.targets);

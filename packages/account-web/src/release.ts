@@ -7,6 +7,8 @@ export type ReleaseRecordView = DeploymentStatusView['releases'][number];
 export const RELEASE_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
 export const RELEASE_TARGET_LABEL: Record<ReleaseTarget, string> = { worker: 'Worker', machine: 'Machine', frontend: 'Frontend' };
 export const RELEASE_STATUS_COLOR: Record<ReleaseStatus, NonNullable<BadgeProps['color']>> = { pending: 'amber', applied: 'green', failed: 'red', skipped: 'gray' };
+/** `skipped` is a target the release was never launched to. */
+export const RELEASE_STATUS_LABEL: Record<ReleaseStatus, string> = { pending: 'pending', applied: 'applied', failed: 'failed', skipped: 'not launched' };
 
 /** `channel:<version>` shas name our build; git shas are shown truncated. */
 export function shortSha(sha: string): string {

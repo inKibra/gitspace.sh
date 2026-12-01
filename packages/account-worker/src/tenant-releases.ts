@@ -35,8 +35,6 @@ import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 /** The builder name of a launch the account runs itself (Back to default, a published release): no machine builds it. */
 export const ACCOUNT_LAUNCHER = 'account';
 const ALL_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
-/** The targets whose status stays `pending` until a launch decides it; machines report their own. */
-const SUPERSEDABLE_TARGETS: ReadonlyArray<'worker' | 'frontend'> = ['worker', 'frontend'];
 
 export const launchReleaseInputSchema = z.object({
   sha: z.string().min(1).max(160),
@@ -181,7 +179,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (this.defaultRelease() !== null) return;
     const record = this.findRelease(sha);
     if (!record) throw new ReleaseNotFoundError(sha);
-    if (sha === WORKER_VERSION && (record.status.worker === 'pending' || record.status.frontend === 'pending')) {
+    if (sha === WORKER_VERSION && (record.status.worker !== 'applied' || record.status.frontend !== 'applied')) {
       record.status.worker = 'applied';
       record.status.frontend = 'applied';
       this.saveRecord(record);
@@ -339,7 +337,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       worker: input.worker ?? previous?.worker ?? null,
       builtBy: previous?.builtBy ?? builtBy,
       createdAt: previous?.createdAt ?? new Date().toISOString(),
-      status: previous?.status ?? { worker: 'pending', frontend: 'pending', machines: {} },
+      status: previous?.status ?? { worker: 'skipped', frontend: 'skipped', machines: {} },
       error: previous?.error ?? null,
     });
     this.ctx.storage.sql.exec(
@@ -365,9 +363,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       }
     }
     if (targets.includes('worker')) record.status.worker = 'pending';
-    else if (record.status.worker === 'pending') record.status.worker = 'skipped';
     if (targets.includes('frontend')) record.status.frontend = 'applied';
-    else if (record.status.frontend === 'pending') record.status.frontend = 'skipped';
     record.error = null;
     // Launching to machines again asks every machine that failed this release to try it again.
     if (targets.includes('machine')) {
@@ -376,13 +372,6 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       record.machineLaunchedAt = new Date().toISOString();
     }
     this.saveRecord(record);
-    // Another release still pending for a target this one now takes will never be launched there.
-    for (const row of this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases WHERE sha != ?', record.sha).toArray()) {
-      const other = releaseRecordSchema.parse(JSON.parse(row.record_json));
-      const superseded = SUPERSEDABLE_TARGETS.filter(target => targets.includes(target) && other.status[target] === 'pending');
-      for (const target of superseded) other.status[target] = 'skipped';
-      if (superseded.length > 0) this.saveRecord(other);
-    }
     const desired = this.desired();
     for (const target of targets) desired[target] = record.sha;
     desired.updatedAt = new Date().toISOString();
@@ -426,7 +415,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress);
     const launched = await this.launch({ sha, targets });
     if (!launched) throw new ReleaseNotFoundError(sha);
-    if (launched.record.status.worker !== 'pending') { this.finishLaunch(launched.record, targets); return this.latestLaunch() ?? progress; }
+    if (!targets.includes('worker')) { this.finishLaunch(launched.record, targets); return this.latestLaunch() ?? progress; }
     this.ctx.waitUntil((async () => {
       const outcome = await deployReleaseWorker(this.env, this.env.ACCOUNT_ID, launched.record);
       const record = await this.setWorkerStatus(sha, outcome) ?? launched.record;
@@ -583,7 +572,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       machines[row.machine_id] = { sha: row.sha, generation: row.generation };
     }
     const releases = this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases ORDER BY created_at DESC, sha').toArray()
-      .map((row) => releaseRecordSchema.parse(JSON.parse(row.record_json)));
+      .map((row) => this.parseRecord(row.record_json, desired.worker));
     const machineExecution: NonNullable<DeploymentStatus['machineExecution']> = {};
     for (const machineId of currentIds) machineExecution[machineId] = await this.machineExecutionAdmission(machineId);
     const version = WORKER_VERSION ?? null;
@@ -623,11 +612,21 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   private findRelease(sha: string): ReleaseRecord | null {
     const row = this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases WHERE sha = ?', sha).toArray()[0];
     if (!row) return null;
-    const record = releaseRecordSchema.parse(JSON.parse(row.record_json));
+    const record = this.parseRecord(row.record_json, this.desired().worker);
     if (sha === WORKER_VERSION && record.inferenceVersion !== 1) {
       record.inferenceVersion = 1;
       this.saveRecord(record);
     }
+    return record;
+  }
+
+  /** A stored record with its never-launched targets `skipped`. Records staged before that was the initial status say
+   * `pending` there: a Worker is pending only while it is the selected Worker awaiting its swap (`launch` selects it
+   * with `pending`), and a frontend never is (`launch` applies it at once). */
+  private parseRecord(json: string, desiredWorker: string | null): ReleaseRecord {
+    const record = releaseRecordSchema.parse(JSON.parse(json));
+    if (record.status.worker === 'pending' && record.sha !== desiredWorker) record.status.worker = 'skipped';
+    if (record.status.frontend === 'pending') record.status.frontend = 'skipped';
     return record;
   }
 

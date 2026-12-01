@@ -75,4 +75,12 @@ describe('SourceSettings', () => {
     expect(relaunched).not.toContain('Back to default failed');
   });
 
+  it('shows a target a release was never launched to as not launched', () => {
+    const release = deploymentStatusFixture.releases[0]!;
+    const deployment: DeploymentStatusView = { ...deploymentStatusFixture, releases: [{ ...release, status: { ...release.status, worker: 'skipped', frontend: 'skipped' } }] };
+    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    expect(html).toContain('Worker · not launched');
+    expect(html).toContain('Frontend · not launched');
+  });
+
 });

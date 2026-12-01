@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 import { env, SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { HttpResponse, http } from 'msw';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
@@ -283,16 +284,61 @@ describe('tenant releases', () => {
     await vi.waitFor(() => expect(notices).toHaveBeenCalledWith('all', { topics: ['release'] }));
   });
 
-  it('a release still pending for a target another release is launched to stops showing pending there', async () => {
+  it('a staged release is not launched to any target until a launch starts it there', async () => {
     const { userId } = await tenant();
     const releases = env.TENANT_RELEASES.getByName(userId);
-    await releases.stage(stageInput('never-launched'), 'machine-a');
-    await releases.stage(stageInput('launched-instead'), 'machine-a');
-    await releases.launch({ sha: 'launched-instead', targets: ['frontend'] });
     const status = async (sha: string) => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).releases.find(release => release.sha === sha)?.status;
-    expect(await status('never-launched')).toMatchObject({ worker: 'pending', frontend: 'skipped' });
-    await releases.launch({ sha: 'launched-instead', targets: ['worker'] });
-    expect(await status('never-launched')).toMatchObject({ worker: 'skipped', frontend: 'skipped' });
+    expect((await releases.stage(stageInput('staged-only'), 'machine-a')).status).toEqual({ worker: 'skipped', frontend: 'skipped', machines: {} });
+    expect(await status('staged-only')).toEqual({ worker: 'skipped', frontend: 'skipped', machines: {} });
+    expect((await releases.launch({ sha: 'staged-only', targets: ['frontend'] }))?.record.status).toEqual({ worker: 'skipped', frontend: 'applied', machines: {} });
+    expect((await releases.launch({ sha: 'staged-only', targets: ['worker'] }))?.record.status).toEqual({ worker: 'pending', frontend: 'applied', machines: {} });
+    expect(await status('staged-only')).toEqual({ worker: 'pending', frontend: 'applied', machines: {} });
+  });
+
+  it('a release stored pending where it was never launched, or whose pending Worker another release replaced, reads as not launched there', async () => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const deployed = platformDeploys();
+    const status = async (sha: string) => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).releases.find(release => release.sha === sha)?.status;
+    // Stored by a release whose staging started every target `pending`: a default adopted at account setup, never launched.
+    const adopted = { ...canonicalInput('adopted-default'), builtBy: 'account', createdAt: '2026-11-24T00:00:00.000Z', status: { worker: 'pending', frontend: 'pending', machines: {} }, error: null };
+    await runInDurableObject(releases, async (_instance, state) => {
+      state.storage.sql.exec('INSERT INTO releases(sha, created_at, record_json) VALUES (?, ?, ?)', adopted.sha, adopted.createdAt, JSON.stringify(adopted));
+      state.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?)', adopted.sha);
+    });
+    expect(await status('adopted-default')).toEqual({ worker: 'skipped', frontend: 'skipped', machines: {} });
+    // Launching its frontend starts no Worker swap.
+    await control('deploy.launch', { sha: 'adopted-default', targets: ['frontend'] });
+    expect(await status('adopted-default')).toEqual({ worker: 'skipped', frontend: 'applied', machines: {} });
+    expect(deployed).toEqual([]);
+    // A Worker launch awaiting its swap is pending until another release takes the Worker.
+    await releases.stage(stageInput('first-worker'), 'machine-a');
+    await releases.launch({ sha: 'first-worker', targets: ['worker'] });
+    expect(await status('first-worker')).toMatchObject({ worker: 'pending' });
+    // Launching its frontend meanwhile leaves the Worker launch to its swap.
+    await control('deploy.launch', { sha: 'first-worker', targets: ['frontend'] });
+    expect(await status('first-worker')).toMatchObject({ worker: 'pending', frontend: 'applied' });
+    expect(deployed).toEqual([]);
+    await releases.stage(stageInput('second-worker'), 'machine-a');
+    await releases.launch({ sha: 'second-worker', targets: ['worker'] });
+    expect(await status('first-worker')).toMatchObject({ worker: 'skipped' });
+    expect(await status('second-worker')).toMatchObject({ worker: 'pending' });
+  });
+
+  it('every release status the account sends machines parses under the schema of machines on rc.81', async () => {
+    // rc.81's `releaseStatusSchema` (437b9fe2): a value outside it fails that machine's parse of the whole answer.
+    const rc81Status = z.enum(['pending', 'applied', 'failed', 'skipped']);
+    const rc81Record = z.object({ status: z.object({ worker: rc81Status, frontend: rc81Status, machines: z.record(z.string(), rc81Status) }) });
+    const { userId, control } = await tenant();
+    const stored = { ...canonicalInput('stored-pending'), builtBy: 'account', createdAt: '2026-11-24T00:00:00.000Z', status: { worker: 'pending', frontend: 'pending', machines: {} }, error: null };
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (_instance, state) => {
+      state.storage.sql.exec('INSERT INTO releases(sha, created_at, record_json) VALUES (?, ?, ?)', stored.sha, stored.createdAt, JSON.stringify(stored));
+    });
+    rc81Record.parse(await control('deploy.stage', stageInput('never-launched')));
+    rc81Record.parse(await control('deploy.stage', stageInput('launched')));
+    z.object({ record: rc81Record }).parse(await control('deploy.launch', { sha: 'launched', targets: ['frontend', 'machine'] }));
+    const sent = z.object({ releases: z.array(rc81Record.extend({ sha: z.string() })) }).parse(await control('deploy.status', {}));
+    expect(sent.releases.map(release => release.sha).sort()).toEqual(['launched', 'never-launched', 'stored-pending']);
   });
 
   it('machines and new computers follow the default release, never a newer release a machine applied', async () => {
@@ -316,7 +362,7 @@ describe('tenant releases', () => {
     expect(await releases.installRelease()).toMatchObject({ sha: 'trial-two' });
   });
 
-  it('the release an account was created from shows applied once it becomes the default; another adopted release stays pending', async () => {
+  it('the release an account was created from shows applied once it becomes the default; another adopted release is not launched', async () => {
     const statusAfterAdopting = async (sha: string) => {
       const { userId } = await tenant();
       const releases = env.TENANT_RELEASES.getByName(userId);
@@ -326,7 +372,7 @@ describe('tenant releases', () => {
     };
     // vitest.config.ts stamps this Worker as `test-inference-worker`.
     expect(await statusAfterAdopting('test-inference-worker')).toMatchObject({ worker: 'applied', frontend: 'applied' });
-    expect(await statusAfterAdopting('not-this-worker')).toMatchObject({ worker: 'pending', frontend: 'pending' });
+    expect(await statusAfterAdopting('not-this-worker')).toMatchObject({ worker: 'skipped', frontend: 'skipped' });
   });
 
   it('a launch left running is ended by its building machine restarting, and only by that', async () => {
@@ -416,7 +462,7 @@ describe('tenant releases', () => {
     const { control } = await tenant();
     network.use(http.post(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/deploy`, () => new HttpResponse(null, { status: 503 })));
     const staged = releaseRecordSchema.parse(await control('deploy.stage', stageInput('abc123')));
-    expect(staged).toMatchObject({ sha: 'abc123', builtBy: 'machine-a', status: { worker: 'pending', frontend: 'pending', machines: {} }, error: null });
+    expect(staged).toMatchObject({ sha: 'abc123', builtBy: 'machine-a', status: { worker: 'skipped', frontend: 'skipped', machines: {} }, error: null });
 
     const launched = await control('deploy.launch', { sha: 'abc123', targets: ['worker', 'machine', 'frontend'] }) as { record: ReleaseRecord; desired: TenantDesired };
     expect(releaseRecordSchema.parse(launched.record).status).toEqual({ worker: 'failed', frontend: 'applied', machines: {} });

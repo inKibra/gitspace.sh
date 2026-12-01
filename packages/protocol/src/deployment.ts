@@ -172,6 +172,9 @@ export const executableArtifactManifestSchema = z.object({
 export type ExecutableArtifactManifest = z.infer<typeof executableArtifactManifestSchema>;
 export type WorkerReleaseMetadata = z.infer<typeof workerReleaseMetadataSchema>;
 
+/** A target's state for one release. `skipped`: never launched to that target, where a staged release starts;
+ * `pending`: launched, its outcome not yet known; `applied` and `failed`: the outcome. Machines parse release records, so
+ * a value outside these four would stop a machine on an older release following releases. */
 export const releaseStatusSchema = z.enum(['pending', 'applied', 'failed', 'skipped']);
 export type ReleaseStatus = z.infer<typeof releaseStatusSchema>;
 
