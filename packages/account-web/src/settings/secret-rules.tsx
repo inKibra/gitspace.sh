@@ -1,8 +1,8 @@
 // The rule on each team and project secret, ported from the teams mock's `RuleDialog`: the row's rule line, the Edit
 // rule dialog (who may use it, whether only while holding the workspace, its delivery and, for Owners and Admins,
 // forbidding the cleared shell; then a review of before and after, confirmed with a passkey), and the Forbid shell
-// dialog an Owner or Admin who isn't a project's Lead uses on its secrets. GitSpace stores rules; it does not apply
-// them when it delivers a secret yet.
+// dialog an Owner or Admin who isn't a project's Lead uses on its secrets. The cloud checks a secret's rule each time
+// it delivers the secret to a lifecycle script or an MCP connection (`ProjectSecretsDO.materialize`).
 import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { Browser, FileCode01, Fingerprint01, ShieldTick, Terminal } from '@untitledui/icons';
 import { useState } from 'react';
@@ -144,7 +144,7 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
       {step > 0 ? <Button variant="ghost" disabled={change.busy} onClick={() => { change.setError(null); setTried(false); setStep(step - 1); }}>Back</Button> : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
       <Button variant="primary" leadingIcon={step === 2 ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || (step === 2 && !change.ready)} onClick={next}>{step === 2 ? 'Save rule with passkey' : 'Next'}</Button>
     </>}>
-    {saved ? <FlowSuccess title={ruleLine(subject, saved, names)}>Saved and recorded in the audit log. GitSpace doesn’t apply rules when it delivers {name} yet.</FlowSuccess> : null}
+    {saved ? <FlowSuccess title={ruleLine(subject, saved, names)}>Saved and recorded in the audit log. GitSpace checks it from the next time it delivers {name} to a lifecycle script or an MCP connection.</FlowSuccess> : null}
     {!saved && step === 0 ? <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">Account roles</span>
         <ChipPicker label="Account roles" options={[{ id: 'account:admin', label: 'Owners and Admins' }, { id: 'account:member', label: 'Members' }]} picked={draft.roles} onChange={(picked) => setDraft({ ...draft, roles: picked })} /></div>
@@ -174,7 +174,7 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
         ['Delivery', <Change key="delivery" from={deliveryLine(before.delivery)} to={deliveryLine(after.delivery)} />],
         ['Shell delivery', <Change key="shell" from={before.shellForbidden ? 'Forbidden by an Admin' : 'Allowed'} to={after.shellForbidden ? 'Forbidden by an Admin' : 'Allowed'} />],
       ]} />
-      <Hint>GitSpace keeps this rule with {name}; it doesn’t apply rules when it delivers secrets yet. Saving needs your passkey.</Hint>
+      <Hint>GitSpace checks this rule each time it delivers {name} to a lifecycle script or an MCP connection. Saving needs your passkey.</Hint>
       {change.prompt}
     </> : null}
     {!saved && change.error ? <FlowError>{change.error}</FlowError> : null}

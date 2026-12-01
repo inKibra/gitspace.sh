@@ -98,7 +98,7 @@ it('lets a project’s Lead narrow a rule through Who, delivery and review, conf
   await click(dialog()?.querySelector<HTMLElement>('[data-choice="shell"]'));
   await click(button('Next'));
   expect(dialog()?.textContent).toContain('Leads, Engineers and Viewers in CrumbLeads in Crumb');
-  expect(dialog()?.textContent).toContain('it doesn’t apply rules when it delivers secrets yet');
+  expect(dialog()?.textContent).toContain('GitSpace checks this rule each time it delivers DEPLOY_KEY to a lifecycle script or an MCP connection.');
   expect(passkey.requestStepUp).toHaveBeenCalledWith({ purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] });
   await click(button('Save rule with passkey'));
   expect(passkey.withPasskey).toHaveBeenCalledOnce();
@@ -106,6 +106,7 @@ it('lets a project’s Lead narrow a rule through Who, delivery and review, conf
     kind: 'rule', rule: { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead'] }], whileHolding: false, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false },
   }, 'proof-1');
   expect(dialog()?.getAttribute('data-flow-step')).toBe('done');
+  expect(dialog()?.textContent).toContain('GitSpace checks it from the next time it delivers DEPLOY_KEY to a lifecycle script or an MCP connection.');
 });
 
 it('refuses a rule with no role, and one that changes nothing, before any passkey', async () => {
