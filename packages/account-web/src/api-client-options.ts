@@ -1,4 +1,5 @@
 import type { DeviceCapability } from '@gitspace/protocol/device-grant';
+import { MCP_GRANT_TTL, sliceRefusal, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 
 /** Lifetimes an API client or MCP grant can be given. */
 export const API_CLIENT_TTLS: ReadonlyArray<{ value: string; label: string; ms: number | null }> = [
@@ -7,6 +8,26 @@ export const API_CLIENT_TTLS: ReadonlyArray<{ value: string; label: string; ms: 
   { value: '30d', label: '30 days', ms: 30 * 86_400_000 },
   { value: '90d', label: '90 days', ms: 90 * 86_400_000 },
 ];
+
+/** Lifetimes an MCP grant can be given where the server sends a ceiling: every grant expires, within a year (Q-M2). */
+export const MCP_GRANT_TTLS: ReadonlyArray<{ value: string; label: string; ms: number }> = [
+  { value: '1d', label: '1 day', ms: MCP_GRANT_TTL.minMs },
+  { value: '7d', label: '7 days', ms: 7 * 86_400_000 },
+  { value: '30d', label: '30 days', ms: MCP_GRANT_TTL.defaultMs },
+  { value: '90d', label: '90 days', ms: 90 * 86_400_000 },
+  { value: '1y', label: '1 year', ms: MCP_GRANT_TTL.maxMs },
+];
+
+/** Why each capability can't be granted over `projectIds` (null: the whole account) within `ceiling`. Before any
+ * project is picked, only the account-level refusals show. */
+export function sliceCapabilityRefusals(ceiling: SliceCeiling, projectIds: readonly string[] | null): ReadonlyMap<DeviceCapability, string> {
+  const refusals = new Map<DeviceCapability, string>();
+  for (const capability of ceiling.capabilities) {
+    const reason = projectIds?.length === 0 ? capability.refusal : sliceRefusal({ projectIds, capabilities: [capability.id] }, ceiling);
+    if (reason !== null) refusals.set(capability.id, reason);
+  }
+  return refusals;
+}
 
 /** Every capability a client can be granted, as Settings and the OAuth consent page name it. */
 export const API_CLIENT_CAPABILITIES: ReadonlyArray<{ id: DeviceCapability; label: string; description: string }> = [

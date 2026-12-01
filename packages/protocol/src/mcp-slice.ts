@@ -1,8 +1,9 @@
 // The slice of a person's own permissions an MCP client may be granted (TEAMS-DESIGN §8). A client acts as its person,
 // so its slice never exceeds that person's roles: projects they reach, and capabilities their roles make useful. Pure:
 // the vault refuses a grant above the ceiling and the consent page renders the same ceiling.
-import { deviceCapabilitySchema, type DeviceCapability } from './device-grant.js';
-import { accountRoleName, whyAccount, whyProject, type AccountRole, type ProjectAction, type ProjectRole } from './teams.js';
+import { z } from 'zod';
+import { deviceCapabilitySchema, type DeviceCapability, type DeviceScope } from './device-grant.js';
+import { ACCOUNT_ROLES, accountRoleName, whyAccount, whyProject, type AccountRole, type ProjectAction, type ProjectRole } from './teams.js';
 
 /** A project the person reaches, with their role there (Lead for an Owner, who leads every project). */
 export interface SliceMembership {
@@ -71,7 +72,8 @@ export function sliceCeiling(input: { accountRole: AccountRole; memberships: rea
 }
 
 /** Null when `slice` is within `ceiling`, else the first reason it is not. A project capability is refused only when
- * every project in the slice refuses it: in the others, the role gate narrows it at call time. */
+ * every project in the slice refuses it: in the others, the role gate narrows it at call time. A whole-account slice
+ * of someone in no project yet is judged by the role gate alone: it reaches the projects they make or join later. */
 export function sliceRefusal(slice: McpSlice, ceiling: SliceCeiling): string | null {
   if (slice.projectIds === null && ceiling.wholeAccount !== null) return ceiling.wholeAccount;
   const reachable = new Set(ceiling.projects.map((project) => project.id));
@@ -82,10 +84,36 @@ export function sliceRefusal(slice: McpSlice, ceiling: SliceCeiling): string | n
     const capability = ceiling.capabilities.find((entry) => entry.id === id);
     if (!capability) continue;
     if (capability.refusal !== null) return capability.refusal;
-    if (CAPABILITY_NEED[id]?.kind !== 'project') continue;
-    if (projectIds.length === 0) return `You’re not a member of any project, so you can't grant ${id}`;
+    if (CAPABILITY_NEED[id]?.kind !== 'project' || (slice.projectIds === null && projectIds.length === 0)) continue;
+    if (projectIds.length === 0) return `Pick at least one project to grant ${id}`;
     const reasons = projectIds.map((projectId) => capability.byProject[projectId] ?? null);
     if (reasons.every((reason) => reason !== null)) return reasons.join('; ');
   }
   return null;
+}
+
+/** The ceiling as the consent view and `mcp-access status` send it; a server that predates ceilings sends none. */
+export const sliceCeilingSchema: z.ZodType<SliceCeiling> = z.object({
+  accountRole: z.enum(ACCOUNT_ROLES),
+  wholeAccount: z.string().nullable(),
+  projects: z.array(z.object({ id: z.string(), name: z.string(), roleName: z.string() }).strict()),
+  capabilities: z.array(z.object({ id: deviceCapabilitySchema, refusal: z.string().nullable(), byProject: z.record(z.string(), z.string().nullable()) }).strict()),
+}).strict();
+
+const DAY_MS = 86_400_000;
+/** Every MCP grant expires within a year (Q-M2). The picker offers one day to one year, thirty days unless the person
+ * picks otherwise; the vault enforces only the cap. */
+export const MCP_GRANT_TTL = { minMs: DAY_MS, maxMs: 365 * DAY_MS, defaultMs: 30 * DAY_MS } as const;
+
+/** Null when a client grant of `scope`, `capabilities` and `grantTtlMs` is within `ceiling` and expires in time, else why
+ * not. A workspace scope is no slice: MCP grants cover the account or its projects. */
+export function mcpGrantRefusal(grant: { scope: DeviceScope; capabilities: readonly DeviceCapability[]; grantTtlMs: number | null }, ceiling: SliceCeiling): string | null {
+  if (grant.grantTtlMs === null || grant.grantTtlMs > MCP_GRANT_TTL.maxMs) return 'An MCP client grant needs an expiry, at most 1 year away';
+  if (grant.scope.kind === 'workspace') return 'An MCP client grant covers the account or its projects, not one workspace';
+  return sliceRefusal({ projectIds: sliceProjectIds(grant.scope), capabilities: grant.capabilities }, ceiling);
+}
+
+/** A grant's projects: null for the whole account, none for a workspace scope. */
+export function sliceProjectIds(scope: DeviceScope): readonly string[] | null {
+  return scope.kind === 'user' ? null : scope.kind === 'project' ? [scope.projectId] : scope.kind === 'projects' ? scope.projectIds : [];
 }

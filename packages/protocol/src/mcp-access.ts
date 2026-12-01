@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { deviceCapabilitySchema, deviceScopeSchema, signedDeviceInviteSchema } from './device-grant.js';
 import { mcpOAuthClientViewSchema } from './mcp-authorization.js';
+import { sliceCeilingSchema } from './mcp-slice.js';
 
 /** Browser-only credential setup, deliberately outside the MCP/RPC tool catalog. An account has any number of MCP
  * connections, each its own client device with its own bearer token, scope and capabilities. */
@@ -29,6 +30,8 @@ export const mcpAccessViewSchema = z.object({
   revision: z.number().int().nonnegative(),
   endpoint: z.string().url(),
   connections: z.array(mcpConnectionViewSchema),
+  /** The most the asking person may grant (`sliceCeiling`); absent from a server that predates it. */
+  ceiling: sliceCeilingSchema.optional(),
 }).strict();
 export const mcpAccessResultSchema = z.discriminatedUnion('status', [
   /** `token` and its `connectionId` only right after a create or rotate: the bearer is shown once. */

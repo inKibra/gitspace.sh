@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { credentialProtocolBase64, deviceCapabilitySchema, encodeBase64Url, type DeviceBinding, type DeviceCapability, type SignedDeviceInvite, type StepUpAction, type VerifiedDevice } from '@gitspace/protocol';
 import { RPC_DEVICE_HEADER, STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
+import { mcpGrantRefusal, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import {
   MCP_OAUTH_CONSENT_API, MCP_OAUTH_CONSENT_PAGE, MCP_STEP_UP_CAPABILITIES, mcpOAuthClientViewSchema, mcpOAuthConsentDecisionSchema, mcpOAuthConsentViewRequestSchema,
   type McpOAuthConsentView,
@@ -106,6 +107,8 @@ export interface McpAuthorizationHost {
    * a transaction. */
   recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }>;
   revokeDevice(deviceId: string): void;
+  /** The most `principalId` may grant a client (`sliceCeiling`), or null for a person who is not active. */
+  sliceCeiling(principalId: string): Promise<SliceCeiling | null>;
 }
 
 function randomToken(prefix: string): string {
@@ -393,9 +396,10 @@ export class McpAuthorizationVault {
       if (pending.status === 'error') return pending;
       const { request, expiresAt } = pending.value;
       const redirect = new URL(request.redirectUri);
+      const ceiling = await this.host.sliceCeiling(authorized.value.principalId);
       return { status: 'ok', value: {
         requestId: parsed.data.requestId, client: request.client, redirectUri: request.redirectUri, redirectHost: redirect.host,
-        loopback: LOOPBACK_HOSTS[redirect.hostname] === true, requestedCapabilities: request.capabilities, expiresAt,
+        loopback: LOOPBACK_HOSTS[redirect.hostname] === true, requestedCapabilities: request.capabilities, expiresAt, ...(ceiling ? { ceiling } : {}),
       } };
     }
     const parsed = mcpOAuthConsentDecisionSchema.safeParse(raw);
@@ -418,6 +422,9 @@ export class McpAuthorizationVault {
       || invite.invite.kind !== 'client' || invite.invite.canDelegate || invite.invite.scope.kind === 'workspace') {
       return refuse('RPC_FORBIDDEN', 'An MCP client grant needs a non-delegating client invitation for the account or its projects, signed by this browser');
     }
+    const ceiling = await this.host.sliceCeiling(authorized.value.principalId);
+    const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
+    if (refused) return refuse('MCP_SLICE_REFUSED', refused);
     const label = request.client.name;
     const { binding, sealedKey } = await this.host.mintClient(invite, label, config.vault_key);
     const code = randomToken('gsoc_');
@@ -677,7 +684,7 @@ export async function serveMcpAuthorization(request: Request, env: Env, frontend
     const result = await reach<CredentialVaultResult<McpOAuthConsentView | { redirectUrl: string }>>(() => vault.mcpOAuthConsent({ operation: consent, header: request.headers.get(RPC_DEVICE_HEADER), stepUp: request.headers.get(STEP_UP_HEADER), target: `${path}${url.search}`, body }));
     if (!result) return Response.json(refuse('MCP_OAUTH_UNAVAILABLE', 'GitSpace authorization is briefly unavailable; try again in a minute'), { status: 503, headers });
     const code = result.status === 'error' ? result.error.code : '';
-    const status = result.status === 'ok' ? 200 : code.startsWith('STEP_UP_') || code === 'RPC_FORBIDDEN' ? 403 : code.startsWith('RPC_') ? 401 : code.startsWith('MCP_OAUTH_REQUEST_') ? 410 : 400;
+    const status = result.status === 'ok' ? 200 : code.startsWith('STEP_UP_') || code === 'RPC_FORBIDDEN' || code === 'MCP_SLICE_REFUSED' ? 403 : code.startsWith('RPC_') ? 401 : code.startsWith('MCP_OAUTH_REQUEST_') ? 410 : 400;
     return Response.json(result, { status, headers });
   }
   return new Response('Not found', { status: 404 });

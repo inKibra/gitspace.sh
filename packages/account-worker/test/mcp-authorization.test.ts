@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { auth, Client, extractWWWAuthenticateParams, StreamableHTTPClientTransport, type OAuthClientInformationMixed, type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type OAuthTokens } from '@modelcontextprotocol/client';
 import {
@@ -15,7 +15,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import worker from '../src/index.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
-import { answerSchema, auditOutbox, browser, enrollPasskey, passkeyChallenge, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
+import { answerSchema, auditOutbox, browser, enrollPasskey, passkeyChallenge, passkeyProof, vault, type TestBrowser } from './fixtures/passkeys.js';
+import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
@@ -377,5 +378,60 @@ describe('OAuth for /mcp', () => {
       // Account-wide procedures stay closed to a project-scoped grant.
       expect(JSON.stringify(await client.callTool({ name: 'gitspace_configuration_values_get', arguments: {} }))).toContain('"isError":true');
     } finally { await client.close(); }
+  }, 60_000);
+
+  it('grants a Member only within their project roles, on the consent page and in Settings, naming the role that refuses', async () => {
+    const owner = await signedIn();
+    const rpc = createBrowserClient({ contract: gitspaceContract, transport: createRoutedTransport({
+      homeUrl: `${ORIGIN}/rpc`, fetch: createSignedRpcFetch({ deviceId: owner.deviceId, userId: env.ACCOUNT_ID, signingPrivateKey: owner.key, fetch: call }),
+    }) });
+    const created = await rpc.project.create({ name: 'Orchard', baseBranch: null, repositoryUrl: null });
+    if (created.status === 'error') throw created.error;
+    const orchard = created.value.project.id;
+    // Robin, a Member and Designer in Orchard, signed in on their own browser.
+    const robin = await browser();
+    const principalId = `p-member-${crypto.randomUUID()}`;
+    await runInDurableObject(vault(), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', 'Robin', 1, 'member', 'active')", principalId);
+      state.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', robin.deviceId, principalId);
+    });
+    invalidateDeviceAuthority();
+    const added = await rpc.projects.members.add({ projectId: orchard, principalId, roleId: 'designer' });
+    if (added.status === 'error') throw added.error;
+
+    const registered = await register({ client_name: 'Raw Agent', redirect_uris: ['https://app.example/cb'], token_endpoint_auth_method: 'none' });
+    const clientId = z.string().parse(registered.json.client_id);
+    const requestId = await consentRequest(authorizeUrl({ response_type: 'code', client_id: clientId, redirect_uri: 'https://app.example/cb', code_challenge: (await pkce()).challenge, code_challenge_method: 'S256', scope: 'rpc.read' }));
+    const viewed = await consent(robin, 'view', { requestId });
+    expect(viewed.status).toBe(200);
+    const { ceiling } = mcpOAuthConsentViewSchema.parse(viewed.json.value);
+    expect(ceiling?.wholeAccount).toContain('(Member)');
+    expect(ceiling?.projects).toEqual([{ id: orchard, name: 'Orchard', roleName: 'Designer' }]);
+    expect(ceiling?.capabilities.find((capability) => capability.id === 'lifecycle.control')?.byProject[orchard]).toContain('(Designer)');
+
+    const refused = (message: string) => ({ status: 403, json: { status: 'error', error: { code: 'MCP_SLICE_REFUSED', message: expect.stringContaining(message) } } });
+    expect(await allow(robin, requestId, ['rpc.read'])).toEqual(refused('Your account role (Member) can\'t grant the whole account'));
+    expect(await allow(robin, requestId, ['rpc.read', 'lifecycle.control'], { kind: 'project', projectId: orchard })).toEqual(refused('Your project role in Orchard (Designer)'));
+    expect(await allow(robin, requestId, ['rpc.read', 'account.admin'], { kind: 'project', projectId: orchard })).toEqual(refused('Your account role (Member) can\'t grant account.admin'));
+    // Within the ceiling, the same request is granted.
+    expect((await allow(robin, requestId, ['rpc.read'], { kind: 'project', projectId: orchard })).status).toBe(200);
+
+    // Settings › MCP enforces the same ceiling, and an expiry.
+    const { ceiling: settingsCeiling, revision } = await settings(robin, 'status');
+    expect(settingsCeiling).toEqual(ceiling);
+    const create = async (scope: DeviceScope, capabilities: DeviceCapability[], grantTtlMs: number | null) => {
+      const path = '/v1/mcp-access/create';
+      const invite = signDeviceInvite({
+        version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Desk', scope, capabilities, canDelegate: false,
+        issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs, enrollUrl: env.ACCOUNT_URL,
+      }, robin.key, { kind: 'device', deviceId: robin.deviceId });
+      const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, expectedRevision: revision, label: 'Desk', invite }));
+      const response = await call(`${ORIGIN}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: robin.deviceId, signingPrivateKey: robin.key, method: 'POST', path, body }) } });
+      return { status: response.status, json: answerSchema.parse(await response.json()) };
+    };
+    expect(await create({ kind: 'user' }, ['rpc.read'], 7 * 86_400_000)).toEqual(refused('Your account role (Member) can\'t grant the whole account'));
+    expect(await create({ kind: 'project', projectId: orchard }, ['lifecycle.control'], 7 * 86_400_000)).toEqual(refused('(Designer)'));
+    expect(await create({ kind: 'project', projectId: orchard }, ['rpc.read'], null)).toEqual(refused('needs an expiry, at most 1 year away'));
+    expect((await create({ kind: 'project', projectId: orchard }, ['rpc.read'], 7 * 86_400_000)).status).toBe(200);
   }, 60_000);
 });

@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
+import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
+import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import type { StepUp } from './passkeys.js';
 import type { McpAccessDraft, McpAccessValue } from './mcp-access.js';
 import { McpAccessSettings } from './SettingsPage.js';
@@ -19,7 +21,8 @@ vi.mock('./passkeys.js', () => ({
   },
 }));
 
-const status: McpAccessValue = { revision: 3, endpoint: 'https://alice.gitspace.sh/mcp', connections: [] };
+let status: McpAccessValue;
+const fallback: McpAccessValue = { revision: 3, endpoint: 'https://alice.gitspace.sh/mcp', connections: [] };
 let drafts: McpAccessDraft[];
 let container: HTMLDivElement;
 let root: Root;
@@ -28,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
   if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
-  stepUps.passkeyAvailable = true; stepUps.requested = []; drafts = [];
+  stepUps.passkeyAvailable = true; stepUps.requested = []; drafts = []; status = fallback;
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => {
@@ -53,6 +56,13 @@ async function toggle(label: string) {
   if (!found) throw new Error(`Missing switch ${label}`);
   await press(found);
 }
+/** Whether the permission switch labelled `label` in the dialog is disabled. */
+function switchDisabled(label: string): boolean {
+  const named = [...document.body.querySelectorAll<HTMLElement>('[id]')].find(candidate => candidate.textContent === label && document.body.querySelector(`[aria-labelledby="${candidate.id}"]`));
+  const found = named ? document.body.querySelector<HTMLElement>(`[aria-labelledby="${named.id}"]`) : null;
+  if (!found) throw new Error(`Missing switch ${label}`);
+  return found.getAttribute('aria-disabled') === 'true';
+}
 async function render() {
   await act(async () => root.render(<McpAccessSettings projects={[]} canManageMcp canCreateMcp onMcpStatus={async () => status}
     onMcpCreate={async (_revision, draft) => { drafts.push(draft); return { ...status, revision: 4 }; }} onMcpRotate={async () => status} onMcpDisable={async () => status} />));
@@ -62,11 +72,24 @@ async function render() {
   await settle();
 }
 
-it('adds a connection with ordinary permissions without asking for a passkey', async () => {
+it('adds a connection with ordinary permissions without asking for a passkey; a server with no ceiling keeps "until revoked"', async () => {
   await render();
   await press(button('Add connection'));
   expect(stepUps.requested).toEqual([]);
-  expect(drafts).toEqual([expect.objectContaining({ label: 'Agent', capabilities: ['rpc.read', 'session.prompt'], stepUp: null })]);
+  expect(drafts).toEqual([expect.objectContaining({ label: 'Agent', scope: { kind: 'user' }, capabilities: ['rpc.read', 'session.prompt'], ttlMs: null, stepUp: null })]);
+});
+
+it('offers a Member a slice of their projects, disables capabilities their roles refuse with the reason, and expires in 30 days', async () => {
+  status = { ...fallback, ceiling: sliceCeiling({ accountRole: 'member', memberships: [{ projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.designer }] }) };
+  await render();
+  expect(document.body.textContent).toContain('Your account role (Member) can\'t grant the whole account: pick projects. Only projects you’re in');
+  expect(switchDisabled('Fleet')).toBe(true);
+  expect(document.body.textContent).toContain('Your account role (Member) can\'t grant fleet.control: only Owners and Admins can');
+  expect(switchDisabled('Lifecycle control')).toBe(true);
+  expect(document.body.textContent).toContain('Your project role in Orchard (Designer) can\'t approve environment requests');
+  expect(switchDisabled('Read')).toBe(false);
+  await press(button('Add connection'));
+  expect(drafts).toEqual([expect.objectContaining({ scope: { kind: 'project', projectId: 'orchard-1' }, capabilities: ['rpc.read', 'session.prompt'], ttlMs: 30 * 86_400_000 })]);
 });
 
 it('asks for an mcp-token.create step-up naming the invitation when a powerful permission is ticked, by passkey or by recovery key with none enrolled', async () => {

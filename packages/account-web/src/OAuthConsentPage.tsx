@@ -6,7 +6,7 @@ import {
   type McpOAuthConsentDecision, type McpOAuthConsentView,
 } from '@gitspace/protocol/mcp-authorization';
 import type { z } from 'zod';
-import { API_CLIENT_CAPABILITIES, API_CLIENT_TTLS } from './api-client-options.js';
+import { API_CLIENT_CAPABILITIES, API_CLIENT_TTLS, MCP_GRANT_TTLS, sliceCapabilityRefusals } from './api-client-options.js';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice, prepareApiClientInvite } from './device.js';
 import type { StepUp } from './passkeys.js';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useStepUp } from './StepUpPrompt.js';
@@ -71,19 +71,32 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         if (!live) return;
         setView(loaded);
         setCapabilities(loaded.requestedCapabilities);
+        // A ceiling lists the projects this person may grant; a server that predates it leaves the account's list.
+        if (loaded.ceiling) {
+          setWholeAccount(loaded.ceiling.wholeAccount === null);
+          setExisting(loaded.ceiling.projects);
+        } else {
+          projects.list().then(listed => { if (live) setExisting(listed); }, () => { if (live) setExisting([]); });
+        }
       } catch (failure) {
         if (live) setLoadError(failure instanceof Error ? failure.message : 'GitSpace could not load this request.');
       }
     })();
-    projects.list().then(listed => { if (live) setExisting(listed); }, () => { if (live) setExisting([]); });
     return () => { live = false; };
   }, [requestId]);
-  const powerful = capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability]);
+  const ceiling = view?.ceiling ?? null;
+  // Capabilities above the person's roles are shown disabled with the reason and never granted.
+  const refusals = ceiling ? sliceCapabilityRefusals(ceiling, wholeAccount ? null : chosen) : new Map<DeviceCapability, string>();
+  const granted = capabilities.filter(capability => !refusals.has(capability));
+  const ttls = ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS;
+  // Only Owners and Admins make projects; their ceiling allows the whole account.
+  const canCreate = ceiling === null || ceiling.wholeAccount === null;
+  const powerful = granted.some(capability => MCP_STEP_UP_CAPABILITIES[capability]);
   const confirming = useStepUp(view && powerful ? { purpose: 'mcp-oauth.grant', targets: [requestId] } : null);
   const challenge = confirming.value;
   const recovered = recovery && recovery.stepUp === challenge ? recovery : null;
-  const name = newProject.trim();
-  const canAllow = view !== null && capabilities.length > 0 && (wholeAccount || chosen.length > 0 || name !== '')
+  const name = canCreate ? newProject.trim() : '';
+  const canAllow = view !== null && granted.length > 0 && (wholeAccount || chosen.length > 0 || name !== '')
     && (!powerful || (challenge !== null && (recovered !== null || challenge.passkeyAvailable)));
 
   async function decide(allow: boolean) {
@@ -107,7 +120,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         const projectIds = created ? [...chosen, created.id] : [...chosen];
         const [only] = projectIds;
         const scope: DeviceScope = wholeAccount ? { kind: 'user' } : only !== undefined && projectIds.length === 1 ? { kind: 'project', projectId: only } : { kind: 'projects', projectIds };
-        const invite = await prepareApiClientInvite(device, { label: view.client.name, scope, capabilities: [...capabilities], ttlMs: API_CLIENT_TTLS.find(option => option.value === ttl)?.ms ?? null });
+        const invite = await prepareApiClientInvite(device, { label: view.client.name, scope, capabilities: granted, ttlMs: ttls.find(option => option.value === ttl)?.ms ?? null });
         decision = { userId: device.userId, requestId, decision: 'allow', invite };
       }
       const { redirectUrl } = await consentRequest('decide', decision, mcpOAuthConsentDecisionResultSchema, header ? { [STEP_UP_HEADER]: header } : {});
@@ -148,34 +161,45 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                 </section>
                 <section aria-label="Permissions" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Permissions</h2>
-                  {API_CLIENT_CAPABILITIES.map(capability => <div key={capability.id} className="flex flex-col gap-0.5">
-                    <CheckboxGroup checkedIndices={new Set(capabilities.includes(capability.id) ? [0] : [])}>
-                      <CheckboxItem index={0} label={capability.label} checked={capabilities.includes(capability.id)} data-capability={capability.id}
-                        onToggle={() => { if (!busy) setCapabilities(current => current.includes(capability.id) ? current.filter(value => value !== capability.id) : [...current, capability.id]); }} />
-                    </CheckboxGroup>
-                    <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]">{capability.description}{MCP_STEP_UP_CAPABILITIES[capability.id] ? '. Needs your passkey.' : ''}</p>
-                  </div>)}
+                  {API_CLIENT_CAPABILITIES.map(capability => {
+                    const refused = refusals.get(capability.id) ?? null;
+                    const checked = refused === null && capabilities.includes(capability.id);
+                    return <div key={capability.id} className="flex flex-col gap-0.5">
+                      <CheckboxGroup checkedIndices={new Set(checked ? [0] : [])}>
+                        <CheckboxItem index={0} label={capability.label} checked={checked} data-capability={capability.id} aria-disabled={refused !== null} className={refused === null ? undefined : 'opacity-50'}
+                          onToggle={() => { if (!busy && refused === null) setCapabilities(current => current.includes(capability.id) ? current.filter(value => value !== capability.id) : [...current, capability.id]); }} />
+                      </CheckboxGroup>
+                      {refused === null
+                        ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]">{capability.description}{MCP_STEP_UP_CAPABILITIES[capability.id] ? '. Needs your passkey.' : ''}</p>
+                        : <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]" data-capability-refusal={capability.id}>{refused}</p>}
+                    </div>;
+                  })}
                 </section>
                 <section aria-label="Projects" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Projects</h2>
-                  <RadioGroup value={wholeAccount ? 'account' : 'projects'} onValueChange={value => { if (!busy) setWholeAccount(value === 'account'); }} aria-label="Projects">
-                    <RadioItem index={0} value="account" label="Whole account" />
+                  <RadioGroup value={wholeAccount ? 'account' : 'projects'} onValueChange={value => { if (!busy && (value !== 'account' || !ceiling?.wholeAccount)) setWholeAccount(value === 'account'); }} aria-label="Projects">
+                    <RadioItem index={0} value="account" label="Whole account" aria-disabled={Boolean(ceiling?.wholeAccount)} className={ceiling?.wholeAccount ? 'opacity-50' : undefined} />
                     <RadioItem index={1} value="projects" label="Only the projects I choose" />
                   </RadioGroup>
+                  {ceiling?.wholeAccount ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]" data-whole-account-refusal>{ceiling.wholeAccount}</p> : null}
                   {wholeAccount ? null : <div className="flex flex-col gap-3 pl-7">
                     {existing === null ? <p role="status" className="text-caption text-muted-foreground">Loading projects…</p>
-                      : existing.length === 0 ? <p className="text-caption text-muted-foreground">No projects yet: name a new one below.</p>
+                      : existing.length === 0 ? <p className="text-caption text-muted-foreground">{canCreate ? 'No projects yet: name a new one below.' : 'You’re in no project yet: ask a Lead to add you to one.'}</p>
                         : <CheckboxGroup checkedIndices={new Set(existing.flatMap((project, index) => chosen.includes(project.id) ? [index] : []))} aria-label="Projects to allow">
-                          {existing.map((project, index) => <CheckboxItem key={project.id} index={index} label={project.name} checked={chosen.includes(project.id)}
-                            onToggle={() => { if (!busy) setChosen(current => current.includes(project.id) ? current.filter(id => id !== project.id) : [...current, project.id]); }} />)}
+                          {existing.map((project, index) => {
+                            const role = ceiling?.projects.find(entry => entry.id === project.id)?.roleName;
+                            return <CheckboxItem key={project.id} index={index} label={role ? `${project.name} · ${role}` : project.name} checked={chosen.includes(project.id)}
+                              onToggle={() => { if (!busy) setChosen(current => current.includes(project.id) ? current.filter(id => id !== project.id) : [...current, project.id]); }} />;
+                          })}
                         </CheckboxGroup>}
-                    <InputGroup className="w-full"><InputField index={0} label="New project for this app (optional)" value={newProject} onChange={setNewProject} placeholder="Project name" maxLength={80} disabled={busy} /></InputGroup>
+                    {ceiling ? <p className="text-caption text-muted-foreground [text-wrap:pretty]">Only projects you’re in. In each, the app acts with your project role there.</p> : null}
+                    {canCreate ? <InputGroup className="w-full"><InputField index={0} label="New project for this app (optional)" value={newProject} onChange={setNewProject} placeholder="Project name" maxLength={80} disabled={busy} /></InputGroup> : null}
                   </div>}
                 </section>
                 <section aria-label="Lifetime" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Lifetime</h2>
                   <RadioGroup value={ttl} onValueChange={value => { if (!busy) setTtl(value); }} aria-label="Lifetime">
-                    {API_CLIENT_TTLS.map((option, index) => <RadioItem key={option.value} index={index} value={option.value} label={option.label} />)}
+                    {ttls.map((option, index) => <RadioItem key={option.value} index={index} value={option.value} label={option.label} />)}
                   </RadioGroup>
                 </section>
                 {powerful ? <section aria-label="Confirm" className="flex flex-col gap-3">

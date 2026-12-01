@@ -34,6 +34,7 @@ import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type Pas
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
+import { mcpGrantRefusal, sliceProjectIds, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
 import { GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot } from '@gitspace/protocol-workspace';
 import {
@@ -1368,7 +1369,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       passkeys: this.passkeys.activeFor(config.user_id, principalId).map((passkey) => ({ credentialId: passkey.credentialId, label: passkey.label, createdAt: new Date(passkey.createdAt).toISOString(), lastUsedAt: iso(passkey.lastUsedAt) })),
       mcpClients: connections.filter((row) => theirs(row.device_id)).flatMap((row) => {
         const record = this.deviceGrant(row.device_id);
-        return record ? [{ connectionId: row.id, label: row.label, capabilities: [...record.invite.invite.capabilities], createdAt: row.created_at, expiresAt: iso(deviceGrantExpiresAt(record)), oauth: row.oauth_json !== null }] : [];
+        return record ? [{ connectionId: row.id, label: row.label, capabilities: [...record.invite.invite.capabilities], projectIds: sliceProjectIds(record.invite.invite.scope)?.slice() ?? null, createdAt: row.created_at, expiresAt: iso(deviceGrantExpiresAt(record)), oauth: row.oauth_json !== null }] : [];
       }),
     };
   }
@@ -1942,6 +1943,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { status: 'ok', value: { connectionId } };
   }
 
+  /** The most `principalId` may grant an MCP client, from their account role here and their project roles in the
+   * index; null for a person who is not active. */
+  private async mcpSliceCeiling(principalId: string): Promise<SliceCeiling | null> {
+    const accountRole = this.activeRole(principalId);
+    const config = this.config();
+    if (!accountRole || !config) return null;
+    return accountObject(this.env.USER_PROJECTS, config.user_id).sliceCeiling({ principalId, accountRole });
+  }
+
   /** Browser-only setup; no signing material is ever returned to the caller. Every change advances one revision, and is
    * refused when the browser read an older one. Creating a connection with a powerful permission spends an
    * `mcp-token.create` step-up naming its invitation; rotating keeps the connection's grant, so it needs none. */
@@ -1955,7 +1965,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
     this.fillMcpConnectionPrincipals();
-    if (input.operation === 'status') return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
+    if (input.operation === 'status') {
+      const ceiling = await this.mcpSliceCeiling(authorized.value.principalId);
+      return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), ...(ceiling ? { ceiling } : {}) } };
+    }
     // The body passed its operation's schema above; each branch reads it typed.
     const create = input.operation === 'create' ? mcpAccessCreateRequestSchema.parse(raw) : null;
     const change = input.operation === 'create' ? null : mcpAccessConnectionRequestSchema.parse(raw);
@@ -1970,6 +1983,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         || invite.invite.userId !== config.user_id || invite.invite.kind !== 'client' || invite.invite.canDelegate) {
         return publicError('RPC_FORBIDDEN', 'MCP requires a non-delegating client invitation from this browser');
       }
+      const ceiling = await this.mcpSliceCeiling(authorized.value.principalId);
+      const refused = ceiling ? mcpGrantRefusal(invite.invite, ceiling) : 'Only an active person can grant an MCP client';
+      if (refused) return publicError('MCP_SLICE_REFUSED', refused);
       const { binding, sealedKey } = await this.mintMcpClient(invite, label, config.vault_key);
       const token = newToken();
       const tokenHash = await this.mcpTokenHash(token);
@@ -2053,6 +2069,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       mintClient: (invite, label, vaultKey) => this.mintMcpClient(invite, label, vaultKey),
       recordConnection: (input) => this.recordMcpConnection(input),
       revokeDevice: (deviceId) => { this.recordDeviceRevocation(deviceId); },
+      sliceCeiling: (principalId) => this.mcpSliceCeiling(principalId),
     }));
     return this.mcpAuthorizationServer;
   }

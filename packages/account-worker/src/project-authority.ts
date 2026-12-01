@@ -30,6 +30,7 @@ import { accountLiveKey, liveClientMessageSchema, liveKeyId, liveNoticeSchema, M
 import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { sliceCeiling, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
 import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
@@ -589,6 +590,14 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (viewer.accountRole === 'owner') return listed;
     const projects = this.memberships(viewer.principalId);
     return listed.filter((project) => projects.has(project.id));
+  }
+
+  /** The most `viewer` may grant an MCP client (`sliceCeiling`): their active projects, each with their role there. */
+  sliceCeiling(viewer: ProjectViewer): SliceCeiling {
+    const memberOf = this.memberships(viewer.principalId);
+    return sliceCeiling({ accountRole: viewer.accountRole, memberships: this.visibleProjects(viewer, 'active').map((project) => ({
+      projectId: project.id, projectName: project.name, role: this.projectRole(viewer.accountRole === 'owner' ? DEFAULT_PROJECT_ROLES.lead.id : memberOf.get(project.id) ?? DEFAULT_PROJECT_ROLES.viewer.id),
+    })) });
   }
 
   /** The projects an Admin is not in, by name, with how many people have a row in each; Owners, who are in every

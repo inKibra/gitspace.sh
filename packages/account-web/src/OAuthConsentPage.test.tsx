@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { STEP_UP_HEADER, type DeviceCapability, type DeviceScope, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { MCP_OAUTH_CONSENT_API, mcpOAuthConsentDecisionSchema, type McpOAuthConsentView } from '@gitspace/protocol/mcp-authorization';
+import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
+import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import type { StepUp } from './passkeys.js';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 
@@ -92,6 +94,13 @@ async function type(input: HTMLInputElement, value: string) {
   await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 
+it('falls back to the account-wide picker, lifetimes included, when the server sends no ceiling', async () => {
+  await render();
+  expect(control('radio', 'Until revoked').getAttribute('aria-checked')).toBe('false');
+  expect(control('checkbox', 'Fleet').getAttribute('aria-disabled')).toBe('false');
+  expect(container.querySelector('[data-capability-refusal]')).toBeNull();
+});
+
 it('shows who asks and where the answer goes, ticks what the app asked for, and allows exactly what the person leaves ticked', async () => {
   await render();
   expect(container.querySelector('[data-oauth-client-name]')?.textContent).toBe('Agents');
@@ -158,4 +167,37 @@ it('asks for the passkey on Allow when a powerful permission is ticked, and take
   expect(container.textContent).toContain('Recovery key accepted.');
   await press(button('Allow'));
   expect(decisions.at(-1)?.stepUp).toBe('mcp-oauth.grant:gsr_answer');
+});
+
+it('offers a Member only their projects with their role there, disables what their roles refuse with the reason, and requires an expiry', async () => {
+  view = {
+    ...view, requestedCapabilities: ['rpc.read', 'fleet.control', 'lifecycle.control'],
+    ceiling: sliceCeiling({ accountRole: 'member', memberships: [
+      { projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.designer },
+      { projectId: 'pantry-2', projectName: 'Pantry', role: DEFAULT_PROJECT_ROLES.engineer },
+    ] }),
+  };
+  await render();
+  expect(control('radio', 'Whole account').getAttribute('aria-disabled')).toBe('true');
+  expect(control('radio', 'Only the projects I choose').getAttribute('aria-checked')).toBe('true');
+  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Your account role (Member) can\'t grant the whole account: pick projects');
+  await press(control('radio', 'Whole account'));
+  expect(control('radio', 'Whole account').getAttribute('aria-checked')).toBe('false');
+  expect(container.querySelector('input[placeholder="Project name"]')).toBeNull();
+
+  expect(control('checkbox', 'Fleet').getAttribute('aria-disabled')).toBe('true');
+  expect(control('checkbox', 'Fleet').getAttribute('aria-checked')).toBe('false');
+  expect(container.querySelector('[data-capability-refusal="fleet.control"]')?.textContent).toBe('Your account role (Member) can\'t grant fleet.control: only Owners and Admins can');
+  await press(control('checkbox', 'Orchard · Designer'));
+  expect(control('checkbox', 'Lifecycle control').getAttribute('aria-disabled')).toBe('true');
+  expect(container.querySelector('[data-capability-refusal="lifecycle.control"]')?.textContent).toBe('Your project role in Orchard (Designer) can\'t approve environment requests');
+  await press(control('checkbox', 'Pantry · Engineer'));
+  expect(control('checkbox', 'Lifecycle control').getAttribute('aria-checked')).toBe('true');
+  await press(control('checkbox', 'Pantry · Engineer'));
+
+  expect(control('radio', '30 days').getAttribute('aria-checked')).toBe('true');
+  expect(container.querySelector('[role="radio"][aria-label="Until revoked"]')).toBeNull();
+  await press(control('radio', '1 year'));
+  await press(button('Allow'));
+  expect(api.drafts).toEqual([{ label: 'Agents', scope: { kind: 'project', projectId: 'orchard-1' }, capabilities: ['rpc.read'], ttlMs: 365 * 86_400_000 }]);
 });

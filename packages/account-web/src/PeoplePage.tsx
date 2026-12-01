@@ -129,6 +129,15 @@ function noticeTitle(notice: PrincipalNotice): string {
   }
 }
 
+/** An MCP client's projects as the viewer may name them: the whole account, or the projects they see and how many
+ * others. */
+function clientSlice(projectIds: readonly string[] | null, projects: readonly PersonProjectRole[]): string {
+  if (projectIds === null) return 'Whole account';
+  const named = projectIds.flatMap((projectId) => projects.find((entry) => entry.projectId === projectId)?.project ?? []);
+  const others = projectIds.length - named.length;
+  return [...named, ...(others > 0 ? [`${others} other project${others === 1 ? '' : 's'}`] : [])].join(', ') || 'No project';
+}
+
 /** One person's page: presence, roles, and what they've connected, each with Revoke for them, and for Owners and Admins
  * (Owners' only for Owners). */
 export function PersonPage({ viewer, person, projects, presence, connections, notices, place, error, now, onBack, onConfigure, onRevoke }: PersonPageProps): ReactElement {
@@ -155,7 +164,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
         { kind: 'passkey', id: passkey.credentialId, label: passkey.label })) },
     { key: 'mcp', title: 'MCP clients', icon: <Terminal width={16} height={16} strokeWidth={1.5} />, empty: 'No MCP client.',
       rows: connections.mcpClients.map((client) => row(client.connectionId, client.label,
-        `${client.oauth ? 'Signed in with OAuth' : 'Token'} · ${client.capabilities.join(', ')} · ${client.expiresAt ? `expires ${formatRelativeTime(new Date(client.expiresAt), now)}` : 'no expiry'}`,
+        `${client.oauth ? 'Signed in with OAuth' : 'Token'} · ${clientSlice(client.projectIds, projects)} · ${client.capabilities.join(', ')} · ${client.expiresAt ? `expires ${formatRelativeTime(new Date(client.expiresAt), now)}` : 'no expiry'}`,
         { kind: 'mcp-client', id: client.connectionId, label: client.label })) },
     { key: 'plugins', title: 'Plugin sign-ins', icon: <Link03 width={16} height={16} strokeWidth={1.5} />, empty: 'No plugin sign-in.',
       rows: connections.pluginSignIns.map((plugin) => row(plugin.connectionId, plugin.label,

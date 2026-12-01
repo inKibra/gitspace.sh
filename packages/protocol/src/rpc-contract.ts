@@ -1863,12 +1863,12 @@ export const listPresenceContract = gitspaceRpc
 const PersonCredentialKindCodec = wire.enum(['device', 'passkey', 'mcp-client', 'plugin']);
 /** What a person has connected, each revocable from their page. `devices`: their active browsers and other device
  * grants, `lastUsed` when a tab of theirs last connected, `current` for the device asking. `mcpClients`: their MCP
- * connections (`oauth` when the client signed in through OAuth). `pluginSignIns`: their Composio plugins, and plugins
- * holding an OAuth sign-in. */
+ * connections (`oauth` when the client signed in through OAuth; `projectIds` its slice, null for the whole account).
+ * `pluginSignIns`: their Composio plugins, and plugins holding an OAuth sign-in. */
 export const PersonConnectionsCodec = wire.object({
   devices: wire.array(wire.object({ deviceId: wire.string, kind: wire.enum(['browser', 'client']), label: wire.string, boundAt: wire.string, lastUsed: wire.nullable(wire.string), current: wire.boolean })),
   passkeys: wire.array(wire.object({ credentialId: wire.string, label: wire.string, createdAt: wire.string, lastUsedAt: wire.nullable(wire.string) })),
-  mcpClients: wire.array(wire.object({ connectionId: wire.string, label: wire.string, capabilities: wire.array(wire.string), createdAt: wire.string, expiresAt: wire.nullable(wire.string), oauth: wire.boolean })),
+  mcpClients: wire.array(wire.object({ connectionId: wire.string, label: wire.string, capabilities: wire.array(wire.string), projectIds: wire.nullable(wire.array(wire.string)), createdAt: wire.string, expiresAt: wire.nullable(wire.string), oauth: wire.boolean })),
   pluginSignIns: wire.array(wire.object({ connectionId: wire.string, label: wire.string, via: wire.enum(['composio', 'oauth']), status: wire.string })),
 });
 export type PersonConnections = InputOf<typeof PersonConnectionsCodec>;

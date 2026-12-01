@@ -54,7 +54,10 @@ it('opens only the viewer\'s own page for a Member, and says when presence is li
 const connections: PersonConnections = {
   devices: [{ deviceId: 'device-laptop', kind: 'browser', label: 'Laptop', boundAt: '2026-11-20T00:00:00Z', lastUsed: '2026-11-30T11:00:00Z', current: false }, { deviceId: 'device-here', kind: 'browser', label: 'Studio Chrome', boundAt: '2026-11-21T00:00:00Z', lastUsed: null, current: true }],
   passkeys: [{ credentialId: 'yubikey', label: 'YubiKey', createdAt: '2026-11-20T00:00:00Z', lastUsedAt: null }],
-  mcpClients: [{ connectionId: 'desk', label: 'Desk CLI', capabilities: ['rpc.read'], createdAt: '2026-11-20T00:00:00Z', expiresAt: null, oauth: false }],
+  mcpClients: [
+    { connectionId: 'desk', label: 'Desk CLI', capabilities: ['rpc.read'], projectIds: ['crumb', 'ledger'], createdAt: '2026-11-20T00:00:00Z', expiresAt: null, oauth: false },
+    { connectionId: 'agent', label: 'Agent', capabilities: ['rpc.read', 'rpc.write'], projectIds: null, createdAt: '2026-11-20T00:00:00Z', expiresAt: null, oauth: true },
+  ],
   pluginSignIns: [{ connectionId: 'orchard', label: 'Orchard', via: 'oauth', status: 'ready' }],
 };
 const page = (props: Partial<PersonPageProps>): PersonPageProps => ({
@@ -72,6 +75,12 @@ it('lets an Admin revoke each thing a Member connected, but never the browser as
   expect(revoke('Studio Chrome').closest('[data-refused]')?.getAttribute('data-refused')).toBe('This is the browser you’re using: sign out here instead');
   await act(() => revoke('YubiKey').click());
   expect(onRevoke).toHaveBeenCalledWith({ kind: 'passkey', id: 'yubikey', label: 'YubiKey' });
+});
+
+it('shows each MCP client\'s slice: the projects the viewer sees by name, the rest counted, or the whole account', async () => {
+  await act(() => root.render(<PersonPage {...page({})} />));
+  expect(container.textContent).toContain('Token · Crumb, 1 other project · rpc.read');
+  expect(container.textContent).toContain('Signed in with OAuth · Whole account · rpc.read, rpc.write');
 });
 
 it('shows an Admin an Owner\'s connections with every Revoke refused, and a person their own notices', async () => {

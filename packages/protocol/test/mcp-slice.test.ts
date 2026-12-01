@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
-import { sliceCeiling, sliceRefusal } from '../src/mcp-slice.js';
+import { MCP_GRANT_TTL, mcpGrantRefusal, sliceCeiling, sliceCeilingSchema, sliceRefusal } from '../src/mcp-slice.js';
 import { DEFAULT_PROJECT_ROLES } from '../src/teams.js';
+import type { DeviceCapability, DeviceScope } from '../src/device-grant.js';
 
 const crumb = { projectId: 'crumb', projectName: 'Crumb', role: DEFAULT_PROJECT_ROLES.designer };
 const loaf = { projectId: 'loaf', projectName: 'Loaf', role: DEFAULT_PROJECT_ROLES.engineer };
@@ -40,5 +41,22 @@ describe('MCP slice ceiling', () => {
       { id: 'crumb', name: 'Crumb', roleName: 'Designer' },
       { id: 'loaf', name: 'Loaf', roleName: 'Engineer' },
     ]);
+  });
+
+  it('lets an Owner in no project yet grant the whole account with project capabilities', () => {
+    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.write', 'operator.decide'] }, sliceCeiling({ accountRole: 'owner', memberships: [] }))).toBeNull();
+  });
+
+  it('refuses a grant without an expiry within a year, or for one workspace, and survives the wire', () => {
+    const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb] });
+    const scope: DeviceScope = { kind: 'project', projectId: 'crumb' };
+    const capabilities: DeviceCapability[] = ['rpc.read'];
+    const grant = { scope, capabilities, grantTtlMs: MCP_GRANT_TTL.defaultMs };
+    expect(mcpGrantRefusal(grant, ceiling)).toBeNull();
+    expect(mcpGrantRefusal({ ...grant, grantTtlMs: null }, ceiling)).toBe('An MCP client grant needs an expiry, at most 1 year away');
+    expect(mcpGrantRefusal({ ...grant, grantTtlMs: MCP_GRANT_TTL.maxMs + 1 }, ceiling)).toBe('An MCP client grant needs an expiry, at most 1 year away');
+    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'workspace', workspaceId: 'crumb-1' } }, ceiling)).toBe('An MCP client grant covers the account or its projects, not one workspace');
+    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'user' } }, ceiling)).toBe("Your account role (Member) can't grant the whole account: pick projects");
+    expect(sliceCeilingSchema.parse(JSON.parse(JSON.stringify(ceiling)))).toEqual(ceiling);
   });
 });

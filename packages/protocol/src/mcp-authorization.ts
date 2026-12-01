@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { deviceCapabilitySchema, signedDeviceInviteSchema } from './device-grant.js';
+import { sliceCeilingSchema } from './mcp-slice.js';
 
 /**
  * OAuth for the account's `/mcp` (docs/GITSPACE-MCP-CAPABILITY-MATRIX.md, "OAuth"): the consent page and its API.
@@ -43,6 +44,8 @@ export const mcpOAuthConsentViewSchema = z.object({
   /** Its `scope`, as capabilities; scopes GitSpace does not know are left out. */
   requestedCapabilities: z.array(deviceCapabilitySchema),
   expiresAt: z.number().int(),
+  /** The most the signed-in person may grant (`sliceCeiling`); absent from a server that predates it. */
+  ceiling: sliceCeilingSchema.optional(),
 }).strict();
 export type McpOAuthConsentView = z.infer<typeof mcpOAuthConsentViewSchema>;
 
