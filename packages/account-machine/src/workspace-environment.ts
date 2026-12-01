@@ -12,6 +12,7 @@ import {
   type EnvironmentLifecycleAuthority, type LifecyclePhase, type LifecycleRun, type LifecycleRunPhase, type LifecycleState, type LifecycleRunRequest,
 } from '@gitspace/protocol-environment';
 import type { EffectiveSecretMetadata } from '@gitspace/protocol';
+import { redactKnown } from '@gitspace/protocol/redact';
 import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyclePlanStep } from './workspace-hub.js';
 import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
@@ -337,13 +338,15 @@ export class WorkspaceEnvironmentManager {
     let failure: unknown;
     let logPending = '';
     const scriptLog = new LifecycleLogReader({ ids: planned.map((execution) => execution.id), outputLimit: Math.min(16_000, Math.floor(64_000 / Math.max(1, planned.length))) });
+    // The run's materialized secret values: redacted from its output (`redactKnown`) and refused as bindings.
     let redactions: string[] = [];
+    const sanitize = (output: string) => sanitizeLifecycleOutput(redactKnown(output, redactions));
     let retainedLogCharacters = 256;
     let incidents: LifecycleIncident[] | undefined;
     // A failed progress write is reported on the run's next write; refusals end the run.
     const reportTransportFailure = (error: unknown): void => {
       if (environmentFailure(error)) throw error;
-      incidents ??= [{ id: `${runId}:transport`, kind: 'transport', occurredAt: new Date().toISOString(), message: sanitizeLifecycleOutput(error instanceof Error ? error.message : String(error), redactions), failure: null }];
+      incidents ??= [{ id: `${runId}:transport`, kind: 'transport', occurredAt: new Date().toISOString(), message: sanitize(error instanceof Error ? error.message : String(error)), failure: null }];
     };
     this.active.set(runId, {
       projectId: current.projectId, spaceId, terminalName, ...(workingDirectory ? { directory: workingDirectory } : {}),
@@ -353,7 +356,7 @@ export class WorkspaceEnvironmentManager {
     try {
       const definition = (await this.authority.listProjectWorkspaces(current.projectId)).find((workspace) => workspace.id === spaceId && workspace.projectId === current.projectId);
       secretValues = secretNames.length ? await this.secrets?.materializeProjectSecrets(current.projectId, secretNames, space.kind === 'base' ? null : space.id, { principalId: request?.principalId ?? null, channel: 'script', purpose: phase }) ?? {} : {};
-      redactions = Object.values(secretValues).filter(Boolean).sort((left, right) => right.length - left.length);
+      redactions = Object.values(secretValues);
       retainedLogCharacters = Math.max(256, ...redactions.map((value) => value.length));
       if (secretNames.some((name) => secretValues[name] === undefined)) throw new EnvironmentError('MissingSecret', 'Project secret materialization is unavailable');
       await writeFile(join(directory, 'output.json'), JSON.stringify({ bindings: {} }), { mode: 0o600 });
@@ -407,7 +410,7 @@ export class WorkspaceEnvironmentManager {
         interactive: acceptedRun.interactive ?? false,
         onStarted: async () => { launched = true; await enforceStop(); },
         onOutput: async (output) => {
-          const sanitized = sanitizeLifecycleOutput(logPending + output, redactions);
+          const sanitized = sanitize(logPending + output);
           const retained = retainedLogCharacters;
           const safeLength = Math.max(0, sanitized.length - retained);
           logPending = sanitized.slice(safeLength);
@@ -441,7 +444,6 @@ export class WorkspaceEnvironmentManager {
         failure = environmentFailure(error) ? error : new EnvironmentError('ExecutionFailed', `Signed caller registration failed: ${error instanceof Error ? error.message : String(error)}`, { runId });
       }
     }
-    const sanitize = (output: string) => sanitizeLifecycleOutput(output, redactions);
     const finalLog = sanitize(logPending);
     for (let offset = 0; offset < finalLog.length; offset += 16_000) {
       const chunk = finalLog.slice(offset, offset + 16_000);

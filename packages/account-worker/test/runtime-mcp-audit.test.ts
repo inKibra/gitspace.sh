@@ -67,7 +67,7 @@ async function logged(from: string) {
 test('the Owner\'s turn calls the team\'s connection as the Owner, with one mcp.call row in the account audit log', async () => {
   const { projectId, workspaceId, connectionId, connections } = await granted();
   const from = new Date().toISOString();
-  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID));
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set());
   expect(await mcp.discover({})).toEqual([{ connectionId, label: 'Orchard', transport: 'http', machineId: null }]);
   const result = await mcp.invoke({ connectionId, name: 'pick', arguments: {} });
   expect(JSON.stringify(result.value)).toContain('picked');
@@ -83,7 +83,7 @@ test('a Member\'s turn calling the team\'s connection is audited as the Member, 
   const { projectId, workspaceId, connectionId, connections } = await granted();
   const member = `p-member-${crypto.randomUUID()}`;
   const from = new Date().toISOString();
-  await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member, 'Quill Desktop')).invoke({ connectionId, name: 'pick', arguments: {} });
+  await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member, 'Quill Desktop'), new Set()).invoke({ connectionId, name: 'pick', arguments: {} });
   expect(await logged(from)).toEqual([
     { action: 'mcp.call', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { connectionId, connection: 'Orchard', tool: 'pick', outcome: 'succeeded' } },
   ]);
@@ -101,34 +101,36 @@ test('a turn lists its starter\'s connections and the other holders\', the start
   const starterOrchard = await connect(projectId, starter, 'Orchard');
   const grove = await connect(projectId, holder, 'Grove', `${URL_}/grove`);
   const hidden = await connect(projectId, outsider, 'Hedge', `${URL_}/hedge`);
-  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(starter));
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(starter), new Set());
   expect(z.array(z.object({ connectionId: z.string() })).parse(await mcp.discover({})).map(entry => entry.connectionId)).toEqual([starterOrchard, grove]);
   expect(JSON.stringify((await mcp.invoke({ connectionId: grove, name: 'pick', arguments: {} })).value)).toContain('picked');
   await expect(mcp.invoke({ connectionId: hidden, name: 'pick', arguments: {} })).rejects.toThrow('MCP connection is not granted to this workspace');
   // A system turn uses the team's only.
-  expect(z.array(z.object({ connectionId: z.string() })).parse(await createCloudRuntimeMcp(env, { projectId, workspaceId }, { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true }).discover({})).map(entry => entry.connectionId)).toEqual([team]);
+  expect(z.array(z.object({ connectionId: z.string() })).parse(await createCloudRuntimeMcp(env, { projectId, workspaceId }, { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true }, new Set()).discover({})).map(entry => entry.connectionId)).toEqual([team]);
 });
 
 test('a tool call whose mcp.call row cannot be written still answers its result, and the failure is logged', async () => {
   const { projectId, workspaceId, connectionId } = await granted();
   vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit').mockImplementation(() => { throw new Error('audit outbox unavailable'); });
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const result = await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID)).invoke({ connectionId, name: 'pick', arguments: {} });
+  const result = await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID), new Set()).invoke({ connectionId, name: 'pick', arguments: {} });
   expect(JSON.stringify(result.value)).toContain('picked');
   expect(errors.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringContaining('"event":"audit_append_failed","action":"mcp.call"'));
 });
 
-test('a header binding reaches the server as the person who made the connection, one secret.use row per value, the value redacted from the result; a rule that excludes that person refuses it', async () => {
+test('a header binding reaches the server as the person who made the connection, one secret.use row per value, the value redacted from the result and kept as delivered; a rule that excludes that person refuses it', async () => {
   const { projectId, workspaceId } = await granted();
   const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
   await secrets.put({ projectId, name: 'ORCHARD_KEY', value: 'orchard-key-value', updatedBy: env.ACCOUNT_ID });
   const connectionId = await connect(projectId, env.ACCOUNT_ID, 'Keyed', URL_, [{ name: 'x-orchard-key', secret: { source: 'project', name: 'ORCHARD_KEY' } }]);
   const member = `p-member-${crypto.randomUUID()}`;
   const from = new Date().toISOString();
-  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member, 'Quill Desktop'));
+  const delivered = new Set<string>();
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member, 'Quill Desktop'), delivered);
   const text = JSON.stringify((await mcp.invoke({ connectionId, name: 'pick', arguments: {} })).value);
   expect(text).toContain('picked with [redacted]');
   expect(text).not.toContain('orchard-key-value');
+  expect([...delivered]).toEqual(['orchard-key-value']);
   expect(await logged(from)).toEqual([
     { action: 'mcp.call', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { connectionId, connection: 'Keyed', tool: 'pick', outcome: 'succeeded' } },
     { action: 'secret.use', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { name: 'ORCHARD_KEY', scope: 'project', channel: 'connection', connection: 'Keyed' } },

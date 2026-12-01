@@ -2,6 +2,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { executeMcpStdio } from '@gitspace/supervisor';
 import type { McpAuditEvent, McpConnection, McpConnectionStatus, ProjectMcpGrant } from '@gitspace/protocol';
+import { redactKnown } from '@gitspace/protocol/redact';
 import type { SecretUse } from './cloud-space-authority.js';
 
 export interface MachineMcpAuthority {
@@ -51,11 +52,7 @@ export class MachineMcpCoordinator {
       if (value === undefined) throw new Error('MCP project secret is unavailable');
       return [binding.name, value];
     }));
-    const redact = (value: unknown) => {
-      let text = JSON.stringify(value);
-      for (const secret of Object.values(values)) if (secret) text = text.replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]');
-      return JSON.parse(text) as unknown;
-    };
+    const redact = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, Object.values(values)) : child));
     const event = { projectId: input.projectId, connectionId: connection.id, type: 'tool-invocation' as const, toolName: args.name ?? null, message: null };
     try {
       if (input.operation === 'invoke') await this.appendAudit({ ...event, outcome: 'started' });

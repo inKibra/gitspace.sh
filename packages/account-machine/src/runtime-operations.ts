@@ -13,6 +13,7 @@ import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, Run
 import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { workspaceProcessVisible } from './workspace-process.js';
 import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-attribution.js';
+import { redactKnown } from '@gitspace/protocol/redact';
 import type { GitHubAttemptAccess } from './github-credential-helper.js';
 
 
@@ -34,6 +35,9 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
 /** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
  * as its person (`github` on its dispatch) reaches GitHub as them. */
 export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess }): Record<string, ExecutorOperationHandler> {
+  // Every secret value delivered to a bash command here (`GH_TOKEN`), kept in memory: a command's result and any
+  // command's background logs are redacted for all of them (`redactKnown`).
+  const delivered = new Set<string>();
   return {
     // Fetches into a private ref and publishes from there: the base checkout's HEAD, index and branches never change.
     // The first repository's project repository is `project-<projectId>`; another's is the base workspace's copy of it.
@@ -107,10 +111,11 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       ]).parse(dispatch.args);
       if ('command' in args) {
         const checkout = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
-        const own = dispatch.github ? personGitHubEnvironment(checkout, await options.github.attempt(local.attachment, dispatch.attemptId)) : checkout;
-        const env = commitAttributionEnvironment(dispatch, own, options.commitHooks);
+        const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
+        if (github?.token) delivered.add(github.token);
+        const env = commitAttributionEnvironment(dispatch, github ? personGitHubEnvironment(checkout, github) : checkout, options.commitHooks);
         const result = await runSupervisorCommand({ application: '/bin/bash', args: ['-c', args.command], cwd: args.cwd ? await checkoutPath(local.rootPath, args.cwd) : local.rootPath, env, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
-        return [{ type: 'text', text: JSON.stringify(result) }];
+        return [{ type: 'text', text: JSON.stringify({ ...result, output: redactKnown(result.output, delivered) }) }];
       }
       const client = await daemonClientForProject(local.rootPath);
       const name = `exec-${createHash('sha256').update(`${args.attemptId}:0`).digest('hex').slice(0, 40)}`;
@@ -118,7 +123,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       if (described.op !== 'describe' || described.daemon.owner !== args.attemptId) throw new Error('No background command with that id in this workspace');
       const result = args.op === 'cancel' ? await client.request({ op: 'stop', name, timeoutMs: 5000 }, signal)
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
-      return [{ type: 'text', text: JSON.stringify(result) }];
+      return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
     proc: machineProcessOperation(options),
   };

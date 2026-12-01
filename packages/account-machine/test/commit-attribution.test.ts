@@ -118,7 +118,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
   }
 }, 30_000);
 
-test('a command sent as its person carries their GH_TOKEN, and git asks only their helper for github.com', async () => {
+test('a command sent as its person carries their GH_TOKEN, redacted from its output, and git asks only their helper for github.com', async () => {
   const root = mkdtempSync(join(tmpdir(), 'person-github-'));
   const repo = join(root, 'repo');
   const env = { PATH: Bun.env.PATH ?? '', HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
@@ -154,7 +154,9 @@ test('a command sent as its person carries their GH_TOKEN, and git asks only the
   try {
     const person = await run('as-person', { principal: turn.principal, github: { mode: 'person' } });
     expect(person).toMatchObject({ exitCode: 0 });
-    expect(JSON.stringify(person)).toContain('token=github_pat_person');
+    // The command saw the delivered token; its output carries it redacted.
+    expect(JSON.stringify(person)).toContain('token=[redacted]');
+    expect(JSON.stringify(person)).not.toContain('github_pat_person');
     // Only the person's helper answers, and git names the repository to it.
     expect(JSON.stringify(person)).toContain('path seen acme-labs/widgets.git');
     expect(JSON.stringify(person)).toContain('password=person-token');

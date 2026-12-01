@@ -257,10 +257,10 @@ export function assertEnvironmentExecutionReady(input: {
   for (const name of input.effective.values) if (input.bundle.values[name]?.required && !input.values[name]) throw new EnvironmentError('MissingValue', `Required environment value ${name} is missing`, { name });
   for (const name of input.effective.secrets) if (!input.configuredSecrets.includes(name)) throw new EnvironmentError('MissingSecret', `Required environment secret ${name} is missing`, { name });
 }
-export function sanitizeLifecycleOutput(output: string, secrets: readonly string[] = []): string {
-  let result = output;
-  for (const secret of secrets) if (secret) result = result.replaceAll(secret, '[REDACTED]');
-  return result.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gu, '[REDACTED PRIVATE KEY]')
+/** `output` without credentials matched by pattern (private keys, bearer and basic headers, `token=`-style assignments,
+ * URL passwords, well-known token formats). Known delivered values are redacted by the caller (`redactKnown`). */
+export function sanitizeLifecycleOutput(output: string): string {
+  return output.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gu, '[REDACTED PRIVATE KEY]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/giu, '$1 [REDACTED]')
     .replace(/((?:password|secret|token|api[_-]?key|credential)\s*[=:]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s&,;]+)/giu, '$1[REDACTED]')
     .replace(/(:\/\/[^/\s:@]+:)[^/\s@]+@/gu, '$1[REDACTED]@')

@@ -6,6 +6,7 @@ import { streamCursorSchema, type StreamEvent } from '@gitspace/protocol-sync';
 import { ProtectedTerminalTail, TerminalSnapshotJournal, type TerminalSnapshot } from './terminal-stream.js';
 import { PROTECTED_LIFECYCLE_SOCKET, protectedLifecycleLive, protectedLifecycleWrapper, sendProtectedLifecycleInput } from './protected-lifecycle.js';
 import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, type ProtectedTerminalBatch } from '@gitspace/protocol';
+import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { checkoutTerminalEnvironment, inheritedCommandEnvironment } from '@gitspace/runtime-machine';
 import {
@@ -366,9 +367,9 @@ export class WorkspaceHubTerminalCoordinator {
       const emit = text => { writeFileSync(log, text); process.stdout.write(text); };
       const names = ${JSON.stringify(Object.keys(env))};
       const childEnv = Object.fromEntries(names.map(name => [name, process.env[name] ?? '']));
-      const secrets = ${JSON.stringify(options.redactNames ?? [])}.map(name => childEnv[name]).filter(Boolean).sort((a, b) => b.length - a.length);
+      const secrets = ${JSON.stringify(options.redactNames ?? [])}.map(name => childEnv[name]).filter(Boolean);
       const retained = Math.max(256, ...secrets.map(value => value.length));
-      const clean = value => secrets.reduce((text, secret) => text.split(secret).join('[redacted]'), value)
+      const clean = value => (${redactKnown.toString()})(value, secrets)
         .replace(/(https?:\\/\\/)[^\\s/@]+:[^\\s/@]+@/g, '$1[redacted]@');
       const child = Bun.spawn(['/bin/sh', '-c', ${JSON.stringify(`exec 2>&1\n${plan}`)}], {cwd: ${JSON.stringify(scope.space.rootPath)}, env: childEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe'});
       let deadlineTimer;

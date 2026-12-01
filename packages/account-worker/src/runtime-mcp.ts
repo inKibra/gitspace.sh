@@ -1,4 +1,5 @@
 import type { McpConnection as PluginConnection } from '@gitspace/protocol';
+import { redactKnown } from '@gitspace/protocol/redact';
 import { personalPrincipals, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { deliverSecrets } from './secret-delivery.js';
@@ -12,12 +13,9 @@ import type { RuntimeIdentity } from './runtime-services.js';
 type RuntimeJson = z.infer<typeof RuntimeJsonSchema>;
 
 const request = z.union([RuntimeMcpInvokeArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema.options[1]]);
-function redacted(value: unknown, secrets: string[]): RuntimeJson {
-  const text = JSON.stringify(value, (_key, child: unknown) => {
-    if (typeof child !== 'string') return child;
-    for (const secret of secrets) if (secret) child = (child as string).replaceAll(secret, '[redacted]');
-    return (child as string).replace(/\bBearer\s+[^\s,;]+/giu, 'Bearer [redacted]').replace(/([?&](?:access_token|api_key|token|secret)=)[^&#\s]*/giu, '$1[redacted]');
-  });
+function redacted(value: unknown, secrets: readonly string[]): RuntimeJson {
+  const text = JSON.stringify(value, (_key, child: unknown) => typeof child !== 'string' ? child
+    : redactKnown(child, secrets).replace(/\bBearer\s+[^\s,;]+/giu, 'Bearer [redacted]').replace(/([?&](?:access_token|api_key|token|secret)=)[^&#\s]*/giu, '$1[redacted]'));
   return RuntimeJsonSchema.parse(JSON.parse(text));
 }
 
@@ -33,8 +31,9 @@ function service(connection: PluginConnection): string {
 /** All credentials are resolved inside the account Worker; none enter tool arguments. A conversation acting as `actor`
  * uses its personal connections (`personalPrincipals`: the actor's, then the other holders') and the team's (the
  * account id's). Where two of them reach one service, the first wins: the actor's, so the turn's starter, then the
- * holder who has held longest, then the team. */
-export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson) {
+ * holder who has held longest, then the team. Each credential sent to a server is added to `delivered`, the
+ * workspace's set of values its tool results are redacted for. */
+export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson, delivered: Set<string>) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
   const connections = (principalId: string) => principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
@@ -85,6 +84,7 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
       ({ url, type } = transport);
     }
     const secrets = Object.values(headers);
+    for (const secret of secrets) delivered.add(secret);
     // Composio materializes its own credential; custom servers may answer with an OAuth challenge.
     const authProvider = connection.transport.type === 'composio' ? undefined : await mcpBackgroundAuth(env, connection.id);
     // The connection's own audit is kept in its owner's store under its owner. A finished call also writes one `mcp.call`

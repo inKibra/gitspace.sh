@@ -48,6 +48,7 @@ import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-
 import { principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { actingFor, lifecycleRequester, personalPrincipals } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { redactKnown } from '@gitspace/protocol/redact';
 import { COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
@@ -152,6 +153,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   // A stub per call: one that saw an error, such as the project object resetting for a release, stays broken.
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   const source = () => readInspectorContext(env, env.ACCOUNT_ID, identity.workspaceId, identity.projectId);
+  /** Every value this workspace's object delivered (MCP header bindings, `createCloudRuntimeMcp`), kept in memory: each
+   * tool result is redacted for all of them (`redactKnown`) before the runtime records it, so the transcript keeps the
+   * redacted result. Values a machine delivers (shell, lifecycle) are redacted on that machine. */
+  const delivered = new Set<string>();
+  function redactResult(result: RuntimeToolResult): RuntimeToolResult {
+    if (delivered.size === 0) return result;
+    const content = result.content.map(item => item.type === 'text' ? { ...item, text: redactKnown(item.text, delivered) } : item);
+    return result.status === 'failed' ? { ...result, content, error: { ...result.error, message: redactKnown(result.error.message, delivered) } } : { ...result, content };
+  }
   /** The project's workspaces as the board shows them, stack by stack in the sidebar's order; the base workspace is the
    * project agent's own. */
   const boardRows = async () => (await readProjectWorkspaces(env, identity.projectId)).flatMap(({ definition, board }) => definition.kind === 'worktree' ? [board] : []);
@@ -867,7 +877,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
-        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId));
+        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered);
         if (typeof args.connectionId === 'string' && await mcp.isStdio(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
@@ -1209,7 +1219,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   return {
     browser: browser.manage,
-    tools: { invoke, prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, images: options.images,
+    tools: { invoke: async input => redactResult(await invoke(input)), prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, images: options.images,
       // The project agent's turns carry the workspace board; a workspace agent's carry its stack board while it heads a
       // stack, and start with a Base line when its base changed, read from the cloud whether its checkout is there or on
       // a machine.
@@ -1238,7 +1248,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId)).isStdio(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered).isStdio(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.
