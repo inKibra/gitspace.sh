@@ -691,7 +691,8 @@ function GitSpaceProduct() {
   const devicesValue = useRetainedQueryValue(devicesQuery, 'devices');
   const revokeDevice = useResultMutation(rpcClient.devices.revoke);
   const [browserDevice, setBrowserDevice] = useState<BrowserDevice | null>(null);
-  useEffect(() => { void currentDevice().then(setBrowserDevice); }, []);
+  // Storage this browser cannot read leaves no device here: MCP clients cannot be managed, and the sign-in screen reports the storage error.
+  useEffect(() => { void currentDevice().then(setBrowserDevice, () => setBrowserDevice(null)); }, []);
   const currentBrowserView = devicesValue?.find(device => device.current);
   const canManageMcp = Boolean(browserDevice && currentBrowserView?.current && currentBrowserView.deviceId === browserDevice.deviceId && currentBrowserView.kind === 'browser' && currentBrowserView.active && currentBrowserView.scope === 'user' && currentBrowserView.capabilities.includes('devices.manage'));
   // Settings → Source reads the same status entry LiveWorkspace polls, and follows Back to default in it.

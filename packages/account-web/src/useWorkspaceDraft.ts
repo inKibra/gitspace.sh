@@ -31,7 +31,7 @@ export function useWorkspaceDraft(snapshot: RuntimeSnapshot, connected: boolean,
       else active.rejectRemote();
       active.setConnected(draft.success && latest.current.connected);
       setView({ key, controller: active, state: active.snapshot() });
-    });
+    }, () => { /* Storage this browser cannot read (private mode, blocked site data): no draft is kept, as with no device, and the sign-in screen reports the storage error. */ });
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('online', online);
     window.addEventListener('pagehide', pagehide);

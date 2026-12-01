@@ -31,7 +31,7 @@ export function SpeechProvider({ projectId, workspaceId, children }: { projectId
       if (!live || !device) return;
       setAccountId(device.userId);
       setOverride(storedVoice(device.userId));
-    });
+    }, () => { /* Storage this browser cannot read (private mode, blocked site data): the profile's voice stays, and the sign-in screen reports the storage error. */ });
     return () => { live = false; };
   }, []);
   const [clips] = useState(speechClips);

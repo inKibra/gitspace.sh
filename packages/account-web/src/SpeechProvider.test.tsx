@@ -3,6 +3,8 @@ import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_INFERENCE_PROFILE_ID, INFERENCE_PROFILE_VERSION, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
+import type * as DeviceModule from './device.js';
+import type * as DeviceSessionModule from './device-session.js';
 import { setCurrentDevice } from './device-session.js';
 import { InferenceContext, type InferenceController } from './InferenceContext.js';
 import { SpeechContext, type Speech } from './speech.js';
@@ -10,6 +12,14 @@ import { SpeechProvider, browserVoiceKey } from './SpeechProvider.js';
 
 const clip = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ status: 'ok' as const, value: { url: 'https://test.gitspace.sh/files/clip', durationMs: 2100, duration: 'measured' as const } })));
 vi.mock('./rpc-client.js', () => ({ rpcClient: { speech: { clip } } }));
+/** When set, this browser's device storage does not answer, as IndexedDB in a private window or with site data blocked. */
+const storage = vi.hoisted(() => ({ unreadable: false }));
+// A mock factory runs before this file's imports, so it reads the real modules through Vitest.
+vi.mock('./device-session.js', async (importOriginal) => {
+  const original = await importOriginal<typeof DeviceSessionModule>();
+  const { DeviceStorageError } = await vi.importActual<typeof DeviceModule>('./device.js');
+  return { ...original, currentDevice: () => storage.unreadable ? Promise.reject(new DeviceStorageError('This browser does not let GitSpace store its sign-in key.')) : original.currentDevice() };
+});
 
 const stamp = '2026-11-15T00:00:00.000Z';
 let root: Root;
@@ -23,6 +33,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   clip.mockClear();
   speech = null;
+  storage.unreadable = false;
   const keyPair = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
   setCurrentDevice({ deviceId: 'browser-1', label: 'Browser', publicKey: 'key', keyPair, enrolledAt: 0, userId: 'account-1', enrollUrl: 'https://test.gitspace.sh', canDelegate: false });
 });
@@ -55,6 +66,13 @@ it('speaks in the project profile’s voice until this browser picks another, an
   expect(speech?.voice?.id).toBe('cloudflare/aura-2-en:zeus');
   await act(async () => speech!.setBrowserVoice(null));
   expect(speech?.voice?.id).toBe('cloudflare/aura-2-en:athena');
+});
+
+it('keeps the project profile’s voice, raising nothing, when this browser’s storage cannot be read', async () => {
+  storage.unreadable = true;
+  window.localStorage.setItem(browserVoiceKey('account-1'), 'cloudflare/aura-2-en:zeus');
+  await render('cloudflare/aura-2-en:athena');
+  expect(speech?.voice).toEqual({ id: 'cloudflare/aura-2-en:athena', label: 'Athena' });
 });
 
 it('asks for a line once per voice and text, in the voice heard, and has no voice when the profile turned Speech off', async () => {

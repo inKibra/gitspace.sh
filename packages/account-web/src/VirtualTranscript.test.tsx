@@ -207,7 +207,8 @@ it('preserves tool expansion and drafts through virtual unmount and cache evicti
 });
 
 it('automatically renders complete text above 256 Ki characters and attachments inline', async () => {
-  const item: TranscriptItem = { id: 'row-0', type: 'message', role: 'user', text: 'A readable complete message.\n'.repeat(12_000), images: [{ mimeType: 'image/png', data: 'aW1hZ2U=' }] };
+  // One paragraph: rendered as 12,000 lines, the same text took about 3 seconds in happy-dom, one line break at a time.
+  const item: TranscriptItem = { id: 'row-0', type: 'message', role: 'user', text: 'A readable complete message. '.repeat(12_000), images: [{ mimeType: 'image/png', data: 'aW1hZ2U=' }] };
   const serialized = JSON.stringify(item);
   const items = [{ ...rows(0, 1)[0]!, truncated: true, contentRevision: 1, contentBytes: serialized.length }];
   const history = historyFor(items, { content: vi.fn(async (_id, offset) => ({
@@ -217,7 +218,7 @@ it('automatically renders complete text above 256 Ki characters and attachments 
   })) });
   await render(history);
   const complete = container.querySelector('[data-transcript-row="row-0"]')!;
-  // User messages render as Markdown, which drops the trailing line break.
+  // User messages render as Markdown, which drops the trailing space.
   expect(complete.textContent).toContain(item.text.trimEnd());
   expect(complete.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,aW1hZ2U=');
   expect(history.content).toHaveBeenCalledTimes(Math.ceil(serialized.length / TRANSCRIPT_CONTENT_CHARACTERS));
