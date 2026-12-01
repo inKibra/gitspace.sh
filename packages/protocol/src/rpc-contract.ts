@@ -974,6 +974,14 @@ export const destroyMachineContract = gitspaceRpc
   .errors({ MachineDiscardRequired: rpcErrors.machineDiscardRequired, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Removes a paired computer from the account; cloud machines are destroyed with `machine.destroy` instead. */
+export const removeMachineContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string }))
+  .output(wire.object({ machineId: wire.string, removed: wire.boolean }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 export const getGitIdentityContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -2793,6 +2801,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     sleep: sleepMachineContract,
     resume: resumeMachineContract,
     destroy: destroyMachineContract,
+    remove: removeMachineContract,
     image: { list: listCloudImagesContract, set: setCloudImageContract, retry: retryCloudImageContract, cancel: cancelCloudImageContract, recover: recoverCloudImageContract, defaults: { get: getCloudImageDefaultContract, set: setCloudImageDefaultContract } },
   },
   settings: {

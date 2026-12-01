@@ -6,6 +6,9 @@ import {
   verifyCredentialAuthorityGrant, type CredentialAuthorityGrant, type DeviceGrantRecord, type SignedCredentialAuthorityGrant,
 } from '@gitspace/protocol';
 import { domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/domains';
+import { RuntimeAttachInputSchema } from '@gitspace/protocol-runtime';
+import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
+import { parse, stringify } from 'devalue';
 import { CredentialVaultDO } from '../src/index.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 
@@ -140,5 +143,55 @@ describe('browser-approved machine pairing', () => {
     const grant = await approved(owner, revoked);
     await owner.vault.removeManagedDevice(grant.grant.machineId);
     expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: revoked.pairingId }, revoked.pairingId, machineKey))).status).toBe(403);
+  });
+});
+
+describe('removing a paired computer from the account', () => {
+  const services: AttachmentServices = {
+    seal: async () => 'test-sealed-execution-secret',
+    open: async () => { throw new Error('This fixture does not recover execution secrets'); },
+    dispatch: async () => { throw new Error('Removal must not dispatch tools'); },
+  };
+  function rpc(owner: TestAccount, path: string, input: unknown) {
+    const body = stringify({ v: 1, path, input });
+    const signature = signRpcRequest({ deviceId: owner.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: browserKey });
+    return SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': owner.userId, 'x-gitspace-device': signature } }))
+      .then(async (response) => parse(await response.text()));
+  }
+
+  it('detaches a paired machine, removes its device and catalog entry, and ends its relay authority', async () => {
+    const owner = await account();
+    const pairing = await created(owner);
+    const grant = await approved(owner, pairing);
+    const machineId = grant.grant.machineId;
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    const projectId = 'removal-project';
+    const workspaceId = 'removal-workspace';
+    const authority = env.PROJECT_AUTHORITY.getByName(`${owner.userId}:${projectId}`);
+    const project = await authority.bootstrap({ id: projectId, name: 'Removal', repositoryReference: null, baseBranch: 'main', createdBy: machineId });
+    await env.USER_PROJECTS.getByName(owner.userId).put(await authority.setProjectLifecycle(project.revision, 'active'));
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: workspaceId, branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const space = env.SPACE_AUTHORITY.getByName(`${owner.userId}:${workspaceId}`);
+    await space.runtimeSnapshot({ projectId, workspaceId });
+    await runInDurableObject(space, async (_instance, state) => {
+      await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    expect((await space.runtimeMachineAttachments(machineId)).some((item) => item.state !== 'detached')).toBe(true);
+    const relayAuthority = () => SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, capability: 'space.control' }) });
+    expect((await relayAuthority()).status).toBe(200);
+
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect((await space.runtimeMachineAttachments(machineId)).every((item) => item.state === 'detached')).toBe(true);
+    expect(await env.FLEET_CATALOG.getByName(owner.userId).getMachine(machineId)).toBeNull();
+    expect((await relayAuthority()).status).toBe(401);
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: false } });
+  });
+
+  it('refuses a cloud machine and leaves it in the catalog', async () => {
+    const owner = await account();
+    const catalog = env.FLEET_CATALOG.getByName(owner.userId);
+    await catalog.putMachine({ id: 'sandbox-kept', label: 'Cloud', state: 'online', rpcEndpoint: 'https://sandbox.invalid/rpc', kind: 'sandbox', provider: 'cloudflare-sandbox', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null });
+    expect(await rpc(owner, 'machine.remove', { machineId: 'sandbox-kept' })).toMatchObject({ status: 'error' });
+    expect(await catalog.getMachine('sandbox-kept')).not.toBeNull();
   });
 });

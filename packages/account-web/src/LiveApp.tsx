@@ -688,6 +688,7 @@ function GitSpaceProduct() {
   const sleepMachine = useResultMutation(rpcClient.machine.sleep);
   const resumeMachine = useResultMutation(rpcClient.machine.resume);
   const destroyMachine = useResultMutation(rpcClient.machine.destroy);
+  const removePairedMachine = useResultMutation(rpcClient.machine.remove);
   const devicesQuery = useResultQuery(rpcClient.devices.list, {});
   const devicesValue = useRetainedQueryValue(devicesQuery, 'devices');
   const revokeDevice = useResultMutation(rpcClient.devices.revoke);
@@ -874,13 +875,19 @@ function GitSpaceProduct() {
     }
     await machinesQuery.refetch();
   };
-  const removeMachine = async (machineId: string, discardConfirmation?: MachineDiscardConfirmation): Promise<void> => {
+  const destroyCloudMachine = async (machineId: string, discardConfirmation?: MachineDiscardConfirmation): Promise<void> => {
     setSettingsError(null);
     const result = await destroyMachine.mutateAsync({ machineId, discardConfirmation });
     if (result.status === 'error') {
       if (!rpcErrors.machineDiscardRequired.is(result.error)) setSettingsError(rpcErrorMessage(result.error, 'Destroy machine'));
       throw result.error;
     }
+    await machinesQuery.refetch();
+  };
+  const removeMachine = async (machineId: string): Promise<void> => {
+    setSettingsError(null);
+    const result = await removePairedMachine.mutateAsync({ machineId });
+    if (result.status === 'error') { setSettingsError(rpcErrorMessage(result.error, 'Remove machine')); throw result.error; }
     await machinesQuery.refetch();
   };
   const backToDefault = async (): Promise<void> => {
@@ -1140,7 +1147,8 @@ function GitSpaceProduct() {
     onRecoverCloudImage={recoverCloudImage}
     onSetCloudImageDefault={saveCloudImageDefault}
     onControlMachine={controlMachine}
-    onDestroyMachine={removeMachine}
+    onDestroyMachine={destroyCloudMachine}
+    onRemoveMachine={removeMachine}
     deployment={settingsDeploymentValue ?? null}
     onBackToDefault={backToDefault}
     onCheckCanonical={checkCanonical}
@@ -1171,7 +1179,7 @@ function GitSpaceProduct() {
     projects={(productProjectsValue ?? []).map((project) => ({ id: project.id, name: project.name }))}
     onBack={() => navigateProduct(optionalQueryParameter('project') ? 'agent' : 'projects', 'replace')}
     onComplete={completeOnboarding}
-    saving={ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending'}
+    saving={ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending' || removePairedMachine.state === 'pending'}
     error={settingsError}
   /></>;
   if (!draft.onboardingComplete || forceOnboarding) return page('onboarding');

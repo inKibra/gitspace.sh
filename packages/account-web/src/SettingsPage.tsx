@@ -108,6 +108,8 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onSetCloudImageDefault: (selection: CloudImageSelection) => Promise<void>;
   onControlMachine: (action: 'sleep' | 'resume', machineId: string, discardConfirmation?: MachineDiscardConfirmation) => Promise<void>;
   onDestroyMachine: (machineId: string, discardConfirmation?: MachineDiscardConfirmation) => Promise<void>;
+  /** Removes a paired computer from the account, online or offline. */
+  onRemoveMachine: (machineId: string) => Promise<void>;
   /** Enrolled browsers and API clients; null while loading. */
   devices: readonly DeviceView[] | null;
   onRevokeDevice: (deviceId: string) => Promise<void>;
@@ -889,7 +891,7 @@ function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onC
   </div>;
 }
 
-export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault'>) {
+export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault'>) {
   const shape = useShape();
   const [setup, setSetup] = useState(false);
   const [sandboxSetup, setSandboxSetup] = useState(false);
@@ -972,6 +974,9 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
               void run(machine.id, () => onControlMachine(machine.state === 'online' ? 'sleep' : 'resume', machine.id));
             }}>{machine.state === 'online' ? 'Stop' : 'Start'}</Button> : null}
             {machine.provider !== 'physical' && machine.state !== 'deleting' ? <Button variant="ghost" disabled={active || busy} onClick={() => { if (window.confirm(`Destroy ${machine.label}? This cannot be undone.`)) void run(machine.id, () => onDestroyMachine(machine.id)); }}>Destroy</Button> : null}
+            {machine.provider === 'physical' ? <Button variant="ghost" disabled={active || busy} onClick={() => {
+              if (window.confirm(`Remove ${machine.label} from this account?\n\nIts workspaces are detached from it. Files on the computer stay where they are. To use it with GitSpace again, pair it again.\n\nIf you still have this computer, also run \`gitspace machine remove\` on it: that stops its GitSpace daemon.`)) void run(machine.id, () => onRemoveMachine(machine.id));
+            }}>Remove</Button> : null}
           </CardFooter>
         </Card>;
       })}</SettingRows> : <EmptyState icon={icon(Server01, 20)} title="No machines connected" description="Create a cloud machine or connect your own computer. You can also finish account setup and add capacity later." />}

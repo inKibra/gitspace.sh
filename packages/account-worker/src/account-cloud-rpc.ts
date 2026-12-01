@@ -12,7 +12,7 @@ import {
   gitspaceContract, getUserSettingsContract, updateUserSettingsContract, reserveUserHandleContract,
   getGitIdentityContract, getRuntimeSettingsContract, setRuntimeSettingContract, settingsStateContract, listMachinesContract,
   createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract,
-  sleepMachineContract, resumeMachineContract, destroyMachineContract,
+  sleepMachineContract, resumeMachineContract, destroyMachineContract, removeMachineContract,
   listCloudImagesContract, getCloudImageDefaultContract, setCloudImageDefaultContract,
   setCloudImageContract, retryCloudImageContract, cancelCloudImageContract, recoverCloudImageContract,
   listProjectsContract, listDevicesContract, revokeDeviceContract,
@@ -29,7 +29,7 @@ import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { controlFleetMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch } from './application.js';
+import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch } from './application.js';
 import type { DeploymentStatus } from '@gitspace/protocol/deployment';
 import { inspectorCloudProcedures } from './account-inspector-rpc.js';
 import { chatterCloudProcedures } from './chatter-rpc.js';
@@ -230,6 +230,14 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       if (error instanceof MachineDiscardRequired) return err(errors.MachineDiscardRequired({ message: error.message, confirmation: error.confirmation, workspaces: error.workspaces }));
       return err(errors.OperationFailed({ operation: 'destroy machine', message: message(error) }));
     }
+  });
+  const remove = server.implement(removeMachineContract).handler(async ({ input, errors }) => {
+    try {
+      const machine = await catalog.getMachine(input.machineId);
+      if (!machine) return ok({ machineId: input.machineId, removed: false });
+      if (machine.provider !== 'physical') throw new Error('Cloud machines are destroyed, not removed');
+      return ok({ machineId: input.machineId, removed: await removePairedMachine(env, userId, input.machineId) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'remove machine', message: message(error) })); }
   });
   const updateNotes = server.implement(updateMachineNotesContract).handler(async ({ input, errors }) => {
     try {
@@ -457,7 +465,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
     chatter: chatterCloudProcedures(env, userId, deviceId),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId, requireAdministration),
     storageIncidents: storageIncidentProcedures(env, requireAdministration),

@@ -11,7 +11,7 @@ import { MachineSettings } from './SettingsPage.js';
 const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: '2026-10-03T00:00:00.000Z', updatedBy: 'browser' };
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} {...overrides} />));
+  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} {...overrides} />));
 }
 
 let container: HTMLDivElement;
@@ -104,6 +104,22 @@ it('keeps every other machine and its discard dialog usable while one machine op
   await button('Discard and stop');
   expect(control).toHaveBeenLastCalledWith('sleep', 'cloud-b', confirmation);
   await act(async () => { hung.resolve(); await hung.promise; });
+});
+it('offers Remove on paired computers, online or offline, but not on cloud machines', async () => {
+  const machine = (id: string, label: string, state: 'online' | 'offline', provider: 'physical' | 'cloudflare-sandbox') => ({ id, label, state, kind: provider === 'physical' ? 'physical' as const : 'sandbox' as const, provider, notes: '', desiredState: 'online' as const, lifecycleRevision: 1, operationId: null, error: null });
+  const remove = vi.fn(async (_id: string) => {});
+  const confirm = vi.fn((_message?: string) => true);
+  vi.stubGlobal('confirm', confirm);
+  await render({ machines: [machine('laptop', 'Laptop', 'online', 'physical'), machine('desktop', 'Desktop', 'offline', 'physical'), machine('cloud-a', 'Review cloud', 'online', 'cloudflare-sandbox')], onRemoveMachine: remove });
+  const removeButtons = [...document.body.querySelectorAll('button')].filter((candidate) => candidate.textContent === 'Remove');
+  expect(removeButtons).toHaveLength(2);
+  await act(() => removeButtons[1]!.click());
+  expect(confirm.mock.calls[0]?.[0]).toContain('Desktop');
+  expect(confirm.mock.calls[0]?.[0]).toContain('gitspace machine remove');
+  expect(remove).toHaveBeenCalledWith('desktop');
+  confirm.mockReturnValue(false);
+  await act(() => removeButtons[0]!.click());
+  expect(remove).toHaveBeenCalledTimes(1);
 });
 it('shows account image verification progress and failure beside the pin action', async () => {
   const verification = Promise.withResolvers<void>();

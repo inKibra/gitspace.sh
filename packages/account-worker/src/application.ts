@@ -3624,6 +3624,16 @@ async function confirmProvisionedCloudImage(env: Env, userId: string, machine: F
 
 
 
+/**
+ * Removes a paired computer from the account: detaches it from every workspace, empties its device capabilities (the
+ * relay then rechecks and closes its sockets) and deletes its catalog entry. Returns whether the catalog held it.
+ */
+export async function removePairedMachine(env: Env, userId: string, machineId: string): Promise<boolean> {
+  await releaseMachineAttachments(env, userId, machineId, 'machine-revoked');
+  await credentialVault(env, userId).removeManagedDevice(machineId);
+  return accountObject(env.FLEET_CATALOG, userId).removeMachine(machineId);
+}
+
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition>;
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<{ machineId: string; removed: true }>;
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume' | 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition | { machineId: string; removed: true }>;
@@ -4194,9 +4204,7 @@ const worker = {
         if (authorized.status === 'error') return accountAccessResponse(authorized)!;
         const denied = accountAccessResponse(await activeAccount(env, body.userId));
         if (denied) return denied;
-        await releaseMachineAttachments(env, body.userId, body.machineId, 'machine-revoked');
-        await vault.removeManagedDevice(body.machineId);
-        const removed = await accountObject(env.FLEET_CATALOG, body.userId).removeMachine(body.machineId);
+        const removed = await removePairedMachine(env, body.userId, body.machineId);
         return Response.json({ status: 'ok', value: { machineId: body.machineId, removed } }, { headers: { 'cache-control': 'private, no-store' } });
       } catch (error) {
         return Response.json(publicError('INVALID_MACHINE', error instanceof Error ? error.message : 'Machine revocation failed'), { status: 400 });
