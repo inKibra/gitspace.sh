@@ -1,4 +1,4 @@
-import { accountObject } from './account-objects.js';
+import { accountObject, accountPrincipalIds } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -185,19 +185,24 @@ export async function platformStorageControl(request: Request, env: Env): Promis
 
 /**
  * Incidents the platform's watchdog recorded by object id alone get the name their object was made under, found among
- * the account's projects and workspaces (`idFromName` is computed here, no object is opened), so a reader can say which
- * workspace or project each is about. Without the directory's locations (an index object still on the previous
- * release), they stay unnamed.
+ * the account's principals, projects and workspaces (`idFromName` is computed here, no object is opened), so a reader
+ * can say whose, which workspace or which project each is about. Without the directory's locations (an index object
+ * still on the previous release) or the vault's principals, they stay unnamed.
  */
 export async function namedIncidents(env: Env, incidents: StorageIncident[]): Promise<StorageIncident[]> {
   if (incidents.every(incident => incident.name !== null || incident.resolvedAt !== null)) return incidents;
   let locations: { workspaceId: string; projectId: string }[];
-  try { locations = await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).workspaceLocations()); }
-  catch (error) {
+  let principalIds: string[];
+  try {
+    [locations, principalIds] = await Promise.all([acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).workspaceLocations()), accountPrincipalIds(env, env.ACCOUNT_ID)]);
+  } catch (error) {
     console.error(JSON.stringify({ event: 'storage_incident_names_unread', error: error instanceof Error ? error.message : String(error) }));
     return incidents;
   }
   const names = new Map<string, string>();
+  for (const principalId of principalIds) {
+    for (const namespace of [env.USER_SETTINGS, env.USER_MCP_CONNECTIONS, env.USER_SKILLS]) names.set(namespace.idFromName(principalId).toString(), principalId);
+  }
   for (const projectId of new Set(locations.map(location => location.projectId))) {
     const name = `${env.ACCOUNT_ID}:${projectId}`;
     for (const namespace of [env.PROJECT_AUTHORITY, env.PROJECT_AUTOMATIONS, env.PROJECT_CHATTER]) names.set(namespace.idFromName(name).toString(), name);

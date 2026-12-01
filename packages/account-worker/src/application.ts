@@ -201,6 +201,8 @@ interface BrowserInvitationRow extends Record<string, SqlStorageValue> {
   expires_at: number;
   status: 'pending' | 'redeemed' | 'cancelled' | 'expired';
   device_id: string | null;
+  /** The principal the invited browser joins as; null on invitations created before principals, read as the owner. */
+  principal_id: string | null;
 }
 interface BrowserInvitationValue {
   inviteId: string;
@@ -528,7 +530,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           invite_payload TEXT NOT NULL,
           expires_at INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (status IN ('pending', 'redeemed', 'cancelled', 'expired')),
-          device_id TEXT
+          device_id TEXT,
+          principal_id TEXT
         );
         CREATE TABLE IF NOT EXISTS machine_pairings (
           pairing_id TEXT PRIMARY KEY,
@@ -651,6 +654,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
       this.seedOwnerPrincipal();
+      // Passkeys and browser invitations name the principal they were registered for; older rows read as the owner.
+      for (const table of ['passkeys', 'browser_invitations']) {
+        const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
+        if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
+      }
       const columns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(credential_devices)').toArray();
       if (!columns.some((column) => column.name === 'grant_json')) this.ctx.storage.sql.exec('ALTER TABLE credential_devices ADD COLUMN grant_json TEXT');
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
@@ -1407,8 +1415,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'browser-invitation.create', targets: [invite.inviteId] }, proof: input.stepUp });
         if (stepped.status === 'error') return stepped;
         this.ctx.storage.sql.exec(
-          "INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status) VALUES (?, ?, ?, ?, 'pending')",
-          invite.inviteId, authorized.value.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt,
+          "INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
+          invite.inviteId, authorized.value.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt, authorized.value.principalId,
         );
         return { status: 'ok', value: { inviteId: invite.inviteId, expiresAt: invite.expiresAt, status: 'pending', deviceId: null } };
       });
@@ -1562,12 +1570,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    */
   enrollDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
     if (input.invite.issuer.kind === 'passkey') return publicError('PASSKEY_SIGN_IN_REQUIRED', 'Passkey invites enroll through passkey sign-in');
-    return this.admitDevice(input);
+    return this.admitDevice({ ...input, principalId: null });
   }
 
   /** Records a verified device grant. First bind wins; registering the device and consuming its browser invitation
-   * commit together. The vault never signs anything here; it records what the issuer and device signed. */
-  private admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
+   * commit together. The vault never signs anything here; it records what the issuer and device signed. `principalId`
+   * is the principal a passkey-signed invite acts for; a browser invitation names its own. A device admitted for a
+   * principal other than the owner gets its `device_principal` row. */
+  private admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const invite = input.invite.invite;
@@ -1601,6 +1611,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           input.binding.deviceId, invite.inviteId, invite.kind, JSON.stringify(record), new Date(now).toISOString(),
         );
         if (invitation) this.ctx.storage.sql.exec("UPDATE browser_invitations SET status = 'redeemed', device_id = ? WHERE invite_id = ? AND status = 'pending'", input.binding.deviceId, invite.inviteId);
+        const principalId = (invitation ? invitation.principal_id : input.principalId) ?? config.user_id;
+        if (principalId !== config.user_id) this.ctx.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', input.binding.deviceId, principalId);
       });
     } catch {
       return publicError('DEVICE_INVITE_USED', 'Device invite was already redeemed');

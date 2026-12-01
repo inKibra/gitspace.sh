@@ -12,3 +12,9 @@ export function principalObject<T extends Rpc.DurableObjectBranded | undefined>(
 export function accountObject<T extends Rpc.DurableObjectBranded | undefined>(binding: DurableObjectNamespace<T>, name: string): DurableObjectStub<T> {
   return binding.get(binding.idFromName(name));
 }
+
+/** The ids of the account's principals, from the vault's registry; a vault without principals has only the owner. */
+export async function accountPrincipalIds(env: Env, accountId: string): Promise<string[]> {
+  const principals = (await accountObject(env.CREDENTIALS, accountId).deviceRegistrySnapshot())?.principals;
+  return principals?.length ? principals.map((principal) => principal.principalId) : [accountId];
+}

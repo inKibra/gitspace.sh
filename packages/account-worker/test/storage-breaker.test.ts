@@ -1,4 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
+import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { expect, test, vi } from 'vitest';
 import { STORAGE_BREAKER_ROWS } from '@gitspace/protocol/storage-breaker';
 import type { UserSettingsDO } from '../src/user-settings.js';
@@ -160,4 +161,22 @@ test('an incident the watchdog recorded by id alone is named after the workspace
   const unknown = env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:elsewhere`).toString();
   const named = await namedIncidents(env, [incident(space, 'SpaceAuthorityDO'), incident(context, 'SpaceContextDO'), incident(chatter, 'ProjectChatterDO'), incident(unknown, 'SpaceAuthorityDO')]);
   expect(named.map(item => item.name)).toEqual([`${env.ACCOUNT_ID}:${workspaceId}`, JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId]), `${env.ACCOUNT_ID}:${projectId}`, null]);
+});
+
+test('an incident on a personal object is named after the principal it belongs to, for every principal in the vault', async () => {
+  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(52)) });
+  const member = `principal-${crypto.randomUUID()}`;
+  await runInDurableObject(vault, (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', 'Member', ?)", member, Date.now());
+  });
+  const at = new Date().toISOString();
+  const incident = (objectId: string, className: string) => ({ objectId, className, name: null, kind: 'alert' as const, reason: 'rows written', at, resolvedAt: null });
+  const named = await namedIncidents(env, [
+    incident(env.USER_SETTINGS.idFromName(env.ACCOUNT_ID).toString(), 'UserSettingsDO'),
+    incident(env.USER_SKILLS.idFromName(member).toString(), 'UserSkillsDO'),
+    incident(env.USER_MCP_CONNECTIONS.idFromName(member).toString(), 'UserMcpConnectionsDO'),
+    incident(env.USER_SETTINGS.idFromName('principal-elsewhere').toString(), 'UserSettingsDO'),
+  ]);
+  expect(named.map(item => item.name)).toEqual([env.ACCOUNT_ID, member, member, null]);
 });

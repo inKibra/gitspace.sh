@@ -1,4 +1,4 @@
-import { accountObject } from './account-objects.js';
+import { accountObject, accountPrincipalIds } from './account-objects.js';
 import type { ReleaseRecord } from '@gitspace/protocol/deployment';
 import { platformDeploy, type WorkerSwap } from './tenant-platform.js';
 import type { BudgetedDurableObject } from './storage-quarantine.js';
@@ -14,17 +14,20 @@ export async function deployReleaseWorker(env: Env, userId: string, record: Rele
 type ReleaseObject = [DurableObjectNamespace<BudgetedDurableObject>, string];
 
 /**
- * A release went live: the account's objects, its projects' and its workspaces' hear of it, and each one still
+ * A release went live: the account's objects, each principal's, its projects' and its workspaces' hear of it, and each one still
  * running older code restarts on the new code (a workspace once its running work ends). An object that was not
  * running starts on the new code to answer, so only the ones Cloudflare left on older code restart. The release object
  * itself is told last, once every other object has answered: its caller finishes the launch before this.
  */
 export async function restartObjectsForRelease(env: Env, userId: string, sha: string): Promise<void> {
-  const [spaces, projects] = await Promise.all([accountObject(env.FLEET_CATALOG, userId).listSpaces(), accountObject(env.USER_PROJECTS, userId).list()]);
+  const [spaces, projects, principalIds] = await Promise.all([
+    accountObject(env.FLEET_CATALOG, userId).listSpaces(), accountObject(env.USER_PROJECTS, userId).list(), accountPrincipalIds(env, userId),
+  ]);
   const objects: ReleaseObject[] = [
-    [env.RELAY, env.RELAY_NAME], [env.CREDENTIALS, userId], [env.USER_STORAGE, userId], [env.FLEET_CATALOG, userId], [env.USER_SETTINGS, userId],
-    [env.PROJECT_SECRETS, userId], [env.USER_SKILLS, userId], [env.USER_PROJECTS, userId], [env.USER_MCP_CONNECTIONS, userId], [env.GITHUB_APP, userId],
+    [env.RELAY, env.RELAY_NAME], [env.CREDENTIALS, userId], [env.USER_STORAGE, userId], [env.FLEET_CATALOG, userId],
+    [env.PROJECT_SECRETS, userId], [env.USER_PROJECTS, userId], [env.GITHUB_APP, userId],
     [env.ACCOUNT_STATE, 'account'], [env.ACCOUNT_STATE, userId],
+    ...principalIds.flatMap((principalId): ReleaseObject[] => [[env.USER_SETTINGS, principalId], [env.USER_SKILLS, principalId], [env.USER_MCP_CONNECTIONS, principalId]]),
     ...projects.flatMap((project): ReleaseObject[] => [
       [env.PROJECT_AUTHORITY, `${userId}:${project.id}`], [env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`], [env.PROJECT_CHATTER, `${userId}:${project.id}`],
     ]),

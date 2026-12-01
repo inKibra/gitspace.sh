@@ -28,18 +28,39 @@ describe('objects left on older code by a release', () => {
     await vi.waitFor(async () => expect(await instance()).not.toBe(running));
   });
 
-  it('a live release reaches the account\'s objects, each project\'s and each workspace\'s, and the release object last', async () => {
+  /** The class and name of every object `restartObjectsForRelease` tells, the release object last. */
+  async function toldObjects(): Promise<string[]> {
     vi.spyOn(UserProjectIndexDO.prototype, 'list').mockReturnValue([project]);
     vi.spyOn(ProjectAuthorityDO.prototype, 'listWorkspaces').mockReturnValue([workspace]);
     const told: string[] = [];
-    vi.spyOn(BudgetedDurableObject.prototype, 'restartForRelease').mockImplementation(async function (this: BudgetedDurableObject) { told.push(this.constructor.name); return 'current'; });
-    vi.spyOn(SpaceAuthorityDO.prototype, 'restartForRelease').mockImplementation(async function (this: SpaceAuthorityDO) { told.push(this.constructor.name); return 'when-idle'; });
+    vi.spyOn(BudgetedDurableObject.prototype, 'restartForRelease').mockImplementation(async function (this: BudgetedDurableObject) { told.push(`${this.constructor.name} ${this.inspectStorage().name}`); return 'current'; });
+    vi.spyOn(SpaceAuthorityDO.prototype, 'restartForRelease').mockImplementation(async function (this: SpaceAuthorityDO) { told.push(`${this.constructor.name} ${this.inspectStorage().name}`); return 'when-idle'; });
     await restartObjectsForRelease(env, env.ACCOUNT_ID, 'next-release');
-    expect(told.at(-1)).toBe('TenantReleasesDO');
-    expect(told.slice(0, -1).sort()).toEqual([
-      'AccountStateDO', 'AccountStateDO', 'CredentialVaultDO', 'FleetCatalogDO', 'GitHubAppDO', 'ProjectAuthorityDO', 'ProjectAutomationsDO', 'ProjectChatterDO', 'ProjectSecretsDO',
-      'SpaceAuthorityDO', 'UserMcpConnectionsDO', 'UserProjectIndexDO', 'UserRelayDO', 'UserSettingsDO', 'UserSkillsDO', 'UserStorageDO',
-    ]);
+    return told;
+  }
+  const account = env.ACCOUNT_ID;
+  const accountObjects = [
+    `AccountStateDO ${account}`, 'AccountStateDO account', `CredentialVaultDO ${account}`, `FleetCatalogDO ${account}`, `GitHubAppDO ${account}`,
+    `ProjectAuthorityDO ${account}:${project.id}`, `ProjectAutomationsDO ${account}:${project.id}`, `ProjectChatterDO ${account}:${project.id}`, `ProjectSecretsDO ${account}`,
+    `SpaceAuthorityDO ${account}:${workspace.id}`, `UserProjectIndexDO ${account}`, `UserRelayDO ${env.RELAY_NAME}`, `UserStorageDO ${account}`,
+  ];
+  const principalObjects = (principalId: string) => [`UserMcpConnectionsDO ${principalId}`, `UserSettingsDO ${principalId}`, `UserSkillsDO ${principalId}`];
+
+  it('a live release reaches the account\'s objects, the owner\'s, each project\'s and each workspace\'s, and the release object last', async () => {
+    await browser();
+    const told = await toldObjects();
+    expect(told.at(-1)).toBe(`TenantReleasesDO ${account}`);
+    expect(told.slice(0, -1).sort()).toEqual([...accountObjects, ...principalObjects(account)].sort());
+  });
+
+  it('a release reaches every principal\'s personal objects, from the vault\'s principals', async () => {
+    await browser();
+    const member = `principal-${crypto.randomUUID()}`;
+    await runInDurableObject(env.CREDENTIALS.getByName(account), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', 'Member', ?)", member, Date.now());
+    });
+    const told = await toldObjects();
+    expect(told.slice(0, -1).sort()).toEqual([...accountObjects, ...principalObjects(account), ...principalObjects(member)].sort());
   });
 });
 

@@ -49,7 +49,7 @@ import type { CredentialVaultResult } from './application.js';
 export const PASSKEY_TABLES = `
   CREATE TABLE IF NOT EXISTS passkeys (
     credential_id TEXT PRIMARY KEY, registration_json TEXT NOT NULL, sign_count INTEGER NOT NULL,
-    last_used_at INTEGER, revoked_at INTEGER
+    last_used_at INTEGER, revoked_at INTEGER, principal_id TEXT
   );
   CREATE TABLE IF NOT EXISTS passkey_challenges (
     challenge_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, payload_json TEXT NOT NULL, challenge TEXT NOT NULL,
@@ -73,6 +73,8 @@ interface PasskeyRow extends Record<string, SqlStorageValue> {
   sign_count: number;
   last_used_at: number | null;
   revoked_at: number | null;
+  /** The principal the passkey was registered for; null on passkeys registered before principals, read as the owner. */
+  principal_id: string | null;
 }
 interface ChallengeRow extends Record<string, SqlStorageValue> {
   challenge_id: string;
@@ -91,9 +93,9 @@ export interface PasskeyVaultHost {
   deviceGrant(deviceId: string): DeviceGrantRecord | null;
   currentDevice(deviceId: string): VerifiedDevice | null;
   /** A request signed by a current, account-wide browser holding `capabilities`. */
-  authorizeBrowser(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string }>;
-  /** Records a verified device grant (`CredentialVaultDO.admitDevice`). */
-  admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
+  authorizeBrowser(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string; principalId: string }>;
+  /** Records a verified device grant for `principalId` (`CredentialVaultDO.admitDevice`). */
+  admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
 }
 
 function refuse(code: string, message: string): CredentialVaultResult<never> {
@@ -139,7 +141,7 @@ export class PasskeyVault {
     // Any account-wide browser may ask for a step-up; the action it confirms checks its own authority.
     const authorized = this.host.authorizeBrowser({ header: input.header, target: input.target, body: input.body, capabilities: input.operation === 'list' || input.operation === 'challenge' ? ['rpc.read'] : ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
-    const { deviceId } = authorized.value;
+    const { deviceId, principalId } = authorized.value;
     const account = z.looseObject({ userId: z.string() }).safeParse(raw);
     if (!account.success || account.data.userId !== config.user_id) return refuse('INVALID_PASSKEY_REQUEST', 'Passkey request belongs to another account');
     if (input.operation === 'list') {
@@ -148,7 +150,7 @@ export class PasskeyVault {
       return { status: 'ok', value: { passkeys: rows.map((row) => this.view(row)), rpId: this.relyingParty().rpId } };
     }
     if (input.operation === 'challenge') return this.challenge(config.user_id, deviceId, passkeyChallengeRequestSchema.parse(raw), input.accountName);
-    if (input.operation === 'register') return this.register(config, deviceId, passkeyRegisterRequestSchema.parse(raw), input.stepUp);
+    if (input.operation === 'register') return this.register(config, deviceId, principalId, passkeyRegisterRequestSchema.parse(raw), input.stepUp);
     const { credentialId } = passkeyRevokeRequestSchema.parse(raw);
     const row = this.passkey(credentialId);
     if (!row) return refuse('PASSKEY_NOT_FOUND', 'No such passkey is enrolled on this account');
@@ -202,7 +204,7 @@ export class PasskeyVault {
    * this browser signed over it, and (once the account has an active passkey) a `passkey.enroll` step-up naming the
    * challenge.
    */
-  private register(config: { user_id: string; root_public_key: string }, deviceId: string, request: z.infer<typeof passkeyRegisterRequestSchema>, stepUp: string | null): CredentialVaultResult<PasskeyView> {
+  private register(config: { user_id: string; root_public_key: string }, deviceId: string, principalId: string, request: z.infer<typeof passkeyRegisterRequestSchema>, stepUp: string | null): CredentialVaultResult<PasskeyView> {
     const now = Date.now();
     if (!this.host.currentDevice(deviceId)?.canDelegate) return refuse('RPC_FORBIDDEN', 'Only a browser with full account access may enroll a passkey');
     const row = this.host.storage.sql.exec<ChallengeRow>('SELECT * FROM passkey_challenges WHERE challenge_id = ?', request.challengeId).toArray()[0];
@@ -228,8 +230,8 @@ export class PasskeyVault {
       const stepped = this.consumeStepUp({ deviceId, action: { purpose: 'passkey.enroll', targets: [request.challengeId] }, proof: stepUp });
       if (stepped.status === 'error') return stepped;
       this.host.storage.sql.exec('UPDATE passkey_challenges SET used_at = ? WHERE challenge_id = ?', now, request.challengeId);
-      this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at) VALUES (?, ?, ?, NULL, NULL)',
-        registration.credentialId, JSON.stringify(request.registration), key.signCount);
+      this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)',
+        registration.credentialId, JSON.stringify(request.registration), key.signCount, principalId);
       return { status: 'ok', value: this.view(this.passkey(registration.credentialId)!) };
     });
   }
@@ -325,7 +327,7 @@ export class PasskeyVault {
     if (!data || !counterAdvances(passkey, data.signCount)) return refuse('INVALID_PASSKEY_SIGN_IN', 'The passkey signature did not verify');
     const admitted = this.host.admitDevice({
       invite: { invite: request.invite, signature: request.assertion.signature, issuer: { kind: 'passkey', credentialId: request.credentialId, registration: this.registration(passkey), authenticatorData: request.assertion.authenticatorData, clientDataJSON: request.assertion.clientDataJSON } },
-      binding: request.binding,
+      binding: request.binding, principalId: passkey.principal_id ?? config.user_id,
     });
     if (admitted.status === 'error') return admitted;
     this.host.storage.sql.exec('UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?', data.signCount, Date.now(), request.credentialId);

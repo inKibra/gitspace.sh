@@ -196,4 +196,64 @@ describe('passkey sign-in', () => {
     expect(await signIn(yubikey, await signInOptions(tabletKey), tabletKey)).toMatchObject({ status: 400, json: { error: { code: 'PASSKEY_UNKNOWN' } } });
     expect((await post({ deviceId: phoneId, key: phoneKey }, 'list', {})).status).toBe(200);
   });
+
+  it('records the principal a passkey was registered for, and admits the browsers it signs in for that principal, a passkey from before principals for the owner', async () => {
+    const laptop = await browser();
+    const yubikey = await softwareAuthenticator();
+    expect((await enroll(laptop, yubikey)).status).toBe(200);
+    const member = `principal-${crypto.randomUUID()}`;
+    const rows = () => runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => ({
+      passkey: state.storage.sql.exec<{ principal_id: string | null }>('SELECT principal_id FROM passkeys WHERE credential_id = ?', yubikey.credentialId).one().principal_id,
+      devices: state.storage.sql.exec<{ device_id: string; principal_id: string }>('SELECT device_id, principal_id FROM device_principal').toArray(),
+    }));
+    const setPrincipal = (principalId: string | null) => runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => {
+      state.storage.sql.exec("INSERT OR IGNORE INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', 'Member', ?)", member, Date.now());
+      state.storage.sql.exec('UPDATE passkeys SET principal_id = ?', principalId);
+    });
+    const signedIn = async () => {
+      const key = crypto.getRandomValues(new Uint8Array(32));
+      return z.object({ deviceId: z.string() }).parse((await signIn(yubikey, await signInOptions(key), key)).json.value).deviceId;
+    };
+    expect((await rows()).passkey).toBe(env.ACCOUNT_ID);
+    await signedIn();
+    await setPrincipal(null);
+    await signedIn();
+    expect((await rows()).devices).toEqual([]);
+    await setPrincipal(member);
+    const memberDevice = await signedIn();
+    expect((await rows()).devices).toEqual([{ device_id: memberDevice, principal_id: member }]);
+  });
+});
+
+describe('browser invitation principals', () => {
+  it('records the principal an invitation is created for, and admits its browser for that principal, an invitation from before principals for the owner', async () => {
+    const laptop = await browser();
+    const member = `principal-${crypto.randomUUID()}`;
+    const redeem = async (principalId: string | null | 'stored') => {
+      const key = crypto.getRandomValues(new Uint8Array(32));
+      const invite = signDeviceInvite({
+        version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: [...BROWSER_GRANT_CAPABILITIES], canDelegate: true,
+        issuedAt: Date.now(), expiresAt: Date.now() + 300_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+      }, laptop.key, { kind: 'device', deviceId: laptop.deviceId });
+      const path = '/v1/devices/browser-invitations/create';
+      const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, invite }));
+      const headers = { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, 'x-gitspace-device': signRpcRequest({ deviceId: laptop.deviceId, signingPrivateKey: laptop.key, method: 'POST', path, body }) };
+      expect(answerSchema.parse(await (await SELF.fetch(new URL(path, env.ACCOUNT_URL), { method: 'POST', headers, body })).json())).toMatchObject({ status: 'ok' });
+      const stored = await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => {
+        const row = state.storage.sql.exec<{ principal_id: string | null }>('SELECT principal_id FROM browser_invitations WHERE invite_id = ?', invite.invite.inviteId).one();
+        state.storage.sql.exec("INSERT OR IGNORE INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', 'Member', ?)", member, Date.now());
+        if (principalId !== 'stored') state.storage.sql.exec('UPDATE browser_invitations SET principal_id = ? WHERE invite_id = ?', principalId, invite.invite.inviteId);
+        return row.principal_id;
+      });
+      const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Phone', boundAt: Date.now(), signingPrivateKey: key });
+      expect(await vault().enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
+      return { stored, deviceId: binding.deviceId };
+    };
+    const devices = () => runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql.exec<{ device_id: string; principal_id: string }>('SELECT device_id, principal_id FROM device_principal').toArray());
+    expect((await redeem('stored')).stored).toBe(env.ACCOUNT_ID);
+    await redeem(null);
+    expect(await devices()).toEqual([]);
+    const { deviceId } = await redeem(member);
+    expect(await devices()).toEqual([{ device_id: deviceId, principal_id: member }]);
+  });
 });
