@@ -16,7 +16,9 @@ import { z } from 'zod';
 const identity = RuntimeIdentitySchema.parse({ projectId: 'smoke-project', workspaceId: 'smoke-workspace' });
 const modelRef = { provider: 'fixture', modelId: 'fixture' };
 const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
-const model: Model<'fixture'> = { id: 'fixture', name: 'Local deterministic provider', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost, reasoning: false, contextWindow: 8192, maxTokens: 1024 };
+/** A window as large as a real model's: a request compacts first only once its context passes the window less pi's
+ * reserve, as after the seeded history, and not because of the tool catalog's size. */
+const model: Model<'fixture'> = { id: 'fixture', name: 'Local deterministic provider', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost, reasoning: false, contextWindow: 200_000, maxTokens: 1024 };
 const unsupported = async (): Promise<never> => { throw new Error('Smoke unexpectedly invoked an external service'); };
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 const receiptText = 'full durable receipt '.repeat(1000);
@@ -160,7 +162,7 @@ function openSmokeRuntime(ctx: DurableObjectState, storage: DurableObjectStorage
       if (await ctx.storage.get('fail-binding')) throw new Error('fixture inference binding failed');
       for (const id of requests) check(await ctx.storage.get(`admission:${id}`) === conversationId, 'Missing durable admission');
     },
-    session: { catalog: async () => ({ inference: { profileId: 'fixture-profile', profileName: 'Fixture', profileRevision: 1, assignmentRevision: 1 }, models: [{ provider: 'fixture', id: 'fixture', name: 'Smoke', contextWindow: 8192, unavailable: null }], roles: [{ id: 'scout', label: 'Scout', provider: 'fixture', model: 'fixture', thinking: null, current: false }] }), reload: unsupported },
+    session: { catalog: async () => ({ inference: { profileId: 'fixture-profile', profileName: 'Fixture', profileRevision: 1, assignmentRevision: 1 }, models: [{ provider: 'fixture', id: 'fixture', name: 'Smoke', contextWindow: model.contextWindow, unavailable: null }], roles: [{ id: 'scout', label: 'Scout', provider: 'fixture', model: 'fixture', thinking: null, current: false }] }), reload: unsupported },
     attachments: { seal: unsupported, open: unsupported, dispatch: unsupported },
     waitUntil: promise => ctx.waitUntil(promise), schedule: timestamp => ctx.storage.setAlarm(timestamp),
     ...services,

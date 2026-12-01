@@ -210,9 +210,9 @@ try {
   const failed = await until(snapshot => snapshot.conversations.some(item => item.status === 'failed'));
   assert.match(failed.conversations.find(item => item.status === 'failed')?.error ?? '', /fixture provider rejected the request/);
   assert.equal(summary(failed).primaryColor, 'red', 'A failed main agent is not red');
-  // A failed request reports no usage, and is never read as an empty context. (The fixture's small window compacts
-  // before every request, so no request has been answered since and no figure is shown.)
-  assert.notEqual((await session({ type: 'control' })).control.context?.tokens, 0, 'A failed request read as an empty context');
+  // A failed request reports no usage, and is never read as an empty context: the context is the newest answered
+  // request's.
+  assert(((await session({ type: 'control' })).control.context?.tokens ?? 0) > 0, 'A failed request read as an empty context');
   console.log('PASS failed model request surfaces its error, turns the workspace red and keeps the context in use');
   // Continue runs a failed run again on the conversation as it is: the model answers, and no message is made up for it.
   await request('/submit?text=reject%20once');
