@@ -33,6 +33,8 @@ export type BoardStackPosition = { on: string; position: { behind: number; baseR
 /** A pull request linked to a workspace, with its state and checks as last read from GitHub (null until first read). */
 export type BoardPullRequest = {
   number: number;
+  /** Its repository as `owner/name`, present when the project has more than one. */
+  repository?: string;
   state: 'open' | 'draft' | 'merged' | 'closed' | null;
   checks: 'passing' | 'failing' | 'pending' | 'none' | null;
 };
@@ -87,11 +89,13 @@ function onBoard(row: WorkspaceBoardRow): boolean {
 /** Checks as a board line says them; none is left unsaid. */
 const CHECKS_WORDS: Record<NonNullable<BoardPullRequest['checks']>, string | null> = { passing: 'checks pass', failing: 'checks fail', pending: 'checks running', none: null };
 
-/** `PR #15 (open, checks fail)`: a merged or closed pull request without its checks, one not read yet as its number. */
+/** `PR #15 (open, checks fail)`, or `owner/name PR #15 (…)` when the project has more than one repository: a merged or
+ * closed pull request without its checks, one not read yet as its number. */
 function pullRequestWords(pull: BoardPullRequest): string {
-  if (pull.state === null) return `PR #${pull.number}`;
+  const named = `${pull.repository === undefined ? '' : `${pull.repository} `}PR #${pull.number}`;
+  if (pull.state === null) return named;
   const checks = pull.state === 'open' || pull.state === 'draft' ? CHECKS_WORDS[pull.checks ?? 'none'] : null;
-  return `PR #${pull.number} (${pull.state}${checks ? `, ${checks}` : ''})`;
+  return `${named} (${pull.state}${checks ? `, ${checks}` : ''})`;
 }
 
 /** `Name (id) · on X · 3 behind · phase · activity · PR #n (state) · since HH:MM`, the stack only on a stack head's

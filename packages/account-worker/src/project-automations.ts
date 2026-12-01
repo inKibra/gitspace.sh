@@ -54,7 +54,7 @@ import {
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { BUILT_IN_MODEL_ROLES, MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
-import { cloudResourceId, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
+import { cloudResourceId, projectRepositories, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { profileModelRoles } from '@gitspace/runtime-core/inference';
 import { z } from 'zod';
 import { AutomationEventSchema, automationEventName, automationMessageEvent, describeAutomationEvent, foldsIntoComments, globMatches, triggerMatches, watchedEvent, type AutomationEvent } from './automation-events.js';
@@ -181,6 +181,8 @@ const StartSchema = z.object({
   sourceKind: z.enum(['base', 'branch', 'pull-request']),
   sourceRef: z.string(),
   subject: AutomationSubjectSchema,
+  /** The subject's repository when it is not the project's first (`automationSubjectKey`); null for the first's. */
+  repository: z.string().nullable().default(null),
   /** How the link reads: the automation, and the label that started it. */
   detail: z.string(),
   /** The workspace exists and is linked. */
@@ -475,6 +477,9 @@ interface LinkRow extends Record<string, SqlStorageValue> {
   activity_label: string | null;
   activity_at: number | null;
   pull_request_json: string | null;
+  /** A pull request's or issue's repository when it is not the project's first (lower case `owner/name`); null for
+   * the first's, whose keys stay `pr:12` and `issue:7`, and for a branch. */
+  repository: string | null;
 }
 
 interface ExceptionRow extends Record<string, SqlStorageValue> {
@@ -534,6 +539,8 @@ interface EventContext {
   changedFiles(): Promise<string[]>;
   /** Linked workspaces this delivery was already sent to, with the automation that sent it. */
   sentTo: Map<string, string>;
+  /** The project's repositories as GitHub `owner/name`, first first; `''` for one not on GitHub. */
+  repositories(): Promise<string[]>;
   /** The person's own GitHub login, or null when GitSpace does not know it. */
   ownLogin(): Promise<string | null>;
 }
@@ -624,7 +631,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           linked_at INTEGER NOT NULL,
           activity_label TEXT,
           activity_at INTEGER,
-          pull_request_json TEXT
+          pull_request_json TEXT,
+          repository TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_watches(
           automation_id TEXT PRIMARY KEY,
@@ -716,25 +724,31 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     }
     const links = columns('automation_links');
     if (links.length > 0 && !links.includes('pull_request_json')) sql.exec('ALTER TABLE automation_links ADD COLUMN pull_request_json TEXT');
+    if (links.length > 0 && !links.includes('repository')) sql.exec('ALTER TABLE automation_links ADD COLUMN repository TEXT');
   }
 
   /** The project's automations, the limits and trust list they run under, its subject links, and the model roles a
    * started workspace may run as. */
   async list(projectIdInput: string): Promise<{ automations: AutomationView[]; settings: AutomationSettings; links: AutomationLinkView[]; modelRoles: string[] }> {
     const projectId = this.ensureProject(projectIdInput);
+    const repositories = await this.repositories(projectId);
     return {
       automations: this.rows<AutomationRow>('SELECT * FROM automations ORDER BY name, id').map(row => this.automationView(projectId, row)),
       settings: this.settings(),
-      links: this.rows<LinkRow>('SELECT * FROM automation_links ORDER BY COALESCE(activity_at, linked_at) DESC, subject_key').map(linkView),
+      links: this.rows<LinkRow>('SELECT * FROM automation_links ORDER BY COALESCE(activity_at, linked_at) DESC, subject_key').map(row => linkView(row, repositories)),
       modelRoles: await this.modelRoles(projectId),
     };
   }
 
   /** Each pull request linked to a workspace with its state as last read, the newest link first: the project agent's
-   * workspace board shows them. */
-  pullRequestLinks(projectIdInput: string): Array<{ workspaceId: string; number: number; state: PullRequestState | null }> {
-    this.ensureProject(projectIdInput);
-    return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' ORDER BY linked_at DESC, subject_key").map(row => ({ workspaceId: row.workspace_id, number: Number(row.subject_key.slice('pr:'.length)), state: row.pull_request_json === null ? null : PullRequestStateSchema.parse(JSON.parse(row.pull_request_json)) }));
+   * workspace board shows them, with their repository when the project has more than one. */
+  async pullRequestLinks(projectIdInput: string): Promise<Array<{ workspaceId: string; number: number; repository?: string; state: PullRequestState | null }>> {
+    const projectId = this.ensureProject(projectIdInput);
+    const repositories = await this.repositories(projectId);
+    return this.rows<LinkRow>("SELECT * FROM automation_links WHERE subject_key LIKE 'pr:%' ORDER BY linked_at DESC, subject_key").map(row => {
+      const view = linkView(row, repositories);
+      return { workspaceId: row.workspace_id, number: view.subject.number ?? 0, ...(view.repository === undefined ? {} : { repository: view.repository }), state: view.pullRequest };
+    });
   }
 
   /** A person's automation: it takes effect at once. */
@@ -881,12 +895,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async receiveOne(input: { projectId: string; event: AutomationEvent; bot: string | null }): Promise<number> {
     const projectId = this.ensureProject(input.projectId);
     const event = AutomationEventSchema.parse(input.event);
-    const own = (await this.repository(projectId))?.toLowerCase() === event.repository.toLowerCase();
-    if (own && input.bot !== null) this.addDefaultAutomations(input.bot);
     const context = this.eventContext(projectId, event, input.bot);
+    const repositories = await context.repositories();
+    const own = repositoryIndex(repositories, event.repository) >= 0;
+    if (own && input.bot !== null) this.addDefaultAutomations(input.bot);
     if (own) {
-      await this.linkFromEvent(projectId, event);
-      this.dropReplacedChecks(event, Date.now());
+      const qualifier = qualifierOf(repositories, event.repository);
+      await this.linkFromEvent(projectId, event, qualifier);
+      this.dropReplacedChecks(event, qualifier, repositories, Date.now());
     }
     const matching: Automation[] = [];
     for (const row of this.rows<AutomationRow>('SELECT * FROM automations WHERE enabled=1 AND proposal_json IS NULL ORDER BY default_key IS NOT NULL, name, id')) {
@@ -903,7 +919,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         .catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
       const subject = event.subjects[0];
       const batch = plan.ended === null && automation.trigger.kind === 'github' && plan.kind !== 'start' && plan.workspaceId !== null && subject
-        ? `${automation.id} ${automationSubjectKey(subject)} ${plan.workspaceId}` : null;
+        ? `${automation.id} ${automationSubjectKey(subject, qualifierOf(repositories, event.repository))} ${plan.workspaceId}` : null;
       const joined = batch === null ? null : await this.addToBatch(projectId, automation, batch, event);
       const runId = joined ?? this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'event', event, replayedBy: null }, plan, Date.now(), { batch }));
       const state = this.requiredRun(runId).state;
@@ -1026,16 +1042,16 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** A push to a pull request (`synchronize`, a new head commit) drops the check results its waiting batches hold for
    * earlier commits: a batch left with none is skipped, one with reviews or comments keeps them. A batch keeps its
    * commit, so check results for the new one open a batch of their own. */
-  private dropReplacedChecks(event: AutomationEvent, now: number): void {
+  private dropReplacedChecks(event: AutomationEvent, qualifier: string | null, repositories: readonly string[], now: number): void {
     const subject = event.subjects[0];
     const sha = event.headSha;
     if (event.event !== 'pull_request' || event.action !== 'synchronize' || subject?.kind !== 'pullRequest' || sha === null) return;
-    const key = automationSubjectKey(subject);
+    const key = automationSubjectKey(subject, qualifier);
     const named = automationSubjectName(subject);
     const short = sha.slice(0, 7);
     this.ctx.storage.transactionSync(() => {
       for (const run of this.rows<RunRow>("SELECT * FROM automation_runs WHERE state='queued' AND batch_key IS NOT NULL")) {
-        if (run.subject_json === null || automationSubjectKey(AutomationSubjectSchema.parse(JSON.parse(run.subject_json))) !== key) continue;
+        if (runSubjectKey(run, repositories) !== key) continue;
         const events = runEvents(run);
         const kept = events.filter(item => item.event !== 'check_suite' || item.headSha === sha);
         const dropped = events.length - kept.length;
@@ -1171,22 +1187,28 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (!workspace || workspace.kind !== 'worktree' || workspace.lifecycle === 'deleting') refuse('workspaceId', `Workspace ${input.workspaceId} is not a workspace of this project`);
       if (workspace.lifecycle !== 'active' && workspace.lifecycle !== 'archived') refuse('workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; link an active or closed workspace`);
       if (workspace.lifecycle === 'archived') await this.reopen(projectId, workspace.id);
-      const key = automationSubjectKey(input.subject);
+      const repositories = await this.repositories(projectId);
+      const named = input.subject.kind === 'branch' ? undefined : input.subject.repository?.toLowerCase();
+      if (named !== undefined && repositoryIndex(repositories, named) < 0) refuse('subject', `${named} is not a GitHub repository of this project`);
+      const qualifier = named === undefined ? null : qualifierOf(repositories, named);
+      const key = automationSubjectKey(input.subject, qualifier);
       const known = this.linkRow(key);
       const subject: AutomationSubject = known ? AutomationSubjectSchema.parse(JSON.parse(known.subject_json))
         : { kind: input.subject.kind, number: input.subject.kind === 'branch' ? null : input.subject.number, branch: input.subject.kind === 'branch' ? input.subject.branch : null, title: '', url: null };
-      this.putLink(subject, workspace.id, input.source, input.detail, Date.now());
-      if (subject.kind === 'pullRequest' && subject.number !== null) await this.readPullRequest(projectId, null, subject.number);
+      this.putLink(subject, qualifier, workspace.id, input.source, input.detail, Date.now());
+      if (subject.kind === 'pullRequest' && subject.number !== null) await this.readPullRequest(projectId, named ?? repositories[0] ?? '', qualifier, subject.number);
       await this.changed(projectId);
       const row = this.linkRow(key);
       if (!row) throw new Error(`The link for ${key} was not stored`);
-      return linkView(row);
+      return linkView(row, repositories);
     });
   }
 
   async unlink(input: { projectId: string; subject: AutomationSubjectRef }): Promise<boolean> {
     const projectId = this.ensureProject(input.projectId);
-    const removed = this.ctx.storage.sql.exec('DELETE FROM automation_links WHERE subject_key=? RETURNING subject_key', automationSubjectKey(input.subject)).toArray().length > 0;
+    const named = input.subject.kind === 'branch' ? undefined : input.subject.repository;
+    const key = automationSubjectKey(input.subject, named === undefined ? null : qualifierOf(await this.repositories(projectId), named));
+    const removed = this.ctx.storage.sql.exec('DELETE FROM automation_links WHERE subject_key=? RETURNING subject_key', key).toArray().length > 0;
     if (removed) await this.changed(projectId);
     return removed;
   }
@@ -1360,7 +1382,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const current = this.run(run.id);
     if (current?.state !== 'running') return;
     // A link a person or agent made meanwhile stays; one found by branch gives way to the started workspace.
-    const linked = this.putLink(start.subject, workspaceId, 'started', start.detail, now);
+    const linked = this.putLink(start.subject, start.repository, workspaceId, 'started', start.detail, now);
     const timeline = [...TimelineSchema.parse(JSON.parse(current.timeline_json)), { at: now, label: `Started workspace ${start.name} in ${MODE_LABEL[start.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` },
       { at: now, label: linked ? `Linked to ${automationSubjectName(start.subject)}` : `${automationSubjectName(start.subject)} stays linked to another workspace` }];
     this.ctx.storage.sql.exec('UPDATE automation_runs SET start_json=?, timeline_json=? WHERE id=?', JSON.stringify({ ...start, created: true }), JSON.stringify(timeline), run.id);
@@ -1380,10 +1402,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private eventContext(projectId: string, event: AutomationEvent, bot: string | null): EventContext {
     const github = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const workspaces = once(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
+    const repositories = once(() => this.repositories(projectId));
     return {
       event,
       bot,
       sentTo: new Map(),
+      repositories,
       ownLogin: once(async () => (await github.person()).login),
       trust: once(async () => {
         const actor = event.actor;
@@ -1402,7 +1426,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           return { error: `could not check whether @${actor} may write to ${event.repository}: ${errorMessage(error)}` };
         }
       }),
-      linked: once(() => this.linkedWorkspace(event.subjects, workspaces)),
+      linked: once(async () => this.linkedWorkspace(event.subjects, qualifierOf(await repositories(), event.repository), workspaces)),
       changedFiles: once(async () => {
         if (event.changedFiles !== null) return event.changedFiles;
         const pull = event.subjects.find(subject => subject.kind === 'pullRequest');
@@ -1412,11 +1436,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     };
   }
 
-  /** The workspace an event's subjects reach: a stored link, else a workspace on the subject's branch (the one active
-   * most recently when several are). A link whose workspace was deleted is removed. */
-  private async linkedWorkspace(subjects: readonly AutomationSubject[], workspaces: () => Promise<CloudWorkspaceDefinition[]>): Promise<LinkedTarget | null> {
+  /** The workspace an event's subjects reach: a stored link (keyed with `qualifier`, the event repository's per
+   * `automationSubjectKey`), else a workspace on the subject's branch (the one active most recently when several are).
+   * A link whose workspace was deleted is removed. */
+  private async linkedWorkspace(subjects: readonly AutomationSubject[], qualifier: string | null, workspaces: () => Promise<CloudWorkspaceDefinition[]>): Promise<LinkedTarget | null> {
     for (const subject of subjects) {
-      const key = automationSubjectKey(subject);
+      const key = automationSubjectKey(subject, qualifier);
       const row = this.linkRow(key);
       if (row) {
         const workspace = (await workspaces()).find(entry => entry.id === row.workspace_id && entry.kind === 'worktree' && entry.lifecycle !== 'deleting');
@@ -1435,24 +1460,25 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   /** Links an event makes by branch: a pull request whose head branch is a workspace's links to it, and so do the issues
-   * its description closes. A linked subject records the event as its latest activity. */
-  private async linkFromEvent(projectId: string, event: AutomationEvent): Promise<void> {
+   * its description closes. A linked subject records the event as its latest activity. `qualifier` keys the event
+   * repository's subjects (`automationSubjectKey`). */
+  private async linkFromEvent(projectId: string, event: AutomationEvent, qualifier: string | null): Promise<void> {
     const now = Date.now();
     const pull = event.event === 'pull_request' || event.event === 'pull_request_review' || event.event === 'pull_request_review_comment' ? event.subjects[0] : undefined;
     if (pull?.kind === 'pullRequest' && pull.branch !== null) {
-      if (!this.linkRow(automationSubjectKey(pull))) {
+      if (!this.linkRow(automationSubjectKey(pull, qualifier))) {
         const workspaces = once(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
-        const target = await this.linkedWorkspace([{ ...pull, kind: 'branch' }], workspaces);
-        if (target) this.putLink(pull, target.workspaceId, 'branch', `head branch ${pull.branch}`, now);
+        const target = await this.linkedWorkspace([{ ...pull, kind: 'branch' }], qualifier, workspaces);
+        if (target) this.putLink(pull, qualifier, target.workspaceId, 'branch', `head branch ${pull.branch}`, now);
       }
-      const linked = this.linkRow(automationSubjectKey(pull));
+      const linked = this.linkRow(automationSubjectKey(pull, qualifier));
       if (linked) {
-        for (const number of event.closes) this.putLink({ kind: 'issue', number, branch: null, title: '', url: null }, linked.workspace_id, 'closes', `${automationSubjectName(pull)} closes it`, now);
+        for (const number of event.closes) this.putLink({ kind: 'issue', number, branch: null, title: '', url: null }, qualifier, linked.workspace_id, 'closes', `${automationSubjectName(pull)} closes it`, now);
       }
     }
     const activity = describeAutomationEvent(event);
     for (const subject of event.subjects) {
-      const row = this.linkRow(automationSubjectKey(subject));
+      const row = this.linkRow(automationSubjectKey(subject, qualifier));
       if (!row) continue;
       const stored = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
       const updated = { ...stored, title: subject.title || stored.title, url: subject.url ?? stored.url };
@@ -1462,20 +1488,19 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (event.event !== 'pull_request' && event.event !== 'check_suite') return;
     let read = false;
     for (const subject of event.subjects) {
-      if (subject.kind === 'pullRequest' && subject.number !== null && this.linkRow(automationSubjectKey(subject))) read = await this.readPullRequest(projectId, event.repository, subject.number) || read;
+      if (subject.kind === 'pullRequest' && subject.number !== null && this.linkRow(automationSubjectKey(subject, qualifier))) read = await this.readPullRequest(projectId, event.repository, qualifier, subject.number) || read;
     }
     if (read) await this.changed(projectId);
   }
 
-  /** Reads a linked pull request's state, title and link from GitHub into its link; true when what is stored changed.
-   * A failed read is logged and keeps the state last read. */
-  private async readPullRequest(projectId: string, repository: string | null, number: number): Promise<boolean> {
-    const key = automationSubjectKey({ kind: 'pullRequest', number });
+  /** Reads a linked pull request of `repository` (`owner/name`; `qualifier` keys its link) — its state, title and link —
+   * from GitHub into its link; true when what is stored changed. A failed read is logged and keeps the state last read. */
+  private async readPullRequest(projectId: string, repository: string, qualifier: string | null, number: number): Promise<boolean> {
+    const key = automationSubjectKey({ kind: 'pullRequest', number }, qualifier);
     const row = this.linkRow(key);
-    const named = repository ?? await this.repository(projectId);
-    if (!row || named === null) return false;
+    if (!row || repository === '') return false;
     try {
-      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(named, number);
+      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(repository, number);
       // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
       const read = structuredClone(result);
       result[Symbol.dispose]();
@@ -1485,22 +1510,23 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('UPDATE automation_links SET subject_json=?, pull_request_json=? WHERE subject_key=?', JSON.stringify({ ...stored, title: read.title, url: read.url }), JSON.stringify(state), key);
       return before?.state !== state.state || before.checks !== state.checks || stored.title !== read.title;
     } catch (error) {
-      console.error(JSON.stringify({ event: 'pull_request_read_failed', projectId, repository: named, number, error: errorMessage(error) }));
+      console.error(JSON.stringify({ event: 'pull_request_read_failed', projectId, repository, number, error: errorMessage(error) }));
       return false;
     }
   }
 
-  /** Stores a link unless the subject has a stronger one; true when the subject is now linked to `workspaceId`. */
-  private putLink(subject: AutomationSubject, workspaceId: string, source: AutomationLinkSource, detail: string, now: number): boolean {
-    const key = automationSubjectKey(subject);
+  /** Stores a link unless the subject has a stronger one; true when the subject is now linked to `workspaceId`.
+   * `qualifier` is the subject's repository when it is not the project's first (`automationSubjectKey`). */
+  private putLink(subject: AutomationSubject, qualifier: string | null, workspaceId: string, source: AutomationLinkSource, detail: string, now: number): boolean {
+    const key = automationSubjectKey(subject, qualifier);
     const current = this.linkRow(key);
     if (current && current.workspace_id !== workspaceId && LINK_STRENGTH[current.source] > LINK_STRENGTH[source]) return false;
     const stored = current ? AutomationSubjectSchema.parse(JSON.parse(current.subject_json)) : null;
     const merged = { ...subject, title: subject.title || stored?.title || '', url: subject.url ?? stored?.url ?? null };
     this.ctx.storage.sql.exec(`
-      INSERT INTO automation_links(subject_key, subject_json, workspace_id, source, detail, linked_at) VALUES(?, ?, ?, ?, ?, ?)
+      INSERT INTO automation_links(subject_key, subject_json, workspace_id, source, detail, linked_at, repository) VALUES(?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(subject_key) DO UPDATE SET subject_json=excluded.subject_json, workspace_id=excluded.workspace_id, source=excluded.source, detail=excluded.detail, linked_at=excluded.linked_at
-    `, key, JSON.stringify(merged), workspaceId, source, detail, now);
+    `, key, JSON.stringify(merged), workspaceId, source, detail, now, subject.kind === 'branch' ? null : qualifier);
     return true;
   }
 
@@ -1552,23 +1578,27 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           if (starting || (await context.linked()) !== null || (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()).some(workspace => workspace.branch === name && workspace.lifecycle !== 'deleting')) {
             return { ...failedPlan(`Skipped: workspace ${name} already exists`, 'skipped'), checks, timeline };
           }
-          const start: Start = { name, mode: action.mode, role: action.role ?? null, subject: own, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name };
+          const start: Start = { name, mode: action.mode, role: action.role ?? null, subject: own, repository: null, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name };
           return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` };
         }
         if (!subject) return { ...failedPlan('Skipped: the event names no pull request, issue or branch', 'skipped'), checks, timeline };
         const linked = await context.linked();
         if (linked) return { ...failedPlan(`Skipped: ${automationSubjectName(subject)} already has workspace ${linked.name}`, 'skipped'), checks, timeline };
         // A workspace already starting for the subject (from this delivery or an earlier one) is its workspace.
-        const key = automationSubjectKey(subject);
+        const repositories = await context.repositories();
+        const qualifier = qualifierOf(repositories, event.repository);
+        // A workspace's source is read from the project's first repository.
+        if (qualifier !== null && subject.kind !== 'branch') return { ...failedPlan(`Skipped: starting a workspace for ${automationSubjectName(subject)} of ${event.repository} is not supported; link one instead`, 'skipped'), checks, timeline };
+        const key = automationSubjectKey(subject, qualifier);
         const starting = this.rows<RunRow>("SELECT * FROM automation_runs WHERE kind='start' AND state IN ('queued', 'running') AND subject_json IS NOT NULL")
-          .find(run => automationSubjectKey(AutomationSubjectSchema.parse(JSON.parse(run.subject_json ?? 'null'))) === key);
+          .find(run => runSubjectKey(run, repositories) === key);
         if (starting) return { ...failedPlan(`Skipped: ${automationSubjectName(subject)} already has workspace ${starting.target_name} starting`, 'skipped'), checks, timeline };
         const mode = action.mode ?? (event.label === null ? undefined : AUTOMATION_START_LABELS[event.label]);
         if (mode === undefined) return { ...failedPlan('Skipped: the label names no mode', 'skipped'), checks, timeline };
         const number = subject.number ?? 0;
         const name = `${mode}-${subject.kind === 'pullRequest' ? `pr-${number}` : subject.kind === 'issue' ? `issue-${number}` : (subject.branch ?? 'branch').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 40)}`;
         const start: Start = {
-          name, mode, role: action.role ?? null, subject, created: false,
+          name, mode, role: action.role ?? null, subject, repository: qualifier, created: false,
           sourceKind: subject.kind === 'pullRequest' ? 'pull-request' : subject.kind === 'issue' ? 'base' : 'branch',
           sourceRef: subject.kind === 'pullRequest' ? String(number) : subject.kind === 'issue' ? '' : subject.branch ?? '',
           detail: event.label === null ? automation.name : `${automation.name} · ${event.label}`,
@@ -1800,6 +1830,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async modelRoles(projectId: string): Promise<string[]> {
     const catalog = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).cloudInferenceCatalog(projectId);
     return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.profile.settings) : [])])];
+  }
+
+  /** The project's repositories as GitHub `owner/name`, first first; `''` for one not on GitHub. */
+  private async repositories(projectId: string): Promise<string[]> {
+    const project = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getProject();
+    return project === null ? [] : projectRepositories(project).map(repository => repository.url === null ? '' : githubRepositoryOf(repository.url) ?? '');
   }
 
   /** The project's GitHub repository (`owner/name`), or null when its remote is not on GitHub. */
@@ -2131,16 +2167,41 @@ function timelineWith(run: RunRow, at: number, label: string): string {
   return JSON.stringify([...TimelineSchema.parse(JSON.parse(run.timeline_json)), { at, label }]);
 }
 
-function linkView(row: LinkRow): AutomationLinkView {
+/** A link as people and agents see it: a pull request's or issue's repository is named when the project has more than
+ * one (`repositories`, as `ProjectAutomations.repositories` reads them). */
+function linkView(row: LinkRow, repositories: readonly string[]): AutomationLinkView {
+  const subject = AutomationSubjectSchema.parse(JSON.parse(row.subject_json));
+  const repository = repositories.length > 1 && subject.kind !== 'branch'
+    ? row.repository === null ? repositories[0] : repositories[repositoryIndex(repositories, row.repository)] ?? row.repository : undefined;
   return {
-    subject: AutomationSubjectSchema.parse(JSON.parse(row.subject_json)),
+    subject,
     workspaceId: row.workspace_id,
     source: row.source,
     detail: row.detail,
     linkedAt: new Date(row.linked_at),
     lastActivity: row.activity_at === null || row.activity_label === null ? null : { at: new Date(row.activity_at), label: row.activity_label },
     pullRequest: row.pull_request_json === null ? null : PullRequestStateSchema.parse(JSON.parse(row.pull_request_json)),
+    ...(repository ? { repository } : {}),
   };
+}
+
+/** How `automationSubjectKey` qualifies a subject of `repository` among the project's `repositories`: null for the
+ * first repository's (and one not of the project), else its lower case `owner/name`. */
+function qualifierOf(repositories: readonly string[], repository: string): string | null {
+  return repositoryIndex(repositories, repository) > 0 ? repository.toLowerCase() : null;
+}
+
+/** Where `repository` (`owner/name`, any case) is among the project's `repositories`; -1 when it is not one. */
+function repositoryIndex(repositories: readonly string[], repository: string): number {
+  const named = repository.toLowerCase();
+  return named === '' ? -1 : repositories.findIndex(entry => entry.toLowerCase() === named);
+}
+
+/** The key of a run's subject, qualified by its first event's repository; null for a run without a subject. */
+function runSubjectKey(run: RunRow, repositories: readonly string[]): string | null {
+  if (run.subject_json === null) return null;
+  const repository = runEvents(run)[0]?.repository;
+  return automationSubjectKey(AutomationSubjectSchema.parse(JSON.parse(run.subject_json)), repository === undefined ? null : qualifierOf(repositories, repository));
 }
 
 function runRecord(projectId: string, row: RunRow): AutomationRunRecord {

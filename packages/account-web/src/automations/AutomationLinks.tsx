@@ -9,13 +9,13 @@ import { type AutomationWorkspace, type AutomationsProject } from './Automations
 import { Field, TextInput, options } from './automation-fields.js';
 import { LINK_LABEL, LinkGlyph, SUBJECT_KINDS, SUBJECT_KIND_LABEL, type SubjectKind, UnlinkGlyph, parseSubjectRef, settle, subjectRef, subjectTitle, workspaceLabel } from './automation-formatters.js';
 
-function SubjectLabel({ subject }: { subject: AutomationSubject }): ReactElement {
-  const title = subjectTitle(subject);
+function SubjectLabel({ subject, repository }: { subject: AutomationSubject; repository?: string | undefined }): ReactElement {
+  const title = subjectTitle(subject, repository);
   return subject.url ? <a href={subject.url} target="_blank" rel="noreferrer" className="hover:underline">{title}</a> : <>{title}</>;
 }
 
 function LinkMenu({ link, busy, onRelink, onUnlink }: { link: AutomationLinkView; busy: boolean; onRelink(subject: AutomationSubjectRef): void; onUnlink(subject: AutomationSubjectRef): void }): ReactElement | null {
-  const ref = subjectRef(link.subject);
+  const ref = subjectRef(link.subject, link.repository);
   if (!ref) return null;
   return <DropdownMenu>
     <DropdownTrigger render={<Button variant="ghost" size="icon" type="button" aria-label={`Actions for ${automationSubjectName(link.subject)}`} disabled={busy}><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
@@ -29,7 +29,7 @@ function LinkMenu({ link, busy, onRelink, onUnlink }: { link: AutomationLinkView
 export function LinksTable({ links, project, projectId, busy, now, onOpenWorkspace, onRelink, onUnlink }: { links: readonly AutomationLinkView[]; project: AutomationsProject | undefined; projectId: string; busy: string | null; now: number; onOpenWorkspace(workspaceId: string): void; onRelink(subject: AutomationSubjectRef): void; onUnlink(subject: AutomationSubjectRef): void }): ReactElement {
   const rows = links.map(link => ({
     link,
-    key: automationSubjectKey(link.subject),
+    key: automationSubjectKey(link.subject, link.repository),
     activity: link.lastActivity ? `${link.lastActivity.label} · ${formatRelativeTime(link.lastActivity.at, now)}` : 'No activity yet',
     workspace: <button type="button" className="max-w-full truncate text-left font-mono text-caption underline decoration-dotted underline-offset-2" onClick={() => onOpenWorkspace(link.workspaceId)}>{workspaceLabel(project, projectId, link.workspaceId)}</button>,
   }));
@@ -37,7 +37,7 @@ export function LinksTable({ links, project, projectId, busy, now, onOpenWorkspa
     <ul aria-label="Links" className="flex flex-col divide-y divide-border border-y border-border sm:hidden">
       {rows.map(({ link, key, activity, workspace }) => <li key={key} className="flex items-start gap-2 py-3">
         <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-          <span className="text-body [overflow-wrap:anywhere]"><SubjectLabel subject={link.subject} /></span>
+          <span className="text-body [overflow-wrap:anywhere]"><SubjectLabel subject={link.subject} repository={link.repository} /></span>
           {workspace}
           <span className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{LINK_LABEL[link.source]}{link.detail ? ` · ${link.detail}` : ''}</span>
           <span className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{activity}</span>
@@ -55,7 +55,7 @@ export function LinksTable({ links, project, projectId, busy, now, onOpenWorkspa
       </TableRow></TableHeader>
       <TableBody>
         {rows.map(({ link, key, activity, workspace }, index) => <TableRow key={key} index={index}>
-          <TableCell className="max-w-0"><span className="block truncate"><SubjectLabel subject={link.subject} /></span></TableCell>
+          <TableCell className="max-w-0"><span className="block truncate"><SubjectLabel subject={link.subject} repository={link.repository} /></span></TableCell>
           <TableCell className="max-w-0">{workspace}</TableCell>
           <TableCell className="max-w-0">
             <span className="block truncate">{LINK_LABEL[link.source]}</span>

@@ -230,7 +230,7 @@ export function AutomationsPage({ projects, projectId, runId, onSelectProject, o
             <p className="text-caption text-muted-foreground">Each has one workspace in this project, linked when GitSpace starts the workspace for it, when an agent or you link it, or by branch. What reaches the workspace is set by the automations under Sent to linked workspaces.</p>
             {links.length ? <LinksTable links={links} project={project} projectId={projectId} busy={busy} now={now} onOpenWorkspace={workspaceId => onOpenWorkspace(projectId, workspaceId)}
               onRelink={subject => setLinking({ id: Date.now(), subject })}
-              onUnlink={subject => void perform(automationSubjectKey(subject), 'Unlink', () => settle(rpcClient.automations.unlink({ projectId, subject })))} />
+              onUnlink={subject => void perform(automationSubjectKey(subject, subject.kind === 'branch' ? null : subject.repository), 'Unlink', () => settle(rpcClient.automations.unlink({ projectId, subject })))} />
               : <p className="text-caption text-muted-foreground">No pull request or issue is linked yet.</p>}
           </Section>
           <Section title="Trusted authors">

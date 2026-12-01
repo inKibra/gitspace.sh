@@ -30,7 +30,7 @@ export async function readProjectWorkspaces(env: Env, projectId: string): Promis
     return { definition, relations: related, id: definition.id, name: definition.name, phase: definition.phase ?? null, stackedOn: related.stackedOn, board: {
       workspaceId: definition.id, name: definition.name, phase: definition.phase ?? null, lifecycle: definition.lifecycle,
       status: stored?.status ?? null, waitingOn: stored ? mainQuestion(stored.waiting) : null, since: stored?.since ?? null,
-      pullRequests: links.filter(link => link.workspaceId === definition.id).map(link => ({ number: link.number, state: link.state?.state ?? null, checks: link.state?.checks ?? null })),
+      pullRequests: links.filter(link => link.workspaceId === definition.id).map(link => ({ number: link.number, ...(link.repository === undefined ? {} : { repository: link.repository }), state: link.state?.state ?? null, checks: link.state?.checks ?? null })),
       lastReply: stored?.lastReply ?? null, lastReplySource: stored?.lastReplySource ?? null, journal: journals[definition.id] ?? [],
     } };
   });

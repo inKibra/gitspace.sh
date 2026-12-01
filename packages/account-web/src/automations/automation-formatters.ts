@@ -176,14 +176,17 @@ export function phasesLabel(phases: readonly AutomationMode[] | undefined | null
   return AUTOMATION_MODES.filter(mode => phases.includes(mode)).map(mode => MODE_LABEL[mode]).join(' · ');
 }
 
-/** "PR #1140 · Bounded history for sessions". */
-export function subjectTitle(subject: AutomationSubject): string {
-  return subject.title ? `${automationSubjectName(subject)} · ${subject.title}` : automationSubjectName(subject);
+/** "PR #1140 · Bounded history for sessions"; "owner/name PR #12 · …" with a link's `repository` (a project with more
+ * than one). */
+export function subjectTitle(subject: AutomationSubject, repository?: string): string {
+  const named = repository === undefined ? automationSubjectName(subject) : `${repository} ${automationSubjectName(subject)}`;
+  return subject.title ? `${named} · ${subject.title}` : named;
 }
 
-export function subjectRef(subject: AutomationSubject): AutomationSubjectRef | null {
+/** The subject as a link or unlink names it; `repository` is a link's (`AutomationLinkView.repository`). */
+export function subjectRef(subject: AutomationSubject, repository?: string): AutomationSubjectRef | null {
   if (subject.kind === 'branch') return subject.branch ? { kind: 'branch', branch: subject.branch } : null;
-  return subject.number ? { kind: subject.kind, number: subject.number } : null;
+  return subject.number ? { kind: subject.kind, number: subject.number, ...(repository === undefined ? {} : { repository }) } : null;
 }
 
 /** A pull request or issue typed as `#1140`, `1140` or its GitHub link (a link names its own kind), or a branch name. */

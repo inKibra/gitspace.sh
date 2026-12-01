@@ -39,12 +39,12 @@ export function PrChip({ pr, full = false }: { pr: LinkedPullRequest; full?: boo
     ? { color: badgeColors.violet, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${badgeColors.violet} 35%, transparent)` }
     : pr.state === 'draft' ? {} : { boxShadow: 'inset 0 0 0 1px var(--border)' };
   const chip = <span data-pr-state={pr.state ?? 'unknown'} className={`inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full px-1.5 font-mono text-[10.5px] tabular-nums ${pr.state === 'draft' ? 'border border-dashed border-border text-muted-foreground' : pr.state === 'closed' ? 'text-muted-foreground opacity-70' : 'text-foreground/80'}`} style={style}>
-    #{pr.number}
+    {pr.repository === undefined ? null : pr.repository.slice(pr.repository.indexOf('/') + 1)}#{pr.number}
     {pr.state && (full || pr.state !== 'open') ? <span className="text-muted-foreground">· {pr.state}</span> : null}
     {checks?.mark ?? null}
     {full ? <span className="max-w-64 truncate font-sans text-muted-foreground">· {pr.title}</span> : null}
   </span>;
-  const tip = [`#${pr.number} ${pr.title}`, pr.state, checks?.label].filter(Boolean).join(' · ');
+  const tip = [`${pr.repository ?? ''}#${pr.number} ${pr.title}`, pr.state, checks?.label].filter(Boolean).join(' · ');
   return <Tooltip content={tip} side="bottom">{pr.url ? <a href={pr.url} target="_blank" rel="noreferrer" className="inline-flex shrink-0" onClick={event => event.stopPropagation()}>{chip}</a> : chip}</Tooltip>;
 }
 
@@ -53,10 +53,10 @@ export function PrChip({ pr, full = false }: { pr: LinkedPullRequest; full?: boo
 export function PrChips({ pulls, full = false }: { pulls: readonly LinkedPullRequest[]; full?: boolean }) {
   const [first, ...rest] = pulls;
   if (!first) return null;
-  if (full) return <span className="inline-flex min-w-0 flex-wrap items-center gap-1">{pulls.map((pr, index) => <PrChip key={pr.number} pr={pr} full={index === 0} />)}</span>;
+  if (full) return <span className="inline-flex min-w-0 flex-wrap items-center gap-1">{pulls.map((pr, index) => <PrChip key={`${pr.repository ?? ''}#${pr.number}`} pr={pr} full={index === 0} />)}</span>;
   return <span className="inline-flex shrink-0 items-center gap-1">
     <PrChip pr={first} />
-    {rest.length ? <Tooltip content={rest.map(pr => `#${pr.number}${pr.state ? ` ${pr.state}` : ''}`).join(', ')} side="bottom"><span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">+{rest.length}</span></Tooltip> : null}
+    {rest.length ? <Tooltip content={rest.map(pr => `${pr.repository ?? ''}#${pr.number}${pr.state ? ` ${pr.state}` : ''}`).join(', ')} side="bottom"><span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">+{rest.length}</span></Tooltip> : null}
   </span>;
 }
 

@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { archiveCloudWorkspace, completedOperation } from '../src/cloud-workspace-lifecycle.js';
 import { ProjectAutomationsDO, automationValue } from '../src/project-automations.js';
+import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -100,7 +101,7 @@ async function installed(writers: readonly string[]) {
   const automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`);
   const send = async (event: string, payload: Record<string, unknown>): Promise<string> => {
     const deliveryId = crypto.randomUUID();
-    const body = JSON.stringify({ ...payload, repository: REPOSITORY, installation: { id: 91 } });
+    const body = JSON.stringify({ repository: REPOSITORY, ...payload, installation: { id: 91 } });
     const response = await SELF.fetch(`${env.ACCOUNT_URL}/github/webhook`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': deliveryId, 'x-hub-signature-256': await signature(body) } });
     expect(response.status).toBe(202);
     return deliveryId;
@@ -474,6 +475,55 @@ describe('automations on GitHub events', () => {
     await send('pull_request', { action: 'closed', sender: { login: 'bradleat' }, pull_request: { ...pull(14, { author: 'bradleat', head: 'feature/search' }), state: 'closed', merged: true } });
     await vi.waitFor(async () => expect((await linked())?.pullRequest).toMatchObject({ state: 'merged' }));
     expect(await automations.pullRequestLinks(projectId)).toEqual([{ workspaceId: searchId, number: 14, state: expect.objectContaining({ state: 'merged', checks: 'passing' }) }]);
+  });
+
+  it('keys pull requests by repository in a project with two: same-numbered ones link apart, an old pr:<n> link stays the first repository\'s, and deliveries route by repository', async () => {
+    const { projectId, searchId, authority, automations, send } = await installed(['bradleat']);
+    const otherId = `other-${crypto.randomUUID()}`;
+    await authority.putWorkspace({ id: otherId, projectId, kind: 'worktree', name: 'other-work', branch: 'other', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    // A link stored before links named a repository: the legacy key and no repository column value.
+    await runInDurableObject(automations, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO automation_links(subject_key, subject_json, workspace_id, source, detail, linked_at) VALUES('pr:12', ?, ?, 'person', 'Brad', 1)",
+        JSON.stringify({ kind: 'pullRequest', number: 12, branch: null, title: 'Pantry 12', url: 'https://github.com/inKibra/pantry/pull/12' }), otherId);
+    });
+    // Another project on inKibra/pantry alone, with a workspace on the same branch as tools' pull request.
+    const pantryOnly = await linkedBeforeDefaults();
+    await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${pantryOnly}`).putWorkspace({ id: `search-${crypto.randomUUID()}`, projectId: pantryOnly, kind: 'worktree', name: 'search-work', branch: 'feature/search', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    // The project gains inKibra/tools as its second repository.
+    const repositories = [
+      { id: 'origin', url: 'https://github.com/inKibra/pantry.git', path: 'pantry', baseBranch: 'main' },
+      { id: 'tools', url: 'https://github.com/inKibra/tools.git', path: 'tools', baseBranch: 'main' },
+    ];
+    const getProject = ProjectAuthorityDO.prototype.getProject;
+    vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
+      const project = getProject.call(this);
+      return project?.id === projectId ? { ...project, repositories } : project;
+    });
+    const list = UserProjectIndexDO.prototype.list;
+    vi.spyOn(UserProjectIndexDO.prototype, 'list').mockImplementation(function (this: UserProjectIndexDO, lifecycle) {
+      return list.call(this, lifecycle).map(project => project.id === projectId ? { ...project, repositories } : project);
+    });
+
+    // Tools' PR #12 from the search workspace's branch links to it; pantry's #12 keeps its own link.
+    const tools = { full_name: 'inKibra/tools', html_url: 'https://github.com/inKibra/tools' };
+    await send('pull_request', { action: 'opened', repository: tools, sender: { login: 'bradleat' }, pull_request: { ...pull(12, { author: 'bradleat', head: 'feature/search' }), html_url: 'https://github.com/inKibra/tools/pull/12' } });
+    const links = async () => (await automations.list(projectId)).links.map(link => ({ number: link.subject.number, workspaceId: link.workspaceId, repository: link.repository }));
+    await vi.waitFor(async () => expect(await links()).toHaveLength(2));
+    expect(await links()).toEqual(expect.arrayContaining([
+      { number: 12, workspaceId: otherId, repository: 'inKibra/pantry' },
+      { number: 12, workspaceId: searchId, repository: 'inKibra/tools' },
+    ]));
+    expect((await automations.pullRequestLinks(projectId)).map(link => [link.repository, link.workspaceId])).toEqual(expect.arrayContaining([['inKibra/pantry', otherId], ['inKibra/tools', searchId]]));
+    // A delivery for pantry's #12, from a branch no workspace is on, reaches the legacy link by its key, never tools'.
+    await send('pull_request', { action: 'edited', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'elsewhere' }) });
+    await vi.waitFor(async () => expect((await automations.list(projectId)).links.find(link => link.workspaceId === otherId)?.lastActivity).not.toBeNull());
+    expect(await links()).toHaveLength(2);
+    expect((await automations.list(projectId)).links.find(link => link.workspaceId === searchId)?.lastActivity?.label).not.toContain('edited');
+    // A project without inKibra/tools receives none of its deliveries.
+    expect((await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${pantryOnly}`).list(pantryOnly)).links).toEqual([]);
+    // Unlinking names the repository: tools' #12 goes, pantry's stays.
+    expect(await automations.unlink({ projectId, subject: { kind: 'pullRequest', number: 12, repository: 'inKibra/tools' } })).toBe(true);
+    expect(await links()).toEqual([{ number: 12, workspaceId: otherId, repository: 'inKibra/pantry' }]);
   });
 
   it('gives a project the App covered before the defaults existed its defaults once, on the automations overview', async () => {

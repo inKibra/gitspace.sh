@@ -166,11 +166,13 @@ interface RequestRow extends Record<string, SqlStorageValue> {
   last_requested_at: number;
   times: number;
 }
-/** A project whose remote is on GitHub; `repository` is lowercased `owner/name` for matching. */
+/** One GitHub repository of a project; `repository` is lowercased `owner/name` for matching. A project with several
+ * has one row each. `first`: the project's first repository, the one its GitHub link names. */
 interface RepositoryProject {
   id: string;
   name: string;
   repository: string;
+  first: boolean;
 }
 /** Why a project is linked: the installation account and the repository name as GitHub reports it. */
 interface ProjectLink {
@@ -997,8 +999,9 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** An event automations start on is kept trimmed (Test with a past event replays it) and sent to the automations of
-   * every project whose remote is its repository (several may share one); a release, tag or deployment goes to every
-   * project, whose watches may name any repository. Null for other events. */
+   * every project one of whose repositories it is (several may share one); the project keys its links by that
+   * repository. A release, tag or deployment goes to every project, whose watches may name any repository. Null for
+   * other events. */
   private async routeToAutomations(event: string, deliveryId: string, raw: unknown): Promise<string | null> {
     const app = this.app();
     const normalized = automationEvent({ event, deliveryId, payload: raw, slug: app?.slug ?? null, receivedAt: Date.now() });
@@ -1017,8 +1020,8 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return failures.length === 0 ? sent : `${sent}; ${failures.length} failed: ${failures[0]}`;
   }
 
-  /** A push to a branch moves that branch's origin head in every project whose remote is the repository (several may
-   * share one); a push to any other ref is only recorded. */
+  /** A push to a branch moves that branch's origin head in every project whose first repository it is (several may
+   * share one): remote state is kept for the first repository only. A push to any other ref is only recorded. */
   private async recordPush(payload: DeliveryPayload): Promise<string> {
     const branch = payload.ref?.startsWith('refs/heads/') ? payload.ref.slice('refs/heads/'.length) : '';
     const repository = payload.repository?.full_name.toLowerCase();
@@ -1026,7 +1029,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const pushed = PushedHeadSchema.safeParse(payload.after);
     if (!payload.deleted && !pushed.success) return 'dropped: push without a head commit';
     const head = payload.deleted || !pushed.success ? null : pushed.data;
-    const projects = (await this.repositoryProjects()).filter((project) => project.repository === repository);
+    const projects = (await this.repositoryProjects()).filter((project) => project.first && project.repository === repository);
     const results = await Promise.allSettled(projects.map((project) =>
       accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }])));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
@@ -1147,12 +1150,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     });
   }
 
+  /** One row per GitHub repository of each active project (`projectRepositories`), its first repository first. */
   private async repositoryProjects(): Promise<RepositoryProject[]> {
     const projects = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active');
-    return projects.flatMap((project) => {
-      const repository = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
-      return repository ? [{ id: project.id, name: project.name, repository: repository.toLowerCase() }] : [];
-    });
+    return projects.flatMap((project) => projectRepositories(project).flatMap((entry, index) => {
+      const repository = entry.url === null ? null : githubRepositoryOf(entry.url);
+      return repository ? [{ id: project.id, name: project.name, repository: repository.toLowerCase(), first: index === 0 }] : [];
+    }));
   }
 
   /** Each linked project, by id, with the installation that covers its repository. */
@@ -1167,7 +1171,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
     const links = new Map<string, ProjectLink>();
     for (const project of projects) {
-      const link = covered.get(project.repository);
+      const link = project.first ? covered.get(project.repository) : undefined;
       if (link) links.set(project.id, link);
     }
     return links;

@@ -17,6 +17,8 @@ const DONE_STATES: Record<string, true> = { merged: true, closed: true };
  * and checks as last read from GitHub; null until first read. */
 export interface LinkedPullRequest {
   number: number;
+  /** Its repository as `owner/name`, present when the project has more than one. */
+  repository?: string | undefined;
   title: string;
   url: string | null;
   state: PullRequestState['state'] | null;
@@ -77,7 +79,7 @@ function ProjectGraphReader({ projectId, refresh, onRead, onRefreshed }: { proje
     const ordered = [...links].sort((a, b) => Number(Object.hasOwn(DONE_STATES, a.pullRequest?.state ?? '')) - Number(Object.hasOwn(DONE_STATES, b.pullRequest?.state ?? '')) || b.linkedAt.getTime() - a.linkedAt.getTime());
     for (const link of ordered) {
       if (link.subject.kind !== 'pullRequest' || link.subject.number === null) continue;
-      (linked[link.workspaceId] ??= []).push({ number: link.subject.number, title: link.subject.title, url: link.subject.url, state: link.pullRequest?.state ?? null, checks: link.pullRequest?.checks ?? null });
+      (linked[link.workspaceId] ??= []).push({ number: link.subject.number, repository: link.repository, title: link.subject.title, url: link.subject.url, state: link.pullRequest?.state ?? null, checks: link.pullRequest?.checks ?? null });
     }
     return linked;
   }, [links]);

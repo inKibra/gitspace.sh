@@ -487,18 +487,24 @@ export const AutomationSubjectSchema = z.object({
 export type AutomationSubject = z.infer<typeof AutomationSubjectSchema>;
 export const AutomationSubjectCodec = wire.serializable((value): value is AutomationSubject => AutomationSubjectSchema.safeParse(value).success, { id: 'gitspace/automation-subject/v1', jsonSchema: AutomationSubjectSchema });
 
+const subjectRepository = z.string().min(3).max(200).regex(/^[^/\s]+\/[^/\s]+$/u).optional()
+  .describe('Its repository as owner/name, when the project has more than one; absent, the project\'s first repository.');
 /** A pull request, issue or branch as a person or agent names one to link. */
 export const AutomationSubjectRefSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('pullRequest').describe('A pull request.'), number: z.number().int().positive().describe('Its number.') }).strict(),
-  z.object({ kind: z.literal('issue').describe('An issue.'), number: z.number().int().positive().describe('Its number.') }).strict(),
+  z.object({ kind: z.literal('pullRequest').describe('A pull request.'), number: z.number().int().positive().describe('Its number.'), repository: subjectRepository }).strict(),
+  z.object({ kind: z.literal('issue').describe('An issue.'), number: z.number().int().positive().describe('Its number.'), repository: subjectRepository }).strict(),
   z.object({ kind: z.literal('branch').describe('A branch.'), branch: z.string().min(1).max(255).describe('Its name.') }).strict(),
 ]).describe('The pull request, issue or branch.');
 export type AutomationSubjectRef = z.infer<typeof AutomationSubjectRefSchema>;
 export const AutomationSubjectRefCodec = wire.serializable((value): value is AutomationSubjectRef => AutomationSubjectRefSchema.safeParse(value).success, { id: 'gitspace/automation-subject-ref/v1', jsonSchema: AutomationSubjectRefSchema });
 
-/** The key a subject is linked under: `pr:12`, `issue:7`, `branch:main`. */
-export function automationSubjectKey(subject: AutomationSubjectRef | AutomationSubject): string {
-  return subject.kind === 'branch' ? `branch:${subject.branch ?? ''}` : `${subject.kind === 'pullRequest' ? 'pr' : 'issue'}:${subject.number ?? 0}`;
+/** The key a subject is linked under: `pr:12`, `issue:7`, `branch:main`. A pull request or issue of a repository other
+ * than the project's first is keyed with it, `pr:owner/name#12`, so two repositories' #12 are two links; `repository`
+ * is null or absent for the first repository's, whose keys stay unqualified. A branch is one name across them. */
+export function automationSubjectKey(subject: AutomationSubjectRef | AutomationSubject, repository?: string | null): string {
+  if (subject.kind === 'branch') return `branch:${subject.branch ?? ''}`;
+  const kind = subject.kind === 'pullRequest' ? 'pr' : 'issue';
+  return repository ? `${kind}:${repository.toLowerCase()}#${subject.number ?? 0}` : `${kind}:${subject.number ?? 0}`;
 }
 
 /** "PR #12", "Issue #7", "Branch main". */
@@ -532,6 +538,8 @@ export const AutomationLinkViewCodec = wire.object({
   lastActivity: wire.nullable(wire.object({ at: wire.date, label: wire.string })),
   /** A pull request's state, once read; null for an issue or branch, and for a pull request not read yet. */
   pullRequest: wire.nullable(PullRequestStateCodec),
+  /** A pull request's or issue's repository as `owner/name`, present when the project has more than one. */
+  repository: wire.optional(wire.string),
 });
 export type AutomationLinkView = InputOf<typeof AutomationLinkViewCodec>;
 
