@@ -456,6 +456,7 @@
         "@earendil-works/chord": "1.5.2",
         "@earendil-works/pi-durable": "1.5.2",
         "@gitspace/blocks": "workspace:*",
+        "@gitspace/protocol": "workspace:*",
         "@gitspace/protocol-agent": "workspace:*",
         "@gitspace/protocol-environment": "workspace:*",
         "@gitspace/protocol-runtime": "workspace:*",

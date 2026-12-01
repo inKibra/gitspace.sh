@@ -26,3 +26,5 @@ async function runProof(fixture: string, className: string): Promise<void> {
 test('cloud files run in order, replay attempts and hand off between machines', () => runProof('./cloud-files-fixture.ts', 'CloudFilesProof'), 30_000);
 
 test('snapshot history keeps what a sync can still read and drains the rest', () => runProof('./cloud-files-retention-fixture.ts', 'CloudFilesRetentionProof'), 60_000);
+
+test('cloud files resolve each workspace path to its repository checkout', () => runProof('./cloud-files-repositories-fixture.ts', 'CloudFilesRepositoriesProof'), 30_000);

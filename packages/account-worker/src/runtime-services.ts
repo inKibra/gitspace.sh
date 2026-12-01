@@ -10,7 +10,8 @@ import type { DocumentMarkdown } from './document-markdown.js';
 import { CHATTER_PROJECT_STRIP, chatterDigestText, toolingChatterTopic, type ChatterAuthor, type ChatterLink, type ChatterPost, type ChatterTopic, type ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { acrossRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
@@ -202,6 +203,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       }, written),
     },
     // A capture's skill (`captureSaved`) is saved at the cloud working copy's commit, where the agent's file tools wrote it.
+    // Skills sit under `.gitspace/skills/`, read from the root of the workspace's checkpoint, the first repository's.
     skillCommit: async file => {
       const cloud = await options.runtime().cloudFiles.initializeSnapshot();
       if (!cloud) throw new Error('Cloud working copy is unavailable');
@@ -1001,7 +1003,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       }
       if (input.tool === 'space_artifacts') {
         const args = RuntimeSpaceArtifactsArgumentsSchema.parse(input.args);
-        const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await source());
+        const context = await source();
+        const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, context);
         switch (args.method) {
           case 'list': return completed(input, await artifacts.list(args.workspaceId));
           case 'listScopes': return completed(input, await authority().listArtifactScopes());
@@ -1009,7 +1012,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           case 'read': return artifactContent(input, args.url, artifacts, identity.workspaceId, options.documentMarkdown);
           case 'readCode': {
             const request = args;
-            const blob = await new ArtifactsCodeStore(env.ARTIFACTS).readFile(artifactsWorkspaceRepository(identity.workspaceId), request.commit, request.path);
+            // `commit` is a commit of the repository holding `path`.
+            const at = locateCloudPath(workspaceRepositories(context.workspace), identity.workspaceId, request.path);
+            const blob = await new ArtifactsCodeStore(env.ARTIFACTS).readFile(at.repository, request.commit, at.repoPath);
             if (!blob) throw new Error('File is absent at the requested commit');
             return completed(input, { ...request, content: await blob.text() });
           }

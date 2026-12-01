@@ -34,6 +34,7 @@ export async function lifecycleApprovalRequest(input: {
       const shown = approvedCards.flatMap(card => card.lifecycle?.scripts ?? []).findLast(earlier => earlier.phase === execution.phase && earlier.fileName === execution.fileName && earlier.hash !== execution.hash && approvedBy.has(earlier.hash));
       const approver = shown ? approvedBy.get(shown.hash) : undefined;
       script.previous = shown && approver !== undefined ? { content: shown.content, approvedBy: approver }
+        // Lifecycle scripts sit at the root of the workspace's first repository.
         : searchHistory ? await searchHistory(`.gitspace/lifecycle/${execution.phase}/${execution.fileName}`, execution.hash) : null;
     }
     scripts.push(script);

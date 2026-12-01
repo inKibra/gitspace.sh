@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
-import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsProjectRepository, cloudRepositoryOf } from '@gitspace/runtime-workspace-do';
+import { locate, workspacePathOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeIdentitySchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
 import {
@@ -26,9 +27,13 @@ type Change = Pair & { path: string; status: RepositoryStatus; staged: boolean; 
 /** Content bytes a request may still read; reservations precede materialization. */
 type Budget = { remaining: number };
 
-/** A cloud workspace's committed checkout: the HEAD, index and worktree root trees of its runtime checkpoint. */
+/** A cloud workspace's committed checkout: the HEAD, index and worktree root trees of its runtime checkpoint, which is
+ * the checkout of one of its repositories. Paths in and out are workspace paths. */
 export interface CloudCheckout {
   source: InspectorCloudContext;
+  /** The workspace's repositories, and the one this checkout holds. */
+  list: readonly WorkspaceRepository[];
+  repo: WorkspaceRepository;
   generation: number;
   objects: GitObjects;
   /** The checkpoint facts diffs consult; a checkout pinned to two commits has neither. */
@@ -126,7 +131,7 @@ async function mergeBaseWith(env: Env, objects: GitObjects, projectId: string, h
 }
 
 /** Base mode compares against the merge base of HEAD and `baseRef`, the project's base branch unless a caller names one. */
-async function readCloudCheckout(env: Env, userId: string, source: InspectorCloudContext, mode: RepositoryMode, baseRef: string | null, objects: GitObjects): Promise<CloudCheckout> {
+async function readCloudCheckout(env: Env, userId: string, source: InspectorCloudContext, mode: RepositoryMode, baseRef: string | null, { list, repo, objects }: RepositoryObjects): Promise<CloudCheckout> {
   const identity = RuntimeIdentitySchema.parse({ projectId: source.project.id, workspaceId: source.workspace.id });
   const checkpoint = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeRepositoryCheckpoint(identity);
   // A just-initialized scratch workspace has no HEAD yet: its initial index commit stands in for it.
@@ -139,16 +144,40 @@ async function readCloudCheckout(env: Env, userId: string, source: InspectorClou
     mode === 'base' ? objects.commitTree(baseCommit) : null,
   ]);
   return {
-    source, generation: source.placement?.generation ?? 0, objects, checkpoint, headCommit, baseCommit,
+    source, list, repo, generation: source.placement?.generation ?? 0, objects, checkpoint, headCommit, baseCommit,
     head, index: checkpoint.indexTree, worktree: checkpoint.worktreeTree, base: mode === 'base' ? base : head,
   };
 }
 
-async function withObjects<T>(env: Env, source: InspectorCloudContext, use: (objects: GitObjects) => Promise<T>): Promise<T> {
-  const repository = artifactsWorkspaceRepository(source.workspace.id);
-  const objects = new GitObjects(new ArtifactsCodeStore(env.ARTIFACTS).reader(repository), repository);
-  try { return await use(objects); }
+/** The checkout's repository and its Artifacts objects: the workspace's checkpoint is the checkout of its first repository. */
+type RepositoryObjects = { list: readonly WorkspaceRepository[]; repo: WorkspaceRepository; repository: string; objects: GitObjects };
+function repositoryOf(source: InspectorCloudContext): Omit<RepositoryObjects, 'objects'> {
+  const list = workspaceRepositories(source.workspace);
+  const repo = list[0]!;
+  return { list, repo, repository: cloudRepositoryOf(list, source.workspace.id, repo) };
+}
+
+async function withObjects<T>(env: Env, source: InspectorCloudContext, use: (objects: RepositoryObjects) => Promise<T>): Promise<T> {
+  const located = repositoryOf(source);
+  const objects = new GitObjects(new ArtifactsCodeStore(env.ARTIFACTS).reader(located.repository), located.repository);
+  try { return await use({ ...located, objects }); }
   finally { await objects.close(); }
+}
+
+/** A workspace path as a path in the checkout's repository, null for its root. The whole workspace (null) is this
+ * checkout only when every repository's checkout is this one. */
+function repositoryPath(checkout: Pick<CloudCheckout, 'source' | 'list' | 'repo'>, path: string | null): string | null {
+  if (path === null) { for (const repo of checkout.list) cloudRepositoryOf(checkout.list, checkout.source.workspace.id, repo); return null; }
+  if (checkout.repo.path === '.') return path;
+  const at = locate(checkout.list, path);
+  if (!at) throw new Error(`${path} is in no repository of the workspace`);
+  if (at.repo !== checkout.repo) cloudRepositoryOf(checkout.list, checkout.source.workspace.id, at.repo);
+  return at.repoPath === '.' ? null : at.repoPath;
+}
+
+/** A path in the checkout's repository as a workspace path. */
+function workspacePath(checkout: Pick<CloudCheckout, 'repo'>, path: string): string {
+  return checkout.repo.path === '.' ? path : workspacePathOf(checkout.repo, path);
 }
 
 /** Runs `read` against the workspace's checkout through one Artifacts handle, released afterwards. */
@@ -162,9 +191,9 @@ export async function withCloudCheckout<T>(
 export async function withPinnedCloudCheckout<T>(
   env: Env, source: InspectorCloudContext, baseCommit: string, headCommit: string, read: (checkout: CloudCheckout) => Promise<T>,
 ): Promise<T> {
-  return withObjects(env, source, async objects => {
+  return withObjects(env, source, async ({ list, repo, objects }) => {
     const [head, base] = await Promise.all([objects.commitTree(headCommit), objects.commitTree(baseCommit)]);
-    return read({ source, generation: source.placement?.generation ?? 0, objects, checkpoint: {}, headCommit, baseCommit, head, index: head, worktree: head, base });
+    return read({ source, list, repo, generation: source.placement?.generation ?? 0, objects, checkpoint: {}, headCommit, baseCommit, head, index: head, worktree: head, base });
   });
 }
 
@@ -176,7 +205,7 @@ export async function withGuideCheckout<T>(
   try { return await withPinnedCloudCheckout(env, source, baseCommit, headCommit, read); }
   catch (error) {
     const code = new ArtifactsCodeStore(env.ARTIFACTS);
-    const repository = artifactsWorkspaceRepository(source.workspace.id);
+    const { repository } = repositoryOf(source);
     for (const { role, commit } of [{ role: 'base', commit: baseCommit }, { role: 'head', commit: headCommit }]) {
       if (await code.readCommit(repository, commit) === null) throw new Error(`This guide's ${role} commit ${commit.slice(0, 12)} isn't in GitSpace's copy of the workspace. Put the guide again from a workspace whose machine is online; GitSpace fetches the commit then.`, { cause: error });
     }
@@ -192,9 +221,10 @@ function compared(checkout: CloudCheckout, mode: RepositoryMode): { before: stri
   };
 }
 
-/** Changes under `selected`, from tree diffs that read only the subtrees whose ids differ. */
-async function changes(checkout: CloudCheckout, mode: RepositoryMode, selected: string | null): Promise<Change[]> {
+/** Changes under the workspace path `path`, from tree diffs that read only the subtrees whose ids differ. */
+async function changes(checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<Change[]> {
   const { objects, head, index, worktree } = checkout;
+  const selected = repositoryPath(checkout, path);
   const { before, after } = compared(checkout, mode);
   const diffs = new Map<string, Promise<Map<string, Pair>>>();
   const diff = (left: string | null, right: string | null) => {
@@ -220,7 +250,7 @@ async function changes(checkout: CloudCheckout, mode: RepositoryMode, selected: 
     // Absent from the index but present in the worktree.
     const untracked = mode !== 'staged' && working.has(path) && working.get(path)!.before === undefined;
     result.push({
-      ...pair, path, status: untracked && change === 'added' ? 'untracked' : change,
+      ...pair, path: workspacePath(checkout, path), status: untracked && change === 'added' ? 'untracked' : change,
       staged: mode === 'base' ? !untracked : staged!.has(path), working: mode === 'base' || untracked || working.has(path),
     });
   }
@@ -234,10 +264,12 @@ export async function cloudRepositoryStatus(checkout: CloudCheckout, mode: Repos
   }));
 }
 
-/** Which of `folders` hold a file named in `manifests` in the working copy, reading one tree per folder. */
+/** Which of `folders` hold a file named in `manifests` in the working copy, reading one tree per folder. A folder above
+ * the repositories holds no files. */
 export async function cloudPackageFolders(checkout: CloudCheckout, folders: readonly string[], manifests: Readonly<Record<string, true>>): Promise<Set<string>> {
   const found = await Promise.all(folders.map(async folder => {
-    const node = await resolve(checkout.objects, checkout.worktree, folder);
+    if (checkout.repo.path !== '.' && !locate(checkout.list, folder)) return [];
+    const node = await resolve(checkout.objects, checkout.worktree, repositoryPath(checkout, folder));
     return node && 'tree' in node && (await checkout.objects.tree(node.tree)).some(entry => entry.type !== 'tree' && Object.hasOwn(manifests, entry.name)) ? [folder] : [];
   }));
   return new Set(found.flat());
@@ -246,22 +278,25 @@ export async function cloudPackageFolders(checkout: CloudCheckout, folders: read
 export async function cloudRepositoryTree(checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryTreeEntry[]> {
   const { objects } = checkout;
   const compare = compared(checkout, mode);
+  const selectedPath = repositoryPath(checkout, path);
   const [changed, before, current, index, head] = await Promise.all([
-    changes(checkout, mode, path), inventory(objects, compare.before, path), inventory(objects, compare.after, path),
-    inventory(objects, checkout.index, path), inventory(objects, checkout.head, path),
+    changes(checkout, mode, path), inventory(objects, compare.before, selectedPath), inventory(objects, compare.after, selectedPath),
+    inventory(objects, checkout.index, selectedPath), inventory(objects, checkout.head, selectedPath),
   ]);
   const statusByPath = new Map(changed.map(change => [change.path, change.status]));
   const entries = new Map([...before, ...current]);
   const selected = [...entries.keys()]
-    // As on a machine: environment and artifact mounts are never repository content, nor untracked build output.
+    // As on a machine: environment and artifact mounts are never repository content, nor untracked build output. They
+    // sit at the root of the workspace's checkpoint, the first repository's.
     .filter(candidate => !candidate.startsWith('.gitspace/environments/') && !candidate.startsWith('.gitspace/artifacts/')
       && (index.has(candidate) || head.has(candidate) || (!candidate.startsWith('node_modules/') && !candidate.startsWith('dist/'))))
     .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right));
   const identity = { spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode };
   const tree: RepositoryTreeEntry[] = [];
   const directoryStatuses = new Map<string, RepositoryStatus>();
-  for (const entryPath of selected) {
-    const entry = entries.get(entryPath)!;
+  for (const repositoryEntry of selected) {
+    const entry = entries.get(repositoryEntry)!;
+    const entryPath = workspacePath(checkout, repositoryEntry);
     const status = statusByPath.get(entryPath) ?? 'clean';
     const parts = entryPath.split('/');
     for (let depth = 1; depth < parts.length; depth += 1) {
@@ -321,13 +356,14 @@ async function readCloudContent(
 }
 
 export async function cloudRepositoryFile(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string): Promise<RepositoryFileView> {
-  const node = await resolve(checkout.objects, mode === 'base' ? checkout.base : mode === 'staged' ? checkout.index : checkout.worktree, path);
+  const located = repositoryPath(checkout, path);
+  const node = await resolve(checkout.objects, mode === 'base' ? checkout.base : mode === 'staged' ? checkout.index : checkout.worktree, located);
   const where = mode === 'base' ? `at ${checkout.baseCommit}` : mode === 'staged' ? 'in the index' : 'in the workspace';
   if (!node || !('file' in node)) throw new Error(`${path} does not exist ${where}`);
   const entry = node.file;
   const { bytes, lfs } = await readCloudContent(env, userId, checkout, path, entry, { remaining: CLOUD_FILE_READ_LIMIT },
     size => new Error(`File ${path} (${size} bytes) exceeds the 8 MiB cloud read limit; use a machine to read its content.`));
-  if (!lfs && mode !== 'base' && mode !== 'staged' && checkout.checkpoint.lfs?.heldBack.some(held => held.path === path)) {
+  if (!lfs && mode !== 'base' && mode !== 'staged' && checkout.checkpoint.lfs?.heldBack.some(held => held.path === located)) {
     throw new Error(`LFS file ${path} needs a machine to restore committed content.`);
   }
   const status = (await changes(checkout, mode, path)).find(change => change.path === path)?.status ?? 'clean';
@@ -382,7 +418,7 @@ async function forEachLimited<T>(items: readonly T[], limit: number, run: (item:
  */
 export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryDiffView> {
   // Held-back LFS edits exist only on the machine that holds them; the cloud worktree still has committed content.
-  if (path !== null && mode !== 'staged' && checkout.checkpoint.lfs?.heldBack.some(held => held.path === path)) {
+  if (path !== null && mode !== 'staged' && checkout.checkpoint.lfs?.heldBack.some(held => held.path === repositoryPath(checkout, path))) {
     throw new Error(`LFS file ${path} has changes held back on a machine; use that machine to diff it.`);
   }
   const listed = await changes(checkout, mode, path);

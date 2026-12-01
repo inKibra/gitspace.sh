@@ -19,7 +19,8 @@ export async function refreshCloudEnvironment(input: {
 }): Promise<LifecycleState> {
   const { code, environment, identity, checkpoint } = input;
   const { state } = await environment.refreshBrowserOrigins(identity);
-  // Only the `.gitspace` paths are read, one tree per path segment; never the whole worktree.
+  // Only the `.gitspace` paths are read, one tree per path segment; never the whole worktree. They are read at the root
+  // of the workspace's checkpoint, the first repository's.
   const reader = code.reader(artifactsWorkspaceRepository(identity.workspaceId));
   const trees = new Map<string, Promise<ArtifactsTreeEntry[] | null>>();
   const readTree = (oid: string) => {

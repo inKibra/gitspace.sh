@@ -15,6 +15,7 @@
   "dependencies": {
     "@gitspace/blocks": "workspace:*",
     "@gitspace/runtime-core": "workspace:*",
+    "@gitspace/protocol": "workspace:*",
     "@gitspace/protocol-runtime": "workspace:*",
     "@gitspace/protocol-agent": "workspace:*",
     "@gitspace/protocol-environment": "workspace:*",

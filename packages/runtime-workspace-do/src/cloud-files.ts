@@ -8,6 +8,7 @@ import type { AttachmentStore } from './attachments.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
+import { locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 /** `resolve_head` keeps the cloud's branch head over a machine's: it clears the HEAD conflict and changes no file. */
 const InvocationSchema = z.object({ tool: z.enum(['read', 'edit', 'write', 'find', 'apply_patch', 'resolve_head']), args: z.unknown(), requestId: z.string(), attemptId: z.string() });
@@ -36,10 +37,43 @@ function assertCloudReadSize(size: number, path: string): void {
   if (size > CLOUD_FILE_READ_LIMIT) throw new Error(`File ${path} (${size} bytes) exceeds the 8 MiB cloud read limit; use a machine to read its content.`);
 }
 
-/** The committed environment definition must stay loadable: an edit that breaks its schema never reaches the working copy. */
+/** The committed environment definition must stay loadable: an edit that breaks its schema never reaches the working copy.
+ * Mutation paths are paths in the first repository, and the bundle is read from that repository's root. */
 function assertValidMutations(mutations: z.infer<typeof PendingSchema>['mutations']): void {
   for (const mutation of mutations) if (mutation.path === '.gitspace/bundle.json' && mutation.content !== null) parseEnvironmentBundleJson(mutation.content);
 }
+
+/** Where a repository's cloud files are: the Artifacts repository holding its commits, and its checkpoint. */
+export interface CloudCheckout { repository: string; checkpoint: Checkpoint }
+/** A workspace's repositories and the cloud checkout of each, given the workspace's checkpoint. */
+export interface CloudRepositories {
+  list: readonly WorkspaceRepository[];
+  checkout(repo: WorkspaceRepository, workspace: Checkpoint): CloudCheckout;
+}
+/** The cloud holds one checkpoint per workspace, in `workspace-<id>`: it is the first repository's checkout, and no other
+ * repository has one. Returns the Artifacts repository holding `repo`'s commits. */
+export function cloudRepositoryOf(list: readonly WorkspaceRepository[], workspaceId: string, repo: WorkspaceRepository): string {
+  if (repo !== list[0]) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
+  return artifactsWorkspaceRepository(workspaceId);
+}
+/** Each repository's checkout: the workspace's checkpoint, in the repository `cloudRepositoryOf` names. */
+export function cloudCheckoutOf(list: readonly WorkspaceRepository[], workspaceId: string): CloudRepositories['checkout'] {
+  return (repo, workspace) => ({ repository: cloudRepositoryOf(list, workspaceId, repo), checkpoint: workspace });
+}
+/** The repository holding a workspace path, its path there, and the Artifacts repository holding its commits; a path in
+ * no repository is refused. */
+export function locateCloudPath(list: readonly WorkspaceRepository[], workspaceId: string, path: string): LocatedPath & { repository: string } {
+  const found = locate(list, path);
+  if (!found) throw new Error(`${path} is in no repository of the workspace`);
+  return { ...found, repository: cloudRepositoryOf(list, workspaceId, found.repo) };
+}
+/** A workspace in the cloud is its one repository at `.`. */
+function defaultCloudRepositories(workspaceId: string): CloudRepositories {
+  const list = workspaceRepositories({});
+  return { list, checkout: cloudCheckoutOf(list, workspaceId) };
+}
+/** A workspace path's repository checkout and its path there. */
+type Located = CloudCheckout & { repo: WorkspaceRepository; repoPath: string };
 
 const checkpointIdentity = (checkpoint: Checkpoint) => canonicalJson({ ...checkpoint, ...(checkpoint.lfs ? { lfs: { ...checkpoint.lfs, objects: checkpoint.lfs.objects.map(({ oid, size }) => ({ oid, size })) } } : {}) });
 /** A text page without a range: at most this many lines and characters. With the blank line and note after it, a page
@@ -89,7 +123,8 @@ export class CloudFileStore {
     this.admission = result.then(() => {}, () => {});
     return result;
   }
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>) {
+  /** `repositories` defaults to the default list and `cloudCheckoutOf`; tests pass checkouts of their own. */
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, private readonly repositories: CloudRepositories = defaultCloudRepositories(workspaceId)) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
@@ -317,7 +352,14 @@ export class CloudFileStore {
         const args = RuntimeFindArgumentsSchema.parse(input.args);
         const root = args.path.replace(/^\.\//u, '').replace(/\/$/u, '');
         if (root && root !== '.') validateSnapshotPath(root);
-        const paths = await this.paths(previous);
+        // Every repository whose files can lie under `root`, its paths as workspace paths.
+        const repos = this.repositories.list.filter(repo => !root || root === '.' || repo.path === '.' || locate([repo], root) !== null || repo.path.startsWith(`${root}/`));
+        let paths: string[] = [];
+        for (const repo of repos) {
+          const repoPaths = await this.paths(this.repositories.checkout(repo, previous), previous);
+          paths = repo.path === '.' ? repoPaths : [...paths, ...repoPaths.map(repoPath => workspacePathOf(repo, repoPath))];
+        }
+        if (repos.length > 1) paths.sort();
         const matches = paths.filter(candidate => (!root || root === '.' || candidate === root || candidate.startsWith(`${root}/`)) && attributeMatches(args.pattern, candidate));
         const completed = result('completed', matches.join('\n'));
         this.complete(input, completed); return completed;
@@ -332,10 +374,11 @@ export class CloudFileStore {
       if (input.tool === 'apply_patch') {
         const args = ApplyPatchArgumentsSchema.parse(input.args);
         const changes = await prepareV4APatch(args.patch, {
-          exists: async candidate => { validateSnapshotPath(candidate); return (await this.code.readFile(artifactsWorkspaceRepository(this.workspaceId), previous.worktreeCommit, candidate)) !== null; },
+          exists: async candidate => { validateSnapshotPath(candidate); const at = this.located(previous, candidate); return (await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)) !== null; },
           read: async candidate => {
             validateSnapshotPath(candidate);
-            const blob = await this.code.readFile(artifactsWorkspaceRepository(this.workspaceId), previous.worktreeCommit, candidate);
+            const at = this.located(previous, candidate);
+            const blob = await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath);
             if (!blob) throw new Error(`File not found: ${candidate}`);
             assertCloudReadSize(blob.size, candidate);
             return new TextDecoder('utf-8', { fatal: true }).decode(await blob.arrayBuffer());
@@ -345,10 +388,11 @@ export class CloudFileStore {
         for (const change of changes) {
           for (const candidate of [change.path, ...(change.destination ? [change.destination] : [])]) {
             validateSnapshotPath(candidate);
-            if (await this.isLfsPath(previous, candidate) || await this.hasLfsPointer(previous, candidate) || previous.lfs?.heldBack.some(entry => entry.path === candidate)) throw new Error(`LFS file ${candidate} cannot be patched in the cloud; use a machine.`);
+            const at = this.writable(this.located(previous, candidate), previous);
+            if (await this.isLfsPath(at) || await this.hasLfsPointer(at) || previous.lfs?.heldBack.some(entry => entry.path === at.repoPath)) throw new Error(`LFS file ${candidate} cannot be patched in the cloud; use a machine.`);
           }
-          if (change.destination) mutations.push({ path: change.path, content: null });
-          mutations.push({ path: change.destination ?? change.path, content: change.after });
+          if (change.destination) mutations.push({ path: this.writable(this.located(previous, change.path), previous).repoPath, content: null });
+          mutations.push({ path: this.writable(this.located(previous, change.destination ?? change.path), previous).repoPath, content: change.after });
         }
         assertValidMutations(mutations);
         pending = { input, previous, mutations };
@@ -356,8 +400,9 @@ export class CloudFileStore {
         await this.storage.sync();
         return this.finish(pending, mark);
       }
+      const at = this.located(previous, path);
       // The path's attributes and the file itself are read at once: neither depends on the other.
-      const [trackedLfs, blob] = await Promise.all([this.isLfsPath(previous, path), this.code.readFile(artifactsWorkspaceRepository(this.workspaceId), previous.worktreeCommit, path)]);
+      const [trackedLfs, blob] = await Promise.all([this.isLfsPath(at), this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath)]);
       mark('lookup');
       const read = async () => {
         if (!blob) throw new Error(`File not found: ${path}`);
@@ -400,15 +445,16 @@ export class CloudFileStore {
         }
         this.complete(input, completed); return completed;
       }
+      this.writable(at, previous);
       const pointer = blob !== null && blob.size <= LFS_POINTER_LIMIT && parseGitLfsPointer(new Uint8Array(await blob.arrayBuffer())) !== null;
-      if (trackedLfs || pointer || previous.lfs?.heldBack.some(entry => entry.path === path)) throw new Error(`LFS file ${path} cannot be ${input.tool === 'write' ? 'written' : 'edited'} in the cloud; use a machine and commit the LFS change.`);
+      if (trackedLfs || pointer || previous.lfs?.heldBack.some(entry => entry.path === at.repoPath)) throw new Error(`LFS file ${path} cannot be ${input.tool === 'write' ? 'written' : 'edited'} in the cloud; use a machine and commit the LFS change.`);
       let content: string;
       if (input.tool === 'write') content = RuntimeWriteArgumentsSchema.parse(input.args).content;
       else {
         const { edits } = RuntimeEditArgumentsSchema.parse(input.args);
         content = applyTextEdits(new TextDecoder('utf-8', { fatal: true }).decode(await read()), edits);
       }
-      const mutations = [{ path, content }];
+      const mutations = [{ path: at.repoPath, content }];
       assertValidMutations(mutations);
       pending = { input, previous, mutations };
       this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=? WHERE id=?', JSON.stringify(pending), input.attemptId);
@@ -461,10 +507,22 @@ export class CloudFileStore {
     await this.flushRetention(); mark('retention');
     this.publish(); this.pruneHistory(); return completed;
   }
-  /** The file paths of `checkpoint`'s worktree. The stored list names its commit; one of another commit is moved by a
-   * tree diff, and the whole tree is walked only when there is no list. */
-  private async paths(checkpoint: Checkpoint): Promise<string[]> {
-    const repository = artifactsWorkspaceRepository(this.workspaceId);
+  /** The checkout holding a workspace path, and the path in it; a path in no repository is refused. */
+  private located(workspace: Checkpoint, path: string): Located {
+    const found = locate(this.repositories.list, path);
+    if (!found) throw new Error(`${path} is in no repository of the workspace`);
+    return { ...found, ...this.repositories.checkout(found.repo, workspace) };
+  }
+  /** Cloud writes publish the workspace's one checkpoint, so they reach only the repository whose checkout it is. */
+  private writable(at: Located, workspace: Checkpoint): Located {
+    if (at.checkpoint !== workspace) throw new Error(`Cloud writes do not reach repository ${at.repo.repoId} at ${at.repo.path}`);
+    return at;
+  }
+  /** The file paths of a checkout's worktree. The workspace's own checkpoint has a stored list naming its commit; one of
+   * another commit is moved by a tree diff, and the whole tree is walked only when there is no list. Another checkout's
+   * tree is walked each time. */
+  private async paths({ repository, checkpoint }: CloudCheckout, workspace: Checkpoint): Promise<string[]> {
+    if (checkpoint !== workspace) return (await this.code.listSnapshotPaths(repository, checkpoint.worktreeTree)).sort();
     // A write or another reader can move the list while a diff is read; each pass starts from the list as it then is.
     for (let pass = 0; pass < 3; pass++) {
       const at = this.storage.sql.exec<{ commit_id: string; tree: string }>('SELECT commit_id,tree FROM runtime_snapshot_files_at WHERE singleton=1').toArray()[0];
@@ -483,15 +541,15 @@ export class CloudFileStore {
     }
     throw new Error('The workspace path list kept moving while it was read');
   }
-  private async hasLfsPointer(checkpoint: Checkpoint, path: string): Promise<boolean> {
-    const blob = await this.code.readFile(artifactsWorkspaceRepository(this.workspaceId), checkpoint.worktreeCommit, path);
+  private async hasLfsPointer({ repository, checkpoint, repoPath }: Located): Promise<boolean> {
+    const blob = await this.code.readFile(repository, checkpoint.worktreeCommit, repoPath);
     return blob !== null && blob.size <= LFS_POINTER_LIMIT && parseGitLfsPointer(new Uint8Array(await blob.arrayBuffer())) !== null;
   }
   /** `.gitattributes` texts of one head commit by directory, null where there is none: a commit's files never change,
    * and the head moves only when its branch does. They are stored too, so a woken object reads none again; a text past
-   * `ATTRIBUTE_TEXT_STORE_LIMIT` is kept in memory only. */
+   * `ATTRIBUTE_TEXT_STORE_LIMIT` is kept in memory only. A commit of another repository replaces them. */
   private attributeTexts: { commit: string; texts: Map<string, Promise<string | null>> } | undefined;
-  private attributesText(commit: string, directory: string): Promise<string | null> {
+  private attributesText(repository: string, commit: string, directory: string): Promise<string | null> {
     if (this.attributeTexts?.commit !== commit) {
       this.attributeTexts = { commit, texts: new Map() };
       this.storage.sql.exec('DELETE FROM runtime_attribute_texts WHERE commit_id<>?', commit);
@@ -501,7 +559,7 @@ export class CloudFileStore {
     if (!text) {
       const stored = this.storage.sql.exec<{ text: string | null }>('SELECT text FROM runtime_attribute_texts WHERE commit_id=? AND directory=?', commit, directory).toArray()[0];
       const path = `${directory ? `${directory}/` : ''}.gitattributes`;
-      text = stored ? Promise.resolve(stored.text) : this.code.readFile(artifactsWorkspaceRepository(this.workspaceId), commit, path).then(blob => {
+      text = stored ? Promise.resolve(stored.text) : this.code.readFile(repository, commit, path).then(blob => {
         if (!blob) return null;
         assertCloudReadSize(blob.size, path);
         return blob.text();
@@ -514,11 +572,11 @@ export class CloudFileStore {
     }
     return text;
   }
-  private async isLfsPath(checkpoint: Checkpoint, path: string): Promise<boolean> {
+  private async isLfsPath({ repository, checkpoint, repoPath }: Located): Promise<boolean> {
     const head = checkpoint.headCommit;
     if (!head) return false;
-    const parts = path.split('/');
-    const texts = await Promise.all(parts.map((_part, depth) => this.attributesText(head, parts.slice(0, depth).join('/'))));
+    const parts = repoPath.split('/');
+    const texts = await Promise.all(parts.map((_part, depth) => this.attributesText(repository, head, parts.slice(0, depth).join('/'))));
     let filter: string | null = null;
     const macros = new Map<string, string[]>();
     for (let depth = 0; depth < parts.length; depth++) {

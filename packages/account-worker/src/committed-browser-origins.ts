@@ -4,6 +4,7 @@ import type { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 
 type Source = {
   code: Pick<ArtifactsCodeStore, 'resolveRef' | 'readFile'>;
+  /** The workspace's repository; `.gitspace/bundle.json` is read at its root, the first repository's. */
   repository: string;
   branch: string;
   checkpoint(): Promise<RuntimeSnapshotCommitInput['checkpoint'] | null>;

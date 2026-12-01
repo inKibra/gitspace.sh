@@ -26,7 +26,8 @@ function resolveLink(directory: string, link: string): string | null {
 
 /** Every generation's instructions come from here. The branch's commit is resolved each time; the files are read again
  * only when it changed. A read that fails while an earlier copy exists keeps that copy (the instructions are degraded
- * until a read succeeds), so one Artifacts error never fails a turn; without a copy the error names the step. */
+ * until a read succeeds), so one Artifacts error never fails a turn; without a copy the error names the step.
+ * `AGENTS.md`, `.agents/` and `.omp/` are read at the root of `repository`, the workspace's first repository. */
 export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeStore; repository: string; ref(): Promise<string | null>; onState?(change: InstructionsState): void; now?(): number }): RuntimeInstructionLoader {
   const now = options.now ?? Date.now;
   let loaded: { commit: string; text: string; at: number } | null = null;

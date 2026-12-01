@@ -1,5 +1,6 @@
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { parseRetainedRule, type RetainedRule, type RetainedRuleServices } from '@gitspace/runtime-core/retained-rules';
+/** `.agents/rules` and `.omp/rules` are read at the root of `repository`, the workspace's first repository. */
 type RuleSource = { code: ArtifactsCodeStore; repository: string };
 /** The rules of the branch's current commit: the commit is resolved for every generation, and its rules are read only
  * when it changed. */

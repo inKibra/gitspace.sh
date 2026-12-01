@@ -6,6 +6,7 @@ import { validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
 import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository } from '@gitspace/runtime-workspace-do';
 import { readInspectorContext } from '../src/account-inspector-data.js';
 import { cloudBlock } from '../src/runtime-block-builders.js';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 const sha1 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
@@ -22,7 +23,7 @@ const HEAD: Record<string, string> = {
  * A cloud workspace whose branch made one commit on the project's `main`: its Artifacts history, trees and blobs (each
  * commit's root tree keyed by the commit), and the runtime checkpoint the Inspector reads, its worktree at HEAD.
  */
-async function workspaceFixture() {
+async function workspaceFixture(repositories?: WorkspaceRepository[]) {
   const projectId = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
   const created = await authority.bootstrap({ id: projectId, name: 'Config', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
@@ -77,7 +78,9 @@ async function workspaceFixture() {
     state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_code_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1), checkpoint TEXT NOT NULL)');
     state.storage.sql.exec('INSERT OR REPLACE INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(checkpoint));
   });
-  const source = await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId);
+  const read = await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId);
+  // A list stands in for the stored one: the checkpoint is the checkout of the first repository.
+  const source = repositories ? { ...read, workspace: { ...read.workspace, repositories } } : read;
   return { base, head, build: (args: unknown) => cloudBlock(env, env.ACCOUNT_ID, source, RuntimeBlocksArgumentsSchema.parse(args)) };
 }
 
@@ -116,5 +119,27 @@ describe('blocks from the cloud working copy', () => {
       groups: [{ name: 'packages/config', paths: ['packages/config/src/parse.ts', 'packages/config/src/trim.ts'] }, { name: '(root)', paths: ['README.md'] }],
     });
     expect(validateMarkdownBlocks(built.fence)).toEqual([]);
+  });
+
+  it('reads a path under the first repository\'s folder in its checkout and maps the results back', async () => {
+    const { head, build } = await workspaceFixture([{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }]);
+    const diff = await build({ op: 'diff', path: 'app/packages/config/src/parse.ts' });
+    expect(String(Reflect.get(Object(diff.props), 'patch'))).toContain('diff --git a/app/packages/config/src/parse.ts b/app/packages/config/src/parse.ts');
+    expect((await build({ op: 'excerpt', path: 'app/packages/config/src/parse.ts', start: 2, end: 2 })).props).toMatchObject({ lines: ['  const at = line.indexOf("=");'], commit: head });
+    await expect(build({ op: 'excerpt', path: 'vendor/lib/README.md', start: 1, end: 1 })).rejects.toThrow('Repository lib at vendor/lib has no cloud checkout');
+    await expect(build({ op: 'excerpt', path: 'vendor/README.md', start: 1, end: 1 })).rejects.toThrow('vendor/README.md is in no repository of the workspace');
+    // The whole workspace includes the second repository, which has no checkout.
+    await expect(build({ op: 'changeSet' })).rejects.toThrow('Repository lib at vendor/lib has no cloud checkout');
+  });
+
+  it('lists a subfolder repository\'s changes at their workspace paths', async () => {
+    const { build } = await workspaceFixture([{ repoId: 'origin', path: 'app' }]);
+    expect((await build({ op: 'changeSet' })).props).toMatchObject({
+      files: [
+        { path: 'app/packages/config/src/parse.ts', added: 2, removed: 1, status: 'modified', binary: null },
+        { path: 'app/packages/config/src/trim.ts', added: 1, removed: 0, status: 'added', binary: null },
+        { path: 'app/README.md', added: 2, removed: 0, status: 'modified', binary: null },
+      ],
+    });
   });
 });
