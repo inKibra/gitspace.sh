@@ -7,8 +7,9 @@ import {
 } from '@gitspace/protocol/mcp-authorization';
 import { z } from 'zod';
 import { accountAccessResponse, activeAccount } from './account-access.js';
+import type { AuditChange } from '@gitspace/protocol/audit';
 import type { CredentialVaultResult } from './application.js';
-import type { StepUpGrant } from './passkeys.js';
+import { stepUpConfirmation, type StepUpGrant } from './passkeys.js';
 import { acrossRelease } from './release-worker.js';
 
 /**
@@ -95,7 +96,9 @@ export interface McpAuthorizationHost {
   config(): { user_id: string; root_public_key: string; vault_key: string } | undefined;
   currentDevice(deviceId: string): VerifiedDevice | null;
   /** A request signed by a current, account-wide browser holding `capabilities`. */
-  authorizeBrowser(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string }>;
+  authorizeBrowser(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string; principalId: string }>;
+  /** Appends to the account's audit log in the caller's transaction (`CredentialVaultDO.appendAccountAudit`). */
+  audit(change: AuditChange): void;
   consumeStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }): CredentialVaultResult<StepUpGrant>;
   /** The client device for `invite`, its key sealed in the vault (`CredentialVaultDO.mintMcpClient`). */
   mintClient(invite: SignedDeviceInvite, label: string, vaultKey: string): Promise<{ binding: DeviceBinding; sealedKey: string }>;
@@ -424,9 +427,11 @@ export class McpAuthorizationVault {
       if (again.status === 'error') return again;
       const still = this.pending(decision.requestId);
       if (still.status === 'error') return still;
+      let confirmedWith: string | null = null;
       if (invite.invite.capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability])) {
         const stepped = this.host.consumeStepUp({ deviceId: browser.deviceId, action: { purpose: 'mcp-oauth.grant', targets: [decision.requestId] }, proof: input.stepUp });
         if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
       }
       const recorded = this.host.recordConnection({
         invite, binding, sealedKey, label, tokenHash: null,
@@ -434,6 +439,10 @@ export class McpAuthorizationVault {
       });
       if (recorded.status === 'error') return recorded;
       decided();
+      this.host.audit({
+        actor: again.value.principalId, action: 'mcp-oauth.grant', subject: again.value.principalId, confirmedWith,
+        detail: { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, clientId: request.client.clientId, capabilities: [...invite.invite.capabilities] },
+      });
       this.host.storage.sql.exec("INSERT INTO mcp_oauth_tokens(token_hash, kind, connection_id, expires_at, used_at, code_json) VALUES (?, 'code', ?, ?, NULL, ?)",
         codeHash, recorded.value.connectionId, Date.now() + CODE_TTL_MS,
         JSON.stringify({ clientId: request.client.clientId, redirectUri: request.redirectUri, codeChallenge: request.codeChallenge, resource: request.resource } satisfies z.infer<typeof codeSchema>));

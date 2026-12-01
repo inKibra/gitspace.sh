@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { env, SELF } from 'cloudflare:test';
+import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   BROWSER_GRANT_CAPABILITIES, createDeviceBinding, credentialProtocolBase64, decodeBase64Url, encodeStepUpProof, passkeyRegistrationPayload, signDeviceInvite,
@@ -20,6 +20,17 @@ export interface TestBrowser { deviceId: string; key: Uint8Array }
 
 export function vault(): DurableObjectStub<CredentialVaultDO> {
   return env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+}
+
+/** The audit rows `stub` committed to its outbox, oldest first, with what each records. */
+export async function auditOutbox(stub: DurableObjectStub<CredentialVaultDO> = vault()) {
+  const rows = await runInDurableObject(stub, (_instance, state) => state.storage.sql
+    .exec<{ kind: string; actor_principal: string; subject_principal: string | null; detail_json: string; context_json: string | null }>('SELECT kind, actor_principal, subject_principal, detail_json, context_json FROM account_audit ORDER BY id').toArray());
+  return rows.map((row) => ({
+    action: row.kind, actor: row.actor_principal, subject: row.subject_principal,
+    detail: z.record(z.string(), z.unknown()).parse(JSON.parse(row.detail_json)),
+    confirmedWith: z.object({ confirmedWith: z.string().nullable() }).parse(JSON.parse(row.context_json ?? '{"confirmedWith":null}')).confirmedWith,
+  }));
 }
 
 /** An account-wide browser enrolled by the root key, with full browser rights unless `rights` narrows them; the first

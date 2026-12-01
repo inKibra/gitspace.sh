@@ -399,7 +399,8 @@ export const AuditDetailSchema = z.record(z.string(), z.union([z.string(), z.arr
 
 /** A change as its writer records it. `actor`: a principal id, or `system` for automations and the project agent.
  * `via`: the MCP client's label when a person acted through one; `viaDevice` its device. `subject`: the principal the
- * change concerns. `confirmedWith`: the passkey credential id of the step-up the change took. */
+ * change concerns. `confirmedWith`: how the step-up the change took was satisfied: the passkey's credential id, `root`
+ * (the recovery key) or `bootstrap` (no passkey yet, so none was due). */
 export interface AuditChange {
   readonly actor: string;
   readonly action: AuditAction;
@@ -519,6 +520,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     }
     default: said = `${entry.action}${text(detail, 'workspace') ? ` on ${text(detail, 'workspace')}` : ''}`;
   }
-  const confirmed = entry.confirmedWith === null ? '' : ` · confirmed with ${possessive(actorName)} passkey`;
+  const confirmed = entry.confirmedWith === null || entry.confirmedWith === 'bootstrap' ? ''
+    : entry.confirmedWith === 'root' ? ' · confirmed with the recovery key' : ` · confirmed with ${possessive(actorName)} passkey`;
   return { actor, text: `${said}${namesProject ? '' : inProject}${confirmed}` };
 }

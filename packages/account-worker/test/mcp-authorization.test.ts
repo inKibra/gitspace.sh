@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import worker from '../src/index.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
-import { answerSchema, browser, enrollPasskey, passkeyChallenge, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
+import { answerSchema, auditOutbox, browser, enrollPasskey, passkeyChallenge, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
@@ -314,6 +314,14 @@ describe('OAuth for /mcp', () => {
     expect((await allow(laptop, second, ['rpc.read', 'account.admin'], { kind: 'user' }, await passkeyProof(laptop, yubikey, { purpose: 'mcp-oauth.grant', targets: [second] }))).status).toBe(200);
     // Ordinary permissions take none.
     expect((await allow(laptop, third, ['rpc.read', 'rpc.write', 'session.prompt'])).status).toBe(200);
+    // Each grant is logged with what confirmed it; the misdirected passkey proof as a failed step-up.
+    const grant = (confirmedWith: string | null) => ({ action: 'mcp-oauth.grant', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ label: 'Raw Agent', clientId }), confirmedWith });
+    expect((await auditOutbox()).filter((row) => row.action !== 'passkey.enroll')).toEqual([
+      grant('root'),
+      { action: 'step-up.failed', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: { purpose: 'mcp-oauth.grant', targets: [second], code: 'STEP_UP_INVALID' }, confirmedWith: null },
+      grant(yubikey.credentialId),
+      grant(null),
+    ]);
   }, 60_000);
 
   it('answers "try again" on every OAuth route while the vault still runs a build without the OAuth methods', async () => {

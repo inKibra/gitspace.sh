@@ -38,6 +38,7 @@ import {
 } from '@gitspace/protocol/passkey-access';
 import { z } from 'zod';
 import type { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema } from '@gitspace/protocol/passkey-access';
+import type { AuditChange } from '@gitspace/protocol/audit';
 import type { CredentialVaultResult } from './application.js';
 
 /**
@@ -66,6 +67,12 @@ const SIGN_IN_KEY_INFO = 'gitspace/passkey-sign-in/v1';
 
 /** How a step-up was satisfied; `bootstrap` when none was due. */
 export type StepUpGrant = { method: 'passkey'; credentialId: string } | { method: 'root' | 'bootstrap'; credentialId: null };
+
+/** What an audit row's `confirmedWith` records for a spent step-up: the passkey's credential id, else `root` (the
+ * recovery key) or `bootstrap` (none was due). */
+export function stepUpConfirmation(grant: StepUpGrant): string {
+  return grant.credentialId ?? grant.method;
+}
 
 interface PasskeyRow extends Record<string, SqlStorageValue> {
   credential_id: string;
@@ -99,6 +106,8 @@ export interface PasskeyVaultHost {
   devicePrincipal(deviceId: string): string;
   /** Records a verified device grant for `principalId` (`CredentialVaultDO.admitDevice`). */
   admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
+  /** Appends to the account's audit log in the caller's transaction (`CredentialVaultDO.appendAccountAudit`). */
+  audit(change: AuditChange): void;
 }
 
 function refuse(code: string, message: string): CredentialVaultResult<never> {
@@ -180,6 +189,7 @@ export class PasskeyVault {
       const stepped = this.consumeStepUp({ deviceId, action: { purpose: 'passkey.revoke', targets: [credentialId] }, proof: input.stepUp });
       if (stepped.status === 'error') return stepped;
       this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ? WHERE credential_id = ?', Date.now(), credentialId);
+      this.host.audit({ actor: principalId, action: 'passkey.revoke', subject: principalId, detail: { credentialId, label: this.registration(row).registration.label }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: this.view(this.passkey(credentialId)!) };
     });
   }
@@ -255,6 +265,7 @@ export class PasskeyVault {
       this.host.storage.sql.exec('UPDATE passkey_challenges SET used_at = ? WHERE challenge_id = ?', now, request.challengeId);
       this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)',
         registration.credentialId, JSON.stringify(request.registration), key.signCount, principalId);
+      this.host.audit({ actor: principalId, action: 'passkey.enroll', subject: principalId, detail: { credentialId: registration.credentialId, label: registration.label }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: this.view(this.passkey(registration.credentialId)!) };
     });
   }
@@ -264,9 +275,19 @@ export class PasskeyVault {
    * passkey of the principal `deviceId` acts as, or a recovery-key signature, over a challenge this vault issued to
    * `deviceId` for exactly `action`, unexpired and unused. Spends the challenge. Synchronous, so callers spend it in the
    * same transaction as the action it authorizes. While that principal has no active passkey, the bootstrap purposes
-   * pass without a proof.
+   * pass without a proof. A presented proof that is refused is logged (`step-up.failed`, TEAMS-DESIGN Q-A7); a request
+   * that presents none is the ceremony's first ask, not an attempt.
    */
   consumeStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }): CredentialVaultResult<StepUpGrant> {
+    const result = this.checkStepUp(input);
+    if (result.status === 'error' && input.proof !== null) {
+      const actor = this.host.devicePrincipal(input.deviceId);
+      this.host.audit({ actor, action: 'step-up.failed', subject: actor, detail: { purpose: input.action.purpose, targets: input.action.targets, code: result.error.code } });
+    }
+    return result;
+  }
+
+  private checkStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }): CredentialVaultResult<StepUpGrant> {
     const config = this.host.config();
     if (!config) return refuse('VAULT_UNCONFIGURED', 'Vault is not configured');
     const now = Date.now();

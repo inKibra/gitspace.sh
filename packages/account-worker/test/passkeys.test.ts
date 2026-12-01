@@ -10,7 +10,7 @@ import { passkeySignInOptionsSchema, type PasskeySignInOptions } from '@gitspace
 import { z } from 'zod';
 import type { CredentialVaultDO } from '../src/index.js';
 import { softwareAuthenticator, type CeremonyOptions, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
-import { answerSchema, browser, enrollPasskey as enroll, passkeyChallenge as challenge, passkeyPost as post, passkeyProof, RP, vault } from './fixtures/passkeys.js';
+import { answerSchema, auditOutbox, browser, enrollPasskey as enroll, passkeyChallenge as challenge, passkeyPost as post, passkeyProof, RP, vault } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 import { actAs } from './principals.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
@@ -384,5 +384,27 @@ describe('passkeys per principal', () => {
       state.storage.sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", member.principalId);
     });
     expect(await post(member, 'list', {})).toMatchObject({ json: { error: { code: 'PRINCIPAL_REMOVED' } } });
+  });
+});
+
+describe('passkey audit rows', () => {
+  it('logs each enroll and revoke with its actor and the step-up it took, and a presented step-up that failed', async () => {
+    const laptop = await browser();
+    const yubikey = await softwareAuthenticator();
+    const phone = await softwareAuthenticator();
+    expect((await enroll(laptop, yubikey)).status).toBe(200);
+    expect((await enroll(laptop, phone, { stepUp: (challengeId) => passkeyProof(laptop, yubikey, { purpose: 'passkey.enroll', targets: [challengeId] }) })).status).toBe(200);
+    const revoke: StepUpAction = { purpose: 'passkey.revoke', targets: [yubikey.credentialId] };
+    // Asking without a proof is the ceremony's first step, not an attempt; a proof for another action is.
+    expect(await post(laptop, 'revoke', { credentialId: yubikey.credentialId })).toMatchObject({ status: 403 });
+    expect(await post(laptop, 'revoke', { credentialId: yubikey.credentialId }, await passkeyProof(laptop, phone, { purpose: 'passkey.revoke', targets: [phone.credentialId] }))).toMatchObject({ status: 403 });
+    expect(await post(laptop, 'revoke', { credentialId: yubikey.credentialId }, await passkeyProof(laptop, phone, revoke))).toMatchObject({ status: 200 });
+    const owner = env.ACCOUNT_ID;
+    expect(await auditOutbox()).toEqual([
+      { action: 'passkey.enroll', actor: owner, subject: owner, detail: { credentialId: yubikey.credentialId, label: 'YubiKey' }, confirmedWith: 'bootstrap' },
+      { action: 'passkey.enroll', actor: owner, subject: owner, detail: { credentialId: phone.credentialId, label: 'YubiKey' }, confirmedWith: yubikey.credentialId },
+      { action: 'step-up.failed', actor: owner, subject: owner, detail: { purpose: 'passkey.revoke', targets: [yubikey.credentialId], code: 'STEP_UP_INVALID' }, confirmedWith: null },
+      { action: 'passkey.revoke', actor: owner, subject: owner, detail: { credentialId: yubikey.credentialId, label: 'YubiKey' }, confirmedWith: phone.credentialId },
+    ]);
   });
 });

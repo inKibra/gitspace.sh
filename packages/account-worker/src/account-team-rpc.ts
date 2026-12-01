@@ -159,7 +159,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
         await vault.deleteMcpOAuth(input.id);
         await store.recordStatus({ principalId: input.principalId, connectionId: input.id, observedRevision: plugin.revision, status: 'sign-in-required', message: 'Sign in to connect' });
       }
-      await vault.recordCredentialRevocation({ principalId: input.principalId, kind: 'plugin', id: input.id, label: plugin.label, actor: actor.principalId });
+      await vault.recordCredentialRevocation({ principalId: input.principalId, kind: 'plugin', id: input.id, label: plugin.label, actor: actor.principalId, confirmedWith: null });
       return ok({ kind: input.kind, id: input.id, revokedAt: new Date().toISOString() });
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke', message: message(error) })); }
   });

@@ -14,7 +14,7 @@ import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { PHASE_RULE } from '@gitspace/protocol-workspace';
 import { scriptToolSources } from '@gitspace/runtime-core';
 import { tenantRootPrivateKey } from './setup.js';
-import { passkeyChallenge } from './fixtures/passkeys.js';
+import { auditOutbox, passkeyChallenge } from './fixtures/passkeys.js';
 import { createHash } from 'node:crypto';
 import { HttpResponse, http } from 'msw';
 import { z } from 'zod';
@@ -211,6 +211,13 @@ describe('tenant MCP authority boundary', () => {
     expect(powerful.value.connections.find(connection => connection.connectionId === powerful.value.connectionId)?.capabilities).toEqual(['rpc.read', 'account.admin']);
     const rotated = mcpAccessResultSchema.parse(await (await value.management('rotate', { expectedRevision: 2, connectionId: powerful.value.connectionId })).json());
     expect(rotated).toMatchObject({ status: 'ok', value: { connectionId: powerful.value.connectionId, token: expect.any(String) } });
+    // Each created connection is logged with what confirmed it; the step-up for another invitation as a failed one.
+    const created = (capabilities: string[], confirmedWith: string | null) => ({ action: 'mcp-token.create', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ label: 'Agent', capabilities }), confirmedWith });
+    expect(await auditOutbox(value.vault)).toEqual([
+      created(['rpc.read'], null),
+      { action: 'step-up.failed', actor: env.ACCOUNT_ID, subject: env.ACCOUNT_ID, detail: expect.objectContaining({ purpose: 'mcp-token.create', code: 'STEP_UP_INVALID' }), confirmedWith: null },
+      created(['rpc.read', 'account.admin'], 'root'),
+    ]);
   });
 
   it('moves an existing single grant into the connection list with its token unchanged', async () => {

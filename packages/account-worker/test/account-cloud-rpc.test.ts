@@ -33,7 +33,7 @@ import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
-import { enrollPasskey, passkeyChallenge } from './fixtures/passkeys.js';
+import { enrollPasskey, passkeyChallenge, passkeyProof } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import { principalObject } from '../src/account-objects.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -2214,6 +2214,8 @@ describe('team management', () => {
     expect(await value(owner, 'people.setAccountRole', { principalId: owners, accountRole: 'admin' }, await stepUp(owner, 'team.account-role.set', [owners, 'admin']))).toMatchObject({ principalId: owners, accountRole: 'admin' });
 
     expect(await audit()).toEqual([
+      // The step-up issued for another action.
+      ['step-up.failed', admin.principalId, admin.principalId],
       ['person.role', admin.principalId, member.principalId],
       ['person.role', admin.principalId, member.principalId],
       ['person.role', owners, admin.principalId],
@@ -2409,8 +2411,10 @@ describe('team management', () => {
     expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('ada@studio.crumbco.example is already on the team');
     expect(await audit()).toEqual([
       ['domain.add', env.ACCOUNT_ID, null],
+      ['step-up.failed', env.ACCOUNT_ID, env.ACCOUNT_ID],
       ['invite.create', env.ACCOUNT_ID, ada.invite.principalId],
       ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
+      ['device.join', ada.invite.principalId, ada.invite.principalId],
       ['project.member.add', env.ACCOUNT_ID, ada.invite.principalId],
     ]);
   });
@@ -2444,6 +2448,7 @@ describe('team management', () => {
       ['invite.resend', admin.principalId, first.invite.principalId],
       ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
       ['invite.revoke', env.ACCOUNT_ID, grace.invite.principalId],
+      ['device.join', first.invite.principalId, first.invite.principalId],
     ]);
   });
 
@@ -2476,9 +2481,11 @@ describe('team management', () => {
     expect(await projectsOf(graceBrowser, grace.invite.principalId)).toEqual([{ projectId, roleId: 'viewer' }]);
     expect(await audit()).toEqual([
       ['invite.create', env.ACCOUNT_ID, ada.invite.principalId],
+      ['device.join', ada.invite.principalId, ada.invite.principalId],
       ['project.member.add', env.ACCOUNT_ID, ada.invite.principalId],
       ['project.member.remove', env.ACCOUNT_ID, ada.invite.principalId],
       ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
+      ['device.join', grace.invite.principalId, grace.invite.principalId],
       ['project.member.add', env.ACCOUNT_ID, grace.invite.principalId],
     ]);
   });
@@ -2542,7 +2549,7 @@ describe('team management', () => {
 
     expect(NoticesSchema.parse(await value(member, 'people.notices'))).toEqual([{ actor: admin.principalId, kind: 'credential.revoked', credential: { kind: 'device', label: 'Browser' } }]);
     expect(await value(admin, 'people.notices')).toEqual([]);
-    expect(await audit()).toEqual([['credential.revoke', admin.principalId, member.principalId]]);
+    expect(await audit()).toEqual([['step-up.failed', admin.principalId, admin.principalId], ['credential.revoke', admin.principalId, member.principalId]]);
   });
 
   it('keeps a Member out of another person\'s page: their connections and their person record', async () => {
@@ -2699,4 +2706,28 @@ describe('team management', () => {
     }
     expect({ rows, truncated: part.truncated }).toEqual({ rows: AUDIT_EXPORT_MAX_ROWS, truncated: true });
   }, 300_000);
+
+  it('records the passkey that confirmed a team change, a confirmation that failed, and who revoked a device', async () => {
+    await account(capabilities);
+    const admin = await person('admin', true);
+    const member = await person('member');
+    const adminBrowser = { deviceId: admin.deviceId, key: admin.signingPrivateKey };
+    const yubikey = await softwareAuthenticator();
+    expect((await enrollPasskey(adminBrowser, yubikey)).status).toBe(200);
+    const promote = { principalId: member.principalId, accountRole: 'admin' };
+    const misdirected = await passkeyProof(adminBrowser, yubikey, { purpose: 'team.account-role.set', targets: [admin.principalId, 'admin'] });
+    expect((await call(admin, 'people.setAccountRole', promote, misdirected)).text).toContain('issued for another action');
+    expect(await value(admin, 'people.setAccountRole', promote, await passkeyProof(adminBrowser, yubikey, { purpose: 'team.account-role.set', targets: [member.principalId, 'admin'] }))).toMatchObject({ accountRole: 'admin' });
+    expect(await value(admin, 'devices.revoke', { deviceId: member.deviceId })).toMatchObject({ deviceId: member.deviceId });
+    // Revoking it again changes nothing, so records nothing.
+    expect(await value(admin, 'devices.revoke', { deviceId: member.deviceId })).toMatchObject({ deviceId: member.deviceId });
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+    const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: {}, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+    expect(page.rows.toReversed().map((row) => [row.action, row.actor, row.subject, row.confirmedWith])).toEqual([
+      ['passkey.enroll', admin.principalId, admin.principalId, 'bootstrap'],
+      ['step-up.failed', admin.principalId, admin.principalId, null],
+      ['person.role', admin.principalId, member.principalId, yubikey.credentialId],
+      ['device.revoke', admin.principalId, member.principalId, null],
+    ]);
+  });
 });

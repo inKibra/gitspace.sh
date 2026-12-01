@@ -11,7 +11,7 @@ import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
-import { answerSchema, browser, passkeyChallenge, passkeyPost, vault, type TestBrowser } from './fixtures/passkeys.js';
+import { answerSchema, auditOutbox, browser, passkeyChallenge, passkeyPost, vault, type TestBrowser } from './fixtures/passkeys.js';
 import { actAs } from './principals.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -241,6 +241,16 @@ describe('registered browser invitations', () => {
     expect(await (await SELF.fetch(signedRequest(owner, 'cancel', { inviteId: suspended.invite.inviteId }))).json()).toMatchObject({ error: { code: 'ACCOUNT_UNAVAILABLE' } });
     expect(await (await redeem(suspended)).json()).toMatchObject({ error: { code: 'ACCOUNT_UNAVAILABLE' } });
   });
+
+  it('logs the invitation with the bootstrap step-up it took, and the browser that joined on it', async () => {
+    const owner = await account();
+    const invite = await register(owner);
+    expect((await redeem(invite)).status).toBe(200);
+    expect(await auditOutbox(owner.vault)).toEqual([
+      { action: 'browser-invite.create', actor: owner.userId, subject: owner.userId, detail: { inviteId: invite.invite.inviteId }, confirmedWith: 'bootstrap' },
+      { action: 'device.join', actor: owner.userId, subject: owner.userId, detail: { inviteId: invite.invite.inviteId, deviceId: expect.any(String), label: 'New browser' }, confirmedWith: null },
+    ]);
+  });
 });
 
 describe('team invitations', () => {
@@ -397,5 +407,18 @@ describe('team invitations', () => {
     for (let read = 0; read < 20; read += 1) expect((await preview(inviteId, client)).status).toBe(200);
     expect(await preview(inviteId, client)).toMatchObject({ status: 429, retryAfter: expect.stringMatching(/^\d+$/u), json: { error: { code: 'RATE_LIMITED' } } });
     expect((await preview(inviteId)).status).toBe(200);
+  });
+
+  it('logs the invitation with the recovery-key step-up it took, and the invited person joining as themselves', async () => {
+    const laptop = await browser();
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    const invite = link(laptop);
+    const { principalId } = await created(laptop, env.ACCOUNT_ID, { email: `ada@${DOMAIN}`, invite });
+    const joined = await join(invite);
+    expect(joined.status).toBe(200);
+    expect((await auditOutbox()).filter((row) => row.action !== 'domain.add')).toEqual([
+      { action: 'invite.create', actor: env.ACCOUNT_ID, subject: principalId, detail: expect.objectContaining({ inviteId: invite.invite.inviteId }), confirmedWith: 'root' },
+      { action: 'device.join', actor: principalId, subject: principalId, detail: { inviteId: invite.invite.inviteId, deviceId: joined.browser.deviceId, label: 'Laptop' }, confirmedWith: null },
+    ]);
   });
 });

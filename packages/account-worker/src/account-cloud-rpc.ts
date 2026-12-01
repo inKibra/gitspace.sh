@@ -431,7 +431,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       const holder = (await currentView()).devicePrincipal(input.deviceId);
       const why = holder ? whyRevokeCredential({ actor: accountRole, target: holder.accountRole, own: holder.principalId === principalId }) : null;
       if (why !== null) throw new Error(why);
-      const result = await vault.revokeDeviceGrant(input.deviceId);
+      const result = await vault.revokeDeviceGrant(input.deviceId, principalId);
       if (result.status === 'error') throw new Error(result.error.message);
       return ok({ deviceId: result.value.deviceId, revokedAt: new Date(result.value.revokedAt).toISOString() });
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke device', message: message(error) })); }

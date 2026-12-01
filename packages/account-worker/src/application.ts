@@ -31,7 +31,7 @@ import { serveGuideShare } from './guide-shares.js';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
-import { PASSKEY_TABLES, PasskeyVault } from './passkeys.js';
+import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
@@ -1264,12 +1264,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const refusal = lastOwnerRefusal({ activeOwners, current, next });
         if (refusal) return publicError('LAST_OWNER', refusal);
       }
+      let confirmedWith: string | null = null;
       if (accountChangeNeedsStepUp({ current, next })) {
         const stepped = this.passkeys.consumeStepUp({
           deviceId: actor.deviceId, proof: actor.stepUp,
           action: next === 'removed' ? { purpose: 'team.person.remove', targets: [principalId] } : { purpose: 'team.account-role.set', targets: [principalId, next] },
         });
         if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
       }
       let revokedPasskeys = 0;
       if (next === 'removed') {
@@ -1279,7 +1281,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
       }
-      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next } });
+      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith });
       return { status: 'ok', value: { revokedPasskeys } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
@@ -1377,22 +1379,24 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const decided = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedAt: number; deviceId: string | null }> => {
       const refusal = this.credentialRevokeRefusal(input.actor.principalId, input.principalId);
       if (refusal) return publicError('ACCOUNT_ROLE_FORBIDDEN', refusal);
+      let confirmedWith: string | null = null;
       if (credentialRevokeNeedsStepUp(input.kind)) {
         const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, proof: input.actor.stepUp, action: { purpose: 'team.credential.revoke', targets: [input.principalId, input.kind, input.id] } });
         if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
       }
       const revokedAt = Date.now();
       if (input.kind === 'passkey') {
         const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id);
         if (label === null) return notFound;
-        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label });
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label, confirmedWith });
         return { status: 'ok', value: { revokedAt, deviceId: null } };
       }
       if (input.kind === 'device') {
         if (input.id === input.actor.deviceId) return publicError('CURRENT_DEVICE', 'This is the browser you’re using: sign out here instead');
         const record = this.deviceGrant(input.id);
         if (!record || !theirs(input.id) || sql.exec('SELECT 1 FROM mcp_connections WHERE device_id = ?', input.id).toArray().length) return notFound;
-        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: record.binding.label });
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: record.binding.label, confirmedWith });
         return { status: 'ok', value: { revokedAt, deviceId: input.id } };
       }
       const row = sql.exec<{ label: string; device_id: string }>('SELECT label, device_id FROM mcp_connections WHERE id = ?', input.id).toArray()[0];
@@ -1401,7 +1405,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       sql.exec('DELETE FROM mcp_connections WHERE id = ?', input.id);
       sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', input.id);
       this.advanceMcpAccessRevision();
-      this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: row.label });
+      this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: row.label, confirmedWith });
       return { status: 'ok', value: { revokedAt, deviceId: row.device_id } };
     });
     if (decided.status === 'error') return decided;
@@ -1425,10 +1429,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
    * person's connection store, is recorded after it. */
-  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string }): void {
+  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string; confirmedWith: string | null }): void {
     const at = Date.now();
     const detail = { kind: input.kind, id: input.id, label: input.label };
-    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail });
+    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail, confirmedWith: input.confirmedWith });
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
   }
 
@@ -1544,7 +1548,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         inviteId, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
       sql.exec('INSERT INTO team_invites(invite_id, email, account_role, projects_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         inviteId, email, input.accountRole, JSON.stringify(input.projects), input.actor.principalId, now);
-      this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) } });
+      this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: null };
     });
     if (result.status === 'error') return result;
@@ -1571,7 +1575,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
         next, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, row.value.principal_id);
       sql.exec('UPDATE team_invites SET invite_id = ?, created_by = ?, created_at = ? WHERE invite_id = ?', next, input.actor.principalId, now, input.inviteId);
-      this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next } });
+      this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: null };
     });
     return result.status === 'error' ? result : this.teamInvite(next);
@@ -1789,6 +1793,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     authorizeBrowser: (input) => this.authorizeBrowserRequest(input),
     devicePrincipal: (deviceId) => this.verifier().authorPrincipal(deviceId),
     admitDevice: (input) => this.admitDevice(input),
+    audit: (change) => this.audit(change),
   });
 
   /** `POST /v1/passkeys/<operation>`: list, challenge, register and revoke, from a signed-in account-wide browser. */
@@ -1929,12 +1934,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (revalidated.status === 'error') return revalidated;
       if (this.mcpAccessRevision() !== revision) return conflict;
       return this.ctx.storage.transactionSync((): McpAccessResult => {
+        let confirmedWith: string | null = null;
         if (invite.invite.capabilities.some(capability => MCP_STEP_UP_CAPABILITIES[capability])) {
           const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'mcp-token.create', targets: [invite.invite.inviteId] }, proof: input.stepUp });
           if (stepped.status === 'error') return stepped;
+          confirmedWith = stepUpConfirmation(stepped.value);
         }
         const recorded = this.recordMcpConnection({ invite, binding, sealedKey, label, tokenHash, oauth: null });
         if (recorded.status === 'error') return recorded;
+        this.audit({ actor: authorized.value.principalId, action: 'mcp-token.create', subject: authorized.value.principalId, detail: { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, capabilities: [...invite.invite.capabilities] }, confirmedWith });
         return { status: 'ok', value: { ...this.mcpAccessView(), token, connectionId: recorded.value.connectionId } };
       });
     }
@@ -1995,6 +2003,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       config: () => this.config(),
       currentDevice: (deviceId) => this.currentDeviceGrant(deviceId),
       authorizeBrowser: (input) => this.authorizeBrowserRequest(input),
+      audit: (change) => this.audit(change),
       consumeStepUp: (input) => this.passkeys.consumeStepUp(input),
       mintClient: (invite, label, vaultKey) => this.mintMcpClient(invite, label, vaultKey),
       recordConnection: (input) => this.recordMcpConnection(input),
@@ -2045,6 +2054,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           "INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
           invite.inviteId, authorized.value.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt, authorized.value.principalId,
         );
+        this.audit({ actor: authorized.value.principalId, action: 'browser-invite.create', subject: authorized.value.principalId, detail: { inviteId: invite.inviteId }, confirmedWith: stepUpConfirmation(stepped.value) });
         return { status: 'ok', value: { inviteId: invite.inviteId, expiresAt: invite.expiresAt, status: 'pending', deviceId: null } };
       });
     }
@@ -2283,6 +2293,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (principalId !== config.user_id) this.ctx.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', input.binding.deviceId, principalId);
         // Only a team invitation admits an invited principal: redeeming it makes them a person of the account.
         this.ctx.storage.sql.exec("UPDATE principals SET status = 'active' WHERE principal_id = ? AND status = 'invited'", principalId);
+        if (invitation) this.audit({ actor: principalId, action: 'device.join', subject: principalId, detail: { inviteId: invite.inviteId, deviceId: input.binding.deviceId, label: input.binding.label } });
       });
     } catch {
       return publicError('DEVICE_INVITE_USED', 'Device invite was already redeemed');
@@ -2301,11 +2312,21 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       'SELECT record_json, generation, revoked_at FROM device_grants ORDER BY updated_at',
     ).toArray().map((row) => ({ ...(JSON.parse(row.record_json) as DeviceGrantRecord), generation: row.generation, revokedAt: row.revoked_at }));
   }
-  async revokeDeviceGrant(deviceId: string): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
+  /** Revokes `deviceId`'s grant. `actor`: the principal who asked, audited as `device.revoke` when the grant was live;
+   * absent when the caller audits the revocation itself (a removal, a credential revoke). */
+  async revokeDeviceGrant(deviceId: string, actor?: string): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
     // Machines paired through this browser lose their credential with it: detach them like any revoked machine.
     const paired = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
       .map((row) => row.machine_id).filter((machineId) => this.verifier().machine(machineId, Date.now()) !== null);
-    const result = this.recordDeviceRevocation(deviceId);
+    const result = this.ctx.storage.transactionSync(() => {
+      const before = this.deviceGrant(deviceId);
+      const holder = this.verifier().authorPrincipal(deviceId);
+      const revoked = this.recordDeviceRevocation(deviceId);
+      if (revoked.status === 'ok' && actor !== undefined && before?.revokedAt === null) {
+        this.audit({ actor, action: 'device.revoke', subject: holder, detail: { deviceId, label: before.binding.label } });
+      }
+      return revoked;
+    });
     if (result.status === 'error') return result;
     await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
     for (const machineId of paired) {
@@ -2394,13 +2415,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Seals a value a person typed on the secure-input page and chose to save (docs/APERTURE-DESIGN.md §10.1): owned by
    * them (`operator/<user>`), usable only for `origin` and `kind`, and audited. Returns its id. */
-  async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; principalId: string; requestId: string; projectId: string; workspaceId: string }): Promise<string> {
+  async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; principalId: string; requestId: string; projectId: string; workspaceId: string; confirmedWith: string | null }): Promise<string> {
     const config = this.config();
     if (!config) throw new Error('This account has no credential vault');
     const id = crypto.randomUUID(), owner = `operator/${config.user_id}`, at = new Date().toISOString();
     const sealed = await sealVaultText(input.value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', id, owner, input.origin, input.kind]));
     this.ctx.storage.sql.exec('INSERT INTO site_credentials(id, owner, origin, kind, sealed_value, created_at, created_by, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, owner, input.origin, input.kind, sealed, at, input.deviceId, input.requestId);
-    this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId, detail: null });
+    this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId, confirmedWith: input.confirmedWith, detail: null });
     return id;
   }
 
@@ -2416,13 +2437,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Every secure fill, refusal, decline and save, by request, origin, device, principal and workspace; never the value.
    * A fill or a save also writes a `site-credential.use` row to the account's audit log, best effort (Q-A6): a row that
    * cannot be written is logged and the fill or save stands. */
-  auditSiteCredential(entry: { event: 'filled' | 'refused' | 'declined' | 'saved'; origin: string; requestId: string; credentialId: string | null; deviceId: string; principalId: string; projectId: string; workspaceId: string; detail: string | null }): void {
+  auditSiteCredential(entry: { event: 'filled' | 'refused' | 'declined' | 'saved'; origin: string; requestId: string; credentialId: string | null; deviceId: string; principalId: string; projectId: string; workspaceId: string; confirmedWith: string | null; detail: string | null }): void {
     this.ctx.storage.sql.exec('INSERT INTO site_credential_audit(at, event, origin, request_id, credential_id, device_id, principal_id, project_id, workspace_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       new Date().toISOString(), entry.event, entry.origin, entry.requestId, entry.credentialId, entry.deviceId, entry.principalId, entry.projectId, entry.workspaceId, entry.detail);
     if (entry.event !== 'filled' && entry.event !== 'saved') return;
     try {
       this.appendAccountAudit({
-        actor: entry.principalId, action: 'site-credential.use', subject: null, viaDevice: entry.deviceId, projectId: entry.projectId, workspaceId: entry.workspaceId,
+        actor: entry.principalId, action: 'site-credential.use', subject: null, viaDevice: entry.deviceId, projectId: entry.projectId, workspaceId: entry.workspaceId, confirmedWith: entry.confirmedWith,
         detail: { event: entry.event, origin: entry.origin, requestId: entry.requestId, credentialId: entry.credentialId },
       });
     } catch (error) {
