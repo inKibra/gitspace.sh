@@ -60,7 +60,9 @@ describe('environment revisions', () => {
   it('refuses empty text, a missing heading, a secret value by its line, and no change', () => {
     expect(snapshotError(snapshot('  '), null)).toBe('Write the instructions: agents read them before every turn.');
     expect(snapshotError(snapshot('Run tests.'), null)).toContain('Start with a heading');
-    expect(snapshotError(snapshot(lines('# Crumb', '', 'Use sk_live_abcdefgh1234 for Stripe.')), null)).toStartWith('Line 3 looks like a secret value (sk_live_abcd…)');
+    // Built at runtime so secret scanners don't read the fixture as a real key.
+    const stripeLike = ['sk', 'live', 'abcdefgh1234'].join('_');
+    expect(snapshotError(snapshot(lines('# Crumb', '', `Use ${stripeLike} for Stripe.`)), null)).toStartWith('Line 3 looks like a secret value (sk_live_abcd…)');
     expect(snapshotError(snapshot(lines('# Crumb', 'postgres://app:hunter2@db/app')), null)).toStartWith('Line 2 looks like a secret value');
     expect(snapshotError(snapshot('# Crumb'), snapshot('# Crumb'))).toBe('Nothing changed yet.');
     expect(snapshotError(snapshot('# Crumb', ['node']), snapshot('# Crumb'))).toBeNull();

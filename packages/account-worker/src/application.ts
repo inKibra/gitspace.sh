@@ -2412,14 +2412,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     }
     if (!change) return publicError('INVALID_MCP_ACCESS', 'MCP access request is invalid');
-    const row = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; oauth_json: string | null }>('SELECT id, label, device_id, oauth_json FROM mcp_connections WHERE id = ? AND principal_id = ?', change.connectionId, authorized.value.principalId).toArray()[0];
+    const row = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; oauth_json: string | null; kind: McpConnectionKind }>('SELECT id, label, device_id, oauth_json, kind FROM mcp_connections WHERE id = ? AND principal_id = ?', change.connectionId, owner).toArray()[0];
     // Another person's connection reads as missing: Owners and Admins revoke it through People.
     if (!row) return publicError('MCP_NOT_FOUND', 'That MCP connection no longer exists; reload');
+    const clientSecret = row.kind === 'client-secret';
     if (regrant) {
+      if (blocked) return blocked;
       const current = this.deviceGrant(row.device_id);
       if (!current || !this.currentDeviceGrant(row.device_id)) return publicError('MCP_NOT_ACTIVE', 'This connection\'s grant was revoked or expired: remove it and add a new connection');
       const { invite } = regrant;
-      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, authorized.value.principalId);
+      const refused = await this.mcpClientInviteRefusal(invite, authorized.value.deviceId, owner, botName);
       if (refused) return refused;
       const grant = invite.invite;
       // The new grant's expiry counts from when the browser signed it, so the request's own latency is no widening.
@@ -2435,21 +2437,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const result = this.ctx.storage.transactionSync((): McpAccessResult => {
         let confirmedWith: string | null = null;
         if (widened) {
-          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'mcp-client.slice', targets: [grant.inviteId] }, proof: input.stepUp });
+          const action: StepUpAction = clientSecret ? { purpose: 'bot.client-secret', targets: [owner, grant.inviteId] } : { purpose: 'mcp-client.slice', targets: [grant.inviteId] };
+          const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action, proof: input.stepUp });
           if (stepped.status === 'error') return stepped;
           confirmedWith = stepUpConfirmation(stepped.value);
         }
-        const enrolled = this.enrollDevice({ invite, binding });
+        const enrolled = this.enrollMcpClient(invite, binding, owner);
         if (enrolled.status === 'error') return enrolled;
         this.ctx.storage.sql.exec('UPDATE mcp_connections SET device_id = ?, sealed_key = ?, updated_at = ? WHERE id = ?', binding.deviceId, sealedKey, new Date().toISOString(), row.id);
         this.recordDeviceRevocation(row.device_id);
         oauth?.rebind(row.id, deviceGrantExpiresAt({ invite, binding }));
+        // A client secret's access tokens act as the connection's current device, so the next one carries this slice;
+        // none outlives the new grant.
+        const expiresAt = deviceGrantExpiresAt({ invite, binding });
+        if (clientSecret && expiresAt !== null) this.ctx.storage.sql.exec("UPDATE mcp_oauth_tokens SET expires_at = MIN(expires_at, ?) WHERE connection_id = ? AND kind = 'access'", expiresAt, row.id);
         this.advanceMcpAccessRevision();
         this.audit({
-          actor: authorized.value.principalId, action: 'mcp-client.slice', subject: authorized.value.principalId, confirmedWith,
+          actor, action: clientSecret ? 'bot.client-secret.slice' : 'mcp-client.slice', subject: owner, confirmedWith,
           detail: { connectionId: row.id, deviceId: binding.deviceId, previousDeviceId: row.device_id, label: row.label, change: widened ? 'widen' : 'narrow', projectIds: sliceProjectIds(grant.scope), capabilities: [...grant.capabilities] },
         });
-        return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
+        return { status: 'ok', value: this.mcpAccessView(owner) };
       });
       if (result.status === 'ok') await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(row.device_id);
       return result;

@@ -74,14 +74,25 @@ const DIRECT_ACTIONS = {
   'secret.shell.open': 'resource',
   'secret.shell.drop': 'resource',
   'secret.autofill': 'resource',
+  /** A project's Environment revisions: `n` the revision, `summary` its summary, `from` the revision rolled back to,
+   * `proposed` the proposal's number when approving renumbered it, `reason` a decline's. */
+  'environment.revision.save': 'setting',
+  'environment.revision.rollback': 'setting',
+  'environment.revision.propose': 'setting',
+  'environment.revision.approve': 'setting',
+  'environment.revision.decline': 'setting',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
   'bot.update': 'bot',
   'bot.reassign': 'bot',
   'bot.block': 'bot',
+  /** A bot's client secret made, its secret replaced, or its slice widened or narrowed. */
   'bot.client-secret.create': 'bot',
   'bot.client-secret.rotate': 'bot',
+  'bot.client-secret.slice': 'bot',
+  /** One of a bot's sign-ins (a client secret or a client connected as it) revoked by someone who manages it. */
+  'bot.signin.revoke': 'bot',
   /** A sponsor's answer to their bot's request to use its own secret in one run. */
   'secret.sponsor.approve': 'bot',
   'secret.sponsor.deny': 'bot',
@@ -253,6 +264,13 @@ export const PROCEDURE_AUDIT = {
   'environment.mintServiceToken': resource,
   'environment.rotateServiceTokenKey': resource,
   'environment.revokeServiceToken': resource,
+  'environment.revisions.list': null,
+  'environment.revisions.get': null,
+  'environment.revisions.save': handler('setting'),
+  'environment.revisions.rollBack': handler('setting'),
+  'environment.revisions.propose': handler('setting'),
+  'environment.revisions.approve': handler('setting'),
+  'environment.revisions.decline': handler('setting'),
   'mcp.connections.list': null,
   'mcp.connections.create': resource,
   'mcp.connections.update': resource,
@@ -612,6 +630,11 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
     case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
+    case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
+    case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;
+    case 'environment.revision.propose': said = `Proposed Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
+    case 'environment.revision.approve': said = `Approved proposed Environment revision ${text(detail, 'proposed') || text(detail, 'n')}${text(detail, 'proposed') ? ` as revision ${text(detail, 'n')}` : ''}`; break;
+    case 'environment.revision.decline': said = `Declined proposed Environment revision ${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
     case 'bot.create': {
       const projects = projectsOf(detail.projects);
       said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;
@@ -627,6 +650,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'bot.block': said = `Blocked ${possessive(subject)} sign-ins: its sponsor ${names.person(text(detail, 'from'))} ${text(detail, 'reason') === 'left' ? 'left the team' : 'lost Admin'}`; break;
     case 'bot.client-secret.create': said = `Created client secret ${text(detail, 'label')} for ${subject}`; break;
     case 'bot.client-secret.rotate': said = `Rotated ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
+    case 'bot.client-secret.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
+    case 'bot.signin.revoke': said = `Revoked ${possessive(subject)} sign-in ${text(detail, 'label')}`; break;
     case 'secret.sponsor.approve': said = `Approved ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
@@ -649,29 +674,3 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     : entry.confirmedWith === 'root' ? ' · confirmed with the recovery key' : ` · confirmed with ${possessive(actorName)} passkey`;
   return { actor, text: `${said}${namesProject ? '' : inProject}${confirmed}` };
 }
-
-  /** A project's Environment revisions: `n` the revision, `summary` its summary, `from` the revision rolled back to,
-   * `proposed` the proposal's number when approving renumbered it, `reason` a decline's. */
-  'environment.revision.save': 'setting',
-  'environment.revision.rollback': 'setting',
-  'environment.revision.propose': 'setting',
-  'environment.revision.approve': 'setting',
-  'environment.revision.decline': 'setting',
-  /** A bot's client secret made, its secret replaced, or its slice widened or narrowed. */
-  'bot.client-secret.slice': 'bot',
-  /** One of a bot's sign-ins (a client secret or a client connected as it) revoked by someone who manages it. */
-  'bot.signin.revoke': 'bot',
-  'environment.revisions.list': null,
-  'environment.revisions.get': null,
-  'environment.revisions.save': handler('setting'),
-  'environment.revisions.rollBack': handler('setting'),
-  'environment.revisions.propose': handler('setting'),
-  'environment.revisions.approve': handler('setting'),
-  'environment.revisions.decline': handler('setting'),
-    case 'environment.revision.save': said = `Saved Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
-    case 'environment.revision.rollback': said = `Rolled the Environment back to revision ${text(detail, 'from')} as revision ${text(detail, 'n')}`; break;
-    case 'environment.revision.propose': said = `Proposed Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
-    case 'environment.revision.approve': said = `Approved proposed Environment revision ${text(detail, 'proposed') || text(detail, 'n')}${text(detail, 'proposed') ? ` as revision ${text(detail, 'n')}` : ''}`; break;
-    case 'environment.revision.decline': said = `Declined proposed Environment revision ${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
-    case 'bot.client-secret.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
-    case 'bot.signin.revoke': said = `Revoked ${possessive(subject)} sign-in ${text(detail, 'label')}`; break;
