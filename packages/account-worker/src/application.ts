@@ -4361,8 +4361,10 @@ const worker = {
         return dataFailureResponse(error);
       }
     }
-    // The settings object admits the socket; its signed proof rides in `Sec-WebSocket-Protocol`.
-    if (url.pathname === '/v1/settings/events') return accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).fetch(request);
+    // The settings object admits the socket; its signed proof rides in `Sec-WebSocket-Protocol`. Only a machine
+    // credential opens it, and a machine acts for the owner principal, the account id, as its `/v1/control` settings
+    // reads do: the socket follows that principal's settings object.
+    if (url.pathname === '/v1/settings/events') return principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).fetch(request);
     if (url.pathname === '/v1/devices/enroll') {
       // Browsers enroll cross-origin from the machine-served app; the invite is
       // the credential, so the route is open to any origin.

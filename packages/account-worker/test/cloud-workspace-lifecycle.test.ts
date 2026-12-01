@@ -150,7 +150,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await runInDurableObject(authority, (_instance, state) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', workspaceId).one().repositories_json)).toBe(repositories);
     expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
     expect((await authority.listOperations()).find(operation => operation.workspaceId === workspaceId)?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
-    expect(await index.locateWorkspace(workspaceId)).toBe(project.id);
+    expect(await index.locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBe(project.id);
     expect(artifacts.forks).toContainEqual({ workspaceId, source: `project-${project.id}`, start: commit('1') });
     expect(artifacts.setBranch).toHaveBeenCalledWith(`workspace-${workspaceId}`, 'feature/cloud', commit('1'));
     expect(await client.space.view({ projectId: project.id, workspaceId })).toMatchObject({ status: 'ok', value: { workspaces: [{ id: workspaceId, branch: 'feature/cloud', phase: 'plan' }] } });
@@ -459,7 +459,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await authority.retiredWorkspaces([workspaceId])).toEqual([workspaceId]);
     // A project this account no longer has retires every checkout of it.
     expect(await env.PROJECT_AUTHORITY.getByName(`${userId}:gone-project`).retiredWorkspaces([workspaceId])).toEqual([workspaceId]);
-    expect(await index.locateWorkspace(workspaceId)).toBeNull();
+    expect(await index.locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
     expect(artifacts.deleted).toEqual([`workspace-${workspaceId}`]);
     expect(await space.hasCloudRuntime()).toBe(false);
     expect(await client.workspace.delete({ workspaceId })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/workspace-not-found' } });
@@ -661,7 +661,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     });
     await index.putWorkspaceLocation(unfinished.id, project.id);
     expect(await run(client.workspace.delete({ workspaceId: unfinished.id }))).toMatchObject({ state: 'succeeded' });
-    expect(await index.locateWorkspace(unfinished.id)).toBeNull();
+    expect(await index.locateWorkspace(unfinished.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
   });
 
   it('archives and deletes workspace first, and the project records it even after a project-side write the workspace never saw', async () => {
@@ -1001,7 +1001,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const workspaces = (await authority.listWorkspaces()).map(workspace => workspace.id);
     expect(await run(client.project.delete({ projectId: project.id, expectedRevision: await revision() }))).toMatchObject({ kind: 'project.delete', state: 'succeeded' });
     expect((await index.list()).some(entry => entry.id === project.id)).toBe(false);
-    expect(await index.locateWorkspace(created.workspace.id)).toBeNull();
+    expect(await index.locateWorkspace(created.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
     expect((await authority.getProject())?.lifecycle).toBe('deleting');
     expect(artifacts.deleted.sort()).toEqual([`project-${project.id}`, ...workspaces.map(id => `workspace-${id}`)].sort());
     expect(await client.project.archive({ projectId: project.id, expectedRevision: 1 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/project-not-found' } });

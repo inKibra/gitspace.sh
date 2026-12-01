@@ -62,7 +62,7 @@ export async function readInspectorContext(env: Env, userId: string, spaceId: st
   if (userId !== env.ACCOUNT_ID) throw new Error('Account does not own this inspector scope');
   const placementRead = accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).get();
   const resolvedProjectId = projectId ?? (await placementRead)?.projectId
-    ?? await accountObject(env.USER_PROJECTS, userId).locateWorkspace(spaceId);
+    ?? await accountObject(env.USER_PROJECTS, userId).locateWorkspace(spaceId, { principalId: userId, accountRole: 'owner' });
   if (!resolvedProjectId) throw new InspectorWorkspaceMissing(spaceId);
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${resolvedProjectId}`);
   const [placement, project, workspaces] = await Promise.all([placementRead, authority.getProject(), authority.listWorkspaces()]);

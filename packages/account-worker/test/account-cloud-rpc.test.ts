@@ -348,7 +348,8 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
   it('rejects API clients granting approval even when they hold account write access', async () => {
     const fixture = await account(['rpc.read', 'rpc.write'], 'client');
     const result = await SELF.fetch(fixture.request(single('environment.approve', { spaceId: 'any-space', executionHash: `sha256:${'a'.repeat(64)}`, scope: 'workspace' })));
-    expect(parse(await result.text())).toMatchObject({ status: 'error' });
+    expect(result.status).toBe(403);
+    expect(await result.json()).toEqual({ error: { code: 'RPC_FORBIDDEN', message: 'environment.approve requires account-scoped lifecycle.control' } });
   });
 });
 
@@ -366,7 +367,7 @@ describe('Inspector administrative authority', () => {
       nodes: [{ id: 'gate', kind: 'gate', label: 'Review', position: { x: 0, y: 0 }, requirementIds: [] }], edges: [],
     } })).toMatchObject({ status: 'ok' });
     const waiver = { ...identity, expectedRevision: 1, gateId: 'gate', waiverId: 'waiver', reason: 'Owner delegated this review', actorId: 'forged-browser', actorKind: 'human' };
-    expect(await invoke(ordinary, 'inspector.workflow.waiveGate', waiver)).toMatchObject({ status: 'error' });
+    expect((await SELF.fetch(ordinary.request(single('inspector.workflow.waiveGate', { expectedGeneration: 0, input: waiver })))).status).toBe(403);
     expect(await invoke(owner, 'inspector.workflow.waiveGate', waiver)).toMatchObject({ status: 'ok', value: { nodes: [{ waivers: [{ actorId: owner.userId, actorKind: 'client' }] }] } });
     expect(await invoke(owner, 'inspector.rubric.put', { ...identity, expectedRevision: 0, rubric: {
       id: 'rubric', title: 'Review', description: '', updatedBy: 'author',
@@ -876,7 +877,7 @@ describe('account cloud RPC without machines', () => {
       ['providers.account.enable', { profileId: profile.id, providerId: 'openai', credentialId: '1' }],
       ['providers.account.remove', { profileId: profile.id, providerId: 'openai', credentialId: '1' }],
     ] as const) {
-      expect(parse(await (await SELF.fetch(api.request(single(path, input)))).text())).toMatchObject({ status: 'error' });
+      expect((await SELF.fetch(api.request(single(path, input)))).status).toBe(403);
     }
     expect((await fixture.vault.ensureInference()).profiles.map(candidate => candidate.name)).toEqual(['Default', 'Renamed']);
     expect(await fixture.vault.cloudCredentialAccounts(profile.id)).toEqual([]);
@@ -1042,7 +1043,7 @@ describe('account routing of machine work', () => {
     expect(await client.environment.runPhase({ spaceId: held.spaceId, machineId: 'machine-c', runId: 'destroy-c', phase: 'cloud/destroy', rerun: null })).toMatchObject({ status: 'ok', value: { id: 'destroy-c', phase: 'cloud/destroy', machineId: 'machine-c' } });
     // Destroying cloud resources needs lifecycle authority, which an API client must be granted explicitly.
     const apiClient = inspectorClient(await account(['rpc.read', 'rpc.write'], 'client'));
-    expect(await apiClient.environment.runPhase({ spaceId: held.spaceId, machineId: 'machine-c', runId: 'destroy-client', phase: 'cloud/destroy', rerun: null })).toMatchObject({ status: 'error', error: { data: { code: 'PermissionDenied' } } });
+    expect(await apiClient.environment.runPhase({ spaceId: held.spaceId, machineId: 'machine-c', runId: 'destroy-client', phase: 'cloud/destroy', rerun: null })).toMatchObject({ status: 'error', error: { data: { status: 403 } } });
     // A cache whose heartbeat went stale and the legacy placement holder are refused before dispatch.
     for (const machineId of ['machine-a', 'machine-b']) {
       expect(await client.environment.runPhase({ spaceId: held.spaceId, machineId, runId: `prepare-${machineId}`, phase: 'machine/prepare', rerun: null })).toMatchObject(notAttached(machineId));
@@ -1805,5 +1806,84 @@ describe('workspace environment edits and stack status with no machines', () => 
     history.copy(baseRepository, reviewFirst, reviewHead);
     await seedCheckpoint(env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${projectId}`), checkpointAt(projectId, 'main', history.commit([main, reviewHead], baseRepository)));
     expect(await read()).toMatchObject({ parent: { ...review, merged: true }, head: reviewHead });
+  });
+});
+
+describe('the account policy by account role', () => {
+  /** A device of a person with `role`, mapped in the vault as an invite will map it. */
+  async function person(role: 'admin' | 'member', capabilities?: DeviceCapability[], kind: 'browser' | 'client' = 'browser') {
+    const fixture = await account(capabilities, kind);
+    const principalId = `p-${role}-${crypto.randomUUID()}`;
+    await runInDurableObject(fixture.vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', ?, 1, ?, 'active')", principalId, role, role);
+      state.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', fixture.deviceId, principalId);
+    });
+    invalidateDeviceAuthority();
+    return { ...fixture, principalId };
+  }
+  const call = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown = {}) => {
+    const response = await SELF.fetch(fixture.request(single(path, input)));
+    return { status: response.status, text: await response.text() };
+  };
+  const refusal = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message } }) });
+
+  it('refuses each account action a role lacks with the role named, before any machine work, and lets Owners and Admins through per the matrix', async () => {
+    const owner = await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const launch = { source: { kind: 'workspace', workspaceId: 'any-workspace' }, targets: ['worker'] };
+    const cases: Array<[path: string, input: unknown, phrase: string, admin: boolean]> = [
+      ['inference.create', { name: 'Gated', sourceProfileId: null }, 'edit inference profiles', true],
+      ['project.create', {}, 'manage the team', true],
+      ['mcp.composio.setup.delete', {}, 'manage team plugins and skills', true],
+      ['secrets.account.delete', {}, 'manage team secrets', true],
+      ['machine.sleep', { machineId: 'no-such-machine' }, 'manage team machines and browsers', true],
+      ['github.app.rotateKey', {}, 'manage source, releases and the GitHub App', false],
+      // Machine-routed: refused in the cloud before the batch is forwarded.
+      ['terminals.list', { spaceId: 'any-workspace' }, 'manage team machines and browsers', true],
+      ['deployment.launch', launch, 'manage source, releases and the GitHub App', false],
+    ];
+    for (const [path, input, phrase, adminMay] of cases) {
+      expect(await call(member, path, input), path).toEqual(refusal(`Your account role (Member) can't ${phrase}`));
+      if (adminMay) expect((await call(admin, path, input)).text, path).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
+      else expect(await call(admin, path, input), path).toEqual(refusal(`Your account role (Admin) can't ${phrase}`));
+      expect((await call(owner, path, input)).text, path).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
+    }
+    // Past the policy, machine work meets its routing checks.
+    expect(await call(owner, 'deployment.launch', launch)).toMatchObject({ status: 400, text: expect.stringContaining('LAUNCH_MACHINE_REQUIRED') });
+    expect(await call(admin, 'terminals.list', { spaceId: 'any-workspace' })).toMatchObject({ status: 400, text: expect.stringContaining('TERMINAL_MACHINE_REQUIRED') });
+    // Account pages stay readable to a Member.
+    expect(parse((await call(member, 'machines')).text)).toMatchObject({ status: 'ok' });
+    // The Admin's and the Owner's inference profile writes ran; the Member's did not.
+    expect((await owner.vault.ensureInference()).profiles.map((profile) => profile.name)).toEqual(['Default', 'Gated', 'Gated']);
+  });
+
+  it('refuses a Member\'s API client as it refuses the Member, and an account client without account.admin by its device', async () => {
+    const memberClient = await person('member', ['rpc.read', 'rpc.write', 'account.admin'], 'client');
+    expect(await call(memberClient, 'inference.create', { name: 'Gated', sourceProfileId: null })).toEqual(refusal('Your account role (Member) can\'t edit inference profiles'));
+    const ownerClient = await account(['rpc.read', 'rpc.write'], 'client');
+    expect(await call(ownerClient, 'github.app.rotateKey', {})).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'github.app.rotateKey requires account-scoped account.admin' } }) });
+  });
+
+  it('lists and revokes only a Member\'s own devices; an Admin manages everyone\'s but an Owner\'s', async () => {
+    const owner = await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const listed = async (fixture: { request: (envelope: unknown) => Request }) => {
+      const result = z.object({ status: z.literal('ok'), value: z.array(z.object({ deviceId: z.string() })) }).parse(parse((await call(fixture, 'devices.list')).text));
+      return result.value.map((device) => device.deviceId);
+    };
+    expect(await listed(member)).toEqual([member.deviceId]);
+    expect(await listed(admin)).toEqual(expect.arrayContaining([owner.deviceId, admin.deviceId, member.deviceId]));
+    expect(await listed(owner)).toEqual(expect.arrayContaining([owner.deviceId, admin.deviceId, member.deviceId]));
+
+    const revoke = async (fixture: { request: (envelope: unknown) => Request }, deviceId: string) => (await call(fixture, 'devices.revoke', { deviceId })).text;
+    expect(await revoke(member, admin.deviceId)).toContain('Your account role (Member) can\'t manage the team');
+    expect(await revoke(member, owner.deviceId)).toContain('Your account role (Member) can\'t change Owners');
+    expect(await revoke(admin, owner.deviceId)).toContain('Your account role (Admin) can\'t change Owners');
+    expect(parse(await revoke(admin, member.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: member.deviceId } });
+    const second = await person('member');
+    expect(parse(await revoke(second, second.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: second.deviceId } });
+    expect(parse(await revoke(owner, admin.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: admin.deviceId } });
   });
 });

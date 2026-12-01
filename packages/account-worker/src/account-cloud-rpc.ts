@@ -4,9 +4,9 @@ import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, dev
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
 import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import {
-  credentialProtocolBase64, deviceCanAdminister, deviceHasCapability, requiredCapability, requiresImageSelectionControl, requiresOperatorDecision, RPC_DEVICE_HEADER, verifyDeviceGrantRecord,
+  credentialProtocolBase64, deviceCanAdminister, deviceHasCapability, requiredAdministrativeCapability, requiredCapability, requiresImageSelectionControl, requiresOperatorDecision, RPC_DEVICE_HEADER, verifyDeviceGrantRecord,
   parseRuntimeSettings, runtimeSettingsView, GITSPACE_SOURCE_PROJECT_ROLE, type RuntimeConfigDocument,
-  type DeviceCapability, type GitSpaceRpcContext,
+  type DeviceCapability, type GitSpaceRpcContext, type VerifiedDevice,
 } from '@gitspace/protocol';
 import {
   gitspaceContract, getUserSettingsContract, updateUserSettingsContract, reserveUserHandleContract,
@@ -45,6 +45,8 @@ import { createCloudProject, projectOperationView, readCloudSpaceView } from './
 import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
+import type { ProjectViewer } from './project-authority.js';
+import { PROCEDURE_POLICY, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
 const MAX_BATCH_ITEMS = 32;
@@ -84,8 +86,10 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 }
 
 
-/** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for unmapped devices). */
-function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, origin: string) {
+/** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for
+ * unmapped devices), and `accountRole` that principal's account role. Projects the principal is not in read as absent. */
+function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string) {
+  const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   // Profile, Git author and defaults belong to the principal; runtime config, the Git SSH identity and the snapshot to the account.
@@ -100,19 +104,19 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     const now = Date.now();
     return records.map((record) => ({ record, verified: verifyDeviceGrantRecord(record, rootKey, now, (id) => byId[id] ?? null) }));
   };
-  /** The current grant from the isolate's registry; a revocation reaches it within one refresh. */
-  const currentDevice = async () => {
+  const currentView = async () => {
     const view = await deviceAuthority(env).current();
     if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-    const device = view.device(deviceId, Date.now());
+    return view;
+  };
+  /** The current grant from the isolate's registry; a revocation reaches it within one refresh. */
+  const currentDevice = async () => {
+    const device = (await currentView()).device(deviceId, Date.now());
     if (!device) throw new Error('Device authority has expired or been revoked');
     return device;
   };
-  const requireAdministration = async (capability: 'account.admin' | 'lifecycle.control' = 'account.admin') => {
-    const device = await currentDevice();
-    if (!deviceCanAdminister(device, capability)) throw new Error(`Account scope, rpc.write and ${capability} authorization are required`);
-    return device;
-  };
+  /** Whose devices the caller manages: everyone's for an Owner or Admin (the people page), else only their own. */
+  const managesEveryone = whyAccount(accountRole, 'account.team') === null;
   const composioSetup = async () => {
     const metadata = await vault.providerSecretMetadata('composio');
     const platform = Boolean(env.COMPOSIO_API_KEY?.trim());
@@ -255,22 +259,23 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       return ok(await catalog.putMachine({ ...machine, agentsMayAttach: input.agentsMayAttach }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'update machine agent attach', message: message(error) })); }
   });
+  const projectIndex = accountObject(env.USER_PROJECTS, userId);
   const projects = server.implement(listProjectsContract).handler(async ({ input, errors }) => {
     try {
-      const index = accountObject(env.USER_PROJECTS, userId);
       const lifecycle = input.lifecycle === 'all' ? undefined : input.lifecycle;
-      let listed = await index.list(lifecycle);
-      // A new account's first listing creates the built-in GitSpace project, which is never archived; later listings only read.
-      if (input.lifecycle !== 'archived' && !listed.some((project) => project.role === GITSPACE_SOURCE_PROJECT_ROLE)) {
+      let listed = await projectIndex.visibleProjects(viewer, lifecycle);
+      // A new account's first listing, by its Owner, creates the built-in GitSpace project, which is never archived;
+      // later listings only read. Anyone else sees it only once added to it.
+      if (accountRole === 'owner' && input.lifecycle !== 'archived' && !listed.some((project) => project.role === GITSPACE_SOURCE_PROJECT_ROLE)) {
         await ensureAccountGitSpaceProject(env, userId);
-        listed = await index.list(lifecycle);
+        listed = await projectIndex.visibleProjects(viewer, lifecycle);
       }
       return ok(listed.map((project) => ({ ...project, updatedAt: new Date(project.updatedAt), archivedAt: project.archivedAt ? new Date(project.archivedAt) : null })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'list projects', message: message(error) })); }
   });
-  const projectIndex = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (projectId: string) => {
-    if (!(await projectIndex.list()).some((project) => project.id === projectId)) throw new Error('Project does not belong to this account');
+    const access = await projectIndex.projectAccess(viewer, projectId);
+    if (access.status === 'refused') throw new Error(access.reason);
     return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   };
   // The wire view omits each release's worker upload metadata. Each machine's reason it failed a release and when the
@@ -302,6 +307,8 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
       const { project, operation } = await createCloudProject(env, userId, input);
+      // Whoever creates a project leads it (TEAMS-DESIGN Q13); an Owner already leads every project.
+      if (accountRole !== 'owner') await projectIndex.putProjectMember({ projectId: project.id, principalId, roleId: 'lead', joinedVia: 'direct', addedBy: principalId });
       return ok({
         project: { ...project, updatedAt: new Date(project.updatedAt), archivedAt: project.archivedAt ? new Date(project.archivedAt) : null },
         operation: projectOperationView(operation),
@@ -310,7 +317,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const refreshRemote = server.implement(refreshProjectRemoteContract).handler(async ({ input, errors }) => {
     try {
-      if (!(await projectIndex.list()).some((project) => project.id === input.projectId)) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      if ((await projectIndex.projectAccess(viewer, input.projectId)).status !== 'member') return err(errors.ProjectNotFound({ projectId: input.projectId }));
       await refreshProjectRemote(env, userId, input.projectId, input.branches);
       return ok({});
     } catch (error) { return err(errors.OperationFailed({ operation: 'check the origin', message: message(error) })); }
@@ -325,7 +332,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const spaceView = server.implement(spaceViewContract).handler(async ({ input, errors }) => {
     try {
-      if (!(await projectIndex.list()).some((project) => project.id === input.projectId)) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      if ((await projectIndex.projectAccess(viewer, input.projectId)).status !== 'member') return err(errors.ProjectNotFound({ projectId: input.projectId }));
       const view = await readCloudSpaceView(env, userId, input.projectId);
       if (input.workspaceId !== null && !view.workspaces.some((workspace) => workspace.id === input.workspaceId)) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
       return ok(view);
@@ -333,7 +340,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const setRelations = server.implement(setWorkspaceRelationsContract).handler(async ({ input, errors }) => {
     try {
-      const projectId = await projectIndex.locateWorkspace(input.workspaceId);
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
       if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
       const updated = await (await authorityFor(projectId)).setWorkspaceRelations(input.workspaceId, { dependsOn: input.dependsOn, relatedTo: input.relatedTo, stackedOn: input.stackedOn }, input.expected);
       if (updated.status === 'error') return err(errors.WorkspaceFailure(updated.failure));
@@ -343,7 +350,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const rename = server.implement(renameWorkspaceContract).handler(async ({ input, errors }) => {
     try {
-      const projectId = await projectIndex.locateWorkspace(input.workspaceId);
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
       if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
       await (await authorityFor(projectId)).renameWorkspace(input.workspaceId, input.name);
       const workspace = (await readCloudSpaceView(env, userId, projectId)).workspaces.find((candidate) => candidate.id === input.workspaceId);
@@ -352,7 +359,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const stackStatus = server.implement(stackStatusContract).handler(async ({ input, errors }) => {
     try {
-      const projectId = await projectIndex.locateWorkspace(input.workspaceId);
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
       const status = projectId ? await readCloudStackStatus(env, userId, projectId, input.workspaceId) : null;
       return status ? ok(status) : err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read stack status', message: message(error) })); }
@@ -361,7 +368,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
 
   const environmentState = server.implement(environmentStateContract).handler(async ({ input, errors }) => {
     try {
-      const projectId = await projectIndex.locateWorkspace(input.spaceId);
+      const projectId = await projectIndex.locateWorkspace(input.spaceId, viewer);
       if (!projectId) throw new Error('Workspace does not belong to this account');
       return ok(await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.spaceId}`).getLifecycleState({ projectId, workspaceId: input.spaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read environment', message: message(error) })); }
@@ -392,7 +399,8 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const devices = server.implement(listDevicesContract).handler(async ({ errors }) => {
     try {
-      return ok((await deviceRecords()).map(({ record, verified }) => ({
+      const [records, view] = await Promise.all([deviceRecords(), currentView()]);
+      return ok(records.filter(({ record }) => managesEveryone || view.devicePrincipal(record.binding.deviceId)?.principalId === principalId).map(({ record, verified }) => ({
         deviceId: record.binding.deviceId, kind: record.invite.invite.kind, label: record.binding.label,
         scope: record.invite.invite.scope.kind === 'user' ? 'user' : record.invite.invite.scope.kind === 'project' ? `project:${record.invite.invite.scope.projectId}`
           : record.invite.invite.scope.kind === 'projects' ? `projects:${record.invite.invite.scope.projectIds.join(',')}` : `workspace:${record.invite.invite.scope.workspaceId}`,
@@ -403,8 +411,14 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'list devices', message: message(error) })); }
   });
+  /** Anyone revokes their own devices; another person's takes an Owner or Admin, and an Owner's takes an Owner. */
   const revoke = server.implement(revokeDeviceContract).handler(async ({ input, errors }) => {
     try {
+      const holder = (await currentView()).devicePrincipal(input.deviceId);
+      if (holder && holder.principalId !== principalId) {
+        const why = whyAccount(accountRole, holder.accountRole === 'owner' ? 'account.owners' : 'account.team');
+        if (why !== null) throw new Error(why);
+      }
       const result = await vault.revokeDeviceGrant(input.deviceId);
       if (result.status === 'error') throw new Error(result.error.message);
       return ok({ deviceId: result.value.deviceId, revokedAt: new Date(result.value.revokedAt).toISOString() });
@@ -430,12 +444,11 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     catch (error) { return err(errors.OperationFailed({ operation: 'list inference profiles', message: message(error) })); }
   });
   const inferenceCreate = server.implement(inferenceCreateContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await vault.createInferenceProfile(input)); }
+    try { return ok(await vault.createInferenceProfile(input)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'create inference profile', message: message(error) })); }
   });
   const inferenceUpdate = server.implement(inferenceUpdateContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const result = await vault.updateInferenceProfile(input);
       if (result.status === 'conflict') return err(errors.SettingsConflict({ resource: result.resource, expected: result.expected, actual: result.actual }));
       return ok(result.value);
@@ -443,7 +456,6 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const inferenceDelete = server.implement(inferenceDeleteContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const result = await vault.deleteInferenceProfile(input);
       if (result.status === 'conflict') return err(errors.SettingsConflict({ resource: result.resource, expected: result.expected, actual: result.actual }));
       return ok(result.value);
@@ -451,31 +463,59 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const inferenceAssign = server.implement(inferenceAssignContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const result = await vault.assignInferenceProfile(input);
       if (result.status === 'conflict') return err(errors.SettingsConflict({ resource: result.resource, expected: result.expected, actual: result.actual }));
       return ok(result.value);
     } catch (error) { return err(errors.OperationFailed({ operation: 'assign inference profile', message: message(error) })); }
   });
 
-  const configuration = configurationCloudProcedures(env, userId, deviceId, principalId, origin);
-  const lifecycle = workspaceLifecycleCloudProcedures(env, userId);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin);
+  const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
-    runtime: runtimeCloudProcedures(env, userId, deviceId, principalId),
+    runtime: runtimeCloudProcedures(env, userId, deviceId, viewer),
     inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
-    speech: speechCloudProcedures(env, userId, deviceId),
+    speech: speechCloudProcedures(env, userId, deviceId, viewer),
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
-    chatter: chatterCloudProcedures(env, userId, deviceId, principalId),
+    chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, ...lifecycle.workspace }, incidents: { record: recordIncident },
-    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId, requireAdministration),
-    storageIncidents: storageIncidentProcedures(env, requireAdministration),
-    github: githubCloudProcedures(env, requireAdministration),
+    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
+    storageIncidents: storageIncidentProcedures(env),
+    github: githubCloudProcedures(env),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
-    inspector: inspectorCloudProcedures(env, userId, principalId, currentDevice),
-    environment: { ...environmentCloudProcedures(env, userId, deviceId, principalId, currentDevice, () => requireAdministration('lifecycle.control')), state: environmentState },
+    inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
+    environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },
   });
+}
+
+/** Who signed a batch, as `authorizeRequest` admitted it. */
+interface Caller { device: VerifiedDevice; principalId: string; accountRole: AccountRole }
+interface Refusal { code: string; message: string }
+
+const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROCEDURE_POLICY;
+
+/** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
+ * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
+ * device, then its project actions. One refusal refuses the whole batch. */
+function procedurePolicyRefusal(items: readonly { path: string; input: unknown }[], caller: Caller): Refusal | null {
+  for (const item of items) {
+    const action = policyByPath[item.path]?.account;
+    const why = action === undefined ? null : whyAccount(caller.accountRole, action);
+    if (why !== null) return { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why };
+    const administration = requiredAdministrativeCapability(item.path, item.input);
+    if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${item.path} requires account-scoped ${administration}` };
+    const project = projectPolicyRefusal(item.path, item.input, caller);
+    if (project !== null) return project;
+  }
+  return null;
+}
+
+/** The project half of the policy (`PROCEDURE_POLICY[path].project`, refined by `projectActionsFor`) in the project the
+ * input names. Project actions are not enforced yet: every call passes here. Which projects a principal sees is checked
+ * where each handler reads its project. */
+function projectPolicyRefusal(_path: string, _input: unknown, _caller: Caller): Refusal | null {
+  return null;
 }
 
 /** A signed batch is answered by cloud authority or forwarded untouched to the
@@ -502,6 +542,33 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   for (const item of items) {
     if (!accountRpcAuthority(item.path)) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
   }
+  // The machine checks the capabilities and scope of the work it runs; the cloud admits the device and its person
+  // first, so the procedure policy covers machine work too.
+  const machineRouted = items.some((item) => accountRpcAuthority(item.path) === 'machine');
+  const capabilities: DeviceCapability[] = [];
+  if (!machineRouted) {
+    // A CPU-limit kill leaves no later log line; joining this line by request ID names the batch.
+    console.log(JSON.stringify({ event: 'rpc_start', procedures, items: items.length, requestBytes: body.byteLength }));
+    for (const item of items) {
+      const procedure = gitspaceContract.procedures.get(item.path);
+      if (!procedure) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
+      const capability = requiredCapability(item.path, procedure._def.kind);
+      if (!capabilities.includes(capability)) capabilities.push(capability);
+      if (requiresImageSelectionControl(item.path, item.input) && !capabilities.includes('deployment.control')) capabilities.push('deployment.control');
+    }
+  }
+  const url = new URL(request.url);
+  // Runtime and Chatter routing perform canonical project/workspace scope checks after this signature admission.
+  const accountScope = !machineRouted && !items.every(item => item.path.startsWith('runtime.') || item.path.startsWith('chatter.'));
+  const authorized = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
+    header: request.headers.get(RPC_DEVICE_HEADER), method: 'POST', target: `${url.pathname}${url.search}`, body, capabilities, accountScope,
+  }, now));
+  if (authorized.status === 'error') {
+    const { code, message: text } = authorized.error;
+    return reject(code === 'RPC_FORBIDDEN' ? 403 : code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401, code, text);
+  }
+  const refused = procedurePolicyRefusal(items, authorized.value);
+  if (refused) return reject(403, refused.code, refused.message);
   const terminals = items.filter((item) => accountRpcAuthority(item.path) === 'machine' && item.path.startsWith('terminals.'));
   if (terminals.length > 0) {
     // A terminal runs where the caller chose; it never follows a placement holder or an arbitrary online machine.
@@ -534,32 +601,12 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
     return { kind: 'machine', procedures, machine };
   }
-  // A CPU-limit kill leaves no later log line; joining this line by request ID names the batch.
-  console.log(JSON.stringify({ event: 'rpc_start', procedures, items: items.length, requestBytes: body.byteLength }));
-  const capabilities: DeviceCapability[] = [];
-  for (const item of items) {
-    const procedure = gitspaceContract.procedures.get(item.path);
-    if (!procedure) return reject(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
-    const capability = requiredCapability(item.path, procedure._def.kind);
-    if (!capabilities.includes(capability)) capabilities.push(capability);
-    if (requiresImageSelectionControl(item.path, item.input) && !capabilities.includes('deployment.control')) capabilities.push('deployment.control');
-  }
-  const url = new URL(request.url);
-  // Runtime and Chatter routing perform canonical project/workspace scope checks after this signature admission.
-  const accountScope = !items.every(item => item.path.startsWith('runtime.') || item.path.startsWith('chatter.'));
-  const authorized = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
-    header: request.headers.get(RPC_DEVICE_HEADER), method: 'POST', target: `${url.pathname}${url.search}`, body, capabilities, accountScope,
-  }, now));
-  if (authorized.status === 'error') {
-    const { code, message: text } = authorized.error;
-    return reject(code === 'RPC_FORBIDDEN' ? 403 : code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401, code, text);
-  }
   // A browser decides as the person; any other device only when granted `operator.decide`.
   if (items.some(item => requiresOperatorDecision(item.path, item.input)) && !deviceHasCapability(authorized.value.device, 'operator.decide')) {
     return reject(403, 'RPC_FORBIDDEN', 'Deciding as the person requires the operator.decide permission');
   }
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, env.ACCOUNT_URL), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));

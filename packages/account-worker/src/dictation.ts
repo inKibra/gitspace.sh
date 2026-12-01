@@ -8,7 +8,7 @@ import {
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import type { CredentialVaultDO } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, withDeviceAuthority } from './device-authority.js';
-import { requireWorkspaceAccess } from './runtime-access.js';
+import { requireVisibleWorkspace } from './runtime-access.js';
 
 /**
  * The composer's dictation socket (`DICTATION_PATH`, protocol in `@gitspace/protocol-runtime` dictation.ts): one of the
@@ -270,11 +270,11 @@ export async function serveDictation(request: Request, env: Env, models: Dictati
   if (!offered) return fail(400, 'DICTATION_INVALID', 'Dictation authorization is missing');
   const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: offered.proof, method: 'GET', target: `${url.pathname}${url.search}`, body: new Uint8Array(), capabilities: ['session.prompt'], browserOnly: true, accountScope: false }, now));
   if (auth.status === 'error') return fail(auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : auth.error.code === 'RPC_FORBIDDEN' ? 403 : 401, auth.error.code, auth.error.message);
-  const { device } = auth.value, { projectId, workspaceId } = query.data;
+  const { device, principalId, accountRole } = auth.value, { projectId, workspaceId } = query.data;
   if (!scopeAllowsWorkspace(device.scope, projectId, workspaceId)) return fail(403, 'RPC_FORBIDDEN', 'Workspace is outside the device scope');
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
-  try { await requireWorkspaceAccess(env, env.ACCOUNT_ID, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
+  try { await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
   const pair = new WebSocketPair();
   const client = pair[0], server = pair[1];
   server.binaryType = 'arraybuffer';

@@ -5,7 +5,7 @@ import { DEVICE_SOCKET_PROTOCOL, scopeAllowsWorkspace, socketProtocolProof } fro
 import { GHOST_QUESTION_MAX, GhostQuerySchema, RuntimeIdentitySchema, type GhostAskResult } from '@gitspace/protocol-runtime';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, withDeviceAuthority } from './device-authority.js';
-import { requireWorkspaceAccess } from './runtime-access.js';
+import { requireVisibleWorkspace } from './runtime-access.js';
 import type { AgentGhost, GhostSession } from './ghost-session.js';
 
 /** The request the account worker forwards to a new ghost's object: who opened it and what it reads (the session, up to
@@ -59,13 +59,13 @@ export async function serveGhost(request: Request, env: Env): Promise<Response> 
   if (!offered) return fail(400, 'GHOST_INVALID', 'Ghost authorization is missing');
   const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: offered.proof, method: 'GET', target: `${url.pathname}${url.search}`, body: new Uint8Array(), capabilities: ['rpc.read', 'session.prompt'], browserOnly: true, accountScope: false }, now));
   if (auth.status === 'error') return fail(auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : auth.error.code === 'RPC_FORBIDDEN' ? 403 : 401, auth.error.code, auth.error.message);
-  const { device } = auth.value, { projectId, workspaceId, conversationId, until } = query.data;
+  const { device, principalId, accountRole } = auth.value, { projectId, workspaceId, conversationId, until } = query.data;
   if (!scopeAllowsWorkspace(device.scope, projectId, workspaceId)) return fail(403, 'RPC_FORBIDDEN', 'Workspace is outside the device scope');
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
   let archived: boolean;
   try {
-    archived = (await requireWorkspaceAccess(env, env.ACCOUNT_ID, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)).workspace.lifecycle !== 'active';
+    archived = (await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)).workspace.lifecycle !== 'active';
   } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', error instanceof Error ? error.message : String(error)); }
   const spec: GhostSpec = { ghostId: crypto.randomUUID(), projectId, workspaceId, conversationId: conversationId ?? null, until: until ?? null, deviceId: device.deviceId, archived };
   const opened = await accountObject(env.GHOSTS, `${env.ACCOUNT_ID}:ghost:${spec.ghostId}`).fetch('https://ghost.internal/open', { headers: { upgrade: 'websocket', [GHOST_SPEC_HEADER]: JSON.stringify(spec) } });

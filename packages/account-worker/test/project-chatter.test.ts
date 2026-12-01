@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { ChatterListener, DigestDecide } from '../src/chatter-digest.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { actAs } from './principals.js';
 
 const DAY = 24 * 60 * 60_000;
 const person: ChatterAuthor = { kind: 'person', id: 'device-1', name: 'Ada' };
@@ -202,6 +203,19 @@ describe('chatter RPC', () => {
       state.storage.sql.exec("UPDATE chatter_topics SET participants_json = ? WHERE key = 'release notes'", JSON.stringify(participants));
     });
     expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { topics: [{ key: 'release notes', posts: 2, participants: [{ kind: 'person', id: env.ACCOUNT_ID }] }] } });
+  });
+
+  it('refuses a project\'s Chatter to a person not in it, as a missing project, and reads it once they are added', async () => {
+    const projectId = await project();
+    await env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${projectId}`).post({ projectId, id: 'inside', topic: 'release notes', kind: 'status', text: 'Only for members.', author: person });
+    const rpc = await device({ kind: 'user' });
+    await actAs(rpc.deviceId, 'robin-meadowlark', 'member');
+    const refused = await rpc('chatter.watch', { projectId });
+    expect(refused).toMatchObject({ status: 'error', http: 404, text: expect.stringContaining('gitspace/project-not-found') });
+    expect(JSON.stringify(refused)).not.toContain('Only for members.');
+    expect(await rpc('chatter.post', { projectId, id: 'outside', topic: 'release notes', kind: 'status', text: 'hello' })).toMatchObject({ status: 'error', http: 404, text: expect.stringContaining('gitspace/project-not-found') });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: 'robin-meadowlark', roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { events: [{ text: 'Only for members.' }] } });
   });
 });
 

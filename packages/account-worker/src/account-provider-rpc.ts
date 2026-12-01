@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import type { GitSpaceRpcContext, ProviderView, VerifiedDevice } from '@gitspace/protocol';
+import type { GitSpaceRpcContext, ProviderView } from '@gitspace/protocol';
 import {
   listProvidersContract, setProviderApiKeyContract, logoutProviderContract,
   disableProviderAccountContract, enableProviderAccountContract, removeProviderAccountContract,
@@ -12,13 +12,13 @@ import { serverRpc } from 'result-rpc/server';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Provider management never routes through a machine or exports refresh credentials. */
-export function providerCloudProcedures(env: Env, userId: string, requireAdministration: () => Promise<VerifiedDevice>) {
+/** Provider management never routes through a machine or exports refresh credentials. Its writes need account
+ * administration, which the account RPC checks before dispatch. */
+export function providerCloudProcedures(env: Env, userId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   /** Changes the accounts of the provider's credential store, then answers the provider as it now is. */
   async function changed(input: { profileId: string; providerId: string }, change: (credentialProvider: string) => Promise<void>): Promise<ProviderView> {
-    await requireAdministration();
     const selected = (await vault.cloudProviders(input.profileId)).find(entry => entry.id === input.providerId);
     if (!selected) throw new Error('Provider is unavailable');
     await change(selected.credentialProvider);
@@ -32,7 +32,6 @@ export function providerCloudProcedures(env: Env, userId: string, requireAdminis
   });
   const set = server.implement(setProviderApiKeyContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       await vault.cloudSetApiKey(input);
       const provider = (await vault.cloudProviders(input.profileId)).find(entry => entry.id === input.providerId);
       if (!provider) throw new Error('Provider is unavailable');
@@ -56,19 +55,19 @@ export function providerCloudProcedures(env: Env, userId: string, requireAdminis
     catch (error) { return err(errors.OperationFailed({ operation: 'remove provider account', message: message(error) })); }
   });
   const start = server.implement(startProviderLoginContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await vault.cloudLoginStart(input)); }
+    try { return ok(await vault.cloudLoginStart(input)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'start provider login', message: message(error) })); }
   });
   const respond = server.implement(respondProviderLoginContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); await vault.cloudLoginRespond(input); return ok({}); }
+    try { await vault.cloudLoginRespond(input); return ok({}); }
     catch (error) { return err(errors.OperationFailed({ operation: 'respond to provider login', message: message(error) })); }
   });
   const cancel = server.implement(cancelProviderLoginContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); await vault.cloudLoginCancel(input); return ok({}); }
+    try { await vault.cloudLoginCancel(input); return ok({}); }
     catch (error) { return err(errors.OperationFailed({ operation: 'cancel provider login', message: message(error) })); }
   });
   const events = server.implement(providerLoginEventsContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await vault.cloudLoginEvents(input)); }
+    try { return ok(await vault.cloudLoginEvents(input)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read provider login', message: message(error) })); }
   });
   const usage = server.implement(providerUsageContract).handler(async ({ input, errors }) => {

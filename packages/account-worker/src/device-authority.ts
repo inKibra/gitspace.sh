@@ -223,6 +223,15 @@ export class DeviceVerifier {
     return registry?.device(id) ? this.principal(registry, id) : id;
   }
 
+  /** The principal a device acts as, resolved as `authorizeRequest` resolves it, and that principal's account role (an
+   * Owner on vaults older than account roles); null without a registry. */
+  devicePrincipal(deviceId: string): { principalId: string; accountRole: AccountRole } | null {
+    const registry = this.registry;
+    if (!registry) return null;
+    const principalId = this.principal(registry, deviceId);
+    return { principalId, accountRole: registry.principals?.find((record) => record.principalId === principalId)?.accountRole ?? 'owner' };
+  }
+
   /** `maxAgeMs` is the clock window: `SIGNED_UPLOAD_MAX_AGE_MS` only for a buffered `data.put`. */
   authorizeControl(request: unknown, capability: MachineCapability, maxAgeMs: number, now: number): DeviceVerdict<{ machineId: string; generation: number }> {
     if (!this.registry) return reject('VAULT_UNCONFIGURED', 'Vault is not configured', true);

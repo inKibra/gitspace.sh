@@ -48,7 +48,7 @@ export async function ensureAccountGitSpaceProject(
       const origin = record?.source ?? null;
       if (origin?.kind === 'canonical') source = { ...source, branch: origin.branch ?? source.branch, commit: origin.commit };
       if (origin?.kind === 'workspace') {
-        const projectId = await index.locateWorkspace(origin.workspaceId);
+        const projectId = await index.locateWorkspace(origin.workspaceId, { principalId: userId, accountRole: 'owner' });
         if (projectId) {
           const workspaces = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).listWorkspaces();
           source.branch = workspaces.find((workspace) => workspace.id === origin.workspaceId)?.branch ?? source.branch;

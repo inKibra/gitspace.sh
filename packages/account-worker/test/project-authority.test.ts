@@ -151,7 +151,7 @@ describe('ProjectAuthorityDO', () => {
     await expect(runInDurableObject(authority, (instance: ProjectAuthorityDO) => instance.bootstrap(input))).rejects.toThrow();
     await expect(runInDurableObject(authority, (instance: ProjectAuthorityDO) => instance.setProjectLifecycle(deleted.revision, 'active'))).rejects.toThrow();
     expect(await index.list()).toEqual([]);
-    expect(await index.locateWorkspace('deleted-workspace')).toBeNull();
+    expect(await index.locateWorkspace('deleted-workspace', { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
     expect(await authority.getProject()).toEqual(deleted);
     const replacement = await projectEnv.PROJECT_AUTHORITY.getByName('replacement-project').bootstrap({ ...input, id: 'replacement-project' });
     await index.put(replacement);
@@ -511,7 +511,7 @@ describe('UserProjectIndexDO', () => {
     await runInDurableObject(stub, (index: UserProjectIndexDO) => index.putWorkspaceLocation('workspace-a', 'project-a'));
     expect(await runInDurableObject(stub, (index: UserProjectIndexDO) => index.list('active')))
       .toMatchObject([{ id: 'project-a', lifecycle: 'active' }]);
-    expect(await runInDurableObject(stub, (index: UserProjectIndexDO) => index.locateWorkspace('workspace-a')))
+    expect(await runInDurableObject(stub, (index: UserProjectIndexDO) => index.locateWorkspace('workspace-a', { principalId: 'user-a', accountRole: 'owner' })))
       .toBe('project-a');
   });
 
@@ -527,5 +527,63 @@ describe('UserProjectIndexDO', () => {
     expect((await index.put({ ...summary, remote: null })).remote).toEqual(later);
     // A newer revision carries the whole project, origin state included: a new base branch has none yet.
     expect((await index.put({ ...summary, baseBranch: 'develop', revision: 3 })).remote).toBeNull();
+  });
+
+  describe('memberships', () => {
+    const owner = { principalId: env.ACCOUNT_ID, accountRole: 'owner' } as const;
+    const member = { principalId: 'robin-meadowlark', accountRole: 'member' } as const;
+    const admin = { principalId: 'ada-quillfeather', accountRole: 'admin' } as const;
+    const summary = (id: string, name: string): CloudProjectSummary => ({
+      id, name, lifecycle: 'active', repositoryReference: null, baseBranch: 'main', role: null, source: null, revision: 1, remote: null, archivedAt: null, updatedAt: new Date().toISOString(),
+    });
+    async function account(name: string) {
+      const index = projectEnv.USER_PROJECTS.getByName(name);
+      for (const [id, title] of [['orchard', 'Orchard'], ['lantern', 'Lantern'], ['harbor', 'Harbor']] as const) {
+        await index.put(summary(id, title));
+        await index.putWorkspaceLocation(`${id}-space`, id);
+      }
+      return index;
+    }
+
+    it('with no membership rows, only an Owner sees any project, and sees every one as Lead, as before memberships', async () => {
+      const index = await account('memberships-none');
+      expect(await index.visibleProjects(owner)).toEqual(await index.list());
+      expect((await index.visibleProjects(owner, 'active')).map((project) => project.id)).toEqual(['harbor', 'lantern', 'orchard']);
+      expect(await index.projectAccess(owner, 'orchard')).toMatchObject({ status: 'member', role: { id: 'lead' } });
+      expect(await index.projectAccess(owner, 'nowhere')).toEqual({ status: 'refused', reason: 'Project does not belong to this account' });
+      expect(await index.locateWorkspace('orchard-space', owner)).toBe('orchard');
+      expect(await index.visibleProjects(member)).toEqual([]);
+      expect(await index.visibleProjects(admin)).toEqual([]);
+    });
+
+    it('a Member sees, reaches and locates only their projects, and is not told the others exist', async () => {
+      const index = await account('memberships-member');
+      await index.putProjectMember({ projectId: 'orchard', principalId: member.principalId, roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+      expect((await index.visibleProjects(member)).map((project) => project.id)).toEqual(['orchard']);
+      expect(await index.projectAccess(member, 'orchard')).toMatchObject({ status: 'member', role: { id: 'contributor', name: 'Contributor' } });
+      expect(await index.projectAccess(member, 'lantern')).toEqual({ status: 'refused', reason: 'Project does not belong to this account' });
+      expect(await index.locateWorkspace('orchard-space', member)).toBe('orchard');
+      expect(await index.locateWorkspace('lantern-space', member)).toBeNull();
+      expect(await index.removeProjectMember('orchard', member.principalId)).toBe(true);
+      expect(await index.visibleProjects(member)).toEqual([]);
+      expect(await index.locateWorkspace('orchard-space', member)).toBeNull();
+    });
+
+    it('an Admin outside a project is told to join it; an edited role reads as edited; deleting a project drops its rows', async () => {
+      const index = await account('memberships-admin');
+      await index.putProjectMember({ projectId: 'lantern', principalId: admin.principalId, roleId: 'lead', joinedVia: 'join', addedBy: admin.principalId });
+      await index.putProjectMember({ projectId: 'harbor', principalId: member.principalId, roleId: 'designer', joinedVia: 'direct', addedBy: admin.principalId });
+      expect(await index.projectAccess(admin, 'orchard')).toEqual({ status: 'refused', reason: 'You’re not a member of Orchard: join it first' });
+      expect(await index.projectAccess(admin, 'lantern')).toMatchObject({ status: 'member', role: { id: 'lead' } });
+      await runInDurableObject(index, (_instance, state) => {
+        state.storage.sql.exec("INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES('designer','Designer','Edited',0,?)", JSON.stringify(['chatter.post', 'phase.ship', 'not-an-action']));
+      });
+      expect(await index.projectAccess(member, 'harbor')).toMatchObject({ status: 'member', role: { id: 'designer', description: 'Edited', allowed: ['chatter.post', 'phase.ship'] } });
+      await runInDurableObject(index, (instance: UserProjectIndexDO) => {
+        expect(() => instance.putProjectMember({ projectId: 'harbor', principalId: admin.principalId, roleId: 'custom-missing', joinedVia: 'join', addedBy: admin.principalId })).toThrow('Project role custom-missing does not exist');
+      });
+      await index.remove('harbor');
+      expect(await runInDurableObject(index, (_instance, state) => state.storage.sql.exec("SELECT principal_id FROM project_members WHERE project_id='harbor'").toArray())).toEqual([]);
+    });
   });
 });

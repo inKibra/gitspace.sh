@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { requireWorkspaceAccess } from '../src/runtime-access.js';
+import { requireVisibleWorkspace, requireWorkspaceAccess } from '../src/runtime-access.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { checkoutSource } from '../src/runtime-attachments.js';
@@ -106,5 +106,27 @@ describe('workspace runtime access', () => {
       }, { projectId, workspaceId }, checkpoint);
       expect(source).toMatchObject({ commit: head, origin: null, repositories });
     });
+  });
+
+  it('refuses a workspace in a project its person is not in, and never reads the project index for an Owner', async () => {
+    const projectId = 'runtime-visible';
+    const authority = await activeProject(projectId);
+    const workspaceId = 'runtime-visible-work';
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Work', branch: 'work', phase: 'code', sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const project = await authority.getProject();
+    if (!project) throw new Error('Project is missing');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.put(project);
+    const identity = RuntimeIdentitySchema.parse({ projectId, workspaceId });
+    const member = { principalId: 'robin-meadowlark', accountRole: 'member' } as const;
+    const admin = { principalId: 'ada-quillfeather', accountRole: 'admin' } as const;
+    for (const viewer of [member, admin]) {
+      await expect(requireVisibleWorkspace(env, env.ACCOUNT_ID, viewer, identity, false)).rejects.toThrow('Runtime workspace is unavailable');
+      await expect(requireVisibleWorkspace(env, env.ACCOUNT_ID, viewer, identity, true)).rejects.toThrow('Runtime workspace is unavailable');
+    }
+    await index.putProjectMember({ projectId, principalId: member.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await expect(requireVisibleWorkspace(env, env.ACCOUNT_ID, member, identity, true)).resolves.toMatchObject({ workspace: { lifecycle: 'active', branch: 'work' } });
+    const indexUnreachable: Env = { ...env, USER_PROJECTS: new Proxy(env.USER_PROJECTS, { get() { throw new Error('The project index was consulted'); } }) };
+    await expect(requireVisibleWorkspace(indexUnreachable, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }, identity, true)).resolves.toMatchObject({ workspace: { lifecycle: 'active' } });
   });
 });

@@ -6,6 +6,11 @@ import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSu
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
 
 export type FleetMachineDefinition = InputOf<typeof FleetMachineViewCodec>;
+/** A project an Admin is not in, as the Admin sees it (TEAMS-DESIGN Q15): its name and its member count, nothing more. */
+export const joinableProjectSchema = z.object({ projectId: z.string().min(1), name: z.string(), memberCount: z.number().int().nonnegative() });
+export type JoinableProject = z.infer<typeof joinableProjectSchema>;
+/** A tab's directory holds only the projects its person sees: every project for an Owner, their projects for anyone
+ * else. `joinable` is present only for an Admin. */
 export const accountDirectorySnapshotSchema = z.object({
   projects: z.array(cloudProjectSummarySchema),
   /** `cloudRuntime`: the workspace lives in its cloud runtime (machines only cache it), so legacy placements do not describe it.
@@ -17,6 +22,7 @@ export const accountDirectorySnapshotSchema = z.object({
   projectRevisions: z.record(z.string(), streamCursorSchema),
   /** Each project's operations its views show: running, failed until dismissed, finished within minutes. */
   operations: z.array(cloudProjectOperationSchema).default([]),
+  joinable: z.array(joinableProjectSchema).optional(),
 });
 export type AccountDirectorySnapshot = z.infer<typeof accountDirectorySnapshotSchema>;
 export const accountDirectoryEventSchema = streamEventSchema(accountDirectorySnapshotSchema)
@@ -25,7 +31,7 @@ export const accountDirectoryEventSchema = streamEventSchema(accountDirectorySna
  * that changed (the project list, the machines, or one project's workspaces and placements). */
 export const accountDirectoryMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('directory'), snapshot: accountDirectorySnapshotSchema }),
-  z.object({ type: z.literal('directory.projects'), projects: accountDirectorySnapshotSchema.shape.projects }),
+  z.object({ type: z.literal('directory.projects'), projects: accountDirectorySnapshotSchema.shape.projects, joinable: accountDirectorySnapshotSchema.shape.joinable }),
   z.object({ type: z.literal('directory.machines'), machines: accountDirectorySnapshotSchema.shape.machines }),
   /** `revision` null: the project left the directory. */
   z.object({ type: z.literal('directory.project'), projectId: z.string().min(1), revision: streamCursorSchema.nullable(), workspaces: accountDirectorySnapshotSchema.shape.workspaces, placements: accountDirectorySnapshotSchema.shape.placements, operations: accountDirectorySnapshotSchema.shape.operations }),
@@ -35,7 +41,7 @@ export type AccountDirectoryMessage = z.infer<typeof accountDirectoryMessageSche
 /** The slices of a directory, by key; the socket object sends a slice whose content changed. */
 export function accountDirectorySlices(snapshot: AccountDirectorySnapshot): Map<string, AccountDirectoryMessage> {
   const slices = new Map<string, AccountDirectoryMessage>([
-    ['projects', { type: 'directory.projects', projects: snapshot.projects }],
+    ['projects', { type: 'directory.projects', projects: snapshot.projects, ...(snapshot.joinable ? { joinable: snapshot.joinable } : {}) }],
     ['machines', { type: 'directory.machines', machines: snapshot.machines }],
   ]);
   for (const [projectId, revision] of Object.entries(snapshot.projectRevisions)) {
@@ -50,7 +56,7 @@ export function accountDirectorySlices(snapshot: AccountDirectorySnapshot): Map<
 export function applyAccountDirectoryMessage(current: AccountDirectorySnapshot | null, message: AccountDirectoryMessage): AccountDirectorySnapshot | null {
   if (message.type === 'directory') return message.snapshot;
   if (!current) return null;
-  if (message.type === 'directory.projects') return { ...current, projects: message.projects };
+  if (message.type === 'directory.projects') return { ...current, projects: message.projects, joinable: message.joinable };
   if (message.type === 'directory.machines') return { ...current, machines: message.machines };
   const { [message.projectId]: _previous, ...revisions } = current.projectRevisions;
   return {

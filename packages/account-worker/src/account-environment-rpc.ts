@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import type { ProjectViewer } from './project-authority.js';
 import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
@@ -18,12 +19,15 @@ import { serverRpc } from 'result-rpc/server';
 import { mintServiceToken, revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from './service-tokens.js';
 
 /** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. A
- * lifecycle actor is `principalId` (who approves) on `deviceId` (`machineId`, where from). */
-export function environmentCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string, currentDevice: () => Promise<VerifiedDevice>, requireLifecycleControl: () => Promise<VerifiedDevice>) {
+ * lifecycle actor is the principal (who approves) on `deviceId` (`machineId`, where from). A workspace in a project
+ * the principal is not in reads as absent. Approving and cancelling runs need `lifecycle.control`, which the account
+ * RPC checks before dispatch. */
+export function environmentCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, currentDevice: () => Promise<VerifiedDevice>) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (spaceId: string) => {
-    const projectId = await projects.locateWorkspace(spaceId);
+    const projectId = await projects.locateWorkspace(spaceId, viewer);
     if (!projectId) throw new EnvironmentError('NotFound', 'Workspace does not belong to this account', { spaceId });
     const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
     // The workspace object owns the workspace's environment.
@@ -107,7 +111,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     }
   });
   const approve = async (spaceId: string, input: Extract<LifecycleMutation, { op: 'approval' }>) => {
-    const device = await requireLifecycleControl();
+    const device = await currentDevice();
     const { space, identity } = await authorityFor(spaceId);
     if (input.approved) {
       const state = await currentState(spaceId);
@@ -149,7 +153,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   });
   const cancelRun = server.implement(cancelWorkspaceEnvironmentRunContract).handler(async ({ input, errors }) => {
     try {
-      const device = await requireLifecycleControl();
+      const device = await currentDevice();
       const { space, identity } = await authorityFor(input.spaceId);
       const actor = { actorId: principalId, machineId: deviceId, kind: device.kind, lifecycleControl: true };
       let result = await space.mutateLifecycleState(identity, { op: 'cancel', runId: input.runId }, actor);

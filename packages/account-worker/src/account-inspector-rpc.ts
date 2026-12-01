@@ -2,7 +2,7 @@ import { accountObject } from './account-objects.js';
 import { authorPrincipals } from './device-authority.js';
 import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
-import { deviceHasCapability, requireDeviceAdministration, type VerifiedDevice } from '@gitspace/protocol/device-grant';
+import { deviceHasCapability, type VerifiedDevice } from '@gitspace/protocol/device-grant';
 import {
   inspectorViewContract,
   inspectorTranscriptContract,
@@ -70,6 +70,7 @@ import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryStatus, cloudR
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, type ResourcePreviewFrame } from '@gitspace/protocol/resource-uri';
 import type { InspectorCloudContext } from './account-inspector-data.js';
+import type { ProjectViewer } from './project-authority.js';
 
 const LIVE_REPOSITORY_UNAVAILABLE = 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.';
 
@@ -99,14 +100,25 @@ async function readCloudResource(env: Env, userId: string, source: InspectorClou
   })();
 }
 
-/** Acceptances, gate waivers, rubric judgments and guide reviews name `principalId`, the principal the calling device acts as. */
-export function inspectorCloudProcedures(env: Env, userId: string, principalId: string, currentDevice: () => Promise<VerifiedDevice>) {
+/** Acceptances, gate waivers, rubric judgments and guide reviews name the principal the calling device acts as. A
+ * workspace in a project the principal is not in reads as missing. */
+export function inspectorCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, currentDevice: () => Promise<VerifiedDevice>) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const catalog = accountObject(env.FLEET_CATALOG, userId);
+  const index = accountObject(env.USER_PROJECTS, userId);
+  /** `readInspectorContext`, after checking the principal is in the workspace's project; an Owner is in every one. */
+  const visibleContext = async (spaceId: string, projectId?: string, expectedGeneration?: number) => {
+    if (viewer.accountRole === 'owner') return readInspectorContext(env, userId, spaceId, projectId, expectedGeneration);
+    const located = projectId === undefined ? await index.locateWorkspace(spaceId, viewer) : projectId;
+    if (located === null || (await index.projectAccess(viewer, located)).status !== 'member') throw new InspectorWorkspaceMissing(spaceId);
+    return readInspectorContext(env, userId, spaceId, located, expectedGeneration);
+  };
   const availability = server.implement(inspectorAvailabilityContract).handler(async ({ input, errors }) => {
     try {
       const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.workspaceId ?? input.projectId}`).get();
       if (!placement || placement.projectId !== input.projectId || placement.state !== 'open' || !placement.machineId) return ok({ runtimeAvailable: false });
+      if (viewer.accountRole !== 'owner' && (await index.projectAccess(viewer, input.projectId)).status !== 'member') return ok({ runtimeAvailable: false });
       const machine = await catalog.getMachine(placement.machineId);
       return ok({ runtimeAvailable: Boolean(machine?.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint) });
     } catch (error) {
@@ -115,7 +127,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const view = server.implement(inspectorViewContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.workspaceId ?? input.projectId, input.projectId);
+      const source = await visibleContext(input.workspaceId ?? input.projectId, input.projectId);
       const [overview, artifacts, machines, created] = await Promise.all([
         source.context.getOverview(source.identity),
         new InspectorCloudArtifacts(env, userId, source).list(),
@@ -137,7 +149,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const transcript = server.implement(inspectorTranscriptContract).stream(async function* ({ input, signal, errors }) {
     try {
-      const source = await readInspectorContext(env, userId, input.workspaceId ?? input.projectId, input.projectId);
+      const source = await visibleContext(input.workspaceId ?? input.projectId, input.projectId);
       const events = await readInspectorTranscript(env, userId, source);
       for await (const event of events) {
         for (const chunk of encodeTranscriptEventChunks(event)) {
@@ -152,7 +164,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const transcriptPage = server.implement(inspectorTranscriptPageContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.workspaceId ?? input.projectId, input.projectId);
+      const source = await visibleContext(input.workspaceId ?? input.projectId, input.projectId);
       const page = await readInspectorTranscriptPage(env, userId, source, input);
       return ok(page);
     } catch (error) {
@@ -162,7 +174,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const transcriptContent = server.implement(inspectorTranscriptContentContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.workspaceId ?? input.projectId, input.projectId);
+      const source = await visibleContext(input.workspaceId ?? input.projectId, input.projectId);
       const content = await readInspectorTranscriptContent(env, userId, source, input);
       return ok(content);
     } catch (error) {
@@ -172,7 +184,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const overview = server.implement(inspectorOverviewContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await source.context.getOverview(source.identity));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -183,7 +195,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const journal = server.implement(inspectorJournalContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       // An entry a person's device wrote before entries named principals reads as that principal's (`getOverview` folds the same).
       const [entries, author] = await Promise.all([source.context.listJournal(source.identity), authorPrincipals(env)]);
       return ok(entries.map((entry) => ({ ...entry, createdBy: author(entry.createdBy) })));
@@ -196,7 +208,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const threads = server.implement(inspectorReviewThreadsContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await source.context.listReviewThreads(source.identity));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -207,7 +219,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const putGoal = server.implement(inspectorPutGoalContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.putGoal({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'goal', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -221,7 +233,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const attachEvidence = server.implement(inspectorAttachRequirementEvidenceContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.attachRequirementEvidence({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'goal', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -237,7 +249,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
     try {
       const caller = await currentDevice();
       if (!deviceHasCapability(caller, 'operator.decide')) return err(errors.InspectorState({ resource: 'goal', message: 'Only the person, or a client they let decide as them (operator.decide), accepts or reopens a requirement' }));
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const { goal, entry } = await source.context.setRequirementAcceptance({ ...input.input, ...source.identity }, principalId);
       await source.authority.appendEvent({ scope: 'workspace', entity: 'goal', entityId: goal.id, revision: goal.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId: source.identity.spaceId } });
@@ -252,7 +264,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const putWorkflow = server.implement(inspectorPutWorkflowContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.putWorkflow({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'workflow', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -266,8 +278,8 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const waiveGate = server.implement(inspectorWaiveWorkflowGateContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const caller = requireDeviceAdministration(await currentDevice());
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const caller = await currentDevice();
       const value = await source.context.waiveWorkflowGate({ ...input.input, ...source.identity, actorId: principalId, actorKind: caller.kind === 'browser' ? 'human' : 'client' });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'workflow', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -281,7 +293,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const putRubric = server.implement(inspectorPutRubricContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.putRubric({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'rubric', entityId: value.id, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -295,8 +307,8 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const appendJudgment = server.implement(inspectorAppendRubricJudgmentContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const caller = requireDeviceAdministration(await currentDevice());
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const caller = await currentDevice();
       const value = await source.context.appendRubricJudgment({ ...input.input, ...source.identity, judgment: { ...input.input.judgment, actorId: principalId, actorKind: caller.kind === 'browser' ? 'human' : 'client', createdAt: new Date().toISOString() } });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'rubric', entityId: value.id, revision: value.revision, operation: 'append', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -310,7 +322,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const startPhase = server.implement(inspectorStartJournalPhaseContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.startJournalPhase({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: value.id, revision: value.sequence, operation: 'created', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -324,7 +336,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const endPhase = server.implement(inspectorEndJournalPhaseContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.endJournalPhase({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: value.id, revision: value.sequence, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -338,7 +350,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const appendJournal = server.implement(inspectorAppendJournalEntryContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.appendJournalEntry({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: value.id, revision: value.sequence, operation: 'append', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -352,7 +364,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const putGuide = server.implement(inspectorPutChangeGuideContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
       await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`).runtimeEnsureGuideCommits({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, { baseCommit: input.input.guide.baseCommit, headCommit: input.input.guide.headCommit });
       const value = await source.context.putChangeGuide({ ...input.input, ...source.identity });
@@ -368,7 +380,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const putGuideSection = server.implement(inspectorPutChangeGuideSectionContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.putChangeGuideSection({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -382,7 +394,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const removeGuideSection = server.implement(inspectorRemoveChangeGuideSectionContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.removeChangeGuideSection({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -396,7 +408,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const moveGuideSection = server.implement(inspectorMoveChangeGuideSectionContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.moveChangeGuideSection({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -410,7 +422,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const markSectionRead = server.implement(inspectorMarkGuideSectionReadContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       // Throws once the device's grant is revoked or expired.
       await currentDevice();
       const value = await source.context.markGuideSectionRead({ ...input.input, ...source.identity, reviewerId: principalId });
@@ -426,8 +438,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const setApproval = server.implement(inspectorSetGuideApprovalContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      requireDeviceAdministration(await currentDevice());
+      const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       const value = await source.context.setGuideApproval({ ...input.input, ...source.identity, reviewerId: principalId });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -441,7 +452,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const readArtifact = server.implement(inspectorReadArtifactContract).stream(async function* ({ input, errors, signal }) {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       for (const frame of await new InspectorCloudArtifacts(env, userId, source).read(input.url, input.hash)) {
         if (signal.aborted) return;
         yield ok(frame);
@@ -455,7 +466,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const readArtifactPage = server.implement(inspectorReadArtifactPageContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const frames = await new InspectorCloudArtifacts(env, userId, source).read(input.url, input.hash);
       const { cursor, limit, ...identity } = input;
       return ok(await snapshotPage(frames, { identity, cursor, limit }));
@@ -468,7 +479,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const artifactFile = server.implement(inspectorArtifactFileContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).file(input.url, input.hash));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -479,7 +490,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const writeArtifact = server.implement(inspectorWriteArtifactContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok((await new InspectorCloudArtifacts(env, userId, source).write(input.url, { bytes: credentialProtocolBase64.decode(input.base64), mediaType: input.mediaType })).artifact);
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -489,7 +500,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const importArtifact = server.implement(inspectorImportArtifactContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).importUrl(input.url, input));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -500,7 +511,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   // Upload rejections are terminal for the client; only transport failures are retried at the same offset.
   const beginUpload = server.implement(inspectorBeginArtifactUploadContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).beginUpload(input.fileName, input.size, input.sha256, input.mediaType, input.folder));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -510,7 +521,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const uploadChunk = server.implement(inspectorUploadArtifactChunkContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).uploadChunk(input.uploadId, input.offset, input.sha256, input.data));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -520,7 +531,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const commitUpload = server.implement(inspectorCommitArtifactUploadContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).commitUpload(input.uploadId));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -530,7 +541,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const abortUpload = server.implement(inspectorAbortArtifactUploadContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).abortUpload(input.uploadId));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -540,7 +551,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const listArtifacts = server.implement(inspectorListArtifactsContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).catalog());
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -550,7 +561,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const copyArtifacts = server.implement(inspectorCopyArtifactsContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).copyToProject(input.files, input.expectedProjectGeneration));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -560,7 +571,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const deleteArtifacts = server.implement(inspectorDeleteArtifactsContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).delete(input.urls));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -570,7 +581,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const listShares = server.implement(inspectorListArtifactSharesContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).listShares(input.url));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -580,7 +591,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const createShare = server.implement(inspectorCreateArtifactShareContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).createShare(input.url, input.hash, input.expiresAt));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -590,7 +601,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const revokeShare = server.implement(inspectorRevokeArtifactShareContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await new InspectorCloudArtifacts(env, userId, source).revokeShare(input.id));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -600,7 +611,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const guideDiff = server.implement(inspectorGuideDiffContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const guide = await source.context.getChangeGuide(source.identity, input.revision);
       if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Change Guide' : `Change Guide revision ${input.revision} does not exist` }));
       if (!guide.sections.some(section => section.exhibits.some(exhibit => exhibit.path === input.path))) {
@@ -622,7 +633,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const guideRevisions = server.implement(inspectorGuideRevisionsContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok(await source.context.listGuideRevisions(source.identity));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -632,7 +643,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const getGuide = server.implement(inspectorGetGuideContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const guide = await source.context.getChangeGuide(source.identity, input.revision);
       if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Change Guide' : `Change Guide revision ${input.revision} does not exist` }));
       return ok(guide);
@@ -644,7 +655,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const listGuideShares = server.implement(inspectorListGuideSharesContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok((await source.authority.listGuideShares(source.workspace.id)).map(record => guideShareView(env, source.project.id, record)));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -654,7 +665,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const createGuideShareHandler = server.implement(inspectorCreateGuideShareContract).handler(async ({ input, errors }) => {
     try {
-      return ok(await createGuideShare(env, await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration), input.expiresAt));
+      return ok(await createGuideShare(env, await visibleContext(input.spaceId, undefined, input.expectedGeneration), input.expiresAt));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
@@ -663,7 +674,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const revokeGuideShare = server.implement(inspectorRevokeGuideShareContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       return ok({ revoked: await source.authority.revokeGuideShare(input.id, source.workspace.id) });
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
@@ -674,7 +685,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   // Only a legacy machine-held space without a live holder reaches these handlers without cloud runtime state.
   /** Null for a legacy space without cloud runtime state; otherwise `read` runs against its checkout. */
   const withRepositoryCheckout = async <T>(input: { spaceId: string; expectedGeneration: number; mode: RepositoryMode; baseRef?: string | null }, read: (checkout: CloudCheckout) => Promise<T>) => {
-    const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+    const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
     if (!await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).hasCloudRuntime()) return null;
     return withCloudCheckout(env, userId, source, input.mode, input.baseRef ?? null, read);
   };
@@ -708,7 +719,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   const readResource = server.implement(inspectorReadResourceContract).stream(async function* ({ input, errors, signal }) {
     try {
       if (signal.aborted) return;
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const frames = await readCloudResource(env, userId, source, input.url);
       for (const frame of frames) {
         if (signal.aborted) return;
@@ -725,7 +736,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const readResourcePage = server.implement(inspectorReadResourcePageContract).handler(async ({ input, errors }) => {
     try {
-      const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
+      const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const frames = await readCloudResource(env, userId, source, input.url);
       const { cursor, limit, ...identity } = input;
       const page = await snapshotPage(frames, { identity, cursor, limit });
@@ -750,7 +761,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   });
   const repositoryFile = server.implement(inspectorRepositoryFileContract).handler(async ({ input, errors }) => {
     try {
-      if (input.commit !== undefined) return ok(await repositoryFileAt(env, userId, await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration), input.path, input.commit));
+      if (input.commit !== undefined) return ok(await repositoryFileAt(env, userId, await visibleContext(input.spaceId, undefined, input.expectedGeneration), input.path, input.commit));
       const file = await withRepositoryCheckout(input, checkout => cloudRepositoryFile(env, userId, checkout, input.mode, input.path));
       if (!file) return err(errors.InspectorState({ resource: 'runtime', message: LIVE_REPOSITORY_UNAVAILABLE }));
       return ok(file);

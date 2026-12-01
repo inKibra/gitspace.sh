@@ -49,6 +49,8 @@ The permission column reports the **current base backend capability**, not a pro
 | `lifecycle.control` | Explicit API/MCP-client authority for lifecycle approval, including browser origins, revocation, cancellation, recovery, and cloud destruction. Requires account scope and `rpc.write`. Project origin approval applies only where the workspace's committed bundle lists that origin. |
 | `operator.decide` | Deciding as the person: answering agents (`runtime.answer`, `answerAsk`; approvals also need `account.admin`), accepting requirements, approving Change Guides, Everything, take over, share links and comments as the person on their Chrome, filing and sharing QA reports, the GitHub accounts the App serves and the person's own login, and pausing, resuming and inspecting storage. Browsers hold it; a client or MCP connection only when granted it, off by default. The account refuses these calls at admission without it ([`requiresOperatorDecision`](../packages/protocol/src/device-grant.ts)); MCP lists them only for a connection that holds it. |
 
+**Account role.** Beside the device's capability, every account RPC batch needs the account action its procedures name in [`PROCEDURE_POLICY`](../packages/protocol/src/teams.ts), checked against the account role of the person the device acts for (TEAMS-DESIGN §3). An MCP connection acts for the person whose device chain issued it, so a Member's connection is refused what a Member is refused, with the role named ("Your account role (Member) can't edit inference profiles"). The account checks the role, and the device's `account.admin` or `lifecycle.control` ([`requiredAdministrativeCapability`](../packages/protocol/src/device-grant.ts)), before it answers a batch or forwards one to a machine.
+
 Only what a browser alone can carry out stays outside MCP for every connection: sign-in redirects and device codes, the GitHub App's manifest and install forms and private key upload, recording an install request the browser made on GitHub, pairing a Chrome (`runtime.browserTrust`), and protected terminal bytes (`terminals.live`).
 
 Scope rules and gaps:
@@ -207,8 +209,8 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
 | `providers.list` | `rpc.read` | T | - | - | F | Tool | Provider snapshots can initialize or refresh managed provider context as housekeeping; no secret values are returned. |
-| `providers.login.start`<br>`providers.login.respond`<br>`providers.login.cancel` | `rpc.write` | F | T | F | T | Excluded | Interactive provider authorization is outside this effort. Existing browser behavior is unchanged. |
-| `providers.login.events` | `rpc.read` | T | - | - | F | Excluded | Part of the excluded provider authorization workflow. |
+| `providers.login.start`<br>`providers.login.respond`<br>`providers.login.cancel` | `rpc.write` + `account.admin` for clients | F | T | F | T | Excluded | Interactive provider authorization is outside this effort. Existing browser behavior is unchanged. |
+| `providers.login.events` | `rpc.read` + `account.admin` for clients | T | - | - | F | Excluded | Part of the excluded provider authorization workflow. |
 | `providers.logout`<br>`providers.account.disable`<br>`providers.account.enable` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Explicit account administration authority; reversible: sign-out disables every active account of the provider, disable and enable change one account and keep its credential and id; credential values must not enter responses or logs. |
 | `providers.account.remove` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Explicit account administration authority; permanently deletes one account's credential; credential values must not enter responses or logs. |
 | `providers.apiKey.set` | `rpc.write` + `account.admin` for clients | F | T | F | F | Tool | Explicit account administration authority; credential values must not enter responses or logs. |
@@ -219,8 +221,8 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
-| `devices.list` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. |
-| `devices.revoke` | `devices.manage` | F | T | T | F | Tool | Revokes access, potentially including delegated descendants. Require devices.manage and explicit target. |
+| `devices.list` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. Owners and Admins see every person's devices; anyone else sees only their own. |
+| `devices.revoke` | `devices.manage` | F | T | T | F | Tool | Revokes access, potentially including delegated descendants. Require devices.manage and explicit target. Anyone revokes their own devices; another person's needs an Owner or Admin, and an Owner's needs an Owner. |
 
 ### deployment
 

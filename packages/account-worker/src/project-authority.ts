@@ -29,7 +29,8 @@ import { LiveChanges } from './live-changes.js';
 import { liveClientMessageSchema, liveKeyId, liveNoticeSchema, MAX_LIVE_SUBSCRIPTIONS, type LiveKey, type LiveNotice, type LiveNoticeMessage } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
-import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -72,20 +73,78 @@ function remoteState(row: RemoteColumns): RemoteBranchState | null {
 }
 
 
-/** The admitted device and generation; any change to that grant ends the socket. */
+/** The admitted device and generation; any change to that grant ends the socket. The principal and its account role
+ * decide which projects the socket sees; version 2 attachments lack them and close with 1012, so the tab reconnects. */
 const directorySocketAttachmentSchema = z.object({
   version: z.number(),
   userId: z.string(),
   deviceId: z.string(),
   generation: z.number(),
+  principalId: z.string().optional(),
+  accountRole: z.enum(ACCOUNT_ROLES).optional(),
   /** Hashes of the live keys this tab watches (`liveKeyHash`). */
   live: z.array(z.number()).default([]),
 });
 type DirectorySocketAttachment = z.infer<typeof directorySocketAttachmentSchema>;
+const DIRECTORY_ATTACHMENT_VERSION = 3;
 
 function directoryAttachment(socket: WebSocket): DirectorySocketAttachment | null {
   const parsed = directorySocketAttachmentSchema.safeParse(socket.deserializeAttachment());
   return parsed.success ? parsed.data : null;
+}
+
+/** Who a current directory socket reads as; null for a socket admitted under an earlier attachment version. */
+function socketViewer(socket: WebSocket): ProjectViewer | null {
+  const attachment = directoryAttachment(socket);
+  if (attachment?.version !== DIRECTORY_ATTACHMENT_VERSION || attachment.principalId === undefined || attachment.accountRole === undefined) return null;
+  return { principalId: attachment.principalId, accountRole: attachment.accountRole };
+}
+
+/** Who reads the project index for a request: the principal the device acts as, and that principal's account role.
+ * System paths (repair, machines, automations) read as the account itself, its owner, who sees every project. */
+export interface ProjectViewer {
+  principalId: string;
+  accountRole: AccountRole;
+}
+
+/** A project role as it crosses an object boundary: its actions as a list, since a set does not. */
+export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: ProjectAction[] };
+/** A principal's standing in one project: its role there, or why it has none. An Owner is Lead in every project. A
+ * Member is not told that a project they are not in exists; an Admin, who sees every project's name, is told they are
+ * not in it. */
+export type ProjectAccess = { status: 'member'; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this account';
+
+const PROJECT_ACTIONS: ReadonlySet<string> = new Set(PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action)));
+function isProjectAction(value: string): value is ProjectAction {
+  return PROJECT_ACTIONS.has(value);
+}
+const DEFAULT_ROLES: ReadonlyMap<string, ProjectRole> = new Map(Object.values(DEFAULT_PROJECT_ROLES).map((role) => [role.id, role]));
+
+/** What one group of directory sockets sees. `projects`: the project ids shown, null for every project (an Owner).
+ * `key` names the group: sockets whose people see the same projects share their slices. */
+interface DirectoryView {
+  key: string;
+  projects: ReadonlySet<string> | null;
+  machines: boolean;
+  joinable: JoinableProject[] | null;
+}
+const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, machines: true, joinable: null };
+
+/** The directory as one view shows it. Machines are shown to Owners and Admins only until people have machines of
+ * their own (Teams step 6). */
+function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryView): AccountDirectorySnapshot {
+  const shown = view.projects;
+  if (shown === null) return directory;
+  return {
+    projects: directory.projects.filter((project) => shown.has(project.id)),
+    workspaces: directory.workspaces.filter((workspace) => shown.has(workspace.projectId)),
+    placements: directory.placements.filter((placement) => shown.has(placement.projectId)),
+    machines: view.machines ? directory.machines : [],
+    projectRevisions: Object.fromEntries(Object.entries(directory.projectRevisions).filter(([projectId]) => shown.has(projectId))),
+    operations: directory.operations.filter((operation) => shown.has(operation.projectId)),
+    ...(view.joinable ? { joinable: view.joinable } : {}),
+  };
 }
 
 /** FNV-1a of a live key. A socket attachment holds 2 KiB: 128 hashes fit where 128 keys would not. A collision costs
@@ -424,6 +483,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS workspace_statuses(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,summary TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS workspace_statuses_project ON workspace_statuses(project_id);
         CREATE TABLE IF NOT EXISTS automation_summaries(project_id TEXT PRIMARY KEY,total INTEGER NOT NULL,on_count INTEGER NOT NULL,proposed INTEGER NOT NULL,working INTEGER NOT NULL,queued INTEGER NOT NULL,failed_today INTEGER NOT NULL,failed_day INTEGER NOT NULL,runs_json TEXT NOT NULL);
+        -- Who is in each project, and as which project role. Owners have no rows: they are Lead in every project. A
+        -- project with no rows is seen by Owners alone.
+        CREATE TABLE IF NOT EXISTS project_members(project_id TEXT NOT NULL,principal_id TEXT NOT NULL,role_id TEXT NOT NULL,joined_via TEXT NOT NULL CHECK(joined_via IN ('direct','join')),added_by TEXT NOT NULL,added_at TEXT NOT NULL,PRIMARY KEY(project_id,principal_id));
+        CREATE INDEX IF NOT EXISTS project_members_principal ON project_members(principal_id);
+        -- Edited default roles and custom roles; an unedited default role has no row (DEFAULT_PROJECT_ROLES), and Lead,
+        -- which is fixed, never has one.
+        CREATE TABLE IF NOT EXISTS project_roles(role_id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,custom INTEGER NOT NULL,allowed_json TEXT NOT NULL);
       `);
       for (const column of ['role TEXT', 'source_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
@@ -453,6 +519,108 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   workspaceLocations(): { workspaceId: string; projectId: string }[] {
     return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM workspace_projects').toArray()
       .map(row => ({ workspaceId: row.workspace_id, projectId: row.project_id }));
+  }
+
+  /** The projects a principal has a row in, with their role id in each. */
+  private memberships(principalId: string): Map<string, string> {
+    return new Map(this.ctx.storage.sql.exec<{ project_id: string; role_id: string }>('SELECT project_id,role_id FROM project_members WHERE principal_id=?', principalId).toArray()
+      .map((row) => [row.project_id, row.role_id]));
+  }
+
+  /** A project role by id: its stored edit, else its default. A membership whose custom role no longer exists reads as
+   * Viewer, the least a member may do. */
+  private projectRole(roleId: string): ProjectRole {
+    if (roleId === DEFAULT_PROJECT_ROLES.lead.id) return DEFAULT_PROJECT_ROLES.lead;
+    const row = this.ctx.storage.sql.exec<{ name: string; description: string; custom: number; allowed_json: string }>('SELECT name,description,custom,allowed_json FROM project_roles WHERE role_id=?', roleId).toArray()[0];
+    if (!row) return DEFAULT_ROLES.get(roleId) ?? DEFAULT_PROJECT_ROLES.viewer;
+    const allowed = z.array(z.string()).parse(JSON.parse(row.allowed_json)).filter(isProjectAction);
+    return { id: roleId, name: row.name, description: row.description, fixed: false, custom: row.custom === 1, allowed: new Set(allowed) };
+  }
+
+  /** `viewer`'s role in a project, or why they have none. */
+  projectAccess(viewer: ProjectViewer, projectId: string): ProjectAccess {
+    const project = this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM user_projects WHERE project_id=?', projectId).toArray()[0];
+    if (!project) return { status: 'refused', reason: PROJECT_NOT_IN_ACCOUNT };
+    const roleId = viewer.accountRole === 'owner' ? DEFAULT_PROJECT_ROLES.lead.id : this.memberships(viewer.principalId).get(projectId);
+    if (roleId === undefined) return { status: 'refused', reason: (viewer.accountRole === 'admin' ? whyMembers({ accountRole: 'admin', projectRole: null }, project.name) : null) ?? PROJECT_NOT_IN_ACCOUNT };
+    const { allowed, ...role } = this.projectRole(roleId);
+    return { status: 'member', role: { ...role, allowed: [...allowed] } };
+  }
+
+  /** The projects `viewer` sees, as `list` reads them. */
+  visibleProjects(viewer: ProjectViewer, lifecycle?: 'active' | 'archived'): CloudProjectSummary[] {
+    const listed = this.list(lifecycle);
+    if (viewer.accountRole === 'owner') return listed;
+    const projects = this.memberships(viewer.principalId);
+    return listed.filter((project) => projects.has(project.id));
+  }
+
+  /** The projects an Admin is not in, by name, with how many people have a row in each; Owners, who are in every
+   * project, are not counted. */
+  private joinable(memberOf: ReadonlyMap<string, string>): JoinableProject[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; members: number }>(
+      "SELECT p.project_id,p.name,(SELECT COUNT(*) FROM project_members m WHERE m.project_id=p.project_id) AS members FROM user_projects p WHERE p.lifecycle!='deleting' ORDER BY p.name",
+    ).toArray().filter((row) => !memberOf.has(row.project_id)).map((row) => ({ projectId: row.project_id, name: row.name, memberCount: row.members }));
+  }
+
+  /** What `viewer`'s directory sockets see. */
+  private directoryView(viewer: ProjectViewer): DirectoryView {
+    if (viewer.accountRole === 'owner') return OWNER_VIEW;
+    const memberOf = this.memberships(viewer.principalId);
+    const admin = viewer.accountRole === 'admin';
+    return { key: JSON.stringify([viewer.accountRole, [...memberOf.keys()].sort()]), projects: new Set(memberOf.keys()), machines: admin, joinable: admin ? this.joinable(memberOf) : null };
+  }
+
+  /** Puts a principal in a project as `roleId`, or changes their role there. The caller has decided who may
+   * (`whyMembers`, `whyChangeMemberRole`). Their open tabs read their directory again. */
+  putProjectMember(input: { projectId: string; principalId: string; roleId: string; joinedVia: 'direct' | 'join'; addedBy: string }): void {
+    if (!this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', input.projectId).toArray().length) throw new Error(PROJECT_NOT_IN_ACCOUNT);
+    if (!DEFAULT_ROLES.has(input.roleId) && !this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', input.roleId).toArray().length) throw new Error(`Project role ${input.roleId} does not exist`);
+    const before = new Set(this.memberships(input.principalId).keys());
+    this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString()));
+    this.resendMemberships(input.principalId, before);
+    // Admins' member counts changed.
+    this.broadcastDirectory();
+  }
+
+  /** Takes a principal out of a project; their open tabs drop it. False when they were not in it. */
+  removeProjectMember(projectId: string, principalId: string): boolean {
+    const before = new Set(this.memberships(principalId).keys());
+    const removed = this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0);
+    if (!removed) return false;
+    this.resendMemberships(principalId, before);
+    this.broadcastDirectory();
+    return true;
+  }
+
+  /** After a principal's projects change, each of their open tabs is told of every project it no longer sees (the
+   * `revision: null` slice a deleted project sends), then reads its whole directory and status rows again: with its
+   * projects, its group of sockets changed. Runs before the change's broadcast, so a group this makes is sent only what
+   * changes after. An Owner's tabs see every project still. */
+  private resendMemberships(principalId: string, before: ReadonlySet<string>): void {
+    let directory: AccountDirectorySnapshot | null = null;
+    for (const socket of this.ctx.getWebSockets()) {
+      const viewer = socketViewer(socket);
+      if (!viewer || viewer.principalId !== principalId || viewer.accountRole === 'owner') continue;
+      const view = this.directoryView(viewer);
+      directory ??= this.directory.snapshot(this.list());
+      const shown = visibleDirectory(directory, view);
+      this.seedSlices(view, shown);
+      const left = [...before].filter((projectId) => !view.projects?.has(projectId));
+      this.ctx.waitUntil(this.sendDirectory(socket, [
+        ...left.map((projectId) => JSON.stringify({ type: 'directory.project', projectId, revision: null, workspaces: [], placements: [], operations: [] } satisfies AccountDirectoryMessage)),
+        JSON.stringify({ type: 'directory', snapshot: shown } satisfies AccountDirectoryMessage),
+        JSON.stringify({ type: 'statuses', rows: this.visibleStatusRows(view) }),
+      ]));
+    }
+  }
+
+  /** A socket given its whole directory starts its group's record of slices sent, when the group has none: the next
+   * change then sends only what differs. An Owner's group keeps the record it had before people saw different projects. */
+  private seedSlices(view: DirectoryView, shown: AccountDirectorySnapshot): void {
+    if (view.projects === null || this.sentSlices.has(view.key)) return;
+    this.sentSlices.set(view.key, new Map([...accountDirectorySlices(shown)].map(([key, slice]) => [key, JSON.stringify(slice)])));
   }
 
   /** A workspace's status, its open items, its plan step or its main agent's latest message changed: keep its one row,
@@ -492,13 +660,16 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.sendStatus(row.workspaceId);
   }
 
-  /** Sends a workspace's row, as the tabs read it, to every open tab; nothing before its first status. */
+  /** Sends a workspace's row, as the tabs read it, to every open tab whose person sees its project; nothing before its
+   * first status. A socket admitted under an earlier attachment version names no person and gets none. */
   private sendStatus(workspaceId: string): void {
     const row = this.statusRows(workspaceId)[0];
     if (!row) return;
     const message = JSON.stringify({ type: 'status', ...row });
     for (const socket of this.ctx.getWebSockets()) {
       if (socket.readyState !== WebSocket.OPEN) continue;
+      const viewer = socketViewer(socket);
+      if (!viewer || (viewer.accountRole !== 'owner' && !this.memberships(viewer.principalId).has(row.projectId))) continue;
       try { socket.send(message); } catch { /* A reconnecting tab reads every row again. */ }
     }
   }
@@ -559,6 +730,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       }));
   }
 
+  /** Every status row of the projects one view shows. */
+  private visibleStatusRows(view: DirectoryView): WorkspaceStatusRow[] {
+    const shown = view.projects;
+    const rows = this.statusRows();
+    return shown === null ? rows : rows.filter((row) => shown.has(row.projectId));
+  }
+
   /** A project's automation counts and newest runs, pushed by its automations object on every change; `day` is the UTC
    * day `failedToday` counts. */
   setAutomationSummary(input: { summary: AutomationProjectSummary; day: number; runs: AutomationRunRecord[] }): void {
@@ -570,11 +748,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     summary.projectId, summary.total, summary.on, summary.proposed, summary.working, summary.queued, summary.failedToday, day, runs);
   }
 
-  /** Every project's automation counts and the newest runs across projects, from the pushed rows alone: no project's
-   * automations object opens. Failures counted on an earlier UTC day read as none today. */
-  automationOverview(limit: number): { projects: AutomationProjectSummary[]; runs: AutomationRunView[] } {
+  /** The automation counts of every project `viewer` sees, and the newest runs across them, from the pushed rows alone:
+   * no project's automations object opens. Failures counted on an earlier UTC day read as none today. */
+  automationOverview(viewer: ProjectViewer, limit: number): { projects: AutomationProjectSummary[]; runs: AutomationRunView[] } {
     const today = utcDay(Date.now());
-    const rows = this.ctx.storage.sql.exec<{ project_id: string; total: number; on_count: number; proposed: number; working: number; queued: number; failed_today: number; failed_day: number; runs_json: string }>('SELECT * FROM automation_summaries ORDER BY project_id').toArray();
+    const stored = this.ctx.storage.sql.exec<{ project_id: string; total: number; on_count: number; proposed: number; working: number; queued: number; failed_today: number; failed_day: number; runs_json: string }>('SELECT * FROM automation_summaries ORDER BY project_id').toArray();
+    const memberOf = viewer.accountRole === 'owner' ? null : this.memberships(viewer.principalId);
+    const rows = memberOf === null ? stored : stored.filter((row) => memberOf.has(row.project_id));
     return {
       projects: rows.map(row => ({ projectId: row.project_id, total: row.total, on: row.on_count, proposed: row.proposed, working: row.working, queued: row.queued, failedToday: row.failed_day === today ? row.failed_today : 0 })),
       runs: rows.flatMap(row => z.array(AutomationRunRecordSchema).parse(JSON.parse(row.runs_json))).sort((left, right) => right.scheduledFor - left.scheduledFor).slice(0, limit).map(automationRunView),
@@ -708,13 +888,16 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     await this.hydrateDirectory();
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    const { device } = authorized.value;
-    server.serializeAttachment({ version: 2, userId: this.env.ACCOUNT_ID, deviceId: device.deviceId, generation: device.generation, live: [] } satisfies DirectorySocketAttachment);
+    const { device, principalId, accountRole } = authorized.value;
+    server.serializeAttachment({ version: DIRECTORY_ATTACHMENT_VERSION, userId: this.env.ACCOUNT_ID, deviceId: device.deviceId, generation: device.generation, principalId, accountRole, live: [] } satisfies DirectorySocketAttachment);
+    const view = this.directoryView({ principalId, accountRole });
+    const shown = visibleDirectory(this.directory.snapshot(this.list()), view);
+    this.seedSlices(view, shown);
     // The whole directory once per socket; later changes arrive one slice at a time.
-    await this.sendDirectory(server, [JSON.stringify({ type: 'directory', snapshot: this.directory.snapshot(this.list()) } satisfies AccountDirectoryMessage)]);
+    await this.sendDirectory(server, [JSON.stringify({ type: 'directory', snapshot: shown } satisfies AccountDirectoryMessage)]);
     await this.seedWorkspaceStatuses();
     // Every status row once per socket; later changes arrive one row at a time.
-    server.send(JSON.stringify({ type: 'statuses', rows: this.statusRows() }));
+    server.send(JSON.stringify({ type: 'statuses', rows: this.visibleStatusRows(view) }));
     // After the socket is answered: a project read again arrives as its slice, and one that fails never fails the socket.
     this.ctx.waitUntil(this.readRelations());
     return new Response(null, { status: 101, webSocket: client, headers: { 'sec-websocket-protocol': offered.protocol } });
@@ -739,24 +922,49 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   webSocketClose(socket: WebSocket): void { socket.close(); }
   webSocketError(socket: WebSocket): void { socket.close(1011, 'Directory socket failed'); }
 
-  /** The directory slices last sent, by key: a change sends only the slices whose content differs. */
-  private readonly sentSlices = new Map<string, string>();
+  /** The directory slices last sent to each group of sockets (`DirectoryView.key`), by slice key: a change sends a
+   * group only the slices whose content differs. The Owner's are kept with no Owner's tab open, as they were before
+   * people saw different projects; another group's are dropped once it has no sockets. */
+  private readonly sentSlices = new Map<string, Map<string, string>>();
   private broadcastDirectory(): void {
-    const slices = accountDirectorySlices(this.directory.snapshot(this.list()));
-    const messages: string[] = [];
-    for (const [key, slice] of slices) {
-      const message = JSON.stringify(slice);
-      if (this.sentSlices.get(key) === message) continue;
-      this.sentSlices.set(key, message);
-      messages.push(message);
+    const directory = this.directory.snapshot(this.list());
+    const groups = new Map<string, { view: DirectoryView; sockets: WebSocket[] }>([[OWNER_VIEW.key, { view: OWNER_VIEW, sockets: [] }]]);
+    const views = new Map<string, DirectoryView>();
+    const earlier: WebSocket[] = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      const viewer = socketViewer(socket);
+      if (!viewer) { earlier.push(socket); continue; }
+      const person = `${viewer.accountRole}:${viewer.principalId}`;
+      const view = views.get(person) ?? this.directoryView(viewer);
+      views.set(person, view);
+      const group = groups.get(view.key) ?? { view, sockets: [] };
+      groups.set(view.key, group);
+      group.sockets.push(socket);
     }
-    for (const key of [...this.sentSlices.keys()]) {
-      if (slices.has(key)) continue;
-      this.sentSlices.delete(key);
-      messages.push(JSON.stringify({ type: 'directory.project', projectId: key.slice('project:'.length), revision: null, workspaces: [], placements: [], operations: [] } satisfies AccountDirectoryMessage));
+    for (const key of [...this.sentSlices.keys()]) if (!groups.has(key)) this.sentSlices.delete(key);
+    let changed = false;
+    for (const [key, { view, sockets }] of groups) {
+      const sent = this.sentSlices.get(key) ?? new Map<string, string>();
+      this.sentSlices.set(key, sent);
+      const slices = accountDirectorySlices(visibleDirectory(directory, view));
+      const messages: string[] = [];
+      for (const [sliceKey, slice] of slices) {
+        const message = JSON.stringify(slice);
+        if (sent.get(sliceKey) === message) continue;
+        sent.set(sliceKey, message);
+        messages.push(message);
+      }
+      for (const sliceKey of [...sent.keys()]) {
+        if (slices.has(sliceKey)) continue;
+        sent.delete(sliceKey);
+        messages.push(JSON.stringify({ type: 'directory.project', projectId: sliceKey.slice('project:'.length), revision: null, workspaces: [], placements: [], operations: [] } satisfies AccountDirectoryMessage));
+      }
+      if (messages.length === 0) continue;
+      changed = true;
+      for (const socket of sockets) this.ctx.waitUntil(this.sendDirectory(socket, messages));
     }
-    if (messages.length === 0) return;
-    for (const socket of this.ctx.getWebSockets()) this.ctx.waitUntil(this.sendDirectory(socket, messages));
+    // A socket admitted under an earlier attachment version is closed, never sent to.
+    if (changed) for (const socket of earlier) this.ctx.waitUntil(this.sendDirectory(socket, []));
   }
 
   /** Sends to one socket in order, after checking its device grant is still current; a revoked grant ends the socket. */
@@ -767,8 +975,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         if (socket.readyState !== WebSocket.OPEN) return;
         const attachment = directoryAttachment(socket);
         if (!attachment || attachment.userId !== this.env.ACCOUNT_ID) { socket.close(4401, 'RPC_DEVICE_UNKNOWN'); return; }
-        // Sockets admitted before device grants were cached reconnect with a current proof.
-        if (attachment.version !== 2) { socket.close(1012, 'Directory authorization changed'); return; }
+        // Sockets admitted before device grants were cached, or before attachments named the principal, reconnect.
+        if (attachment.version !== DIRECTORY_ATTACHMENT_VERSION) { socket.close(1012, 'Directory authorization changed'); return; }
         const view = await deviceAuthority(this.env).current();
         if (!view) { socket.close(1013, DEVICE_AUTHORITY_UNAVAILABLE); return; }
         const account = accountStatus(this.env, view, attachment.userId);
@@ -781,6 +989,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
           socket.close(4401, 'RPC_DEVICE_UNKNOWN');
           return;
         }
+        // A changed account role reopens the socket under what the principal may now see; a removed person's ends it.
+        const principal = view.registry?.principals?.find((record) => record.principalId === attachment.principalId);
+        if (principal?.status === 'removed') { socket.close(4401, 'PRINCIPAL_REMOVED'); return; }
+        if ((principal?.accountRole ?? 'owner') !== attachment.accountRole) { socket.close(1012, 'Directory authorization changed'); return; }
         for (const message of messages) socket.send(message);
       } catch {
         try { socket.close(1013, 'Directory authority unavailable'); } catch { /* Already closed. */ }
@@ -882,8 +1094,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     });
   }
 
+  /** Deletes a project from the account. Its members' tabs are told it left, as when they leave it, before the
+   * broadcast that follows the change. */
   remove(projectId: string): boolean {
     return this.commit(() => {
+    const members = this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM project_members WHERE project_id=?', projectId).toArray()
+      .map((row) => ({ principalId: row.principal_id, before: new Set(this.memberships(row.principal_id).keys()) }));
     const project = this.list().find((candidate) => candidate.id === projectId);
     if (project?.role === GITSPACE_SOURCE_PROJECT_ROLE) throw new Error('The built-in GitSpace project cannot be removed. Release its machine caches instead.');
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO deleted_projects(project_id) VALUES(?)', projectId);
@@ -892,10 +1108,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
-    return this.ctx.storage.sql.exec(
+    this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
+    const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',
       projectId,
     ).toArray().length > 0;
+    for (const { principalId, before } of members) this.resendMemberships(principalId, before);
+    return removed;
     });
   }
 
@@ -921,12 +1140,14 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     ).toArray().length > 0;
   }
 
-  locateWorkspace(workspaceId: string): string | null {
+  /** A workspace's project, when `viewer` sees that project; null for a workspace the directory does not place or one in
+   * a project `viewer` is not in. */
+  locateWorkspace(workspaceId: string, viewer: ProjectViewer): string | null {
     const row = this.ctx.storage.sql.exec<{ project_id: string }>(
       'SELECT project_id FROM workspace_projects WHERE workspace_id=?',
       workspaceId,
     ).toArray()[0];
-    return row?.project_id ?? null;
+    return row && (viewer.accountRole === 'owner' || this.memberships(viewer.principalId).has(row.project_id)) ? row.project_id : null;
   }
 
   getEnvironmentValues(): Record<string, string> {

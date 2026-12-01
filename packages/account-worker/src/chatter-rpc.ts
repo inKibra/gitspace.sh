@@ -10,15 +10,17 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { acrossRelease } from './release-worker.js';
+import type { ProjectViewer } from './project-authority.js';
 
-/** The call's project is not one of the account's. */
+/** The call's project is not one the principal sees: not the account's, or one they are not in. */
 class ChatterProjectMissing extends Error {}
 
 /** A project's Chatter for people (docs/CHATTER-DESIGN.md §7–8). The account RPC admits `chatter.*` for project-scoped
- * and several-projects devices; here the device's scope must reach the call's project, and the project must be the
- * account's. A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`. Posts, topic actions and
- * filed issues name the principal the device acts as. */
-export function chatterCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string) {
+ * and several-projects devices; here the device's scope must reach the call's project, and the principal must be in
+ * it (an Owner is in every project). A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`.
+ * Posts, topic actions and filed issues name the principal the device acts as. */
+export function chatterCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -28,7 +30,7 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
     const device = view.device(deviceId, Date.now());
     if (!device || !capabilities.every(capability => device.capabilities.includes(capability))) throw new Error('Chatter authorization has expired or lacks permission');
     if (!scopeAllowsProject(device.scope, projectId)) throw new Error('Project is outside the device scope');
-    if (!(await projects.list()).some(entry => entry.id === projectId)) throw new ChatterProjectMissing();
+    if ((await projects.projectAccess(viewer, projectId)).status !== 'member') throw new ChatterProjectMissing();
     return { object: accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`), device };
   };
   /** The person this device acts as, as their posts and topic actions name them. */

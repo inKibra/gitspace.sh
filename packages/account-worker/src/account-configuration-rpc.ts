@@ -1,4 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
+import type { ProjectViewer } from './project-authority.js';
 import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type ProjectMcpGrant } from '@gitspace/protocol';
 import {
   listProjectSecretsContract,
@@ -73,8 +74,10 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
 }
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
- * and automation exception changes name `principalId`, the principal the device acts as. */
-export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string, origin: string) {
+ * and automation exception changes name the principal the device acts as. A project the principal is not in reads as
+ * absent. */
+export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const secrets = accountObject(env.PROJECT_SECRETS, userId);
@@ -82,7 +85,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const connections = principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const vault = accountObject(env.CREDENTIALS, userId);
   const project = async (projectId: string) => {
-    if (!(await projects.list()).some(entry => entry.id === projectId)) throw new Error('Project does not belong to this account');
+    const access = await projects.projectAccess(viewer, projectId);
+    if (access.status === 'refused') throw new Error(access.reason);
     return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   };
   const values = async (projectId?: string) => ({ global: await projects.getEnvironmentValues(), project: projectId === undefined ? {} : await (await project(projectId)).getEnvironmentValues() });
@@ -297,7 +301,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     try {
       const canonical = await project(input.projectId);
       const identity = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, identity, 'rpc.write');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, identity, 'rpc.write');
       const [all, grants] = await Promise.all([connections.list(principalId), canonical.listMcpGrants()]);
       const selected = all.filter(connection => connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
       const discovered = [];
@@ -574,7 +578,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       // Projects the GitHub App covered before the default automations existed get them on the first overview.
       await accountObject(env.GITHUB_APP, userId).provideAutomationDefaults()
         .catch((error: unknown) => console.error('Default automations were not added', { error }));
-      return ok(await projects.automationOverview(input.limit ?? 50));
+      return ok(await projects.automationOverview(viewer, input.limit ?? 50));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'automationsOverview', message: failure(error) }));
     }

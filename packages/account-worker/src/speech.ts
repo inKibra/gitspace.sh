@@ -6,6 +6,7 @@ import { speechClipContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
+import type { ProjectViewer } from './project-authority.js';
 import type { CredentialVaultDO } from './application.js';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
@@ -119,7 +120,7 @@ export async function speechClip(input: { drive: Pick<WorkspaceDrive, 'read' | '
 }
 
 /** `speech.clip`: narration needs write access to the workspace; a sample needs an account-wide device that may write. */
-export function speechCloudProcedures(env: Env, userId: string, deviceId: string) {
+export function speechCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const clip = server.implement(speechClipContract).handler(async ({ input, errors }) => {
     try {
@@ -127,7 +128,7 @@ export function speechCloudProcedures(env: Env, userId: string, deviceId: string
       const workspace = input.workspace ? RuntimeIdentitySchema.parse(input.workspace) : null;
       let profile: InferenceProfile | undefined;
       if (workspace) {
-        await requireRuntimeAccess(env, userId, deviceId, workspace, 'rpc.write');
+        await requireRuntimeAccess(env, userId, deviceId, viewer, workspace, 'rpc.write');
         profile = (await vault.resolveCloudInference(workspace.projectId, input.profileId)).profile;
       } else {
         const view = await deviceAuthority(env).current();

@@ -12,16 +12,17 @@ import { RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-c
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
-import { requireWorkspaceAccess } from './runtime-access.js';
+import { requireVisibleWorkspace } from './runtime-access.js';
+import type { ProjectViewer } from './project-authority.js';
 import { observeRuntimeRequest } from './account-runtime-control.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Device scope is checked first; the workspace object then authorizes from its own metadata. Possession of a project
- * id is not authority. */
+/** Device scope is checked first, then the principal's place in the project; the workspace object then authorizes
+ * from its own metadata. Possession of a project id is not authority. */
 export async function requireRuntimeAccess(
-  env: Env, userId: string, deviceId: string,
+  env: Env, userId: string, deviceId: string, viewer: ProjectViewer,
   input: z.infer<typeof RuntimeIdentitySchema>, capability: DeviceCapability,
 ) {
   const view = await deviceAuthority(env).current();
@@ -29,18 +30,19 @@ export async function requireRuntimeAccess(
   const device = view.device(deviceId, Date.now());
   if (!device || !device.capabilities.includes(capability)) throw new Error('Runtime authorization has expired or lacks permission');
   if (!scopeAllowsWorkspace(device.scope, input.projectId, input.workspaceId)) throw new Error('Workspace is outside the device scope');
-  return { device, ...await requireWorkspaceAccess(env, userId, input, capability !== 'rpc.read') };
+  return { device, ...await requireVisibleWorkspace(env, userId, viewer, input, capability !== 'rpc.read') };
 }
 
-/** `principalId` is who a person's lifecycle approval through an answer names; drafts and sessions stay the device's. */
-export function runtimeCloudProcedures(env: Env, userId: string, deviceId: string, principalId: string) {
+/** The principal is who a person's lifecycle approval through an answer names; drafts and sessions stay the device's. */
+export function runtimeCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer) {
+  const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   // Every procedure answers a result; one holding an error is logged as failed.
   const observed = <A extends { input: object }, R extends { isErr(): boolean }>(operation: string, handler: (args: A) => Promise<R>) => (args: A) => observeRuntimeRequest(
     'browser', operation, 'workspaceId' in args.input && typeof args.input.workspaceId === 'string' ? args.input.workspaceId : null, () => handler(args), result => result.isErr());
   const snapshot = server.implement(runtimeSnapshotContract).handler(observed('runtime.snapshot', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'rpc.read');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.read');
       return ok(RuntimeSnapshotSchema.parse(await (await authority.runtimeSnapshot(input)).json()));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read cloud runtime', message: message(error) })); }
   }));
@@ -55,32 +57,32 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const draft = server.implement(runtimeDraftContract).handler(observed('runtime.draft', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'session.prompt');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
       return ok(await authority.runtimeDraft(input, { deviceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'save workspace draft', message: message(error) })); }
   }));
   const submit = server.implement(runtimeSubmitContract).handler(observed('runtime.submit', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'session.prompt');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
       return ok(await authority.runtimeSubmit(input, { deviceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'submit cloud conversation', message: message(error) })); }
   }));
   const cancel = server.implement(runtimeCancelContract).handler(observed('runtime.cancel', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'session.prompt');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
       return ok(await authority.runtimeCancel(input));
     } catch (error) { return err(errors.OperationFailed({ operation: 'cancel cloud conversation', message: message(error) })); }
   }));
   const answer = server.implement(runtimeAnswerContract).handler(observed('runtime.answer', async ({ input, errors }) => {
     try {
-      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, input, 'session.prompt');
+      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
       return ok(await authority.runtimeAnswer(input, { deviceId, principalId, kind: device.kind, canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin'), lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'answer cloud conversation', message: message(error) })); }
   }));
   const session = server.implement(runtimeSessionContract).handler(observed('runtime.session', async ({ input, errors }) => {
     try {
       const read = ['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'run'].includes(input.command.type);
-      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, input, read ? 'rpc.read' : 'session.prompt');
+      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, read ? 'rpc.read' : 'session.prompt');
       if (['setWorkspacePhase', 'saveAgentDefinition', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'].includes(input.command.type)
         && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires account administration');
       // Only an API client (an MCP access's device) answers as an MCP client, and it always does: a person answers as
@@ -96,31 +98,31 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const services = server.implement(runtimeServicesContract).handler(observed('runtime.services', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, input.command.op === 'list' || input.command.op === 'logs' ? 'rpc.read' : 'rpc.write');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, input.command.op === 'list' || input.command.op === 'logs' ? 'rpc.read' : 'rpc.write');
       return ok(await authority.runtimeServices(input));
     } catch (error) { return err(errors.OperationFailed({ operation: 'control workspace services', message: message(error) })); }
   }));
   const sync = server.implement(runtimeSyncContract).handler(observed('runtime.sync', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'rpc.write');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.write');
       return ok(await authority.runtimeSync(input));
     } catch (error) { return err(errors.OperationFailed({ operation: `sync ${input.args.method}`, message: message(error) })); }
   }));
   const requestCacheAttachment = server.implement(runtimeCacheAttachmentRequestContract).handler(observed('runtime.attachment.cache.request', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'rpc.write');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.write');
       return ok(await authority.runtimeCacheAttachmentRequest(input));
     } catch (error) { return err(errors.OperationFailed({ operation: 'request cache attachment', message: message(error) })); }
   }));
   const detachAttachment = server.implement(runtimeAttachmentDetachRequestContract).handler(observed('runtime.attachment.detach', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'rpc.write');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.write');
       return ok(await authority.runtimeAttachmentDetachRequest(input));
     } catch (error) { return err(errors.OperationFailed({ operation: 'drain executor attachment', message: message(error) })); }
   }));
   const watch = server.implement(runtimeWatchContract).handler(observed('runtime.watch', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, input, 'rpc.read');
+      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.read');
       return ok(RuntimeWatchEventsSchema.parse(await (await authority.runtimeEvents(input)).json()));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read cloud runtime events', message: message(error) })); }
   }));

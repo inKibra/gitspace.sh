@@ -2,7 +2,7 @@ import { accountObject, accountPrincipalIds } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
-import type { GitSpaceRpcContext, VerifiedDevice } from '@gitspace/protocol';
+import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { storageIncidentsInspectContract, storageIncidentsListContract, storageIncidentsPauseContract, storageIncidentsResumeContract, type StorageInspectionView } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
@@ -215,8 +215,9 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
   return incidents.map(incident => incident.name !== null ? incident : { ...incident, name: names.get(incident.objectId) ?? null });
 }
 
-/** The account's storage incidents, and pausing, inspecting and resuming an object (account administration). */
-export function storageIncidentProcedures(env: Env, requireAdministration: () => Promise<VerifiedDevice>) {
+/** The account's storage incidents, and pausing, inspecting and resuming an object (account administration, which the
+ * account RPC checks before dispatch). */
+export function storageIncidentProcedures(env: Env) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const account = accountObject(env.ACCOUNT_STATE, 'account');
   const list = server.implement(storageIncidentsListContract).handler(async ({ errors }) => {
@@ -225,7 +226,6 @@ export function storageIncidentProcedures(env: Env, requireAdministration: () =>
   });
   const resume = server.implement(storageIncidentsResumeContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const object = budgetedObject(env, input.objectId);
       const resumed = object ? !(await object.resumeStorage()).quarantined : false;
       await account.resolveStorageIncident(input.objectId, 'cleared');
@@ -234,7 +234,6 @@ export function storageIncidentProcedures(env: Env, requireAdministration: () =>
   });
   const pause = server.implement(storageIncidentsPauseContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const object = budgetedObject(env, input.objectId);
       if (!object) throw new Error('No Durable Object of this account has that id');
       return ok({ quarantined: (await object.pauseStorage(input.reason)).quarantined });
@@ -242,7 +241,6 @@ export function storageIncidentProcedures(env: Env, requireAdministration: () =>
   });
   const inspect = server.implement(storageIncidentsInspectContract).handler(async ({ input, errors }) => {
     try {
-      await requireAdministration();
       const object = budgetedObject(env, input.objectId);
       if (!object) throw new Error('No Durable Object of this account has that id');
       return ok(await object.inspectStorage());

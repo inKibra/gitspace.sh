@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
+import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext } from '@gitspace/protocol';
 import {
   githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonSetContract,
   githubProjectAccessContract, githubRemoteAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract,
@@ -13,8 +13,8 @@ import { settleCopiedProject } from './cloud-workspace-lifecycle.js';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** The tenant's GitHub App; creating, installing, keeping, uninstalling and rotating its key change what GitHub lets
- * GitSpace do, so they require account administration. */
-export function githubCloudProcedures(env: Env, requireAdministration: () => Promise<VerifiedDevice>) {
+ * GitSpace do, so they require account administration, which the account RPC checks before dispatch. */
+export function githubCloudProcedures(env: Env) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const state = server.implement(githubStateContract).handler(async ({ errors }) => {
@@ -22,43 +22,43 @@ export function githubCloudProcedures(env: Env, requireAdministration: () => Pro
     catch (error) { return err(errors.OperationFailed({ operation: 'read GitHub App', message: message(error) })); }
   });
   const startApp = server.implement(githubAppStartContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.startApp(input.owner)); }
+    try { return ok(await github.startApp(input.owner)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'create GitHub App', message: message(error) })); }
   });
   const rotateKey = server.implement(githubAppRotateKeyContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.rotateKey(input.privateKey)); }
+    try { return ok(await github.rotateKey(input.privateKey)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'replace GitHub App key', message: message(error) })); }
   });
   const startInstall = server.implement(githubInstallStartContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.startInstall(input.projectId)); }
+    try { return ok(await github.startInstall(input.projectId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'install GitHub App', message: message(error) })); }
   });
   const cancelRequest = server.implement(githubRequestCancelContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.cancelRequest(input.requestId)); }
+    try { return ok(await github.cancelRequest(input.requestId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'cancel GitHub install request', message: message(error) })); }
   });
   const recordRequest = server.implement(githubRequestRecordContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.recordStartedRequest(input.projectId)); }
+    try { return ok(await github.recordStartedRequest(input.projectId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'record GitHub install request', message: message(error) })); }
   });
   const confirm = server.implement(githubInstallationConfirmContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.confirmInstallation(input.installationId)); }
+    try { return ok(await github.confirmInstallation(input.installationId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'keep GitHub installation', message: message(error) })); }
   });
   const uninstall = server.implement(githubInstallationUninstallContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.uninstall(input.installationId)); }
+    try { return ok(await github.uninstall(input.installationId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'uninstall GitHub App', message: message(error) })); }
   });
   const dismissUninstalled = server.implement(githubUninstalledDismissContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.dismissUninstalled(input.installationId)); }
+    try { return ok(await github.dismissUninstalled(input.installationId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'dismiss uninstalled GitHub installation', message: message(error) })); }
   });
   const clearRemoved = server.implement(githubRemovedClearContract).handler(async ({ errors }) => {
-    try { await requireAdministration(); return ok(await github.clearRemoved()); }
+    try { return ok(await github.clearRemoved()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'clear removed GitHub installations', message: message(error) })); }
   });
   const setPerson = server.implement(githubPersonSetContract).handler(async ({ input, errors }) => {
-    try { await requireAdministration(); return ok(await github.setPerson(input.login)); }
+    try { return ok(await github.setPerson(input.login)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'save your GitHub login', message: message(error) })); }
   });
   const projectAccess = server.implement(githubProjectAccessContract).handler(async ({ input, errors }) => {

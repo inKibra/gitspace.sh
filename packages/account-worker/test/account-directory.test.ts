@@ -11,6 +11,7 @@ import { AUTHORITY_MAX_STALE_MS } from '../src/account-state.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
+import { actAs } from './principals.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -77,7 +78,7 @@ describe('account directory projection', () => {
     // Even an erroneously later source publication cannot bypass an account tombstone.
     await index.publishDirectory({ ...source, cursor: 5 });
     expect(await index.directorySnapshot()).toMatchObject({ projects: [], workspaces: [], placements: [], projectRevisions: {} });
-    expect(await index.locateWorkspace(workspace.id)).toBeNull();
+    expect(await index.locateWorkspace(workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBeNull();
   });
 
   it('publishes a source entry after each change with a newer version, and a failed send heals on the next change', async () => {
@@ -247,5 +248,61 @@ describe('directory WebSocket authentication', () => {
     invalidateDeviceAuthority();
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).publishDirectory({ ...source, cursor: 2, workspaces: [] });
     expect(await opened.events.next()).toEqual({ type: 'close', code: 1013 });
+  });
+});
+
+describe('directory visibility', () => {
+  const other: CloudProjectSummary = { ...project, id: 'directory-other', name: 'Other' };
+  const otherSource: DirectorySource = { source: 'project', project: other, workspaces: [{ ...workspace, id: 'other-space', projectId: other.id }], operations: [], relations: {} };
+
+  it('a Member\'s socket holds and is sent only their projects, and is told when they leave one; an Admin sees the others by name and member count', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.publishDirectory({ ...source, cursor: 1 });
+    await index.publishDirectory({ ...otherSource, cursor: 1 });
+    await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine] });
+    await index.putProjectMember({ projectId: project.id, principalId: 'robin-meadowlark', roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    const owner = await browserDevice();
+    const member = await browserDevice();
+    await actAs(member.deviceId, 'robin-meadowlark', 'member');
+    const admin = await browserDevice();
+    await actAs(admin.deviceId, 'ada-quillfeather', 'admin');
+
+    const ownerSocket = await openDirectory(owner.request());
+    expect(await ownerSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }, { id: other.id }], machines: [{ id: machine.id }] } } });
+    const memberSocket = await openDirectory(member.request());
+    const memberOpened = await memberSocket.events.next();
+    expect(memberOpened).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }], workspaces: [{ id: workspace.id }], machines: [], projectRevisions: { [project.id]: 1 } } } });
+    expect(JSON.stringify(memberOpened)).not.toContain(other.id);
+    const adminSocket = await openDirectory(admin.request());
+    expect(await adminSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: {
+      projects: [], workspaces: [], machines: [{ id: machine.id }], joinable: [{ projectId: project.id, name: 'Directory', memberCount: 1 }, { projectId: other.id, name: 'Other', memberCount: 0 }],
+    } } });
+
+    // A change in a project the Member is not in reaches the Owner only; the Member's next slice is their project's.
+    await index.publishDirectory({ ...otherSource, cursor: 2, workspaces: [] });
+    expect(await ownerSocket.events.next()).toEqual({ type: 'message', value: { type: 'directory.project', projectId: other.id, revision: 2, workspaces: [], placements: [], operations: [] } });
+    await index.publishDirectory({ ...source, cursor: 2, workspaces: [] });
+    expect(await memberSocket.events.next()).toEqual({ type: 'message', value: { type: 'directory.project', projectId: project.id, revision: 2, workspaces: [], placements: [], operations: [] } });
+
+    await index.removeProjectMember(project.id, 'robin-meadowlark');
+    expect(await memberSocket.events.next()).toEqual({ type: 'message', value: { type: 'directory.project', projectId: project.id, revision: null, workspaces: [], placements: [], operations: [] } });
+    let next = await memberSocket.events.next();
+    while (next.type === 'message' && next.value.type !== 'directory') next = await memberSocket.events.next();
+    expect(next).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [], workspaces: [], projectRevisions: {} } } });
+    let joinable = await adminSocket.events.next();
+    while (joinable.type === 'message' && joinable.value.type !== 'directory.projects') joinable = await adminSocket.events.next();
+    expect(joinable).toMatchObject({ type: 'message', value: { type: 'directory.projects', projects: [], joinable: [{ projectId: project.id, memberCount: 0 }, { projectId: other.id, memberCount: 0 }] } });
+  });
+
+  it('closes a socket whose person\'s account role changed, so it reopens under what they may now see', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const admin = await browserDevice();
+    await actAs(admin.deviceId, 'ada-quillfeather', 'admin');
+    const opened = await openDirectory(admin.request());
+    await opened.events.next();
+    await runInDurableObject(admin.vault, (_instance, state) => { state.storage.sql.exec("UPDATE principals SET account_role='member' WHERE principal_id='ada-quillfeather'"); });
+    invalidateDeviceAuthority();
+    await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine] });
+    expect(await opened.events.next()).toEqual({ type: 'close', code: 1012 });
   });
 });

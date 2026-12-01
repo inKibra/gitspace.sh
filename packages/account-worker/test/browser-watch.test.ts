@@ -10,8 +10,9 @@ import {
 } from '@gitspace/protocol-runtime';
 import { BrowserSessionDO } from '../src/browser-session.js';
 import { BROWSER_WATCH_INTERNAL_PATH, BROWSER_WATCH_VIEWER_HEADER } from '../src/browser-watch.js';
-import type { UserRelayDO } from '../src/index.js';
+import { UserRelayDO } from '../src/index.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { actAs } from './principals.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 type Device = { deviceId: string; key: Uint8Array };
@@ -114,6 +115,26 @@ async function group(relay: UserRelayDO, root: Identity, placement: RuntimeAccou
   expect((await relay.browserRelayExecute(signed)).status).toBe('completed');
   return grant.body.groupId;
 }
+
+test('the Watch dialog refuses a workspace in a project its person is not in, as an unavailable workspace, until they are added', async () => {
+  const { projectId, workspaceId } = await workspace();
+  const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getProject();
+  if (!project) throw new Error('Project is missing');
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(project);
+  const laptop = await device('Laptop');
+  await actAs(laptop.deviceId, 'robin-meadowlark', 'member');
+  const query = { source: 'chrome', projectId, workspaceId, groupId: crypto.randomUUID(), targetId: 'tab-1' };
+  const refused = await watch(query, laptop);
+  expect(refused.status).toBe(404);
+  expect(await refused.json()).toMatchObject({ error: { code: 'WORKSPACE_UNAVAILABLE' } });
+  await index.putProjectMember({ projectId, principalId: 'robin-meadowlark', roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  // Past the route's checks, the socket goes to the relay object for your Chrome.
+  const relayed = vi.spyOn(UserRelayDO.prototype, 'fetch').mockResolvedValue(new Response(null, { status: 418 }));
+  expect((await watch(query, laptop)).status).toBe(418);
+  expect(relayed).toHaveBeenCalledOnce();
+  relayed.mockRestore();
+});
 
 test('your Chrome’s tab in the Watch dialog: frames go to your signed-in devices, your input only from the device holding the tab, and the screencast stops when the last viewer leaves', async () => {
   const { projectId, workspaceId } = await workspace();

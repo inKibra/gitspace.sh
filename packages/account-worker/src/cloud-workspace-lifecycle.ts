@@ -72,7 +72,7 @@ async function requireProject(env: Env, userId: string, projectId: string): Prom
 }
 
 async function requireWorktree(env: Env, userId: string, workspaceId: string): Promise<{ authority: ProjectAuthority; definition: CloudWorkspaceDefinition }> {
-  const projectId = await accountObject(env.USER_PROJECTS, userId).locateWorkspace(workspaceId);
+  const projectId = await accountObject(env.USER_PROJECTS, userId).locateWorkspace(workspaceId, { principalId: userId, accountRole: 'owner' });
   if (!projectId) throw new CloudLifecycleTargetMissing('workspace', workspaceId);
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const definition = await authority.getWorkspace(workspaceId);

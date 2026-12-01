@@ -321,6 +321,22 @@ describe('account lifecycle authorization', () => {
     socket.close();
   });
 
+  it('attaches a machine\'s settings socket to the owner principal\'s settings object, never another person\'s', async () => {
+    const a = await account();
+    const socket = await a.subscription();
+    const event = nextSocketEvent(socket);
+    const change = async (principalId: string, displayName: string) => {
+      const settings = env.USER_SETTINGS.getByName(principalId);
+      const current = await settings.get('fixture');
+      await settings.update('fixture', { expectedRevision: current.revision, onboardingComplete: current.onboardingComplete, profile: { ...current.profile, displayName }, git: current.git, defaults: current.defaults });
+      return (await settings.get('fixture')).revision;
+    };
+    await change('p-member', 'Member');
+    const ownerRevision = await change(a.userId, 'Owner');
+    expect(await event).toMatchObject({ type: 'message', data: expect.stringContaining(`"userRevision":${ownerRevision}`) });
+    socket.close();
+  });
+
   it('does not revive an established socket when the same machine key is reenrolled at a new generation', async () => {
     const a = await account();
     const socket = await a.subscription();

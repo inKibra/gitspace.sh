@@ -566,15 +566,11 @@ export function deviceCanAdminister(device: { kind: DeviceKind; scope: DeviceSco
   return !!device && device.scope.kind === 'user' && device.capabilities.includes('rpc.write') && deviceHasCapability(device, capability);
 }
 
-/** Authentication adapters use this before accepting approval decisions or policy changes. */
-export function requireDeviceAdministration<T extends { deviceId: string; kind: DeviceKind; scope: DeviceScope; capabilities: readonly string[] }>(device: T | undefined | null): T {
-  if (!device || !deviceCanAdminister(device, 'account.admin')) throw new Error('Account administration requires account scope, rpc.write and account.admin authorization');
-  return device;
-}
-
 /** Additional authorization; ordinary mutation capability is still required. */
 export function requiredAdministrativeCapability(path: string, input?: unknown): 'account.admin' | 'lifecycle.control' | null {
-  if (['providers.apiKey.set', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.guide.setApproval', 'inspector.rubric.appendJudgment'].includes(path)) return 'account.admin';
+  if (['providers.apiKey.set', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.guide.setApproval', 'inspector.rubric.appendJudgment',
+    'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
+    'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
   return null;
