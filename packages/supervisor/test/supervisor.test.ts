@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProcessSupervisor } from '../src/supervisor.js';
-import { DaemonResponseSchema, type DaemonStartSpec } from '../src/protocol.js';
+import { DaemonResponseSchema, PROCESS_INSTANCE_REPLACED, type DaemonStartSpec } from '../src/protocol.js';
 import { TerminalProjection } from '../src/terminal-output.js';
 import * as identities from '../src/process-identity.js';
 const fixtures: { root: string; supervisor: ProcessSupervisor }[] = [];
@@ -428,6 +428,28 @@ test('a supervisor start deletes processes finished more than a day ago and keep
     await expect(next.request({ op: 'describe', name: 'old', instanceId: old.daemon.id, restartCount: 0 })).rejects.toThrow('Unknown process old');
     const recent = await next.request({ op: 'describe', name: 'recent' });
     expect(recent.op === 'describe' && recent.daemon.state).toBe('exited');
+    await next.request({ op: 'shutdown' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test('a control of an execution whose name now runs a later one, its exit gone, says it was replaced; a restart not yet begun says so instead', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'supervisor-replaced-'));
+  const first = new ProcessSupervisor(root);
+  await first.recover();
+  try {
+    // A process kept in memory only: its exit is gone once its supervisor restarts.
+    const old = await first.request({ op: 'start', spec: { ...spec('server', 'echo done'), persist: false } });
+    if (old.op !== 'start') throw new Error('Unexpected response');
+    await first.request({ op: 'wait', name: 'server', for: 'exit', timeoutMs: 5000 });
+    await first.request({ op: 'shutdown' });
+    const next = new ProcessSupervisor(root);
+    await next.recover();
+    const current = await next.request({ op: 'start', spec: spec('server', 'exec sleep 30') });
+    if (current.op !== 'start') throw new Error('Unexpected response');
+    await expect(next.request({ op: 'stop', name: 'server', instanceId: old.daemon.id, timeoutMs: 5000 })).rejects.toThrow(PROCESS_INSTANCE_REPLACED);
+    await expect(next.request({ op: 'describe', name: 'server', instanceId: old.daemon.id, restartCount: 0 })).rejects.toThrow(PROCESS_INSTANCE_REPLACED);
+    await expect(next.request({ op: 'describe', name: 'server', instanceId: current.daemon.id, restartCount: 3 })).rejects.toThrow('Process server has not begun restart 3');
     await next.request({ op: 'shutdown' });
   } finally {
     await rm(root, { recursive: true, force: true });

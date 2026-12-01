@@ -12,6 +12,10 @@ export class SupervisorRequestError extends Error {
     this.name = 'SupervisorRequestError';
   }
 }
+/** A describe or stop of an execution whose name now runs another instance or restart, and whose exit record is gone
+ * (kept 24 hours, and only on disk for persisted processes). The supervisor runs one execution per name and replaces
+ * only a finished one, so the requested execution is certainly not running. */
+export const PROCESS_INSTANCE_REPLACED = 'Process instance no longer matches the requested execution';
 export const DaemonStateSchema = z.enum(['starting', 'running', 'ready', 'restarting', 'stopping', 'exited', 'failed']);
 export type DaemonState = z.infer<typeof DaemonStateSchema>;
 const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}$/);

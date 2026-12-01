@@ -8,7 +8,8 @@ import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/n
 import { BACKGROUND_CONTEXT, withAbortSignal, awaitWithContext } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai';
 import { ProcessSupervisor, DaemonRequestSchema } from '@gitspace/supervisor';
-import { PROCESS_MACHINE_DETACHED, RuntimeProcArgumentsSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { PROCESS_INSTANCE_REPLACED } from '@gitspace/supervisor/protocol';
+import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeProcArgumentsSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { ProcessExitsDoc, createProcessExitTask, recordMachineReconnection, recordProcessExit, type JobServices } from './jobs.js';
 
 const unused = async (): Promise<never> => { throw new Error('Unexpected service'); };
@@ -244,7 +245,8 @@ test('a Stop its machine does not confirm backs off while it fails, then waits f
     await stopping;
     expect((await f.harness.waitForTask(f.id, context)).state.outcome).toMatchObject({ status: 'aborted', reason: 'Conversation stopped' });
     expect([attempts, delays.length]).toEqual([13, 11]);
-    expect(f.reports).toEqual(['Owned process stop remains unresolved']);
+    // The report names the machine's answer.
+    expect(f.reports).toEqual(['Owned process stop remains unresolved: Original process machine is unreachable']);
   } finally { await f.close(); }
 }, 8000);
 
@@ -285,44 +287,80 @@ test('a Stop its machine keeps refusing adds no entry to the waiting conversatio
   } finally { await f.close(); }
 }, 8000);
 
-/** A machine whose supervisor restarted without the process's records: the failure its executor returns, from a real
- * supervisor that never ran the process. */
-async function forgottenProcess(input: { requestId: string; attemptId: string; args: unknown }): Promise<RuntimeToolResult> {
-  const rootPath = await mkdtemp(join(tmpdir(), 'process-forgotten-'));
+/** What a real supervisor that never ran the watched execution answers its control, as its machine's executor returns
+ * it: one restarted without the process's records (`forgotten`), or one that runs another instance of the process's name
+ * and no longer has this one's exit (`replaced`). */
+async function supervisorAnswer(input: { requestId: string; attemptId: string; args: unknown }, kind: 'forgotten' | 'replaced'): Promise<RuntimeToolResult> {
+  const rootPath = await mkdtemp(join(tmpdir(), 'process-out-of-reach-'));
   const fresh = new ProcessSupervisor(rootPath);
   await fresh.recover();
   try {
     const control = RuntimeProcArgumentsSchema.parse(input.args);
     if (control.op !== 'status' && control.op !== 'stop') throw new Error('Unexpected process control');
-    const message = await fresh.request(DaemonRequestSchema.parse({ op: 'describe', name: control.name, instanceId: control.instanceId })).then(() => 'known', (error: unknown) => error instanceof Error ? error.message : String(error));
+    if (kind === 'replaced') await fresh.request({ op: 'start', spec: { name: control.name, application: '/bin/sleep', args: ['30'], cwd: rootPath, env: {}, pty: false, persist: false, detached: false, restart: 'no' } });
+    // The machine describes the execution before it controls it.
+    const message = await fresh.request(DaemonRequestSchema.parse({ op: 'describe', name: control.name, instanceId: control.instanceId, restartCount: control.restartCount })).then(() => 'known', (error: unknown) => error instanceof Error ? error.message : String(error));
     return { status: 'failed', requestId: input.requestId, attemptId: input.attemptId, content: [], error: { code: 'execution', message } };
   } finally { await fresh.request({ op: 'shutdown' }); await rm(rootPath, { recursive: true, force: true }); }
 }
 
-for (const mode of ['Stop, process forgotten', 'Stop, machine detached', 'watch, process forgotten'] as const) test(`a watch whose process is certainly out of reach ends instead of retrying (${mode})`, async () => {
+const FORGOTTEN = 'The machine\'s supervisor no longer knows process server, so it is not running there';
+const REPLACED = 'The machine\'s supervisor runs a later execution of process server and no longer has this one\'s exit, so it is not running there';
+const UNADMITTED = 'This workspace holds no start of process server that the watch could control it through';
+for (const [mode, reason] of [['Stop, process forgotten', FORGOTTEN], ['Stop, process replaced', REPLACED], ['Stop, machine detached', 'Machine m-1 is detached from this workspace'], ['Stop, start unadmitted', UNADMITTED], ['watch, process forgotten', FORGOTTEN], ['watch, process replaced', REPLACED]] as const) test(`a watch whose process is certainly out of reach ends instead of retrying (${mode})`, async () => {
   let controls = 0;
-  const f = await watched(() => ({
-    ...(mode === 'watch, process forgotten' ? { async observeProcess(input) { controls++; return forgottenProcess(input); } } : {}),
-    async stopProcess(input) {
-      controls++;
-      if (mode === 'Stop, machine detached') return { status: 'failed', requestId: input.requestId, attemptId: input.attemptId, content: [], error: { code: PROCESS_MACHINE_DETACHED, message: 'Machine m-1 is detached from this workspace' } };
-      return forgottenProcess(input);
-    },
-  }));
+  const answer = async (input: { requestId: string; attemptId: string; args: unknown }): Promise<RuntimeToolResult> => {
+    controls++;
+    if (mode === 'Stop, machine detached') return { status: 'failed', requestId: input.requestId, attemptId: input.attemptId, content: [], error: { code: PROCESS_MACHINE_DETACHED, message: reason } };
+    if (mode === 'Stop, start unadmitted') return { status: 'failed', requestId: input.requestId, attemptId: input.attemptId, content: [], error: { code: PROCESS_CONTROL_UNADMITTED, message: reason } };
+    return supervisorAnswer(input, reason === REPLACED ? 'replaced' : 'forgotten');
+  };
+  const watching = mode.startsWith('watch');
+  const f = await watched(() => watching ? { observeProcess: answer } : { stopProcess: answer });
   const context = withAbortSignal(AbortSignal.timeout(4000), BACKGROUND_CONTEXT);
   try {
-    if (mode === 'watch, process forgotten') {
+    if (watching) {
       f.harness.resume();
-      expect((await f.harness.waitForTask(f.id, context)).state.outcome).toEqual({ status: 'failed', error: { message: 'The machine\'s supervisor no longer knows process server, so it is not running there' } });
+      expect((await f.harness.waitForTask(f.id, context)).state.outcome).toEqual({ status: 'failed', error: { message: reason } });
     } else {
       const observed = f.observed();
       f.harness.resume();
       await awaitWithContext(observed, context);
       await f.root.abort(context, { background: true });
-      const reason = mode === 'Stop, machine detached' ? 'Machine m-1 is detached from this workspace' : 'The machine\'s supervisor no longer knows process server, so it is not running there';
       expect((await f.harness.waitForTask(f.id, context)).state.outcome).toEqual({ status: 'aborted', reason: `Conversation stopped; ${reason}` });
       expect(f.reports).toEqual([]);
     }
     expect(controls).toBe(1);
+  } finally { await f.close(); }
+}, 8000);
+
+test('a Stop confirmed at a later restart ends though the machine no longer has the earlier restarts\' exits, and tells the one it has', async () => {
+  const delivered: string[] = [];
+  const checked = Promise.withResolvers<void>();
+  const f = await watched(supervisor => ({
+    async deliverConversationEvent(event) { delivered.push(event.requestId); },
+    async observeProcess(input) {
+      // The stop's read of restart 0's exit: its supervisor restarted after restart 1 began and kept none of it.
+      if (input.requestId.startsWith('process-stop-observation:')) return { status: 'failed', requestId: input.requestId, attemptId: input.attemptId, content: [], error: { code: 'execution', message: PROCESS_INSTANCE_REPLACED } };
+      const observation = RuntimeProcArgumentsSchema.parse(input.args);
+      if (observation.op !== 'status') throw new Error('Unexpected observation');
+      const result = await supervisor.request(DaemonRequestSchema.parse({ ...observation, op: 'describe' }));
+      checked.resolve();
+      return { status: 'completed', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text: JSON.stringify(result) }] };
+    },
+    async stopProcess(input) {
+      const stopped = await supervisor.request(DaemonRequestSchema.parse(input.args));
+      if (stopped.op !== 'stop') throw new Error('Unexpected stop result');
+      // The process restarted once on its machine before the Stop.
+      return { status: 'completed', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text: JSON.stringify({ op: 'stop', daemon: { ...stopped.daemon, restartCount: 1 } }) }] };
+    },
+  }));
+  const context = withAbortSignal(AbortSignal.timeout(4000), BACKGROUND_CONTEXT);
+  try {
+    f.harness.resume();
+    await awaitWithContext(checked.promise, context);
+    await f.root.abort(context, { background: true });
+    expect((await f.harness.waitForTask(f.id, context)).state.outcome).toMatchObject({ status: 'aborted', reason: 'Conversation stopped' });
+    expect(delivered).toEqual([expect.stringMatching(/^process-exited:.*:1$/u)]);
   } finally { await f.close(); }
 }, 8000);

@@ -39,7 +39,7 @@ import { servicesBlock } from './workspace-service-urls.js';
 import { createCloudCodemode } from './runtime-codemode.js';
 import type { RuntimeModelHelper, RuntimeWebSearchInput, RuntimeWebSearchResult } from './runtime-inference.js';
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';
-import { PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState } from '@gitspace/protocol-runtime';
+import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState } from '@gitspace/protocol-runtime';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
@@ -117,6 +117,11 @@ const GREP_REQUIRES_MACHINE = 'grep runs on an attached machine; use code_search
 
 /** Characters of a workspace's latest reply `space_workspace list` and `status` show: all a report keeps. */
 const REPLY_SHOWN = 280;
+/** How long a dispatch envelope is kept after its deadline. A replay must send the same envelope for its machine to
+ * answer from its journal, which keeps a result 24 hours; after that the envelope keeps nothing from running twice. */
+const DISPATCH_KEEP_MS = 24 * 60 * 60_000;
+/** A process's start (or restart): the envelope its watch controls the process through for as long as it runs. */
+const PROCESS_ORIGIN_SQL = "json_extract(dispatch, '$.tool') = 'proc' AND json_extract(dispatch, '$.args.op') IN ('start', 'restart')";
 /** The hand-off check's one question about an agent's Chatter post (docs/CHATTER-DESIGN.md §6). */
 const HANDOFF_QUESTION = 'Does this post ask another workspace or its agent to do work (make a change, run something, wait on it, take over a task)? Reporting a finding, a workaround, a status or a need, or saying what this workspace will do itself, is not asking.';
 
@@ -221,13 +226,30 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   // These are request envelopes, not a second lifecycle/job authority(). The executor and
   // existing project ledgers remain the owners of effect outcomes and claim tokens.
-  ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_host_dispatch (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)');
-  // Process observations are reads and are no longer kept; the ones stored before (one per 5-second poll) go once.
-  ctx.storage.sql.exec("DELETE FROM runtime_host_dispatch WHERE id LIKE 'process-observation:%' OR id LIKE 'process-stop-observation:%'");
+  // `expires_at`: when the envelope goes; null for a process's start, which its watch needs while the process runs.
+  ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_host_dispatch (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL, expires_at INTEGER)');
+  if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_host_dispatch)').toArray().some(column => column.name === 'expires_at')) {
+    // Envelopes were kept forever before (one per machine call and per process stop try): the expired ones go once,
+    // the rest get their expiry.
+    ctx.storage.sql.exec('ALTER TABLE runtime_host_dispatch ADD COLUMN expires_at INTEGER');
+    const expiry = `CAST(strftime('%s', json_extract(dispatch, '$.deadlineAt')) AS INTEGER) * 1000 + ${DISPATCH_KEEP_MS}`;
+    ctx.storage.sql.exec(`DELETE FROM runtime_host_dispatch WHERE NOT (${PROCESS_ORIGIN_SQL}) AND ${expiry} < ?`, Date.now());
+    ctx.storage.sql.exec(`UPDATE runtime_host_dispatch SET expires_at = ${expiry} WHERE NOT (${PROCESS_ORIGIN_SQL})`);
+  }
+  ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_host_dispatch_expiry ON runtime_host_dispatch(expires_at)');
+  ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   const selections = createDispatchSelector({ storage: ctx.storage, env, identity, runtime: options.runtime, environment: options.environment });
   const savedDispatch = (attemptId: string) => {
     const row = ctx.storage.sql.exec<{ dispatch: string }>('SELECT dispatch FROM runtime_host_dispatch WHERE id=?', attemptId).toArray()[0];
     return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
+  };
+  /** Keeps an envelope a replay sends again (`DISPATCH_KEEP_MS` past its deadline, or while a started process runs),
+   * and drops the expired ones. */
+  const keepDispatch = (dispatch: RuntimeToolDispatch) => {
+    const args = dispatch.tool === 'proc' ? RuntimeProcArgumentsSchema.safeParse(dispatch.args) : null;
+    const origin = args?.success === true && (args.data.op === 'start' || args.data.op === 'restart');
+    ctx.storage.sql.exec('INSERT OR IGNORE INTO runtime_host_dispatch(id,dispatch,expires_at) VALUES(?,?,?)', dispatch.attemptId, JSON.stringify(dispatch), origin ? null : Date.parse(dispatch.deadlineAt) + DISPATCH_KEEP_MS);
+    ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   };
   /** Replays follow the admitted dispatch; a new grep needs a ready machine. */
   function requireGrepMachine(attemptId: string): void {
@@ -361,7 +383,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
         dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, tool, args: input.args, deadlineAt: deadline, replay: input.replay });
-        ctx.storage.sql.exec('INSERT INTO runtime_host_dispatch(id,dispatch) VALUES(?,?)', input.attemptId, JSON.stringify(dispatch));
+        keepDispatch(dispatch);
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
         throw new Error('Attempt identity was reused for a different operation');
       }
@@ -1094,10 +1116,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   async function controlProcess(input: Parameters<WorkspaceRuntimeOptions['operations']['observeProcess']>[0], replay: 'safe' | 'unsafe'): Promise<RuntimeToolResult> {
     const origin = savedDispatch(input.originAttemptId);
-    if (!origin || origin.tool !== 'proc' || origin.conversationId !== input.conversationId || origin.projectId !== identity.projectId || origin.workspaceId !== identity.workspaceId) throw new Error('Process control has no admitted origin');
-    const originArgs = RuntimeProcArgumentsSchema.parse(origin.args);
-    const name = originArgs.op === 'start' ? originArgs.spec.name : originArgs.op === 'restart' ? originArgs.name : null;
-    if (name === null || name !== object.parse(input.args).name) throw new Error('Process control identity changed');
+    const originArgs = origin?.tool === 'proc' ? RuntimeProcArgumentsSchema.parse(origin.args) : null;
+    const name = originArgs?.op === 'start' ? originArgs.spec.name : originArgs?.op === 'restart' ? originArgs.name : null;
+    const target = object.parse(input.args).name;
+    // Its task input and the start's envelope are both fixed: a control they do not admit never will be.
+    if (!origin || name === null || name !== target || origin.conversationId !== input.conversationId || origin.projectId !== identity.projectId || origin.workspaceId !== identity.workspaceId) {
+      return { requestId: input.requestId, attemptId: input.attemptId, status: 'failed', content: [], error: { code: PROCESS_CONTROL_UNADMITTED, message: `This workspace holds no start of process ${String(target)} that the watch could control it through` } };
+    }
     let admission = savedDispatch(input.attemptId);
     if (admission && (admission.tool !== 'proc' || admission.machineId !== origin.machineId || admission.projectId !== origin.projectId || admission.workspaceId !== origin.workspaceId || admission.parentAttemptId !== input.originAttemptId || admission.conversationId !== input.conversationId || admission.taskId !== input.taskId || admission.requestId !== input.requestId || admission.replay !== replay || canonicalJson(admission.args) !== canonicalJson(input.args))) throw new Error('Process control identity changed');
     const onMachine = options.runtime().attachments.list().filter(attachment => attachment.machineId === origin.machineId && attachment.projectId === origin.projectId && attachment.workspaceId === origin.workspaceId);
@@ -1109,7 +1134,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (!admission) {
       admission = RuntimeToolDispatchSchema.parse({ ...origin, attachmentId: selected.attachmentId, generation: selected.generation, parentAttemptId: input.originAttemptId, taskId: input.taskId, requestId: input.requestId, attemptId: input.attemptId, args: input.args, replay, deadlineAt: new Date(Date.now() + 30_000).toISOString() });
       // An observation is a read: nothing replays or reconciles it, so its envelope is not kept.
-      if (replay === 'unsafe') ctx.storage.sql.exec('INSERT INTO runtime_host_dispatch(id,dispatch) VALUES(?,?)', input.attemptId, JSON.stringify(admission));
+      if (replay === 'unsafe') keepDispatch(admission);
     }
     let dispatch = admission;
     if (admission.attachmentId !== selected.attachmentId || admission.generation !== selected.generation) {
@@ -1117,7 +1142,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // attempt while the logical control and exact supervisor instance stay fixed.
       const attemptId = `${input.attemptId}:attachment:${encodeURIComponent(selected.attachmentId)}:${selected.generation}`;
       dispatch = savedDispatch(attemptId) ?? RuntimeToolDispatchSchema.parse({ ...admission, attemptId, attachmentId: selected.attachmentId, generation: selected.generation, deadlineAt: new Date(Date.now() + 30_000).toISOString() });
-      if (replay === 'unsafe') ctx.storage.sql.exec('INSERT OR IGNORE INTO runtime_host_dispatch(id,dispatch) VALUES(?,?)', attemptId, JSON.stringify(dispatch));
+      if (replay === 'unsafe') keepDispatch(dispatch);
     }
     return options.runtime().attachments.execute(dispatch, AbortSignal.timeout(30_000));
   }

@@ -4,7 +4,7 @@ import { createModels, createAssistantMessageEventStream, type ToolCall, type As
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { Result } from 'better-result';
-import { RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
@@ -604,6 +604,64 @@ test('read, write and edit of an absolute /tmp path run on the attached machine;
       expect((await invoke('read', { path: 'tmp/absent.txt' })).status).toBe('failed');
       expect(machine).toHaveBeenCalledTimes(3);
     } finally { machine.mockRestore(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a process watch\'s stop tries keep no envelope a day past their deadline, while the start the watch controls the process through stays', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, services, root, identity } = await ownerFixture(ctx);
+    const instanceId = crypto.randomUUID();
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => {
+      const args = z.object({ op: z.string() }).parse(dispatch.args);
+      // The machine starts the process, then never confirms a stop.
+      if (args.op === 'start') return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: JSON.stringify({ op: 'start', daemon: { id: instanceId, name: 'server', state: 'running', restartCount: 0 } }) }] };
+      return { status: 'interrupted', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'The machine did not answer' }] };
+    });
+    const rows = () => ctx.storage.sql.exec<{ id: string }>('SELECT id FROM runtime_host_dispatch ORDER BY id').toArray().map(row => row.id);
+    const stops = (from: number) => Promise.all(Array.from({ length: 20 }, (_, index) => {
+      const attemptId = `process-stop:watch:${from + index}`;
+      return services.operations.stopProcess({ originAttemptId: 'start-server', conversationId: String(root.id), taskId: 'watch', requestId: attemptId, attemptId, args: { op: 'stop', name: 'server', instanceId, timeoutMs: 5000 } });
+    }));
+    try {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'proc-cache', machineId: 'proc-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['proc'], updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+      expect((await services.tools.invoke({ tool: 'proc', args: { op: 'start', spec: { name: 'server', application: '/bin/sleep', args: ['30'] } }, conversationId: String(root.id), taskId: 'proof', requestId: 'start-server', attemptId: 'start-server', replay: 'unsafe', signal: AbortSignal.timeout(500) })).status).toBe('completed');
+      expect(rows()).toEqual(['start-server']);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      expect((await stops(0)).map(result => result.status)).toEqual(Array(20).fill('interrupted'));
+      expect(rows()).toHaveLength(21);
+      // A day and an hour on, the waiting watch tries 20 more times: the first day's tries are gone.
+      vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
+      await stops(20);
+      expect(rows()).toEqual(['start-server', ...Array.from({ length: 20 }, (_, index) => `process-stop:watch:${20 + index}`)].sort());
+      expect(machine).toHaveBeenCalledTimes(41);
+    } finally { vi.useRealTimers(); machine.mockRestore(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('envelopes kept before expiry existed go once a day past their deadline, except a process\'s start', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-legacy:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    ctx.storage.sql.exec('CREATE TABLE runtime_host_dispatch (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)');
+    const keep = (attemptId: string, tool: string, args: JsonValue, deadline: number) => ctx.storage.sql.exec('INSERT INTO runtime_host_dispatch(id,dispatch) VALUES(?,?)', attemptId, JSON.stringify({ version: 1, projectId: 'owner-project', workspaceId: 'owner-workspace', machineId: 'proc-machine', attachmentId: 'proc-cache', generation: 1, conversationId: '1', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId, tool, args, deadlineAt: new Date(deadline).toISOString(), replay: 'unsafe' }));
+    const old = Date.now() - 3 * 24 * 60 * 60_000;
+    keep('old-start', 'proc', { op: 'start', spec: { name: 'server', application: '/bin/sleep', args: ['30'] } }, old);
+    keep('old-stop', 'proc', { op: 'stop', name: 'server', timeoutMs: 5000 }, old);
+    keep('old-bash', 'bash', { command: 'pwd' }, old);
+    keep('recent-bash', 'bash', { command: 'pwd' }, Date.now() - 60 * 60_000);
+    const { runtime } = await ownerFixture(ctx);
+    try {
+      expect(ctx.storage.sql.exec<{ id: string }>('SELECT id FROM runtime_host_dispatch ORDER BY id').toArray().map(row => row.id)).toEqual(['old-start', 'recent-bash']);
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a process control the workspace holds no start for is refused for good, not left to be tried again', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`process-unadmitted:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, services, root } = await ownerFixture(ctx);
+    try {
+      const result = await services.operations.stopProcess({ originAttemptId: 'never-started', conversationId: String(root.id), taskId: 'watch', requestId: 'process-stop:watch:0', attemptId: 'process-stop:watch:0', args: { op: 'stop', name: 'server', instanceId: crypto.randomUUID(), timeoutMs: 5000 } });
+      expect(result).toMatchObject({ status: 'failed', error: { code: PROCESS_CONTROL_UNADMITTED, message: 'This workspace holds no start of process server that the watch could control it through' } });
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
 

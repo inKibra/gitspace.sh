@@ -2,9 +2,9 @@ import { defineDoc, defineTask, type Harness, type TaskId, type TaskRuntime, typ
 import type { JsonValue } from '@earendil-works/chord/json';
 import { boundedReplay } from './documents.js';
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
-import { PROCESS_MACHINE_DETACHED, RuntimeBashCommandArgumentsSchema, RuntimeBashControlArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeJobAcceptanceSchema, RuntimeJobObservationSchema, RuntimeToolResultSchema, type RuntimeToolResult, type RuntimeJobAcceptance, type RuntimeJobObservation } from '@gitspace/protocol-runtime';
+import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBashCommandArgumentsSchema, RuntimeBashControlArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeJobAcceptanceSchema, RuntimeJobObservationSchema, RuntimeToolResultSchema, type RuntimeToolResult, type RuntimeJobAcceptance, type RuntimeJobObservation } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
-import { DaemonResponseSchema, DaemonSnapshotSchema, type DaemonSnapshot } from '@gitspace/supervisor/protocol';
+import { DaemonResponseSchema, DaemonSnapshotSchema, PROCESS_INSTANCE_REPLACED, type DaemonSnapshot } from '@gitspace/supervisor/protocol';
 import type { OperationalServices } from './tasks.js';
 import { ConversationLifecycleDoc, handleEvents, type ConversationEvent } from './conversation-lifecycle.js';
 import { watchSteer } from './steer.js';
@@ -176,12 +176,14 @@ export const ProcessExitsDoc = defineDoc<{ exits: Record<string, { daemon: JsonV
 const MAX_PROCESS_EXIT_REPORTS = 100;
 export const processExitKey = (daemon: Pick<DaemonSnapshot, 'id' | 'restartCount'>) => `${daemon.id}:${daemon.restartCount}`;
 /** Why a watched process can no longer be observed or stopped, when that is certain: its machine's supervisor answers
- * that it does not know the process (it is not running there), or the machine has left the workspace. An offline machine
- * or any other failure is not certain, and is tried again. */
+ * that it does not know the process or now runs another instance of its name (either way it is not running there), the
+ * machine has left the workspace, or the workspace no longer holds the start the watch controls it through. An offline
+ * machine or any other failure is not certain, and is tried again. */
 function processGone(result: RuntimeToolResult, name: string): string | null {
   if (result.status !== 'failed') return null;
-  if (result.error.code === PROCESS_MACHINE_DETACHED) return result.error.message;
+  if (result.error.code === PROCESS_MACHINE_DETACHED || result.error.code === PROCESS_CONTROL_UNADMITTED) return result.error.message;
   if (result.error.message === `Unknown process ${name}`) return `The machine's supervisor no longer knows process ${name}, so it is not running there`;
+  if (result.error.message === PROCESS_INSTANCE_REPLACED) return `The machine's supervisor runs a later execution of process ${name} and no longer has this one's exit, so it is not running there`;
   return null;
 }
 /** Records a machine's report that a process exited. */
@@ -295,7 +297,7 @@ export function createProcessExitTask(services: JobServices) {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted', reason: `Conversation stopped; ${gone}` } }), context);
             return;
           }
-          if (result.status !== 'completed') throw new Error('Owned process stop remains unresolved');
+          if (result.status !== 'completed') throw new Error(`Owned process stop remains unresolved: ${result.status === 'failed' ? result.error.message : result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n') || result.status}`);
           const text = result.content.find(item => item.type === 'text');
           if (!text || text.type !== 'text') throw new Error('Process stop observation missing');
           const response = DaemonResponseSchema.parse(JSON.parse(text.text));
@@ -305,6 +307,8 @@ export function createProcessExitTask(services: JobServices) {
             if (restartCount !== response.daemon.restartCount) {
               const requestId = `process-stop-observation:${runtime.taskId}:${restartCount}:${poll}`;
               const previous = await services.observeProcess({ originAttemptId: task.input.originAttemptId, conversationId: String(runtime.conversationId), taskId: String(runtime.taskId), requestId, attemptId: requestId, args: { ...args, restartCount } });
+              // An earlier restart's exit the machine no longer has is not told; the stop itself is confirmed.
+              if (processGone(previous, args.name) !== null) continue;
               const text = previous.content.find(item => item.type === 'text');
               if (previous.status !== 'completed' || !text || text.type !== 'text') throw new Error('Previous process exit observation missing');
               const archived = DaemonResponseSchema.parse(JSON.parse(text.text));

@@ -26,6 +26,9 @@ export const RuntimeToolResultSchema = z.discriminatedUnion('status', [z.object(
 /** A process control's failure code when the process's machine has no attachment left in its workspace: the control
  * cannot reach the process, which may still run there. */
 export const PROCESS_MACHINE_DETACHED = 'machine_detached';
+/** A process control's failure code when the workspace no longer holds the start it controls the process through (the
+ * start's dispatch is gone or names another process): no control can reach the process again. */
+export const PROCESS_CONTROL_UNADMITTED = 'process_control_unadmitted';
 export const RuntimeCheckoutSchema = z.object({ kind: z.literal('shared'), branch: z.string().min(1) });
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),

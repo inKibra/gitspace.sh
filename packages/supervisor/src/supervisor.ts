@@ -5,7 +5,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createConnection } from 'node:net';
 import { z } from 'zod';
-import { DaemonSpecSchema, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
+import { DaemonSpecSchema, PROCESS_INSTANCE_REPLACED, StoredDaemonSchema, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { bootIdentity, descendants, processIdentity, sameProcess, signalIdentity } from './process-identity.js';
 import { TerminalProjection } from './terminal-output.js';
 
@@ -447,7 +447,11 @@ export class ProcessSupervisor {
       if (latest) return request.op === 'describe' ? structuredClone(latest) : { op: 'stop', daemon: structuredClone(latest.daemon) };
     }
     if (!run) throw new Error(`Unknown process ${request.name}`);
-    if ((request.op === 'describe' || request.op === 'stop') && (request.instanceId !== undefined && request.instanceId !== run.stored.daemon.id || request.restartCount !== undefined && request.restartCount !== run.stored.daemon.restartCount)) throw new Error('Process instance no longer matches the requested execution');
+    if (request.op === 'describe' || request.op === 'stop') {
+      // A restart the run has not reached yet (its automatic restart is about to begin) may still come.
+      if ((request.instanceId === undefined || request.instanceId === run.stored.daemon.id) && request.restartCount !== undefined && request.restartCount > run.stored.daemon.restartCount) throw new Error(`Process ${request.name} has not begun restart ${request.restartCount}`);
+      if (request.instanceId !== undefined && request.instanceId !== run.stored.daemon.id || request.restartCount !== undefined && request.restartCount !== run.stored.daemon.restartCount) throw new Error(PROCESS_INSTANCE_REPLACED);
+    }
     switch (request.op) {
       case 'describe': return { op: 'describe', daemon: { ...run.stored.daemon }, spec: structuredClone(run.stored.spec) };
       case 'stop': await this.stop(run, request.timeoutMs ?? 5000); await this.drain(run); return { op: 'stop', daemon: { ...run.stored.daemon } };
