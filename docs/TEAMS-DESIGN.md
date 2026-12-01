@@ -388,5 +388,7 @@ New with this revision:
 16. Since only Admins and Owners may sponsor a bot, a Member never manages one and never sees the "Settings for"
     picker. Is that intended, or should a Member be able to manage a bot without sponsoring it?
 17. How are today's account Secrets and account integrations moved into team secrets and bots: a one-time migration,
-    or re-entered by hand?
+    or re-entered by hand? Secrets: a one-time migration, built (SIMPLIFICATION 424). Each account secret becomes a
+    team secret with the same name and value, and each grant becomes its rule for that project; the old tables stay one
+    release as a rollback copy. Integrations: open.
 18. Where budgets are set (per person, per bot, per project, team-wide) and over what period is not decided.

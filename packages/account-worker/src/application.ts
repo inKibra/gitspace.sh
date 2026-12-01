@@ -2817,32 +2817,44 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { refused: record.state === 'used' ? 'used' : 'expired' };
   }
 
-  /** The values saved for `origin` and `kind` by this account's person, newest first, for the secure-input page. */
-  siteCredentials(origin: string, kind: string): { credentialId: string; savedAt: string }[] {
-    const owner = `operator/${this.config()?.user_id ?? ''}`;
-    return this.ctx.storage.sql.exec<{ id: string; created_at: string }>('SELECT id, created_at FROM site_credentials WHERE owner = ? AND origin = ? AND kind = ? ORDER BY created_at DESC LIMIT 20', owner, origin, kind).toArray()
-      .map(row => ({ credentialId: row.id, savedAt: row.created_at }));
+  // Saved site logins live in the account's secrets (`ProjectSecretsDO`) as the owner's own secrets; `site_credentials`
+  // is a read-only rollback copy for one release. These three keep a worker of the previous release working through
+  // the deploy, reading and writing the account owner's logins there.
+
+  /** The account owner's saved logins for `origin` and `kind`, newest first. */
+  async siteCredentials(origin: string, kind: string): Promise<{ credentialId: string; savedAt: string }[]> {
+    const config = this.config();
+    if (!config) return [];
+    return acrossRelease(() => accountObject(this.env.PROJECT_SECRETS, config.user_id).siteLogins(config.user_id, origin, kind));
   }
 
-  /** Seals a value a person typed on the secure-input page and chose to save (docs/APERTURE-DESIGN.md §10.1): owned by
-   * them (`operator/<user>`), usable only for `origin` and `kind`, and audited. Returns its id. */
+  /** Saves a value typed on the secure-input page as the account owner's login for `origin` and `kind`, audited. */
   async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; principalId: string; requestId: string; projectId: string; workspaceId: string; confirmedWith: string | null }): Promise<string> {
     const config = this.config();
     if (!config) throw new Error('This account has no credential vault');
-    const id = crypto.randomUUID(), owner = `operator/${config.user_id}`, at = new Date().toISOString();
-    const sealed = await sealVaultText(input.value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', id, owner, input.origin, input.kind]));
-    this.ctx.storage.sql.exec('INSERT INTO site_credentials(id, owner, origin, kind, sealed_value, created_at, created_by, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, owner, input.origin, input.kind, sealed, at, input.deviceId, input.requestId);
+    const id = await acrossRelease(() => accountObject(this.env.PROJECT_SECRETS, config.user_id).saveSiteLogin({ owner: config.user_id, origin: input.origin, kind: input.kind, value: input.value }));
     this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId, confirmedWith: input.confirmedWith, detail: null });
     return id;
   }
 
-  /** A saved value, only for the `origin` and `kind` it was saved for and only its owner's; null otherwise. */
+  /** The account owner's saved login, only for the `origin` and `kind` it was saved for; null otherwise. */
   async openSiteCredential(credentialId: string, origin: string, kind: string): Promise<string | null> {
     const config = this.config();
     if (!config) return null;
-    const owner = `operator/${config.user_id}`;
-    const row = this.ctx.storage.sql.exec<{ sealed_value: string }>('SELECT sealed_value FROM site_credentials WHERE id = ? AND owner = ? AND origin = ? AND kind = ?', credentialId, owner, origin, kind).toArray()[0];
-    return row ? openVaultText(row.sealed_value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', credentialId, owner, origin, kind])) : null;
+    return acrossRelease(() => accountObject(this.env.PROJECT_SECRETS, config.user_id).openSiteLogin({ owner: config.user_id, credentialId, origin, kind }));
+  }
+
+  /** Every login saved in `site_credentials` with its value, for the account's secrets to take in once
+   * (`ProjectSecretsDO.moveToSecrets`). */
+  async siteCredentialsToMove(): Promise<{ id: string; origin: string; kind: string; value: string; createdAt: string }[]> {
+    const config = this.config();
+    if (!config) return [];
+    const key = credentialProtocolBase64.decode(config.vault_key);
+    const rows = this.ctx.storage.sql.exec<{ id: string; owner: string; origin: string; kind: string; sealed_value: string; created_at: string }>('SELECT id, owner, origin, kind, sealed_value, created_at FROM site_credentials ORDER BY created_at, id').toArray();
+    return Promise.all(rows.map(async (row) => ({
+      id: row.id, origin: row.origin, kind: row.kind, createdAt: row.created_at,
+      value: await openVaultText(row.sealed_value, key, JSON.stringify(['site-credential/v1', row.id, row.owner, row.origin, row.kind])),
+    })));
   }
 
   /** Every secure fill, refusal, decline and save, by request, origin, device, principal and workspace; never the value.

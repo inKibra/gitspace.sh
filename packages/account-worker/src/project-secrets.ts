@@ -3,14 +3,22 @@ import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
 import {
   legacyRule, narrowRule, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
-  type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget,
+  type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
+import { accountObject } from './account-objects.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
-// These scopes cannot be a valid project id, keeping AES-GCM account/project data distinct. A person's value for a
-// project's ask is sealed under `personal:<principal id>:<project id>`; a project id has no colon.
+// These scopes cannot be a valid project id, keeping AES-GCM team/project/personal data distinct. A team secret is
+// sealed under `account:`; a person's value for a project's ask under `personal:<principal id>:<project id>` (a project
+// id has no colon); a person's saved site login under `login:<principal id>`.
 const ACCOUNT_SECRET_SCOPE = 'account:';
 const PERSONAL_SECRET_SCOPE = 'personal:';
+const LOGIN_SECRET_SCOPE = 'login:';
+/** A `secrets` row as `SecretRow`, its `project_id` the scope its value is sealed under. */
+const SECRET_COLUMNS = `CASE scope WHEN 'team' THEN '${ACCOUNT_SECRET_SCOPE}' WHEN 'project' THEN scope_id ELSE '${LOGIN_SECRET_SCOPE}' || scope_id END AS project_id,
+  name, sealed_value, revision, updated_at, updated_by`;
+/** At most this many saved logins are offered for one site and kind, newest first. */
+const SITE_LOGINS_MAX = 20;
 
 export interface ProjectSecretMetadata {
   projectId: string;
@@ -161,6 +169,21 @@ function validateOwner(value: string): string {
   return value;
 }
 
+/** The secret name a saved site login with id `credentialId` (a uuid, as the secure-input page names it) is stored
+ * under: `SITE_` and the id's hex. */
+function siteLoginName(credentialId: string): string {
+  return `SITE_${credentialId.replaceAll('-', '').toUpperCase()}`;
+}
+
+/** `rule` reaching `grant.projectId` as a grant to it did: with the roles it already names there, else every role in
+ * `roleIds`, and with `applies` when the grant turned off its project space or its workspaces. */
+function grantedRule(rule: SecretRule, grant: { readonly projectId: string; readonly base: boolean; readonly workspaces: boolean }, roleIds: readonly string[]): SecretRule {
+  const current = rule.projectRoles.find((entry) => entry.projectId === grant.projectId);
+  const roles = current?.roles ?? [...roleIds];
+  const entry = grant.base && grant.workspaces ? { projectId: grant.projectId, roles } : { projectId: grant.projectId, roles, applies: { base: grant.base, workspaces: grant.workspaces } };
+  return { ...rule, projectRoles: current ? rule.projectRoles.map((candidate) => candidate === current ? entry : candidate) : [...rule.projectRoles, entry] };
+}
+
 async function cryptoKey(key: Uint8Array): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', ownedBuffer(key), 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
@@ -206,6 +229,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
           updated_by TEXT NOT NULL,
           PRIMARY KEY(project_id, name)
         );
+        -- Release 1 of the move to \`secrets\` keeps \`project_secrets\` above and these two as a read-only rollback copy.
         CREATE TABLE IF NOT EXISTS account_secrets (
           name TEXT PRIMARY KEY,
           sealed_value TEXT NOT NULL,
@@ -220,8 +244,24 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
           workspaces_enabled INTEGER NOT NULL CHECK (workspaces_enabled IN (0, 1)),
           PRIMARY KEY(name, project_id)
         );
-        -- A team or project secret's rule (TEAMS-DESIGN §7, step 7); a secret with none reads as today's behaviour
-        -- (\`legacyRule\`). \`scope_id\`: '' for the team's, the project id for a project's.
+        -- Team, project and personal secrets (TEAMS-DESIGN §12). \`scope_id\`: '' for the team's, the project id for a
+        -- project's, the principal id for a person's. A person's saved site login names its \`site\` (an origin) and the
+        -- \`site_kind\` of field it fills; other rows have neither.
+        CREATE TABLE IF NOT EXISTS secrets (
+          scope TEXT NOT NULL CHECK (scope IN ('team', 'project', 'personal')),
+          scope_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          sealed_value TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          site TEXT,
+          site_kind TEXT,
+          updated_at TEXT NOT NULL,
+          updated_by TEXT NOT NULL,
+          PRIMARY KEY(scope, scope_id, name)
+        );
+        CREATE INDEX IF NOT EXISTS secrets_site ON secrets(scope_id, site, site_kind) WHERE site IS NOT NULL;
+        -- A team or project secret's rule (TEAMS-DESIGN §7, step 7), or a saved site login's. A project secret with none
+        -- reads as today's behaviour (\`legacyRule\`); a team secret reaches only the projects its rule names.
         CREATE TABLE IF NOT EXISTS secret_rules (
           scope TEXT NOT NULL CHECK (scope IN ('team', 'project', 'personal')),
           scope_id TEXT NOT NULL,
@@ -272,6 +312,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         );
         CREATE INDEX IF NOT EXISTS secret_shells_open ON secret_shells(workspace_id, principal_id, expires_at);
       `);
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_secret_config)').toArray().some((column) => column.name === 'secrets_moved_at')) {
+        this.ctx.storage.sql.exec('ALTER TABLE project_secret_config ADD COLUMN secrets_moved_at TEXT');
+      }
+      await this.moveToSecrets();
     });
   }
 
@@ -283,13 +327,15 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       if (current.user_id !== input.userId) throw new Error('Project secrets belong to another user');
       return;
     }
-    this.ctx.storage.sql.exec('INSERT INTO project_secret_config(id, user_id, vault_key, created_at) VALUES (1, ?, ?, ?)', input.userId, input.vaultKey, new Date().toISOString());
+    // An account created in this release has nothing in the old tables to move.
+    const at = new Date().toISOString();
+    this.ctx.storage.sql.exec('INSERT INTO project_secret_config(id, user_id, vault_key, created_at, secrets_moved_at) VALUES (1, ?, ?, ?, ?)', input.userId, input.vaultKey, at, at);
   }
 
   /** A project's secrets, each with its rule; `roleIds`: every project role, for the rule of a secret with none. */
   list(projectIdInput: string, roleIds: readonly string[]): ListedProjectSecret[] {
     const projectId = validateProjectId(projectIdInput);
-    return this.rows(projectId).map((row) => ({
+    return this.scopeRows('project', projectId, []).map((row) => ({
       projectId: row.project_id,
       name: row.name,
       revision: row.revision,
@@ -299,8 +345,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }));
   }
 
-  /** A team or project secret's rule: the stored one, else today's behaviour (`legacyRule`) over every project role in
-   * `roleIds`: in its own project for a project secret, in each project granted it for a team secret. */
+  /** A team or project secret's rule: the stored one, else today's behaviour (`legacyRule`): every project role in
+   * `roleIds` in its own project for a project secret, and no project for a team secret. */
   resolveRule(target: SecretRuleTarget, roleIds: readonly string[]): ResolvedRule {
     return this.ruleView(this.requireSecret(target), roleIds);
   }
@@ -318,34 +364,14 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (target.scope === 'project' && rule.projectRoles.some((entry) => entry.projectId !== target.projectId)) throw new Error(`${target.name} is a project secret: its rule names only its own project’s roles`);
     const unknown = rule.projectRoles.flatMap((entry) => entry.roles).find((role) => !input.roleIds.includes(role));
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
-    this.ctx.storage.sql.exec(`
-      INSERT INTO secret_rules(scope, scope_id, name, rule_json, revision, updated_at, updated_by) VALUES (?, ?, ?, ?, 1, ?, ?)
-      ON CONFLICT(scope, scope_id, name) DO UPDATE SET rule_json = excluded.rule_json, revision = secret_rules.revision + 1,
-        updated_at = excluded.updated_at, updated_by = excluded.updated_by
-    `, subject.scope, subject.scopeId, subject.name, JSON.stringify(rule), new Date().toISOString(), input.updatedBy);
+    this.writeRule(subject, rule, input.updatedBy);
     return this.ruleView(target, input.roleIds);
   }
 
   async put(input: { projectId: string; name: string; value: string; updatedBy: string }): Promise<ProjectSecretMetadata> {
     const projectId = validateProjectId(input.projectId);
-    const name = validateSecretName(input.name);
-    const value = validateSecretValue(input.value);
-    const config = this.config();
-    if (!config) throw new Error('Project secrets are not configured');
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const current = this.row(projectId, name);
-      const revision = (current?.revision ?? 0) + 1;
-      const updatedAt = new Date().toISOString();
-      const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), projectId, name, revision);
-      this.ctx.storage.sql.exec(`
-        INSERT INTO project_secrets(project_id, name, sealed_value, revision, updated_at, updated_by)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(project_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
-          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-      `, projectId, name, sealedValue, revision, updatedAt, input.updatedBy);
-      const saved = this.row(projectId, name)!;
-      return { projectId: saved.project_id, name: saved.name, revision: saved.revision, updatedAt: saved.updated_at, updatedBy: saved.updated_by };
-    });
+    const saved = await this.putSecret({ scope: 'project', scopeId: projectId, name: validateSecretName(input.name), value: input.value, updatedBy: input.updatedBy, site: null });
+    return { projectId, name: saved.name, revision: saved.revision, updatedAt: saved.updated_at, updatedBy: saved.updated_by };
   }
 
   /** Deletes a project secret and its rule. */
@@ -354,70 +380,90 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const name = validateSecretName(nameInput);
     return this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM secret_rules WHERE scope = 'project' AND scope_id = ? AND name = ?", projectId, name);
-      return this.ctx.storage.sql.exec('DELETE FROM project_secrets WHERE project_id = ? AND name = ? RETURNING name', projectId, name).toArray().length > 0;
+      return this.ctx.storage.sql.exec("DELETE FROM secrets WHERE scope = 'project' AND scope_id = ? AND name = ? RETURNING name", projectId, name).toArray().length > 0;
     });
   }
 
-  /** The team's secrets with their grants and rules; `roleIds`: every project role, for the rule of a secret with none. */
+  /** The team's secrets with the projects their rules reach and their rules. */
   listAccount(roleIds: readonly string[]): ListedAccountSecret[] {
     // Metadata only: the sealed value is never read for a listing.
-    return this.ctx.storage.sql.exec<SecretRow>("SELECT ? AS project_id, name, '' AS sealed_value, revision, updated_at, updated_by FROM account_secrets ORDER BY name", ACCOUNT_SECRET_SCOPE).toArray()
+    return this.ctx.storage.sql.exec<SecretRow>(`SELECT ${SECRET_COLUMNS} FROM secrets WHERE scope = 'team' ORDER BY name`).toArray()
       .map((row) => ({ ...this.accountMetadata(row), rule: this.ruleView({ scope: 'team', name: row.name }, roleIds) }));
   }
 
   async putAccount(input: { name: string; value: string; updatedBy: string }): Promise<AccountSecretMetadata> {
-    const name = validateSecretName(input.name);
-    const value = validateSecretValue(input.value);
-    const config = this.config();
-    if (!config) throw new Error('Project secrets are not configured');
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const current = this.accountRow(name);
-      const revision = (current?.revision ?? 0) + 1;
-      const updatedAt = new Date().toISOString();
-      const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), ACCOUNT_SECRET_SCOPE, name, revision);
-      this.ctx.storage.sql.exec(`
-        INSERT INTO account_secrets(name, sealed_value, revision, updated_at, updated_by)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(name) DO UPDATE SET sealed_value = excluded.sealed_value,
-          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-      `, name, sealedValue, revision, updatedAt, input.updatedBy);
-      return this.accountMetadata(this.accountRow(name)!);
-    });
+    return this.accountMetadata(await this.putSecret({ scope: 'team', scopeId: '', name: validateSecretName(input.name), value: input.value, updatedBy: input.updatedBy, site: null }));
   }
 
   deleteAccount(nameInput: string): boolean {
     const name = validateSecretName(nameInput);
     return this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec('DELETE FROM account_secret_grants WHERE name = ?', name);
       this.ctx.storage.sql.exec("DELETE FROM secret_rules WHERE scope = 'team' AND scope_id = '' AND name = ?", name);
-      return this.ctx.storage.sql.exec('DELETE FROM account_secrets WHERE name = ? RETURNING name', name).toArray().length > 0;
+      return this.ctx.storage.sql.exec("DELETE FROM secrets WHERE scope = 'team' AND scope_id = '' AND name = ? RETURNING name", name).toArray().length > 0;
     });
   }
 
-  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean }): AccountSecretMetadata {
+  /** Lets a team secret reach `projectId`, as a grant did before rules: its rule gains that project with every role in
+   * `roleIds`, or keeps the roles it names there; the base/workspace flags become the entry's `applies` when either is
+   * off. A team secret with no rule gets today's behaviour for its one project (`legacyRule`). */
+  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; roleIds: readonly string[]; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
     if (!row) throw new Error('Account secret does not exist');
-    const projectSpaceEnabled = input.projectSpaceEnabled === undefined ? true : input.projectSpaceEnabled;
-    const workspacesEnabled = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
-    if (typeof projectSpaceEnabled !== 'boolean' || typeof workspacesEnabled !== 'boolean') throw new Error('Secret grant applicability must be boolean');
-    this.ctx.storage.sql.exec(`
-      INSERT INTO account_secret_grants(name, project_id, project_space_enabled, workspaces_enabled)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(name, project_id) DO UPDATE SET project_space_enabled = excluded.project_space_enabled,
-        workspaces_enabled = excluded.workspaces_enabled
-    `, name, projectId, projectSpaceEnabled ? 1 : 0, workspacesEnabled ? 1 : 0);
+    const base = input.projectSpaceEnabled === undefined ? true : input.projectSpaceEnabled;
+    const workspaces = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
+    if (typeof base !== 'boolean' || typeof workspaces !== 'boolean') throw new Error('Secret grant applicability must be boolean');
+    const subject = secretRuleSubject({ scope: 'team', name });
+    const stored = this.storedRule(subject);
+    this.writeRule(subject, stored === null ? legacyRule(subject, { roleIds: input.roleIds, grants: [{ projectId, base, workspaces }] }) : grantedRule(stored, { projectId, base, workspaces }, input.roleIds), input.updatedBy);
     return this.accountMetadata(row);
   }
 
-  revokeAccount(nameInput: string, projectIdInput: string): AccountSecretMetadata {
-    const name = validateSecretName(nameInput);
-    const projectId = validateProjectId(projectIdInput);
+  /** Stops a team secret reaching `projectId`: its rule drops that project. */
+  revokeAccount(input: { name: string; projectId: string; updatedBy: string }): AccountSecretMetadata {
+    const name = validateSecretName(input.name);
+    const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
     if (!row) throw new Error('Account secret does not exist');
-    this.ctx.storage.sql.exec('DELETE FROM account_secret_grants WHERE name = ? AND project_id = ?', name, projectId);
+    const subject = secretRuleSubject({ scope: 'team', name });
+    const stored = this.storedRule(subject);
+    if (stored?.projectRoles.some((entry) => entry.projectId === projectId)) {
+      this.writeRule(subject, { ...stored, projectRoles: stored.projectRoles.filter((entry) => entry.projectId !== projectId) }, input.updatedBy);
+    }
     return this.accountMetadata(row);
+  }
+
+  /** `owner`'s saved logins for fields of `kind` on `origin`, newest first, for the secure-input page. */
+  siteLogins(ownerInput: string, origin: string, kind: string): { credentialId: string; savedAt: string }[] {
+    return this.ctx.storage.sql.exec<{ name: string; updated_at: string }>(
+      "SELECT name, updated_at FROM secrets WHERE scope = 'personal' AND scope_id = ? AND site = ? AND site_kind = ? ORDER BY updated_at DESC, name LIMIT ?",
+      validateOwner(ownerInput), origin, kind, SITE_LOGINS_MAX,
+    ).toArray().map((row) => {
+      const hex = row.name.slice('SITE_'.length).toLowerCase();
+      return { credentialId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`, savedAt: row.updated_at };
+    });
+  }
+
+  /** Saves a value `owner` typed on the secure-input page as their own secret, used only for fields of `kind` on
+   * `origin`, its rule the browser filling it there. Returns its id. */
+  async saveSiteLogin(input: { owner: string; origin: string; kind: string; value: string }): Promise<string> {
+    const owner = validateOwner(input.owner);
+    const credentialId = crypto.randomUUID();
+    const name = siteLoginName(credentialId);
+    await this.putSecret({ scope: 'personal', scopeId: owner, name, value: input.value, updatedBy: owner, site: { origin: input.origin, kind: input.kind } });
+    this.writeRule({ scope: 'personal', scopeId: owner, name, kind: 'secret' },
+      { accountRoles: [], projectRoles: [], whileHolding: false, delivery: { kind: 'autofill', origins: [new URL(input.origin).host] }, shellForbidden: false }, owner);
+    return credentialId;
+  }
+
+  /** `owner`'s saved login `credentialId`, only for the `origin` and `kind` it was saved for; null otherwise. */
+  async openSiteLogin(input: { owner: string; credentialId: string; origin: string; kind: string }): Promise<string | null> {
+    const config = this.config();
+    if (!config) return null;
+    const row = this.ctx.storage.sql.exec<SecretRow>(`SELECT ${SECRET_COLUMNS} FROM secrets WHERE scope = 'personal' AND scope_id = ? AND name = ? AND site = ? AND site_kind = ?`,
+      validateOwner(input.owner), siteLoginName(input.credentialId), input.origin, input.kind).toArray()[0];
+    return row ? open(row, credentialProtocolBase64.decode(config.vault_key)) : null;
   }
 
   /** What `projectId` asks each holder for, each with how many people set their value. */
@@ -752,7 +798,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       return { scope: 'team', name };
     }
     const projectId = validateProjectId(target.projectId);
-    if (!this.row(projectId, name)) throw new Error(`No project secret ${name} exists in that project`);
+    if (!this.secretRow('project', projectId, name)) throw new Error(`No project secret ${name} exists in that project`);
     return { scope: 'project', projectId, name };
   }
 
@@ -760,52 +806,130 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const subject = secretRuleSubject(target);
     const stored = this.ctx.storage.sql.exec<SecretRuleRow>('SELECT rule_json, revision FROM secret_rules WHERE scope = ? AND scope_id = ? AND name = ?', subject.scope, subject.scopeId, subject.name).toArray()[0];
     if (stored) return { rule: SecretRuleSchema.parse(JSON.parse(stored.rule_json)), stored: true, revision: stored.revision };
-    const grants = target.scope === 'team'
-      ? this.ctx.storage.sql.exec<AccountSecretGrantRow>('SELECT name, project_id, project_space_enabled, workspaces_enabled FROM account_secret_grants WHERE name = ? ORDER BY project_id', target.name).toArray()
-        .map((grant) => ({ projectId: grant.project_id, base: grant.project_space_enabled === 1, workspaces: grant.workspaces_enabled === 1 }))
-      : [];
-    return { rule: legacyRule(subject, { roleIds, grants }), stored: false, revision: 0 };
+    return { rule: legacyRule(subject, { roleIds, grants: [] }), stored: false, revision: 0 };
+  }
+
+  private storedRule(subject: SecretSubject): SecretRule | null {
+    const stored = this.ctx.storage.sql.exec<SecretRuleRow>('SELECT rule_json, revision FROM secret_rules WHERE scope = ? AND scope_id = ? AND name = ?', subject.scope, subject.scopeId, subject.name).toArray()[0];
+    return stored ? SecretRuleSchema.parse(JSON.parse(stored.rule_json)) : null;
+  }
+
+  private writeRule(subject: SecretSubject, rule: SecretRule, updatedBy: string): void {
+    this.ctx.storage.sql.exec(`
+      INSERT INTO secret_rules(scope, scope_id, name, rule_json, revision, updated_at, updated_by) VALUES (?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(scope, scope_id, name) DO UPDATE SET rule_json = excluded.rule_json, revision = secret_rules.revision + 1,
+        updated_at = excluded.updated_at, updated_by = excluded.updated_by
+    `, subject.scope, subject.scopeId, subject.name, JSON.stringify(rule), new Date().toISOString(), updatedBy);
+  }
+
+  /** Sets or replaces a secret's value, sealed under its scope at its next revision. Nothing runs between reading the
+   * revision and the write, which `blockConcurrencyWhile` keeps alone. */
+  private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null }): Promise<SecretRow> {
+    const value = validateSecretValue(input.value);
+    const config = this.config();
+    if (!config) throw new Error('Project secrets are not configured');
+    const sealedUnder = input.scope === 'team' ? ACCOUNT_SECRET_SCOPE : input.scope === 'project' ? input.scopeId : `${LOGIN_SECRET_SCOPE}${input.scopeId}`;
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const revision = (this.secretRow(input.scope, input.scopeId, input.name)?.revision ?? 0) + 1;
+      const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), sealedUnder, input.name, revision);
+      return this.ctx.storage.sql.exec<SecretRow>(`
+        INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
+          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+        RETURNING ${SECRET_COLUMNS}
+      `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy).one();
+    });
+  }
+
+  /** The one-time move into `secrets` (TEAMS-DESIGN §17 Q17), on the first start of the release that adds it. Each team
+   * and project secret keeps its name, value and revision; a project secret still wins over a team secret of its name
+   * in its project. Each grant becomes its team secret's rule for that project: today's behaviour (`legacyRule`) when
+   * it has no rule, else its rule kept to the granted projects. The vault's saved site logins become the account
+   * owner's own secrets, filled by the browser on their site. Marked done in `project_secret_config`, it never runs
+   * again; each copy keeps a row already in `secrets`. */
+  private async moveToSecrets(): Promise<void> {
+    const config = this.ctx.storage.sql.exec<{ user_id: string; vault_key: string; secrets_moved_at: string | null }>('SELECT user_id, vault_key, secrets_moved_at FROM project_secret_config WHERE id = 1').toArray()[0];
+    if (!config || config.secrets_moved_at !== null) return;
+    const grants = this.ctx.storage.sql.exec<AccountSecretGrantRow>('SELECT name, project_id, project_space_enabled, workspaces_enabled FROM account_secret_grants ORDER BY name, project_id').toArray();
+    const roleIds = grants.length === 0 ? [] : (await accountObject(this.env.USER_PROJECTS, config.user_id).projectRoles()).map((role) => role.roleId);
+    const owner = config.user_id;
+    const key = credentialProtocolBase64.decode(config.vault_key);
+    const logins = await Promise.all((await accountObject(this.env.CREDENTIALS, config.user_id).siteCredentialsToMove()).map(async (login) => {
+      const name = siteLoginName(login.id);
+      return { ...login, name, sealed: await seal(login.value, key, `${LOGIN_SECRET_SCOPE}${owner}`, name, 1) };
+    }));
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(`
+        INSERT OR IGNORE INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by)
+        SELECT 'team', '', name, sealed_value, revision, NULL, NULL, updated_at, updated_by FROM account_secrets
+      `);
+      this.ctx.storage.sql.exec(`
+        INSERT OR IGNORE INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by)
+        SELECT 'project', project_id, name, sealed_value, revision, NULL, NULL, updated_at, updated_by FROM project_secrets
+      `);
+      for (const { name } of this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM account_secrets').toArray()) {
+        const subject = secretRuleSubject({ scope: 'team', name });
+        const reach = grants.filter((grant) => grant.name === name)
+          .map((grant) => ({ projectId: grant.project_id, base: grant.project_space_enabled === 1, workspaces: grant.workspaces_enabled === 1 }));
+        const stored = this.storedRule(subject);
+        if (stored === null && reach.length === 0) continue;
+        const rule = stored === null ? legacyRule(subject, { roleIds, grants: reach })
+          : reach.reduce((kept, grant) => grantedRule(kept, grant, roleIds), { ...stored, projectRoles: stored.projectRoles.filter((entry) => reach.some((grant) => grant.projectId === entry.projectId)) });
+        if (JSON.stringify(rule) !== JSON.stringify(stored)) this.writeRule(subject, rule, owner);
+      }
+      for (const login of logins) {
+        const kept = this.ctx.storage.sql.exec(`
+          INSERT OR IGNORE INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by) VALUES ('personal', ?, ?, ?, 1, ?, ?, ?, ?)
+        `, owner, login.name, login.sealed, login.origin, login.kind, login.createdAt, owner).rowsWritten > 0;
+        if (kept) {
+          this.writeRule({ scope: 'personal', scopeId: owner, name: login.name, kind: 'secret' },
+            { accountRoles: [], projectRoles: [], whileHolding: false, delivery: { kind: 'autofill', origins: [new URL(login.origin).host] }, shellForbidden: false }, owner);
+        }
+      }
+      this.ctx.storage.sql.exec('UPDATE project_secret_config SET secrets_moved_at = ? WHERE id = 1', new Date().toISOString());
+    });
   }
 
   private config(): { user_id: string; vault_key: string } | undefined {
     return this.ctx.storage.sql.exec<{ user_id: string; vault_key: string }>('SELECT user_id, vault_key FROM project_secret_config WHERE id = 1').toArray()[0];
   }
 
-  private accountRow(name: string): SecretRow | undefined {
-    return this.ctx.storage.sql.exec<SecretRow>('SELECT ? AS project_id, name, sealed_value, revision, updated_at, updated_by FROM account_secrets WHERE name = ?', ACCOUNT_SECRET_SCOPE, name).toArray()[0];
+  private secretRow(scope: 'team' | 'project' | 'personal', scopeId: string, name: string): SecretRow | undefined {
+    return this.ctx.storage.sql.exec<SecretRow>(`SELECT ${SECRET_COLUMNS} FROM secrets WHERE scope = ? AND scope_id = ? AND name = ?`, scope, scopeId, name).toArray()[0];
   }
 
+  private accountRow(name: string): SecretRow | undefined {
+    return this.secretRow('team', '', name);
+  }
+
+  /** A team secret's metadata, its `grants` the projects its rule reaches. */
   private accountMetadata(row: SecretRow): AccountSecretMetadata {
-    const grants = this.ctx.storage.sql.exec<AccountSecretGrantRow>('SELECT project_id, project_space_enabled, workspaces_enabled FROM account_secret_grants WHERE name = ? ORDER BY project_id', row.name).toArray();
+    const reach = this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles ?? [];
     return {
       name: row.name,
       revision: row.revision,
       updatedAt: row.updated_at,
       updatedBy: row.updated_by,
-      grants: grants.map((grant) => ({ projectId: grant.project_id, projectSpaceEnabled: grant.project_space_enabled === 1, workspacesEnabled: grant.workspaces_enabled === 1 })),
+      grants: reach.map((entry) => ({ projectId: entry.projectId, projectSpaceEnabled: entry.applies?.base ?? true, workspacesEnabled: entry.applies?.workspaces ?? true }))
+        .sort((left, right) => left.projectId < right.projectId ? -1 : left.projectId > right.projectId ? 1 : 0),
     };
   }
 
   /** The secrets reaching the place by name, in precedence: `owner`'s own value for the project's ask (null: no
-   * person's), then the project's secret, then a granted team secret. */
+   * person's), then the project's secret, then a team secret whose rule names the project for that place. */
   private effectiveRows(projectId: string, workspaceId: string | null, names: string[], owner: string | null): EffectiveRow[] {
     if (workspaceId !== null && (typeof workspaceId !== 'string' || workspaceId.length === 0)) throw new Error('Secret resolution requires a workspace id or null');
-    const applicability = workspaceId === null ? 'project_space_enabled' : 'workspaces_enabled';
-    const selection = names.length > 0 ? `WHERE name IN (${names.map(() => '?').join(', ')})` : '';
-    const shared = this.ctx.storage.sql.exec<SecretRow>(`
-      SELECT * FROM (
-        SELECT project_id, name, sealed_value, revision, updated_at, updated_by
-        FROM project_secrets WHERE project_id = ?
-        UNION ALL
-        SELECT ?, account.name, account.sealed_value, account.revision, account.updated_at, account.updated_by
-        FROM account_secrets AS account
-        JOIN account_secret_grants AS grants ON grants.name = account.name
-        WHERE grants.project_id = ? AND grants.${applicability} = 1
-          AND NOT EXISTS (SELECT 1 FROM project_secrets AS project WHERE project.project_id = ? AND project.name = account.name)
-      ) ${selection} ORDER BY name
-    `, projectId, ACCOUNT_SECRET_SCOPE, projectId, projectId, ...names).toArray()
-      .map((row): EffectiveRow => ({ scope: row.project_id === ACCOUNT_SECRET_SCOPE ? 'team' : 'project', row }));
-    if (owner === null) return shared;
+    const place = workspaceId === null ? 'base' : 'workspaces';
+    const project = this.scopeRows('project', projectId, names);
+    const shadowed = new Set(project.map((row) => row.name));
+    const team = this.scopeRows('team', '', names).filter((row) => {
+      if (shadowed.has(row.name)) return false;
+      const entry = this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles.find((candidate) => candidate.projectId === projectId);
+      return entry !== undefined && (entry.applies?.[place] ?? true);
+    });
+    const shared = [...project.map((row): EffectiveRow => ({ scope: 'project', row })), ...team.map((row): EffectiveRow => ({ scope: 'team', row }))];
+    const byName = (left: EffectiveRow, right: EffectiveRow) => left.row.name < right.row.name ? -1 : left.row.name > right.row.name ? 1 : 0;
+    if (owner === null) return shared.sort(byName);
     const wanted = new Set(names);
     const sealedUnder = `${PERSONAL_SECRET_SCOPE}${owner}:${projectId}`;
     const personal = this.ctx.storage.sql.exec<PersonalValueRow>(`
@@ -819,14 +943,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       narrowed: row.rule_json === null ? null : SecretRuleSchema.parse(JSON.parse(row.rule_json)),
     }));
     const own = new Set(personal.map((entry) => entry.row.name));
-    return [...personal, ...shared.filter((entry) => !own.has(entry.row.name))].sort((left, right) => left.row.name < right.row.name ? -1 : left.row.name > right.row.name ? 1 : 0);
+    return [...personal, ...shared.filter((entry) => !own.has(entry.row.name))].sort(byName);
   }
 
-  private row(projectId: string, name: string): SecretRow | undefined {
-    return this.ctx.storage.sql.exec<SecretRow>('SELECT project_id, name, sealed_value, revision, updated_at, updated_by FROM project_secrets WHERE project_id = ? AND name = ?', projectId, name).toArray()[0];
-  }
-
-  private rows(projectId: string): SecretRow[] {
-    return this.ctx.storage.sql.exec<SecretRow>('SELECT project_id, name, sealed_value, revision, updated_at, updated_by FROM project_secrets WHERE project_id = ? ORDER BY name', projectId).toArray();
+  /** A scope's secrets by name, all of them when `names` is empty. */
+  private scopeRows(scope: 'team' | 'project', scopeId: string, names: readonly string[]): SecretRow[] {
+    const selection = names.length > 0 ? ` AND name IN (${names.map(() => '?').join(', ')})` : '';
+    return this.ctx.storage.sql.exec<SecretRow>(`SELECT ${SECRET_COLUMNS} FROM secrets WHERE scope = ? AND scope_id = ?${selection} ORDER BY name`, scope, scopeId, ...names).toArray();
   }
 }

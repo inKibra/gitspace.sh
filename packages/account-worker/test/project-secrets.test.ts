@@ -4,6 +4,8 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import type { DeliveredSecret, DeliveryChannel, ProjectSecretsDO, SecretUser } from '../src/project-secrets.js';
 
 const ROLES = ['lead', 'engineer', 'viewer'];
+/** Who grants a team secret to a project, and the project roles a grant gives it. */
+const GRANTED_BY = { roleIds: ROLES, updatedBy: 'p-owner' };
 /** Today's behaviour for a project-a secret: every role there, whoever holds, only to scripts. */
 const PROJECT_A_DEFAULT = {
   rule: { accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ROLES }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false },
@@ -52,12 +54,12 @@ describe('ProjectSecretsDO', () => {
       expect(first).toMatchObject({ name: 'API_TOKEN', revision: 1, updatedBy: 'machine-a', grants: [] });
       expect(instance.listAccount(ROLES)).toEqual([{ ...first, rule: { rule: { ...PROJECT_A_DEFAULT.rule, projectRoles: [] }, stored: false, revision: 0 } }]);
       expect(JSON.stringify(instance.listAccount(ROLES))).not.toContain('account-first-value');
-      const stored = state.storage.sql.exec<{ sealed_value: string }>('SELECT sealed_value FROM account_secrets WHERE name = ?', 'API_TOKEN').one();
+      const stored = state.storage.sql.exec<{ sealed_value: string }>("SELECT sealed_value FROM secrets WHERE scope = 'team' AND name = ?", 'API_TOKEN').one();
       expect(stored.sealed_value).not.toContain('account-first-value');
       expect(new TextDecoder().decode(credentialProtocolBase64.decode(stored.sealed_value))).not.toContain('account-first-value');
       expect(await delivered(instance, 'project-a', [], null)).toEqual({});
 
-      const granted = instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a' });
+      const granted = instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', ...GRANTED_BY });
       expect(granted.grants).toEqual([{ projectId: 'project-a', projectSpaceEnabled: true, workspacesEnabled: true }]);
       expect(await delivered(instance, 'project-a', ['API_TOKEN', 'MISSING'], null)).toEqual({ API_TOKEN: 'account-first-value' });
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({ API_TOKEN: 'account-first-value' });
@@ -67,17 +69,17 @@ describe('ProjectSecretsDO', () => {
       expect(replaced.grants).toEqual(granted.grants);
       expect(await delivered(instance, 'project-a', [], null)).toEqual({ API_TOKEN: 'account-second-value' });
 
-      expect(instance.revokeAccount('API_TOKEN', 'project-a')).toEqual({ ...replaced, grants: [] });
-      expect(instance.revokeAccount('API_TOKEN', 'project-a')).toEqual({ ...replaced, grants: [] });
+      expect(instance.revokeAccount({ name: 'API_TOKEN', projectId: 'project-a', updatedBy: 'p-owner' })).toEqual({ ...replaced, grants: [] });
+      expect(instance.revokeAccount({ name: 'API_TOKEN', projectId: 'project-a', updatedBy: 'p-owner' })).toEqual({ ...replaced, grants: [] });
       expect(instance.listEffective('project-a', null, null)).toEqual([]);
       expect(await delivered(instance, 'project-a', ['API_TOKEN'], null)).toEqual({});
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({});
-      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a' });
+      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', ...GRANTED_BY });
       expect(instance.deleteAccount('API_TOKEN')).toBe(true);
       expect(instance.deleteAccount('API_TOKEN')).toBe(false);
       expect(instance.listAccount(ROLES)).toEqual([]);
-      expect(() => instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a' })).toThrow();
-      expect(() => instance.revokeAccount('API_TOKEN', 'project-a')).toThrow();
+      expect(() => instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', ...GRANTED_BY })).toThrow();
+      expect(() => instance.revokeAccount({ name: 'API_TOKEN', projectId: 'project-a', updatedBy: 'p-owner' })).toThrow();
       await instance.putAccount({ name: 'API_TOKEN', value: 'recreated-value', updatedBy: 'machine-a' });
       expect(await delivered(instance, 'project-a', [], null)).toEqual({});
     });
@@ -88,14 +90,14 @@ describe('ProjectSecretsDO', () => {
     await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       const shared = await instance.putAccount({ name: 'API_TOKEN', value: 'shared-value', updatedBy: 'machine-a' });
-      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', projectSpaceEnabled: false });
+      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', projectSpaceEnabled: false, ...GRANTED_BY });
       expect(await delivered(instance, 'project-a', [], null)).toEqual({});
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({ API_TOKEN: 'shared-value' });
       expect(instance.listEffective('project-a', 'workspace-a', null)).toEqual([{
         name: shared.name, revision: shared.revision, updatedAt: shared.updatedAt, updatedBy: shared.updatedBy,
         source: 'account', projectId: 'project-a',
       }]);
-      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', workspacesEnabled: false });
+      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', workspacesEnabled: false, ...GRANTED_BY });
       expect(await delivered(instance, 'project-a', [], null)).toEqual({ API_TOKEN: 'shared-value' });
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({});
       expect(instance.listEffective('project-a', 'workspace-a', null)).toEqual([]);
@@ -107,7 +109,7 @@ describe('ProjectSecretsDO', () => {
       instance.delete('project-a', 'API_TOKEN');
       expect(await delivered(instance, 'project-a', [], null)).toEqual({ API_TOKEN: 'shared-value' });
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({});
-      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', projectSpaceEnabled: false, workspacesEnabled: false });
+      instance.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', projectSpaceEnabled: false, workspacesEnabled: false, ...GRANTED_BY });
       expect(await delivered(instance, 'project-a', [], null)).toEqual({});
       expect(await delivered(instance, 'project-a', [], 'workspace-a')).toEqual({});
     });
@@ -119,7 +121,7 @@ describe('ProjectSecretsDO', () => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.putAccount({ name: 'API_TOKEN', value: 'shared-value', updatedBy: 'machine-a' });
       await instance.put({ projectId: 'project-a', name: 'API_TOKEN', value: 'project-value', updatedBy: 'machine-a' });
-      state.storage.sql.exec('UPDATE project_secrets SET sealed_value = (SELECT sealed_value FROM account_secrets WHERE name = ?) WHERE project_id = ? AND name = ?', 'API_TOKEN', 'project-a', 'API_TOKEN');
+      state.storage.sql.exec("UPDATE secrets SET sealed_value = (SELECT sealed_value FROM secrets WHERE scope = 'team' AND name = ?) WHERE scope = 'project' AND scope_id = ? AND name = ?", 'API_TOKEN', 'project-a', 'API_TOKEN');
       await expect(delivered(instance, 'project-a', [], null)).rejects.toThrow();
     });
   });
@@ -130,7 +132,7 @@ describe('ProjectSecretsDO', () => {
     const values = ['first-value', 'second-value', 'third-value'];
     const accountWrites = await Promise.all(values.map((value) => stub.putAccount({ name: 'API_TOKEN', value, updatedBy: 'machine-a' })));
     expect(accountWrites.map((row) => row.revision).sort()).toEqual([1, 2, 3]);
-    await stub.grantAccount({ name: 'API_TOKEN', projectId: 'project-a' });
+    await stub.grantAccount({ name: 'API_TOKEN', projectId: 'project-a', ...GRANTED_BY });
     expect(await delivered(stub, 'project-a', [], null)).toEqual({ API_TOKEN: values[accountWrites.findIndex((row) => row.revision === 3)] });
 
     const projectWrites = await Promise.all(values.map((value) => stub.put({ projectId: 'project-a', name: 'API_TOKEN', value, updatedBy: 'machine-a' })));
@@ -147,15 +149,15 @@ describe('ProjectSecretsDO', () => {
     });
   });
 
-  it('reads a secret with no rule as today: every role of each project it reaches, whoever holds, only to scripts', async () => {
+  it('reads a project secret with no rule as today, and a team secret’s grants as its rule: every role of each granted project, whoever holds, only to scripts', async () => {
     const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
     await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-a' });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-b', projectSpaceEnabled: false });
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-b', projectSpaceEnabled: false, ...GRANTED_BY });
       await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
-      expect(instance.resolveRule({ scope: 'team', name: 'shared' }, ROLES)).toEqual({ stored: false, revision: 0, rule: {
+      expect(instance.resolveRule({ scope: 'team', name: 'shared' }, ROLES)).toEqual({ stored: true, revision: 2, rule: {
         accountRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false,
         projectRoles: [{ projectId: 'project-a', roles: ROLES }, { projectId: 'project-b', roles: ROLES, applies: { base: false, workspaces: true } }],
       } });
@@ -198,7 +200,7 @@ describe('ProjectSecretsDO', () => {
     await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-a' });
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
       await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
       for (const projectRole of ROLES) {
         const member = person({ principalId: `p-${projectRole}`, accountRole: 'member', projectRole });
@@ -253,7 +255,7 @@ describe('ProjectSecretsDO', () => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(6)) });
       instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', updatedBy: 'p-lead' });
       await instance.putAccount({ name: 'TOKEN', value: 'team-value', updatedBy: 'owner' });
-      instance.grantAccount({ name: 'TOKEN', projectId: 'project-a' });
+      instance.grantAccount({ name: 'TOKEN', projectId: 'project-a', ...GRANTED_BY });
     }
     const engineer = (holding: boolean, principalId = 'p-eng') => person({ principalId, accountRole: 'member', projectRole: 'engineer', holding });
 
@@ -322,6 +324,146 @@ describe('ProjectSecretsDO', () => {
         await expect(delivered(instance, 'project-a', ['TOKEN'], null, engineer(true))).rejects.toThrow('TOKEN doesn’t reach Crumb’s project space');
         expect(set(null)).toMatchObject({ narrowed: null });
         expect(await delivered(instance, 'project-a', ['TOKEN'], null, engineer(true))).toEqual({ TOKEN: 'own-value' });
+      });
+    });
+  });
+
+  describe('the one-time move into one secrets table', () => {
+    const KEY = new Uint8Array(32).fill(5);
+    const AT = '2026-10-01T09:00:00.000Z';
+    /** Seals `value` as the release before the move did: AES-GCM, the nonce then the ciphertext, bound to `context`. */
+    async function sealedAs(value: string, key: Uint8Array<ArrayBuffer>, context: string): Promise<string> {
+      const nonce = crypto.getRandomValues(new Uint8Array(12));
+      const cryptoKey = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+      const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: new TextEncoder().encode(context) }, cryptoKey, new TextEncoder().encode(value)));
+      const sealed = new Uint8Array(nonce.byteLength + ciphertext.byteLength);
+      sealed.set(nonce);
+      sealed.set(ciphertext, nonce.byteLength);
+      return credentialProtocolBase64.encode(sealed);
+    }
+    /** Starts the object again, as a deploy does; the stub to reach it from then on. */
+    async function restarted(stub: DurableObjectStub<ProjectSecretsDO>): Promise<DurableObjectStub<ProjectSecretsDO>> {
+      await runInDurableObject(stub, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+      return env.PROJECT_SECRETS.get(stub.id);
+    }
+    /** An account as the release before the move left it: Crumb's API_TOKEN (revision 3) granted to project-a and
+     * project-c, which project-a also has as its own; SHARED granted only to project-b's workspaces, with a rule set
+     * before the move that names project-b and project-z; UNGRANTED granted nowhere; project-a's LOCAL. Then a deploy. */
+    async function movedAccount() {
+      const userId = `user-${crypto.randomUUID()}`;
+      const seeded = env.PROJECT_SECRETS.getByName(userId);
+      await runInDurableObject(seeded, async (instance: ProjectSecretsDO, state) => {
+        instance.bootstrap({ userId, vaultKey: credentialProtocolBase64.encode(KEY) });
+        const sql = state.storage.sql;
+        // The release before the move had no marker.
+        sql.exec('UPDATE project_secret_config SET secrets_moved_at = NULL');
+        for (const [name, value, revision] of [['API_TOKEN', 'team-token', 3], ['SHARED', 'team-shared', 1], ['UNGRANTED', 'nowhere', 1]] as const) {
+          sql.exec('INSERT INTO account_secrets(name, sealed_value, revision, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)', name, await sealedAs(value, KEY, `account:\n${name}\n${revision}`), revision, AT, 'p-owner');
+        }
+        for (const [name, projectId, base, workspaces] of [['API_TOKEN', 'project-a', 1, 1], ['API_TOKEN', 'project-c', 1, 1], ['SHARED', 'project-b', 0, 1]] as const) {
+          sql.exec('INSERT INTO account_secret_grants(name, project_id, project_space_enabled, workspaces_enabled) VALUES (?, ?, ?, ?)', name, projectId, base, workspaces);
+        }
+        for (const [name, value, revision] of [['API_TOKEN', 'project-token', 2], ['LOCAL', 'local-value', 1]] as const) {
+          sql.exec('INSERT INTO project_secrets(project_id, name, sealed_value, revision, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)', 'project-a', name, await sealedAs(value, KEY, `project-a\n${name}\n${revision}`), revision, AT, 'p-lead');
+        }
+        const earlier = { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: 'project-b', roles: ['lead'] }, { projectId: 'project-z', roles: ['lead'] }], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false };
+        sql.exec("INSERT INTO secret_rules(scope, scope_id, name, rule_json, revision, updated_at, updated_by) VALUES ('team', '', 'SHARED', ?, 1, ?, 'p-owner')", JSON.stringify(earlier), AT);
+      });
+      const stub = await restarted(seeded);
+      const roleIds = (await env.USER_PROJECTS.getByName(userId).projectRoles()).map((role) => role.roleId);
+      return { userId, stub, roleIds };
+    }
+
+    it('keeps every team and project secret’s name, value and revision, and leaves the old tables as they were', async () => {
+      const { stub, roleIds } = await movedAccount();
+      expect((await stub.listAccount(roleIds)).map((secret) => [secret.name, secret.revision, secret.updatedAt, secret.updatedBy]))
+        .toEqual([['API_TOKEN', 3, AT, 'p-owner'], ['SHARED', 1, AT, 'p-owner'], ['UNGRANTED', 1, AT, 'p-owner']]);
+      expect((await stub.list('project-a', roleIds)).map((secret) => [secret.name, secret.revision, secret.updatedBy])).toEqual([['API_TOKEN', 2, 'p-lead'], ['LOCAL', 1, 'p-lead']]);
+      expect(await delivered(stub, 'project-a', [], null)).toEqual({ API_TOKEN: 'project-token', LOCAL: 'local-value' });
+      expect(await delivered(stub, 'project-c', [], null)).toEqual({ API_TOKEN: 'team-token' });
+      expect(await delivered(stub, 'project-b', [], 'workspace-b', person({ holding: true }))).toEqual({ SHARED: 'team-shared' });
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.storage.sql.exec<{ rows: number }>('SELECT (SELECT COUNT(*) FROM account_secrets) + (SELECT COUNT(*) FROM account_secret_grants) + (SELECT COUNT(*) FROM project_secrets) AS rows').one().rows).toBe(8);
+      });
+    });
+
+    it('turns each grant into its team secret’s rule for that project, keeping a rule set earlier to the granted projects', async () => {
+      const { stub, roleIds } = await movedAccount();
+      expect(await stub.resolveRule({ scope: 'team', name: 'API_TOKEN' }, roleIds)).toEqual({ stored: true, revision: 1, rule: {
+        accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: roleIds }, { projectId: 'project-c', roles: roleIds }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false,
+      } });
+      expect(await stub.resolveRule({ scope: 'team', name: 'SHARED' }, roleIds)).toEqual({ stored: true, revision: 2, rule: {
+        accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: 'project-b', roles: ['lead'], applies: { base: false, workspaces: true } }], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false,
+      } });
+      expect(await stub.resolveRule({ scope: 'team', name: 'UNGRANTED' }, roleIds)).toMatchObject({ stored: false, rule: { projectRoles: [] } });
+      expect((await stub.listAccount(roleIds)).map((secret) => [secret.name, secret.grants])).toEqual([
+        ['API_TOKEN', [{ projectId: 'project-a', projectSpaceEnabled: true, workspacesEnabled: true }, { projectId: 'project-c', projectSpaceEnabled: true, workspacesEnabled: true }]],
+        ['SHARED', [{ projectId: 'project-b', projectSpaceEnabled: false, workspacesEnabled: true }]],
+        ['UNGRANTED', []],
+      ]);
+      const holder = person({ holding: true });
+      expect(await delivered(stub, 'project-b', [], null, holder)).toEqual({});
+      expect(await delivered(stub, 'project-z', [], 'workspace-z', holder)).toEqual({});
+      expect(await delivered(stub, 'project-d', ['UNGRANTED'], null, holder)).toEqual({});
+    });
+
+    it('keeps the project’s own secret first where a team secret has its name', async () => {
+      const { stub } = await movedAccount();
+      expect((await stub.materialize({ projectId: 'project-a', names: ['API_TOKEN'], workspaceId: null, user: person(), channel: 'script' })))
+        .toEqual([{ name: 'API_TOKEN', scope: 'project', value: 'project-token' }]);
+      expect((await stub.listEffective('project-a', null, null)).map((secret) => [secret.name, secret.source])).toEqual([['API_TOKEN', 'project'], ['LOCAL', 'project']]);
+      expect((await stub.materialize({ projectId: 'project-c', names: ['API_TOKEN'], workspaceId: null, user: person(), channel: 'script' })))
+        .toEqual([{ name: 'API_TOKEN', scope: 'team', value: 'team-token' }]);
+      expect(await stub.delete('project-a', 'API_TOKEN')).toBe(true);
+      expect(await delivered(stub, 'project-a', ['API_TOKEN'], null)).toEqual({ API_TOKEN: 'team-token' });
+    });
+
+    it('runs once: a re-run changes nothing, and what changed after the move stays changed', async () => {
+      const moved = await movedAccount();
+      let { stub } = moved;
+      const snapshot = () => runInDurableObject(stub, (_instance, state) => [
+        state.storage.sql.exec('SELECT * FROM secrets ORDER BY scope, scope_id, name').toArray(),
+        state.storage.sql.exec('SELECT * FROM secret_rules ORDER BY scope, scope_id, name').toArray(),
+      ]);
+      const once = await snapshot();
+      await runInDurableObject(stub, (_instance, state) => { state.storage.sql.exec('UPDATE project_secret_config SET secrets_moved_at = NULL'); });
+      stub = await restarted(stub);
+      expect(await snapshot()).toEqual(once);
+
+      await stub.putAccount({ name: 'API_TOKEN', value: 'rotated-token', updatedBy: 'p-owner' });
+      expect(await stub.deleteAccount('SHARED')).toBe(true);
+      stub = await restarted(stub);
+      expect(await delivered(stub, 'project-c', [], null)).toEqual({ API_TOKEN: 'rotated-token' });
+      expect((await stub.listAccount(moved.roleIds)).map((secret) => secret.name)).toEqual(['API_TOKEN', 'UNGRANTED']);
+    });
+
+    it('moves the vault’s saved site logins into the owner’s own secrets, still offered and filled on their site only', async () => {
+      const userId = `user-${crypto.randomUUID()}`;
+      const seeded = env.PROJECT_SECRETS.getByName(userId);
+      await runInDurableObject(seeded, (instance: ProjectSecretsDO, state) => {
+        instance.bootstrap({ userId, vaultKey: credentialProtocolBase64.encode(KEY) });
+        state.storage.sql.exec('UPDATE project_secret_config SET secrets_moved_at = NULL');
+      });
+      const vaultKey = new Uint8Array(32).fill(8);
+      const vault = env.CREDENTIALS.getByName(userId);
+      await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(vaultKey) });
+      const origin = 'https://accounts.example.com';
+      const id = crypto.randomUUID();
+      await runInDurableObject(vault, async (_instance, state) => {
+        const owner = `operator/${userId}`;
+        state.storage.sql.exec('INSERT INTO site_credentials(id, owner, origin, kind, sealed_value, created_at, created_by, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          id, owner, origin, 'password', await sealedAs('saved-password', vaultKey, JSON.stringify(['site-credential/v1', id, owner, origin, 'password'])), AT, 'browser-1', 'request-1');
+      });
+      const stub = await restarted(seeded);
+      expect(await stub.siteLogins(userId, origin, 'password')).toEqual([{ credentialId: id, savedAt: AT }]);
+      expect(await vault.siteCredentials(origin, 'password')).toEqual([{ credentialId: id, savedAt: AT }]);
+      expect(await vault.openSiteCredential(id, origin, 'password')).toBe('saved-password');
+      expect(await stub.openSiteLogin({ owner: userId, credentialId: id, origin, kind: 'password' })).toBe('saved-password');
+      expect(await stub.openSiteLogin({ owner: userId, credentialId: id, origin: 'https://other.example', kind: 'password' })).toBeNull();
+      expect(await stub.openSiteLogin({ owner: 'p-someone-else', credentialId: id, origin, kind: 'password' })).toBeNull();
+      await runInDurableObject(stub, (_instance, state) => {
+        const rule = state.storage.sql.exec<{ rule_json: string }>("SELECT rule_json FROM secret_rules WHERE scope = 'personal' AND scope_id = ?", userId).one();
+        expect(JSON.parse(rule.rule_json)).toMatchObject({ delivery: { kind: 'autofill', origins: ['accounts.example.com'] } });
       });
     });
   });

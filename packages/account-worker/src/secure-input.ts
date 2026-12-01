@@ -5,6 +5,7 @@ import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-auth
 import { stepUpConfirmation } from './passkeys.js';
 import { runtimeBrowserSigning, type RuntimeBrowserKeyStorage, type RuntimeBrowserSigningEnvironment } from './runtime-browser.js';
 import type { ActingPerson } from './acting-person.js';
+import { acrossRelease } from './release-worker.js';
 import { recordUses, secretUser } from './secret-delivery.js';
 
 /**
@@ -170,7 +171,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   });
   if (page.op === 'view') {
     return success({ id: record.id, state, workspace: asked.workspace, purpose: asked.purpose, origin: asked.origin, kind: asked.kind, source: asked.source, browser: asked.browser, title: asked.title, expiresAt: asked.expiresAt,
-      saved: state === 'open' ? await vault.siteCredentials(asked.origin, asked.kind) : [],
+      saved: state === 'open' ? await acrossRelease(() => secrets.siteLogins(signedIn.principalId, asked.origin, asked.kind)) : [],
       asks: state === 'open' ? (await autofillAsks()).map((ask) => ({ name: ask.name, description: ask.description })) : [] });
   }
   if (state !== 'open') return failure(REFUSED[state].status, REFUSED[state].code, REFUSED[state].message);
@@ -188,7 +189,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
     await vault.auditSiteCredential({ ...audit, event: 'declined', credentialId: null, detail: null });
     return success({ outcome: 'declined', reason });
   }
-  const value = page.op === 'submit' ? page.value : await vault.openSiteCredential(page.credentialId, asked.origin, asked.kind);
+  const value = page.op === 'submit' ? page.value : await acrossRelease(() => secrets.openSiteLogin({ owner: signedIn.principalId, credentialId: page.credentialId, origin: asked.origin, kind: asked.kind }));
   if (value === null) return failure(404, 'SECURE_INPUT_SAVED_UNKNOWN', `No value is saved under that id for ${asked.origin}`);
   const saveAs = page.op === 'submit' ? page.saveAs ?? null : null;
   if (saveAs !== null && !(await autofillAsks()).some((ask) => ask.name === saveAs)) return failure(400, 'SECURE_INPUT_SAVE_AS_UNKNOWN', `The project doesn’t ask you for ${saveAs} with browser autofill on ${new URL(asked.origin).host}`);
@@ -202,7 +203,10 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   }
   await vault.auditSiteCredential({ ...audit, event: 'filled', credentialId, detail: null });
   const save = page.op === 'submit' && page.save;
-  if (save) await vault.saveSiteCredential({ ...audit, kind: asked.kind, value });
+  if (save) {
+    const saved = await acrossRelease(() => secrets.saveSiteLogin({ owner: signedIn.principalId, origin: asked.origin, kind: asked.kind, value }));
+    await vault.auditSiteCredential({ ...audit, event: 'saved', credentialId: saved, detail: null });
+  }
   if (saveAs !== null) {
     await secrets.putPersonal({ owner: signedIn.principalId, projectId: record.projectId, name: saveAs, value });
     await vault.auditSiteCredential({ ...audit, event: 'saved', credentialId: null, detail: `Saved as their own ${saveAs}` });

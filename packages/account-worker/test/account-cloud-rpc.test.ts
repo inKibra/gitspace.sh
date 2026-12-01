@@ -2915,11 +2915,12 @@ describe('team management', () => {
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Shell delivery is forbidden for DEPLOY_KEY');
 
       const team = { scope: 'team', name: 'SHARED' };
-      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: false, rule: { projectRoles: [{ projectId }] } });
+      // Its grant to the project is its rule there.
+      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 1, rule: { projectRoles: [{ projectId }] } });
       const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
       expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your account role (Member) can\'t manage team secrets' } }) });
-      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 1 });
-      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 2 });
+      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 2 });
+      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 3 });
       expect(await ruleRows(from)).toEqual([
         [lead.principalId, projectId, 'DEPLOY_KEY', 'root'],
         [admin.principalId, projectId, 'DEPLOY_KEY', 'root'],
