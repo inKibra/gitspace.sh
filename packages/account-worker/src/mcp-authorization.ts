@@ -102,8 +102,9 @@ export interface McpAuthorizationHost {
   consumeStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }): CredentialVaultResult<StepUpGrant>;
   /** The client device for `invite`, its key sealed in the vault (`CredentialVaultDO.mintMcpClient`). */
   mintClient(invite: SignedDeviceInvite, label: string, vaultKey: string): Promise<{ binding: DeviceBinding; sealedKey: string }>;
-  /** Enrolls the client and records its connection (`CredentialVaultDO.recordMcpConnection`); inside a transaction. */
-  recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null }): CredentialVaultResult<{ connectionId: string }>;
+  /** Enrolls the client and records its connection as `principalId`'s (`CredentialVaultDO.recordMcpConnection`); inside
+   * a transaction. */
+  recordConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }>;
   revokeDevice(deviceId: string): void;
 }
 
@@ -434,7 +435,7 @@ export class McpAuthorizationVault {
         confirmedWith = stepUpConfirmation(stepped.value);
       }
       const recorded = this.host.recordConnection({
-        invite, binding, sealedKey, label, tokenHash: null,
+        invite, binding, sealedKey, label, tokenHash: null, principalId: again.value.principalId,
         oauth: JSON.stringify({ client: request.client, redirectHost: new URL(request.redirectUri).host }),
       });
       if (recorded.status === 'error') return recorded;

@@ -694,7 +694,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         );
         CREATE TABLE IF NOT EXISTS mcp_connections (
           id TEXT PRIMARY KEY, label TEXT NOT NULL, device_id TEXT NOT NULL, sealed_key TEXT NOT NULL,
-          token_hash TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, oauth_json TEXT
+          token_hash TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, oauth_json TEXT, principal_id TEXT
         );
         CREATE TABLE IF NOT EXISTS mcp_access_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
@@ -860,6 +860,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           if (legacy) this.ctx.storage.sql.exec('INSERT OR REPLACE INTO mcp_access_revision(id, revision) VALUES (1, ?)', legacy.revision);
           this.ctx.storage.sql.exec('DROP TABLE mcp_access');
         });
+      }
+      // A connection names its person; older rows hold none until `fillMcpConnectionPrincipals` fills them.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'principal_id')) {
+        this.ctx.storage.sql.exec('ALTER TABLE mcp_connections ADD COLUMN principal_id TEXT');
       }
       // Google Antigravity and Gemini CLI sign-ins were removed (Google suspends accounts using them from other tools):
       // their stored credentials, sign-ins in progress and account records are deleted.
@@ -1878,9 +1882,22 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('INSERT INTO mcp_access_revision(id, revision) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET revision = revision + 1');
   }
 
-  private mcpAccessView(): McpAccessView {
+  /** Fills `principal_id` on connections from before it: their client device's author, or the first Owner (the
+   * account id), who held every connection then, when no registry names the device. */
+  private fillMcpConnectionPrincipals(): void {
+    const rows = this.ctx.storage.sql.exec<{ id: string; device_id: string }>('SELECT id, device_id FROM mcp_connections WHERE principal_id IS NULL').toArray();
+    if (!rows.length) return;
+    const verifier = this.verifier();
+    for (const row of rows) {
+      const author = verifier.authorPrincipal(row.device_id);
+      this.ctx.storage.sql.exec('UPDATE mcp_connections SET principal_id = ? WHERE id = ?', author === row.device_id ? this.env.ACCOUNT_ID : author, row.id);
+    }
+  }
+
+  /** `principalId`'s own connections: Owners and Admins revoke others' through People (`revokePrincipalCredential`). */
+  private mcpAccessView(principalId: string): McpAccessView {
     const rows = this.ctx.storage.sql.exec<{ id: string; label: string; device_id: string; created_at: string; updated_at: string; oauth_json: string | null }>(
-      'SELECT id, label, device_id, created_at, updated_at, oauth_json FROM mcp_connections ORDER BY created_at, id',
+      'SELECT id, label, device_id, created_at, updated_at, oauth_json FROM mcp_connections WHERE principal_id = ? ORDER BY created_at, id', principalId,
     ).toArray();
     return {
       revision: this.mcpAccessRevision(), endpoint: new URL('/mcp', this.env.ACCOUNT_URL).href,
@@ -1914,13 +1931,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Enrolls a minted MCP client and records its connection: a bearer's hash for a token connection, the client for an
    * OAuth one. Advances the revision. Run inside a transaction. */
-  private recordMcpConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null }): CredentialVaultResult<{ connectionId: string }> {
+  private recordMcpConnection(input: { invite: SignedDeviceInvite; binding: DeviceBinding; sealedKey: string; label: string; tokenHash: string | null; oauth: string | null; principalId: string }): CredentialVaultResult<{ connectionId: string }> {
     const enrolled = this.enrollDevice({ invite: input.invite, binding: input.binding });
     if (enrolled.status === 'error') return enrolled;
     const connectionId = crypto.randomUUID();
     const now = new Date().toISOString();
-    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth);
+    this.ctx.storage.sql.exec('INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, principal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      connectionId, input.label, input.binding.deviceId, input.sealedKey, input.tokenHash, now, now, input.oauth, input.principalId);
     this.advanceMcpAccessRevision();
     return { status: 'ok', value: { connectionId } };
   }
@@ -1937,7 +1954,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
-    if (input.operation === 'status') return { status: 'ok', value: this.mcpAccessView() };
+    this.fillMcpConnectionPrincipals();
+    if (input.operation === 'status') return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
     // The body passed its operation's schema above; each branch reads it typed.
     const create = input.operation === 'create' ? mcpAccessCreateRequestSchema.parse(raw) : null;
     const change = input.operation === 'create' ? null : mcpAccessConnectionRequestSchema.parse(raw);
@@ -1966,14 +1984,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           if (stepped.status === 'error') return stepped;
           confirmedWith = stepUpConfirmation(stepped.value);
         }
-        const recorded = this.recordMcpConnection({ invite, binding, sealedKey, label, tokenHash, oauth: null });
+        const recorded = this.recordMcpConnection({ invite, binding, sealedKey, label, tokenHash, oauth: null, principalId: authorized.value.principalId });
         if (recorded.status === 'error') return recorded;
         this.audit({ actor: authorized.value.principalId, action: 'mcp-token.create', subject: authorized.value.principalId, detail: { connectionId: recorded.value.connectionId, deviceId: binding.deviceId, label, capabilities: [...invite.invite.capabilities] }, confirmedWith });
-        return { status: 'ok', value: { ...this.mcpAccessView(), token, connectionId: recorded.value.connectionId } };
+        return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), token, connectionId: recorded.value.connectionId } };
       });
     }
     if (!change) return publicError('INVALID_MCP_ACCESS', 'MCP access request is invalid');
-    const row = this.ctx.storage.sql.exec<{ id: string; device_id: string; oauth_json: string | null }>('SELECT id, device_id, oauth_json FROM mcp_connections WHERE id = ?', change.connectionId).toArray()[0];
+    const row = this.ctx.storage.sql.exec<{ id: string; device_id: string; oauth_json: string | null }>('SELECT id, device_id, oauth_json FROM mcp_connections WHERE id = ? AND principal_id = ?', change.connectionId, authorized.value.principalId).toArray()[0];
+    // Another person's connection reads as missing: Owners and Admins revoke it through People.
     if (!row) return publicError('MCP_NOT_FOUND', 'That MCP connection no longer exists; reload');
     if (input.operation === 'rotate') {
       if (row.oauth_json !== null) return publicError('MCP_OAUTH_CONNECTION', 'This connection signs in with OAuth and has no token to rotate: remove it, then connect the client again');
@@ -1986,7 +2005,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return this.ctx.storage.transactionSync((): McpAccessResult => {
         this.ctx.storage.sql.exec('UPDATE mcp_connections SET token_hash = ?, updated_at = ? WHERE id = ?', tokenHash, new Date().toISOString(), row.id);
         this.advanceMcpAccessRevision();
-        return { status: 'ok', value: { ...this.mcpAccessView(), token, connectionId: row.id } };
+        return { status: 'ok', value: { ...this.mcpAccessView(authorized.value.principalId), token, connectionId: row.id } };
       });
     }
     const result = this.ctx.storage.transactionSync((): McpAccessResult => {
@@ -1994,7 +2013,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM mcp_connections WHERE id = ?', row.id);
       this.ctx.storage.sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', row.id);
       this.advanceMcpAccessRevision();
-      return { status: 'ok', value: this.mcpAccessView() };
+      return { status: 'ok', value: this.mcpAccessView(authorized.value.principalId) };
     });
     if (result.status === 'ok') await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(row.device_id);
     return result;

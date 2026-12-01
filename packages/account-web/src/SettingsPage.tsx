@@ -669,7 +669,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
   const revokesOAuth = action?.kind === 'disable' && action.connection.oauth !== null;
   return <Group title="MCP">
     <SettingRows>
-      <SettingRow title="GitSpace MCP" description="Connect MCP clients over Streamable HTTP. Each connection has its own token, permissions, and revocation. Apps that sign in with OAuth (Claude, ChatGPT, Claude Code) only need the endpoint: they ask you to allow them here.">
+      <SettingRow title="GitSpace MCP" description="Your MCP clients, connected over Streamable HTTP. Each acts as you and has its own token, permissions, and revocation; others’ clients are not listed here (Owners and Admins revoke them in People). Apps that sign in with OAuth (Claude, ChatGPT, Claude Code) only need the endpoint: they ask you to allow them here.">
         {loading ? <Badge color="gray">Loading…</Badge> : view ? null : <Badge color="gray">Unavailable</Badge>}
       </SettingRow>
       {view ? <SettingRow title="Endpoint" description={view.endpoint}>{null}</SettingRow> : null}

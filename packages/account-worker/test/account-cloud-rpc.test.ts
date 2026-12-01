@@ -1,7 +1,8 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
+import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
 import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directory';
@@ -2637,6 +2638,48 @@ describe('team management', () => {
       ['credential.revoke', admin.principalId, member.principalId],
       ['credential.revoke', admin.principalId, member.principalId],
     ]);
+  });
+
+  it('shows and changes only a person’s own MCP clients in Settings, while People › revoke still removes another’s', async () => {
+    const owner = await account(capabilities);
+    await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).setHandle('bootstrap', 0, env.TENANT_ID);
+    const admin = await person('admin');
+    const maya = await person('member');
+    const rina = await person('member', true);
+    // Rina's clients, recorded before connections named their person: each device's author is Rina.
+    for (const [connectionId, label] of [['sketch', 'Sketch CLI'], ['draft', 'Draft CLI']]) {
+      const clientKey = crypto.getRandomValues(new Uint8Array(32));
+      const clientInvite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'MCP', scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: env.ACCOUNT_URL },
+        rina.signingPrivateKey, { kind: 'device', deviceId: rina.deviceId });
+      const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
+      expect(await rina.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
+      await runInDurableObject(rina.vault, (_instance, state) => {
+        state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json) VALUES (?, ?, ?, 'sealed', NULL, ?, ?, NULL)", connectionId, label, client.deviceId, new Date().toISOString(), new Date().toISOString());
+      });
+    }
+    const settings = async (from: Caller, operation: 'status' | 'disable', payload: object = {}) => {
+      const path = `/v1/mcp-access/${operation}`;
+      const body = new TextEncoder().encode(JSON.stringify({ userId: env.ACCOUNT_ID, ...payload }));
+      const response = await SELF.fetch(new Request(new URL(path, env.ACCOUNT_URL), { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.signingPrivateKey, method: 'POST', path, body }) } }));
+      return { status: response.status, result: mcpAccessResultSchema.parse(await response.json()) };
+    };
+    const connectionsOf = async (from: Caller) => {
+      const { result } = await settings(from, 'status');
+      return result.status === 'ok' ? result.value.connections.map((connection) => connection.connectionId).toSorted() : result.error.message;
+    };
+
+    expect(await connectionsOf(rina)).toEqual(['draft', 'sketch']);
+    expect(await connectionsOf(maya)).toEqual([]);
+    expect(await connectionsOf(admin)).toEqual([]);
+    expect(await connectionsOf(owner)).toEqual([]);
+    const { result: status } = await settings(maya, 'status');
+    const revision = status.status === 'ok' ? status.value.revision : -1;
+    expect(await settings(maya, 'disable', { connectionId: 'sketch', expectedRevision: revision })).toMatchObject({ status: 404, result: { status: 'error', error: { code: 'MCP_NOT_FOUND' } } });
+    expect(await connectionsOf(rina)).toEqual(['draft', 'sketch']);
+
+    await value(admin, 'people.revoke', { principalId: rina.principalId, kind: 'mcp-client', id: 'sketch' });
+    await value(owner, 'people.revoke', { principalId: rina.principalId, kind: 'mcp-client', id: 'draft' });
+    expect(await connectionsOf(rina)).toEqual([]);
   });
 
   it('shows full presence only to people sharing a project, else online or offline, and records a device\'s use once per five minutes', async () => {
