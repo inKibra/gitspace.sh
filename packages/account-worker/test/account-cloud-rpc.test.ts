@@ -410,6 +410,72 @@ describe('Inspector administrative authority', () => {
   });
 });
 
+describe('the people the Inspector names', () => {
+  /** The owner's browser, a device the owner used before records named principals, and a member's browser. */
+  async function people() {
+    const owner = await account();
+    const retired = await account();
+    const member = await account();
+    await runInDurableObject(member.vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at) VALUES ('member', 'person', 'Member', 1)");
+      state.storage.sql.exec("INSERT INTO device_principal(device_id, principal_id) VALUES (?, 'member')", member.deviceId);
+    });
+    invalidateDeviceAuthority();
+    return { owner, retired, member };
+  }
+
+  it('tells each browser the principal it acts as and the account owner\'s', async () => {
+    const { owner, member } = await people();
+    for (const [actor, principalId] of [[owner, owner.userId], [member, 'member']] as const) {
+      expect(parse(await (await SELF.fetch(actor.request(single('settings.state')))).text())).toMatchObject({ status: 'ok', value: { accountId: owner.userId, principalId } });
+    }
+  });
+
+  it('names a person by their principal where a device of theirs wrote before records named principals, and keeps another principal apart', async () => {
+    const { owner, retired, member } = await people();
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    everyCommitInCloud();
+    const identity = { projectId, spaceId };
+    const invoke = async (actor: typeof owner, path: string, input: unknown) => parse(await (await SELF.fetch(actor.request(single(path, { expectedGeneration: 0, input })))).text());
+    const read = async (path: string) => parse(await (await SELF.fetch(owner.request(single(path, { spaceId, expectedGeneration: 0 })))).text());
+    const requirement = (id: string) => ({ id, title: id, description: '', required: true, status: 'review', workflowNodeId: null, criterionId: null, evidence: [] });
+    expect(await invoke(owner, 'inspector.goal.put', { ...identity, expectedRevision: 0, goal: { id: 'goal', title: 'Goal', summary: '', phase: 'review', updatedBy: 'author', requirements: ['by-owner', 'by-retired', 'by-member'].map(requirement) } })).toMatchObject({ status: 'ok' });
+    expect(await invoke(owner, 'inspector.requirement.setAcceptance', { ...identity, expectedRevision: 1, requirementId: 'by-owner', accepted: true })).toMatchObject({ status: 'ok' });
+    expect(await invoke(member, 'inspector.requirement.setAcceptance', { ...identity, expectedRevision: 2, requirementId: 'by-member', accepted: true })).toMatchObject({ status: 'ok' });
+    const headCommit = 'a'.repeat(40);
+    expect(await invoke(owner, 'inspector.guide.put', { ...identity, expectedRevision: 0, guide: { headCommit, baseRef: 'main', baseCommit: 'b'.repeat(40), title: 'Review', createdBy: 'narrator', sections: [{ id: 'section', title: 'Change', kind: 'behavior', explanation: 'Changed', why: '', exhibits: [], requirementIds: [] }] } })).toMatchObject({ status: 'ok' });
+    expect(await invoke(member, 'inspector.guide.markSectionRead', { ...identity, revision: 1, headCommit, reviewerId: member.deviceId, sectionId: 'section' })).toMatchObject({ status: 'ok' });
+    // An earlier worker recorded the retired device's acceptance, guide read and approval under its own ID.
+    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([owner.userId, projectId, spaceId]));
+    await runInDurableObject(context, (_instance, state) => {
+      state.storage.sql.exec("UPDATE inspector_goal_requirements SET acceptance_json = ? WHERE requirement_id = 'by-retired'", JSON.stringify({ acceptedBy: retired.deviceId, acceptedAt: '2026-11-01T00:00:00.000Z' }));
+      state.storage.sql.exec("INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (1, ?, ?, 'approved', NULL, '2026-11-01T00:00:00.000Z')", headCommit, retired.deviceId);
+      state.storage.sql.exec("INSERT INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (1, ?, 'section', '2026-11-01T00:00:00.000Z')", retired.deviceId);
+    });
+    // Decisions by the owner, the retired device, the member, and an agent, whose ID names no device.
+    for (const [id, createdBy] of [['by-owner', owner.userId], ['by-retired', retired.deviceId], ['by-member', 'member'], ['by-agent', 'conversation:main']] as const) {
+      await context.appendJournalEntry({ ...identity, id, kind: 'decision', phase: 'review', title: id, body: '', outcome: null, decisions: [], evidence: [], createdBy });
+    }
+    // Acceptances journal decisions of their own; these are the ones written above.
+    const decided = (entries: readonly { id: string; createdBy: string }[]) => entries.filter((entry) => entry.id.startsWith('by-')).map((entry) => [entry.id, entry.createdBy]);
+    const named = [['by-owner', owner.userId], ['by-retired', owner.userId], ['by-member', 'member'], ['by-agent', 'conversation:main']];
+
+    const overview = await read('inspector.overview');
+    expect(overview).toMatchObject({ status: 'ok' });
+    expect(overview.value.goal.requirements.map((entry: { id: string; acceptedBy: string }) => [entry.id, entry.acceptedBy])).toEqual([['by-owner', owner.userId], ['by-retired', owner.userId], ['by-member', 'member']]);
+    expect(decided(overview.value.journal.recent)).toEqual([...named].reverse());
+    expect(overview.value.changeGuide.reviewerStates).toHaveLength(2);
+    expect(overview.value.changeGuide.reviewerStates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ reviewerId: owner.userId, decision: 'approved', readSectionIds: ['section'] }),
+      expect.objectContaining({ reviewerId: 'member', readSectionIds: ['section'] }),
+    ]));
+    const journal = await read('inspector.journal.list');
+    expect(decided(journal.value)).toEqual(named);
+    const [revision] = (await read('inspector.guide.revisions')).value;
+    expect([...revision.readerIds].sort()).toEqual([owner.userId, 'member'].sort());
+  });
+});
+
 describe('deciding as the person', () => {
   it('admits a decision only from a browser or a client granted operator.decide, command by command', async () => {
     const administrator = await account(['rpc.read', 'rpc.write', 'session.prompt', 'account.admin'], 'client');

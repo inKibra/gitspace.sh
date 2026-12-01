@@ -8,7 +8,7 @@ import { emptyLifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import type * as Synchronization from './SynchronizationProvider.js';
 import type { WorkspaceView } from './GitSpaceShell.js';
-import { LiveInspector } from './LiveApp.js';
+import { LiveInspector, RuntimeInspector } from './LiveApp.js';
 import { Toasts } from './toasts.js';
 import { RuntimeSnapshotSchema, SessionControlSchema } from '@gitspace/protocol-runtime';
 import type { InspectorProps } from './inspector/Inspector.js';
@@ -17,10 +17,12 @@ type Read = { state: 'success'; value: unknown; fetch: 'idle'; refetch: () => Pr
 // result-rpc keeps one cache entry per procedure and input: an unchanged request keeps serving the same accepted value.
 const queries = vi.hoisted(() => new Map<string, Read>());
 const runtimeSession = vi.hoisted(() => vi.fn());
+const markSectionRead = vi.hoisted(() => vi.fn());
+const viewer = vi.hoisted((): { current: Synchronization.Viewer | null } => ({ current: null }));
 vi.mock('./rpc-client.js', () => ({
   homeRpcUrl: '/rpc',
   rpcClient: {
-    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, review: { list: 'threads' } },
+    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, review: { list: 'threads' }, guide: { markSectionRead } },
     automations: { list: 'automations', exceptions: { list: 'automation-exceptions' } },
     environment: { get: 'environment' },
     runtime: { snapshot: 'snapshot', session: runtimeSession },
@@ -37,11 +39,12 @@ vi.mock('./SynchronizationProvider.js', async () => ({
   useAccountMachines: () => ({ state: 'pending', refetch: async () => {} }),
   useProjectChanges: () => null,
   useEnvironmentSynchronization: () => ({ value: undefined }),
+  useViewer: () => viewer.current,
   useEventRefresh: (await vi.importActual<typeof Synchronization>('./SynchronizationProvider.js')).useEventRefresh,
 }));
 vi.mock('./useRepositoryTree.js', () => ({ useRepositoryTree: () => ({ state: 'pending', fetch: 'idle', refetch: async () => {} }) }));
 vi.mock('./environment/EnvironmentView.js', () => ({ EnvironmentView: () => <p>Environment ready</p> }));
-vi.mock('./inspector/index.js', () => ({ Inspector: ({ overview: shown, environment, usage }: Pick<InspectorProps, 'overview' | 'environment' | 'usage'>) => <><p>Inspector overview for {shown.spaceId}</p>{environment?.(() => {}, () => {})}<button onClick={usage.load}>Load usage</button>{usage.report ? <p>Session cost: {usage.report.totalsDeep.costUsd}</p> : null}</> }));
+vi.mock('./inspector/index.js', () => ({ Inspector: ({ overview: shown, environment, usage, reviewerId, onMarkGuideSectionRead }: Pick<InspectorProps, 'overview' | 'environment' | 'usage' | 'reviewerId' | 'onMarkGuideSectionRead'>) => <><p>Inspector overview for {shown.spaceId}</p><p>Reviewing as {reviewerId}</p>{environment?.(() => {}, () => {})}<button onClick={usage.load}>Load usage</button><button onClick={() => void onMarkGuideSectionRead?.('section', 1, 'a'.repeat(40))}>Mark read</button>{usage.report ? <p>Session cost: {usage.report.totalsDeep.costUsd}</p> : null}</> }));
 
 const overview = (revision: number): InspectorView['overview'] => ({
   projectId: 'project', spaceId: 'workspace', revision,
@@ -63,19 +66,24 @@ const scope = (possessedBy: string, generation: number): WorkspaceView => ({
 });
 let root: Root;
 let container: HTMLDivElement;
-const render = ({ possessedBy = '', generation = 0, refreshToken = 0 }: { possessedBy?: string; generation?: number; refreshToken?: number }) => {
-  const workspace = scope(possessedBy, generation);
+type Load = { possessedBy?: string; generation?: number; refreshToken?: number };
+const runtimeContext = ({ possessedBy = '', generation = 0, refreshToken = 0 }: Load) => {
   const snapshotRead = queries.get('snapshot');
-  const runtimeContext = {
+  return {
     snapshot: RuntimeSnapshotSchema.parse(snapshotRead?.state === 'success' ? snapshotRead.value : { version: 1, projectId: 'project', workspaceId: 'workspace', cursor: refreshToken, conversations: [{ id: 'main', parentId: null, title: 'Main', status: 'idle', messages: [] }], tasks: [], attachments: [], questions: [], documents: {} }),
-    conversationId: 'main', sessionId: 'main', turns: [], scope: workspace, workspaces: [], onClose: () => {}, onOpenTerminal: () => {}, onAskAgent: async () => {},
+    conversationId: 'main', sessionId: 'main', turns: [], scope: scope(possessedBy, generation), workspaces: [], onClose: () => {}, onOpenTerminal: () => {}, onAskAgent: async () => {},
   };
-  root.render(<Toasts><LiveInspector projectId="project" spaceId="workspace" generation={generation} reviewerId="device" sessionId="main" scope={workspace} workspaces={[]} onSelectWorkspace={() => {}} refreshToken={refreshToken} onClose={() => {}} runtimeAvailable runtimeContext={runtimeContext} /></Toasts>);
+};
+const render = (load: Load) => {
+  const context = runtimeContext(load);
+  root.render(<Toasts><LiveInspector projectId="project" spaceId="workspace" generation={context.scope.generation} reviewerId="principal" sessionId="main" scope={context.scope} workspaces={[]} onSelectWorkspace={() => {}} refreshToken={load.refreshToken ?? 0} onClose={() => {}} runtimeAvailable runtimeContext={context} /></Toasts>);
 };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   queries.clear();
   runtimeSession.mockReset();
+  markSectionRead.mockReset();
+  viewer.current = null;
   queries.set(`overview ${JSON.stringify({ spaceId: 'workspace', expectedGeneration: 0 })}`, { state: 'success', value: overview(1), fetch: 'idle', refetch: async () => {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -135,4 +143,15 @@ it('loads cloud session usage without a cache and retains it when a cache is att
   expect(container.textContent).toContain('Session cost: 0.75');
   await act(() => render({ possessedBy: 'sandbox-a' }));
   expect(container.textContent).toContain('Session cost: 0.75');
+});
+
+it('reviews as the principal the account settings say this browser acts as, once they say it, and sends it with a guide read', async () => {
+  await act(() => root.render(<Toasts><RuntimeInspector context={runtimeContext({})} /></Toasts>));
+  expect(container.textContent).toContain('Reading account settings');
+  viewer.current = { principalId: 'principal-member', owner: { principalId: 'principal-owner', name: 'Avery Quill' } };
+  await act(() => root.render(<Toasts><RuntimeInspector context={runtimeContext({})} /></Toasts>));
+  expect(container.textContent).toContain('Reviewing as principal-member');
+  markSectionRead.mockResolvedValue({ status: 'ok', value: null });
+  await act(async () => { [...container.querySelectorAll('button')].find(button => button.textContent === 'Mark read')!.click(); });
+  expect(markSectionRead).toHaveBeenCalledWith({ expectedGeneration: 0, input: { projectId: 'project', spaceId: 'workspace', sectionId: 'section', revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'principal-member' } });
 });

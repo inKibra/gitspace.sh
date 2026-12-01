@@ -1,4 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
+import { attributedPrincipals } from './device-authority.js';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
 import { APPROVE, REJECT, type AskAnswerSource } from '@gitspace/blocks';
@@ -1191,10 +1192,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       async lifecycleApproval(input) {
         if (input.tool !== 'environment' || savedDispatch(input.attemptId) || selections.load(input.attemptId)?.result) return null;
         const runtime = options.runtime();
-        const [state, questions, checkpoint] = await Promise.all([options.environment.currentLifecycleState(identity), runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT), runtime.cloudFiles.snapshot()]);
+        const [state, questions, checkpoint, approver] = await Promise.all([options.environment.currentLifecycleState(identity), runtime.harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT), runtime.cloudFiles.snapshot(), attributedPrincipals(env)]);
         const reader = new ArtifactsCodeStore(env.ARTIFACTS).reader(artifactsWorkspaceRepository(identity.workspaceId));
         try {
-          return await lifecycleApprovalRequest({ args: input.args, state, cards: questions?.items ?? [], history: checkpoint ? { reader, commit: checkpoint.worktreeCommit } : null });
+          return await lifecycleApprovalRequest({ args: input.args, state, cards: questions?.items ?? [], history: checkpoint ? { reader, commit: checkpoint.worktreeCommit } : null, approver });
         } finally { await reader.close(); }
       },
       async instructions(conversationId) {

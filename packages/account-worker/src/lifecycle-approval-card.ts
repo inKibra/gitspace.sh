@@ -10,19 +10,20 @@ const HISTORY_DEPTH = 50;
  * the same ones: the phase's scripts, interactive ones skipped, or the profile's checks) that no approval names. Null
  * when every one is approved or the call runs nothing. A script's `previous` is the newest earlier version of its file
  * that is approved: first from the scripts of cards a person approved (`cards`), then from the working copy's history
- * (`history`, newest commit first).
+ * (`history`, newest commit first). Its `approvedBy` is the principal `approver` folds the approval's stored ID to.
  */
 export async function lifecycleApprovalRequest(input: {
   args: unknown;
   state: LifecycleState;
   cards: readonly { answer: unknown; lifecycle?: RuntimeLifecycleApprovalQuestion }[];
   history: { reader: ArtifactsRepositoryReader; commit: string } | null;
+  approver: (id: string) => string;
 }): Promise<RuntimeLifecycleApprovalRequest | null> {
   const args = RuntimeEnvironmentArgumentsSchema.safeParse(input.args);
   if (!args.success || (args.data.method !== 'runPhase' && args.data.method !== 'runChecks')) return null;
   const phase = args.data.method === 'runChecks' ? 'checks' : args.data.phase;
   const approvedBy = new Map<string, string>();
-  for (const approval of input.state.approvals) if (approval.scope === 'project' || !approvedBy.has(approval.executionHash)) approvedBy.set(approval.executionHash, approval.approvedBy);
+  for (const approval of input.state.approvals) if (approval.scope === 'project' || !approvedBy.has(approval.executionHash)) approvedBy.set(approval.executionHash, input.approver(approval.approvedBy));
   const approvedCards = input.cards.filter(card => { const answer = RuntimeLifecycleApprovalAnswerSchema.safeParse(card.answer); return answer.success && answer.data !== 'not-now'; });
   const searchHistory = input.history ? historySearch(input.history, approvedBy) : null;
   const scripts: RuntimeLifecycleApprovalScript[] = [];

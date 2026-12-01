@@ -1497,11 +1497,15 @@ export const setRuntimeSettingContract = gitspaceRpc
   .mutation();
 
 /** Settings after `after`, bounded; read again on each `settings` live notice. */
-/** The settings a tab shows; read again on each `settings` live notice. */
+/** The settings a tab shows; read again on each `settings` live notice. `user` is the account owner's, whose principal is
+ * `accountId`; `principalId` is the principal the requesting device acts as. Workers before principals send neither. */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
-  .output(wire.object({ user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number) }))
+  .output(wire.object({
+    user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
+    accountId: wire.optional(wire.string), principalId: wire.optional(wire.string),
+  }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 

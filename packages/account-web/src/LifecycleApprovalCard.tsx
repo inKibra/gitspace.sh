@@ -4,6 +4,7 @@ import { Badge, Button, useShape } from '@gitspace/ui';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { CLOSED_REASON, type QuestionCards } from './QuestionCards.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { useViewer } from './SynchronizationProvider.js';
 
 /** What an answered card says was chosen. */
 const ANSWERED: Readonly<Record<RuntimeLifecycleApprovalAnswer, string>> = { project: 'Approved for the project', workspace: 'Approved for this workspace', 'not-now': 'Not now' };
@@ -39,15 +40,21 @@ function lineDiff(before: string, after: string): DiffLine[] {
   return [...a.slice(0, start).map((text): DiffLine => ({ kind: 'same', text })), ...middle, ...a.slice(a.length - end).map((text): DiffLine => ({ kind: 'same', text }))];
 }
 
-/** One script on the card: its content, or its change since the last approved version of its file. */
+/** One script on the card: its content, or its change since the last approved version of its file and who approved
+ * that: the owner by their profile's name, else 'you' for the viewer's principal, else the principal's ID. */
 function ScriptContent({ script }: { script: RuntimeLifecycleApprovalScript }) {
   const shape = useShape();
+  const viewer = useViewer();
   const name = script.fileName ?? script.label;
-  const lines = script.previous ? lineDiff(script.previous.content, script.content) : null;
+  const previous = script.previous;
+  const lines = previous ? lineDiff(previous.content, script.content) : null;
+  const approver = previous === null ? null
+    : viewer && previous.approvedBy === viewer.owner.principalId && viewer.owner.name ? viewer.owner.name
+    : previous.approvedBy === viewer?.principalId ? 'you' : previous.approvedBy;
   return <div className="flex min-w-0 flex-col gap-1">
     <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-caption">
       <span className="font-mono text-foreground [overflow-wrap:anywhere]">{name}</span>
-      <span className="text-muted-foreground">{script.previous ? `· changed since approved by ${script.previous.approvedBy}` : script.kind === 'check' ? '· environment check' : '· no approved version'}</span>
+      <span className="text-muted-foreground">{approver !== null ? `· changed since approved by ${approver}` : script.kind === 'check' ? '· environment check' : '· no approved version'}</span>
     </p>
     <pre aria-label={lines ? `Changes to ${name}` : `Content of ${name}`} className={`max-h-72 overflow-auto bg-surface-2 px-3 py-2 font-mono text-caption leading-relaxed ${shape.item}`}>
       {lines

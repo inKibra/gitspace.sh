@@ -51,7 +51,7 @@ import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
-import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
+import { SynchronizationProvider, useAccountDirectorySnapshot, useAccountSettings, useAccountGitIdentity, useAccountRuntimeConfiguration, useAccountMachines, useAccountCloudImages, useAccountProjects, useEnvironmentSynchronization, useEventRefresh, useProjectChanges, useViewer } from './SynchronizationProvider.js';
 import { liveTicks, useLiveChanges } from './live-notices.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
@@ -104,6 +104,8 @@ export function LiveInspector({
   projectId: string;
   spaceId: string;
   generation: number;
+  /** The principal this browser acts as: whom the Inspector calls 'you'. Guide reads and judgments send it, though the
+   * worker records the request's principal whatever they name. */
   reviewerId: string;
   sessionId: string | null;
   scope?: GitSpaceShellProps['workspace'];
@@ -613,15 +615,11 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
     onOpenProjectSettings={() => { projectSettings?.onChange(projectId); navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects')); }} />;
 }
 
+/** The Inspector of the open workspace, as the principal this browser acts as reviews it. */
 export function RuntimeInspector({ context }: { context: RuntimeInspectorContext }) {
-  const [reviewerId, setReviewerId] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void currentDevice().then((device) => { if (!cancelled) setReviewerId(device?.deviceId ?? null); });
-    return () => { cancelled = true; };
-  }, []);
-  if (!reviewerId) return <EmptyState title="Loading Inspector…" description="Reading browser identity." />;
-  return <LiveInspector projectId={context.snapshot.projectId} spaceId={context.snapshot.workspaceId} generation={context.scope.generation} reviewerId={reviewerId} sessionId={context.sessionId} scope={context.scope} workspaces={context.workspaces} onSelectWorkspace={(id) => selectInspection(context.snapshot.projectId, id)} onSetRelations={context.onSetRelations} refreshToken={context.snapshot.cursor} resourceRequest={context.resourceRequest} initialView={context.initialView} runtimeAvailable onAskAgent={context.onAskAgent} onGenerateChangeGuide={() => context.onAskAgent('Use the review-guide-narrator skill to generate or refresh the Change Guide.')} onClose={context.onClose} runtimeContext={context} />;
+  const viewer = useViewer();
+  if (!viewer) return <EmptyState title="Loading Inspector…" description="Reading account settings." />;
+  return <LiveInspector projectId={context.snapshot.projectId} spaceId={context.snapshot.workspaceId} generation={context.scope.generation} reviewerId={viewer.principalId} sessionId={context.sessionId} scope={context.scope} workspaces={context.workspaces} onSelectWorkspace={(id) => selectInspection(context.snapshot.projectId, id)} onSetRelations={context.onSetRelations} refreshToken={context.snapshot.cursor} resourceRequest={context.resourceRequest} initialView={context.initialView} runtimeAvailable onAskAgent={context.onAskAgent} onGenerateChangeGuide={() => context.onAskAgent('Use the review-guide-narrator skill to generate or refresh the Change Guide.')} onClose={context.onClose} runtimeContext={context} />;
 }
 
 

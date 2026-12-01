@@ -172,7 +172,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     } catch (error) { return err(errors.OperationFailed({ operation: 'set runtime setting', message: message(error) })); }
   });
   const settingsState = server.implement(settingsStateContract).handler(async ({ errors }) => {
-    try { return ok(await accountSettings.snapshot()); }
+    try { return ok({ ...await accountSettings.snapshot(), accountId: userId, principalId }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read settings', message: message(error) })); }
   });
 

@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import { attributedPrincipals } from './device-authority.js';
+import { attributedPrincipals, authorPrincipals } from './device-authority.js';
 import {
   INSPECTOR_EVIDENCE_HISTORY_LIMIT,
   appendJournalEntryInputSchema,
@@ -233,20 +233,23 @@ export class SpaceContextDO extends BudgetedDurableObject {
     return identity;
   }
 
+  /** What the Inspector shows a person, its stored people folded: guide reviewers by `attributedPrincipals`, requirement
+   * acceptances and journal authors by `authorPrincipals` (an author can be an agent). */
   async getOverview(input: InspectorIdentity, reviewContext?: ReviewAnchorContext): Promise<InspectorOverview> {
-    const fold = await attributedPrincipals(this.env);
+    const [fold, author] = await Promise.all([attributedPrincipals(this.env), authorPrincipals(this.env)]);
     const identity = this.requireIdentity(input);
     const context = reviewContext === undefined ? undefined : reviewAnchorContextSchema.parse(reviewContext);
     const journal = this.listJournal(identity);
     const openPhase = this.openJournalPhase();
     const threads = this.readThreads(identity, context);
+    const goal = this.readGoal(identity);
     return inspectorOverviewSchema.parse({
       ...identity,
       revision: this.meta()!.revision,
-      goal: this.readGoal(identity),
+      goal: goal && { ...goal, requirements: goal.requirements.map((requirement) => requirement.acceptedBy ? { ...requirement, acceptedBy: author(requirement.acceptedBy) } : requirement) },
       workflow: this.readWorkflow(identity),
       rubric: this.readRubric(identity),
-      journal: { entries: journal.length, openPhaseRunId: openPhase?.phase_run_id ?? null, recent: journal.slice(-25).reverse() },
+      journal: { entries: journal.length, openPhaseRunId: openPhase?.phase_run_id ?? null, recent: journal.slice(-25).reverse().map((entry) => ({ ...entry, createdBy: author(entry.createdBy) })) },
       changeGuide: this.readChangeGuide(identity, fold),
       review: { total: threads.length, unresolved: threads.filter((thread) => !thread.resolved).length },
     });

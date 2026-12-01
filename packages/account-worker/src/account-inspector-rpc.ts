@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { authorPrincipals } from './device-authority.js';
 import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
 import { deviceHasCapability, requireDeviceAdministration, type VerifiedDevice } from '@gitspace/protocol/device-grant';
@@ -183,7 +184,9 @@ export function inspectorCloudProcedures(env: Env, userId: string, principalId: 
   const journal = server.implement(inspectorJournalContract).handler(async ({ input, errors }) => {
     try {
       const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
-      return ok(await source.context.listJournal(source.identity));
+      // An entry a person's device wrote before entries named principals reads as that principal's (`getOverview` folds the same).
+      const [entries, author] = await Promise.all([source.context.listJournal(source.identity), authorPrincipals(env)]);
+      return ok(entries.map((entry) => ({ ...entry, createdBy: author(entry.createdBy) })));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));

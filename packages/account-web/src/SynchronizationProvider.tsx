@@ -57,6 +57,14 @@ export function useAccountSettings() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);
   return readSnapshot(snapshot, (value) => value.user);
 }
+/** The person looking: `principalId`, the principal this browser acts as, and the account `owner`'s principal with the
+ * name their profile gives (null when it gives none). Null until settings arrive from a worker that names principals. */
+export interface Viewer { principalId: string; owner: { principalId: string; name: string | null } }
+export function useViewer(): Viewer | null {
+  const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
+  if (!value?.principalId || !value.accountId) return null;
+  return { principalId: value.principalId, owner: { principalId: value.accountId, name: value.user.profile.displayName.trim() || value.user.profile.handle } };
+}
 export function useAccountGitIdentity() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);
   return readSnapshot(snapshot, (value) => value.git);

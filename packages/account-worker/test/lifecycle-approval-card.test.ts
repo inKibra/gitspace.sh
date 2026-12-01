@@ -8,6 +8,8 @@ const merged = '#!/bin/sh\nbun install\n';
 const edited = '#!/bin/sh\nbun install --frozen-lockfile\n';
 const current = '#!/bin/sh\nbun install --frozen-lockfile --verbose\n';
 const run = { method: 'runPhase', phase: 'machine/prepare', runId: 'prepare-1' };
+/** `device-1` approved before approvals named principals; it acts as `principal-a`. */
+const approver = (id: string) => id === 'device-1' ? 'principal-a' : id;
 
 async function script(phase: 'machine/prepare' | 'cloud/provision', fileName: string, content: string): Promise<LifecycleExecution> {
   return { id: `${phase}:${fileName}`, kind: 'script', label: fileName, command: `.gitspace/lifecycle/${phase}/${fileName}`, hash: await executionHash({ kind: 'script', command: content }), phase, fileName, content };
@@ -51,32 +53,32 @@ async function workspace(): Promise<LifecycleState> {
   ] };
 }
 
-test('a run lists only its unapproved non-interactive scripts, each with the newest approved version of its file in history', async () => {
+test('a run lists only its unapproved non-interactive scripts, each with the newest approved version of its file in history, named by its approver\'s principal', async () => {
   const state = await workspace();
   const files = (install: string) => ({ '.gitspace/lifecycle/machine/prepare/10-install.sh': install, '.gitspace/lifecycle/machine/prepare/20-approved.sh': 'echo approved\n' });
-  expect(await lifecycleApprovalRequest({ args: run, state, cards: [], history: history([files(current), files(edited), files(merged)]) })).toEqual({ phase: 'machine/prepare', scripts: [{
+  expect(await lifecycleApprovalRequest({ args: run, state, cards: [], history: history([files(current), files(edited), files(merged)]), approver })).toEqual({ phase: 'machine/prepare', scripts: [{
     hash: await executionHash({ kind: 'script', command: current }), kind: 'script', label: '10-install.sh', phase: 'machine/prepare', fileName: '10-install.sh', content: current,
-    previous: { content: merged, approvedBy: 'device-1' },
+    previous: { content: merged, approvedBy: 'principal-a' },
   }] });
   // Without an approved earlier version there is nothing to compare with.
-  expect((await lifecycleApprovalRequest({ args: run, state, cards: [], history: history([files(current), files(edited)]) }))?.scripts[0]?.previous).toBeNull();
+  expect((await lifecycleApprovalRequest({ args: run, state, cards: [], history: history([files(current), files(edited)]), approver }))?.scripts[0]?.previous).toBeNull();
 });
 
 test('a version a person approved on an earlier card, never committed, is the one compared with', async () => {
   const state = await workspace();
   const shown = await script('machine/prepare', '10-install.sh', edited);
-  state.approvals.push({ scope: 'workspace', executionHash: shown.hash, approvedBy: 'device-2', approvedAt: '2026-11-02T00:00:00.000Z' });
+  state.approvals.push({ scope: 'workspace', executionHash: shown.hash, approvedBy: 'principal-b', approvedAt: '2026-11-02T00:00:00.000Z' });
   const card: RuntimeLifecycleApprovalQuestion = { phase: 'machine/prepare', callId: 'earlier', scripts: [{ hash: shown.hash, kind: 'script', label: '10-install.sh', phase: 'machine/prepare', fileName: '10-install.sh', content: edited, previous: null }] };
-  const request = await lifecycleApprovalRequest({ args: run, state, cards: [{ answer: 'not-now', lifecycle: { ...card, callId: 'declined' } }, { answer: 'workspace', lifecycle: card }], history: history([{ '.gitspace/lifecycle/machine/prepare/10-install.sh': merged }]) });
-  expect(request?.scripts.map(entry => entry.previous)).toEqual([{ content: edited, approvedBy: 'device-2' }]);
+  const request = await lifecycleApprovalRequest({ args: run, state, cards: [{ answer: 'not-now', lifecycle: { ...card, callId: 'declined' } }, { answer: 'workspace', lifecycle: card }], history: history([{ '.gitspace/lifecycle/machine/prepare/10-install.sh': merged }]), approver });
+  expect(request?.scripts.map(entry => entry.previous)).toEqual([{ content: edited, approvedBy: 'principal-b' }]);
 });
 
 test('checks list the profile\'s unapproved checks; a call that runs nothing, or runs only approved content, has no card', async () => {
   const state = await workspace();
-  expect(await lifecycleApprovalRequest({ args: { method: 'runChecks', runId: 'checks-1' }, state, cards: [], history: null })).toEqual({ phase: 'checks', scripts: [
+  expect(await lifecycleApprovalRequest({ args: { method: 'runChecks', runId: 'checks-1' }, state, cards: [], history: null, approver })).toEqual({ phase: 'checks', scripts: [
     { hash: state.executions[0]!.hash, kind: 'check', label: 'Node', phase: null, fileName: null, content: 'node --version', previous: null },
   ] });
-  expect(await lifecycleApprovalRequest({ args: { method: 'get' }, state, cards: [], history: null })).toBeNull();
+  expect(await lifecycleApprovalRequest({ args: { method: 'get' }, state, cards: [], history: null, approver })).toBeNull();
   state.approvals.push(...state.executions.map((execution): LifecycleState['approvals'][number] => ({ scope: 'workspace', executionHash: execution.hash, approvedBy: 'device-1', approvedAt: '2026-11-03T00:00:00.000Z' })));
-  expect(await lifecycleApprovalRequest({ args: run, state, cards: [], history: null })).toBeNull();
+  expect(await lifecycleApprovalRequest({ args: run, state, cards: [], history: null, approver })).toBeNull();
 });

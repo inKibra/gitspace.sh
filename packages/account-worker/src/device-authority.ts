@@ -206,6 +206,16 @@ export class DeviceVerifier {
     return id === registry.userId || registry.principals?.some((principal) => principal.principalId === id) ? id : this.principal(registry, id);
   }
 
+  /**
+   * The principal behind a stored ID that may name no person, such as a journal entry's author (an agent's
+   * `conversation:` ID, `environment`): a registered device's ID resolves as `attributedPrincipal` resolves it; any
+   * other ID is returned unchanged.
+   */
+  authorPrincipal(id: string): string {
+    const registry = this.registry;
+    return registry?.device(id) ? this.principal(registry, id) : id;
+  }
+
   /** `maxAgeMs` is the clock window: `SIGNED_UPLOAD_MAX_AGE_MS` only for a buffered `data.put`. */
   authorizeControl(request: unknown, capability: MachineCapability, maxAgeMs: number, now: number): DeviceVerdict<{ machineId: string; generation: number }> {
     if (!this.registry) return reject('VAULT_UNCONFIGURED', 'Vault is not configured', true);
@@ -454,4 +464,11 @@ export async function attributedPrincipals(env: Env): Promise<(id: string) => st
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
   return (id) => view.attributedPrincipal(id) ?? env.ACCOUNT_ID;
+}
+
+/** Folds stored IDs that may name no person (`DeviceVerifier.authorPrincipal`) through the isolate's cached registry. */
+export async function authorPrincipals(env: Env): Promise<(id: string) => string> {
+  const view = await deviceAuthority(env).current();
+  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
+  return (id) => view.authorPrincipal(id);
 }
