@@ -44,6 +44,7 @@ import { PluginsPage } from './PluginsPage.js';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
+import { MachinesPage } from './MachinesPage.js';
 import { AccountDirectoryContext, useWorkspaceProjection } from './useAccountDirectory.js';
 import { useOriginCheck } from './useOriginCheck.js';
 import { invalidatesRead, useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
@@ -1573,6 +1574,17 @@ function AccountAutomations() {
     onOpenWorkspace={(projectId, workspaceId) => selectInspection(projectId, workspaceId === projectId ? null : workspaceId)} />;
 }
 
+/** The Machines page: the directory's machines and placements, and each machine's release from the deployment status. */
+function AccountMachines() {
+  const directory = useAccountDirectorySnapshot();
+  const deployment = useResultQuery(rpcClient.deployment.status, {});
+  const deploymentValue = useRetainedQueryValue(deployment, 'deployment');
+  const snapshot = directory.value;
+  return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []}
+    deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
+    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} />;
+}
+
 function AccountProductRoute() {
   const location = useProductLocation();
   const route = productRouteFromLocation(location);
@@ -1588,6 +1600,7 @@ function AccountProductRoute() {
   const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} />
     : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
+      : route === 'machines' ? <AccountMachines />
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
           : <GitSpaceProduct />;

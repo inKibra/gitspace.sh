@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'automations', 'monitoring', 'settings'] as const;
+const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'machines', 'automations', 'monitoring', 'settings'] as const;
 export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
 export type AppView = Exclude<ProductRoute, 'settings'>;
 
@@ -8,6 +8,7 @@ export const PRODUCT_ROUTE_LABELS: Record<ProductRoute, string> = {
   agent: 'Workspace',
   board: 'Board',
   projects: 'Projects',
+  machines: 'Machines',
   automations: 'Automations',
   monitoring: 'Monitoring',
   settings: 'Settings',
@@ -23,6 +24,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   agent: '/',
   board: '/board',
   projects: '/projects',
+  machines: '/machines',
   automations: '/automations',
   monitoring: '/monitoring',
   settings: '/settings',

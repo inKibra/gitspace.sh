@@ -1,0 +1,90 @@
+import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
+import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
+import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
+import type { ReactElement } from 'react';
+import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
+import { glyph } from './glyph.js';
+import { shortSha } from './release.js';
+
+type MachineState = FleetMachineDefinition['state'];
+const STATE_LABEL: Record<MachineState, string> = {
+  provisioning: 'Provisioning', online: 'Online', sleeping: 'Stopped', offline: 'Offline', resuming: 'Starting', deleting: 'Deleting', error: 'Error',
+};
+const STATE_COLOR: Record<MachineState, 'green' | 'blue' | 'dim' | 'red'> = {
+  provisioning: 'blue', online: 'green', sleeping: 'dim', offline: 'dim', resuming: 'blue', deleting: 'dim', error: 'red',
+};
+
+export interface MachinesPageProps {
+  /** Undefined while the directory loads. */
+  machines: readonly FleetMachineDefinition[] | undefined;
+  placements: readonly SpacePlacementView[];
+  workspaces: readonly { id: string; projectId: string; name: string }[];
+  projects: readonly { id: string; name: string }[];
+  /** Null when this install reports no deployment status; each machine's release then reads unknown. */
+  deployment: DeploymentStatusView | null;
+  error: string | null;
+  onOpenWorkspace(projectId: string, workspaceId: string | null): void;
+  onConfigure(): void;
+}
+
+function releaseText(deployment: DeploymentStatusView | null, machineId: string): { text: string; failed: boolean } {
+  const sha = deployment?.current.machines[machineId]?.sha ?? null;
+  const execution = deployment?.machineExecution?.[machineId];
+  const on = sha === null ? 'Release unknown' : `On ${deployment?.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha)}`;
+  if (execution?.state === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, failed: true };
+  if (execution?.state === 'updating') return { text: `${on} · updating`, failed: false };
+  return { text: on, failed: false };
+}
+
+/** The account's machines as a live page: each machine's state, release and the workspaces placed on it. Configuring a
+ * machine happens in Settings → Machines. */
+export function MachinesPage({ machines, placements, workspaces, projects, deployment, error, onOpenWorkspace, onConfigure }: MachinesPageProps): ReactElement {
+  const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
+  const runs = (machineId: string) => placements.filter((placement) => placement.holderId === machineId).map((placement) => ({
+    projectId: placement.projectId,
+    workspaceId: placement.spaceId === placement.projectId ? null : placement.spaceId,
+    name: workspaces.find((workspace) => workspace.projectId === placement.projectId && workspace.id === placement.spaceId)?.name
+      ?? projects.find((project) => project.id === placement.projectId)?.name ?? placement.spaceId,
+  }));
+  // Online: running, meant to run, and reachable at an endpoint.
+  const online = (machines ?? []).filter((machine) => machine.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint !== null);
+  return <PageCanvas>
+    <PageHeader kicker="Account" title="Machines" description="What each machine is doing now: its state, its release and the workspaces it runs." actions={configure} />
+    {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
+    {machines === undefined ? <p className="text-body text-muted-foreground">Loading machines…</p>
+      : machines.length === 0 ? <EmptyState icon={<Server01 width={24} height={24} strokeWidth={1.5} />} title="No machines" description="Add a computer or a cloud machine in Settings → Machines." action={configure} />
+        : <>
+          <p className="pb-4 text-caption text-muted-foreground">{online.length} of {machines.length} online · {online.reduce((sum, machine) => sum + runs(machine.id).length, 0)} workspaces running</p>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
+            {machines.map((machine) => {
+              const placed = runs(machine.id);
+              const release = releaseText(deployment, machine.id);
+              const Icon = machine.kind === 'sandbox' ? Server01 : Monitor01;
+              return <Card key={machine.id} size="compact" data-machine={machine.id}>
+                <CardHeader>
+                  <CardTitle><span className="inline-flex min-w-0 items-center gap-2"><Icon width={16} height={16} strokeWidth={1.5} /><span className="truncate">{machine.label}</span></span></CardTitle>
+                  <CardDescription>
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <Badge size="compact" color={machine.kind === 'sandbox' ? 'blue' : 'gray'}>{machine.kind === 'sandbox' ? 'Cloud' : 'Computer'}</Badge>
+                      <span className="inline-flex items-center gap-1.5"><StatusDot color={STATE_COLOR[machine.state]} pulse={online.includes(machine)} />{STATE_LABEL[machine.state]}</span>
+                    </span>
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="flex flex-col gap-1 text-caption">
+                    {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
+                    <span className={release.failed ? 'text-destructive' : 'text-muted-foreground'}>{release.text}</span>
+                    <span className="font-medium text-foreground">{placed.length ? `Runs ${placed.length} ${placed.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
+                    {placed.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpenWorkspace(run.projectId, run.workspaceId)}>{run.name}</button>)}
+                  </div>
+                </CardContent>
+                <CardFooter>
+                  <Button variant="ghost" size="compact" aria-label={`Configure ${machine.label}`} onClick={onConfigure}>Configure</Button>
+                </CardFooter>
+              </Card>;
+            })}
+          </div>
+        </>}
+  </PageCanvas>;
+}

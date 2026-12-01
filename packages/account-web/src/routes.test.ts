@@ -7,6 +7,8 @@ describe('stable product routes', () => {
     expect(productPath('agent')).toBe('/');
     expect(productPath('board')).toBe('/board');
     expect(productPath('projects')).toBe('/projects');
+    expect(productPath('machines')).toBe('/machines');
+    expect(productRouteFromLocation({ pathname: '/machines', search: '' })).toBe('machines');
     expect(productPath('automations')).toBe('/automations');
     expect(productPath('monitoring')).toBe('/monitoring');
     expect(productPath('settings')).toBe('/settings');

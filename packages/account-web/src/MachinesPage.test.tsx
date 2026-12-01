@@ -1,0 +1,61 @@
+// @vitest-environment happy-dom
+import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { deploymentStatusFixture } from './App.js';
+import { MachinesPage, type MachinesPageProps } from './MachinesPage.js';
+
+let root: Root;
+let container: HTMLDivElement;
+let animationDescriptor: PropertyDescriptor | undefined;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+  if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
+});
+
+function machine(id: string, label: string, state: FleetMachineDefinition['state'], kind: FleetMachineDefinition['kind']): FleetMachineDefinition {
+  return { id, label, state, kind, rpcEndpoint: state === 'online' ? `https://${id}.test` : null, notes: '', provider: kind === 'sandbox' ? 'cloudflare-sandbox' : 'physical', desiredState: state === 'online' ? 'online' : 'offline', lifecycleRevision: 1, operationId: null, error: null };
+}
+
+it('lists each machine with its state, release and the workspaces placed on it, and sends Configure to Settings → Machines', async () => {
+  const onOpenWorkspace = vi.fn<MachinesPageProps['onOpenWorkspace']>();
+  const onConfigure = vi.fn<MachinesPageProps['onConfigure']>();
+  await act(() => root.render(<MachinesPage
+    machines={[machine('studio', 'Studio desk', 'online', 'physical'), machine('desktop', 'Spare cloud', 'sleeping', 'sandbox')]}
+    placements={[
+      { spaceId: 'bakery-menu', projectId: 'bakery', kind: 'worktree', holderId: 'studio', state: 'open', generation: 1, endpoint: 'https://studio.test' },
+      { spaceId: 'bakery', projectId: 'bakery', kind: 'base', holderId: 'studio', state: 'open', generation: 1, endpoint: 'https://studio.test' },
+    ]}
+    workspaces={[{ id: 'bakery-menu', projectId: 'bakery', name: 'Menu redesign' }]}
+    projects={[{ id: 'bakery', name: 'Bakery' }]}
+    deployment={deploymentStatusFixture} error={null} onOpenWorkspace={onOpenWorkspace} onConfigure={onConfigure} />));
+  const card = (id: string) => container.querySelector<HTMLElement>(`[data-machine="${id}"]`)!;
+  expect(card('studio').textContent).toContain('Online');
+  expect(card('studio').textContent).toContain('On agent-blame @ a1b2c3d4e5f6 + 3 uncommitted');
+  expect(card('studio').textContent).toContain('Runs 2 workspaces');
+  expect(Array.from(card('studio').querySelectorAll('button'), (button) => button.textContent)).toEqual(['Menu redesign', 'Bakery', 'Configure']);
+  expect(card('desktop').textContent).toContain('Stopped');
+  expect(card('desktop').textContent).toContain('Release unknown');
+  expect(card('desktop').textContent).toContain('No workspace on it now');
+  expect(container.textContent).toContain('1 of 2 online · 2 workspaces running');
+
+  await act(() => Array.from(card('studio').querySelectorAll('button')).find((button) => button.textContent === 'Menu redesign')!.click());
+  expect(onOpenWorkspace).toHaveBeenCalledWith('bakery', 'bakery-menu');
+  await act(() => Array.from(card('studio').querySelectorAll('button')).find((button) => button.textContent === 'Bakery')!.click());
+  expect(onOpenWorkspace).toHaveBeenLastCalledWith('bakery', null);
+  await act(() => card('desktop').querySelector<HTMLButtonElement>('button[aria-label="Configure Spare cloud"]')!.click());
+  expect(onConfigure).toHaveBeenCalledTimes(1);
+});

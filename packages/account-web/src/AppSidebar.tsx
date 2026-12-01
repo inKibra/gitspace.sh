@@ -32,13 +32,13 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BookOpen01, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Hourglass03, Key01, Link03, Lock01, Plus, PuzzlePiece01, RefreshCcw01, Rocket02, Settings01, Square, Stars01, Trash01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Hourglass03, Link03, Lock01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
 import { GHOST, GhostGlyph } from './ghost/ghost-parts.js';
 import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
-import { PRODUCT_ROUTE_LABELS, SETTINGS_PAGE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
+import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { ProjectAgentVolume, StripVolume } from './chatter/ChatterVolume.js';
@@ -55,15 +55,14 @@ import { InboxSourcesContext } from './inbox/index.js';
 import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
 import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readPicked, setBoard, storePicked } from './board/location.js';
 
-/** The rail. Inference, Plugins, Skills and Secrets are Settings pages; their icons open them there. */
-const NAV: Array<{ icon: IconComponent } & ({ view: Exclude<AppView, 'agent' | 'board'>; page?: undefined } | { page: SettingsPageId; view?: undefined })> = [
+/** The rail: the pages that exist of the nine (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage,
+ * Settings), with Automations and Monitoring until their replacements exist. Settings opens the full-page Settings. */
+const NAV: ReadonlyArray<{ view: Exclude<ProductRoute, 'agent' | 'board'>; icon: IconComponent }> = [
   { view: 'projects', icon: glyph(FolderClosed) },
-  { page: 'inference', icon: glyph(Stars01) },
-  { page: 'plugins', icon: glyph(PuzzlePiece01) },
-  { page: 'skills', icon: glyph(BookOpen01) },
+  { view: 'machines', icon: glyph(Server01) },
   { view: 'automations', icon: glyph(Zap) },
-  { page: 'secrets', icon: glyph(Key01) },
   { view: 'monitoring', icon: glyph(Activity) },
+  { view: 'settings', icon: glyph(Settings01) },
 ];
 
 
@@ -929,11 +928,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
           <nav aria-label="Navigate" aria-hidden={mode ? true : undefined} className={`flex items-center justify-between gap-1 px-0.5 transition-opacity duration-200 ${mode ? 'pointer-events-none opacity-0' : ''}`}>
             {inboxed ? <InboxBoardRailButton active={board} onClick={toBoard} /> : <BoardRailButton needs={everyItem.filter((item) => item.state === 'needs-you').length} active={board} onClick={toBoard} />}
             {NAV.map((item) => {
-              const label = item.view ? PRODUCT_ROUTE_LABELS[item.view] : SETTINGS_PAGE_LABELS[item.page];
-              const active = item.view !== undefined && view === item.view;
+              const label = PRODUCT_ROUTE_LABELS[item.view];
+              const active = view === item.view;
               const failed = item.view === 'automations' && failedAutomationRuns > 0;
               return <Tooltip key={label} content={failed ? `${label} · ${failedAutomationRuns} ${failedAutomationRuns === 1 ? 'run' : 'runs'} failed today` : label} side="bottom">
-                <button type="button" aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => item.view ? onView(item.view) : onOpenSettings?.(item.page)}
+                <button type="button" aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => item.view === 'settings' ? onOpenSettings?.() : onView(item.view)}
                   className={`relative flex size-7 items-center justify-center rounded-lg hover:bg-hover hover:text-foreground ${active ? 'bg-active text-foreground' : 'text-muted-foreground'}`}>
                   <item.icon size={16} strokeWidth={1.5} />
                   {failed ? <span className="absolute right-1 top-1 size-1.5 rounded-full" style={{ background: STATUS_COLOR.red }} /> : null}
