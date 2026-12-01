@@ -3488,3 +3488,24 @@ describe('driving needs the handle', () => {
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: spaceId, requestId: `automation:${run.id}` })));
   });
 });
+
+  // The Worker is called directly, as elsewhere in this file: late in this file each `SELF.fetch` spent about 160 ms in
+  // the test harness before reaching the Worker, which put a test of 20 calls past its time limit.
+    const response = await worker.fetch(fixture.request(single(path, input)), env);
+    return { status: response.status, text: await response.text() };
+  it('refuses a non-holder each drive, naming the holder, lets the holder drive, and leaves organizing, reading and commenting to the role', async () => {
+    const refused = unheld(`${rina.principalId} holds Review: ask for the handle`);
+    for (const [path, input] of drives(projectId, spaceId)) {
+      expect(await call(theo, path, input), path).toEqual(refused);
+      expect((await call(rina, path, input)).text, path).not.toContain('HANDLE_NOT_HELD');
+    }
+    for (const command of driveCommands) {
+      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain(`${rina.principalId} holds Review: ask for the handle`);
+      expect((await call(rina, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain('reached the workspace');
+    }
+    // A rename, a browser view and a comment take the role alone (Q-H7, Q-H12).
+    expect((await call(theo, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).text).not.toContain('HANDLE_NOT_HELD');
+    for (const command of [{ type: 'commentLookup', turnIds: [] }, { type: 'browserCommentResolve', threadId: crypto.randomUUID() }]) {
+      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, command.type).toContain('reached the workspace');
+    }
+  });
