@@ -3,7 +3,7 @@ import type { ToolServices } from '@gitspace/runtime-core';
 import { z } from 'zod';
 import { READ_SITE_ACTIONS, browserOriginMatches, readSiteRefusal, type BrowserSiteLevel } from '@gitspace/protocol-environment';
 import { RuntimeBrowserArgumentsSchema, RuntimeBrowserToolArgumentsSchema, RuntimeBrowserOverviewSchema, RuntimeBrowserPreviewSchema, RuntimeAccountBrowserSignedGrantSchema, RuntimeBrowserApprovalCardSchema, RuntimeBrowserGrantSchema, RuntimeBrowserSignedGrantSchema, RuntimeBrowsersDocumentSchema, RuntimeToolDispatchSchema, RuntimeBrowserStatusSchema, RuntimeBrowserArtifactPageSchema, browserBase64, canonicalBrowserAuthorization, signRuntimeBrowserAuthorization, signRuntimeBrowserGrant, type RuntimeBrowserAuthorizationBody, type RuntimeBrowserHolder, type RuntimeBrowserManagement, type RuntimeBrowsersDocument, type RuntimeBrowsersDocumentGroup, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
-import type { RuntimeProjectBrowserSettings, RuntimeBrowserPreview, RuntimeBrowserOverview, RuntimeBrowserGrant, RuntimeBrowserCapture, RuntimeBrowserCaptureView, RuntimeBrowserCommentStatus, RuntimeBrowserCommentThreadView, RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
+import type { BrowserSitesSource, RuntimeProjectBrowserSettings, RuntimeBrowserPreview, RuntimeBrowserOverview, RuntimeBrowserGrant, RuntimeBrowserCapture, RuntimeBrowserCaptureView, RuntimeBrowserCommentStatus, RuntimeBrowserCommentThreadView, RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
 import { RuntimeBrowserConnectedTabSchema, RuntimeBrowserShareSchema } from '@gitspace/protocol-runtime';
 import type { RuntimeAttachment, RuntimeBrowserArguments } from '@gitspace/protocol-runtime';
 import type { RuntimeBrowserCaptureShare } from '@gitspace/protocol-runtime';
@@ -125,9 +125,9 @@ export async function retireWorkspaceBrowsers(storage: { list(options: { prefix:
   for (const key of (await storage.list({ prefix: BROWSER_GROUP_ROWS })).keys()) await storage.delete(key);
   await relay.browserRelayRetireWorkspace(identity.projectId, identity.workspaceId);
 }
-/** `approvedSites`: the approved sites at their levels, and the commit their `.gitspace/bundle.json` was read at (null with none). */
+/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared. */
 export type RuntimeBrowserAuthorityOptions = {
-  storage: BrowserStorage; env: BrowserEnvironment; identity: { projectId: string; workspaceId: string }; runtime(): BrowserRuntime; selectExecution(args: RuntimeBrowserArguments, candidates: RuntimeAttachment[]): Promise<RuntimeAttachment>; approvedSites(): Promise<{ sites: { pattern: string; level: BrowserSiteLevel }[]; revision: string | null }>; groupName(): Promise<string>;
+  storage: BrowserStorage; env: BrowserEnvironment; identity: { projectId: string; workspaceId: string }; runtime(): BrowserRuntime; selectExecution(args: RuntimeBrowserArguments, candidates: RuntimeAttachment[]): Promise<RuntimeAttachment>; approvedSites(): Promise<{ sites: { pattern: string; level: BrowserSiteLevel }[]; source: BrowserSitesSource }>; groupName(): Promise<string>;
   /** The workspace's running http services at their workspace URLs. */
   services(): Promise<WorkspaceServiceUrl[]>;
   /** The workspace's drive, where captures are kept. */
@@ -222,7 +222,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const conversation = await options.runtime().browserConversation(input.conversationId);
     const args = RuntimeBrowserArgumentsSchema.parse(input.args);
     if (args.source === 'relay' && !conversation.root) throw new Error('Logged-in Chrome relay is main-agent-only. Subagents must use source:"headless".');
-    const approved = args.source === 'relay' ? (await options.approvedSites()).sites : [];
+    const declared = args.source === 'relay' ? await options.approvedSites() : null;
+    const approved = declared?.sites ?? [];
+    const declare = declared?.source.kind === 'environment'
+      ? 'Ask the user to add the site to the project’s browser origins in Project settings › Environment'
+      : 'Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition';
     // Browser powers: on your Chrome, what the project's approval of it gives agents and Everything while it lasts.
     // An extension that cannot enforce them gets neither in its grant.
     let chrome: ChromePowers | undefined;
@@ -239,8 +243,8 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const url = args.action === 'navigate' || args.action === 'open' ? args.url : undefined;
       // Before any site is approved the workspace still gets its group: an empty agent tab, and tabs to list it, so the
       // user can drag tabs in.
-      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error('No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. Propose the site in browser.origins in .gitspace/bundle.json, commit the environment definition, and ask the user to approve it in Environment. Yolo never approves environment changes.');
-      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error('Browser origin is not approved. Propose adding the required hostname to browser.origins in .gitspace/bundle.json, commit the environment definition, and ask the user to approve that origin in Environment. Yolo never approves environment changes.');
+      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
+      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
       // A script's sites are checked before anything is signed; your Chrome checks them again.
       for (const site of args.action === 'run' ? args.sites ?? [] : []) {
         if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}.`);
@@ -500,7 +504,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       }
     }
     const runs = (await recentBrowserRuns(storage)).map(({ where, ...run }) => ({ ...run, where: where.kind === 'chrome' ? { kind: where.kind, name: settings?.browsers.find(browser => browser.pairingId === where.pairingId)?.name ?? null } : where }));
-    return RuntimeBrowserOverviewSchema.parse({ sites: { origins: approved.sites.toSorted((a, b) => a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0), revision: approved.revision }, cloud: { groupId: cloudGroup, running: cloud.running, tabs: cloud.tabs.map(tab => ({ ...tab, addedBy: null, usable: true, holder: cloud.held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' })), held: cloud.held }, machines, chromes, runs });
+    return RuntimeBrowserOverviewSchema.parse({ sites: { origins: approved.sites.toSorted((a, b) => a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0), source: approved.source }, cloud: { groupId: cloudGroup, running: cloud.running, tabs: cloud.tabs.map(tab => ({ ...tab, addedBy: null, usable: true, holder: cloud.held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' })), held: cloud.held }, machines, chromes, runs });
   }
   /** One tab's preview on a machine's headless browser, captured there. A machine that is gone or cannot answer gets
    * no image and the reason, so the tile says why. */

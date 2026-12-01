@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
 import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
@@ -2158,6 +2159,31 @@ describe('the account policy by account role', () => {
     expect(await result(admin, 'mcp.connections.delete', { scope: 'team', connectionId: 'owners-ledger', expectedRevision: 1 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-not-found', data: { id: 'owners-ledger' } } });
     expect(await result(admin, 'mcp.connections.delete', { scope: 'team', connectionId: 'ledger', expectedRevision: 2 })).toMatchObject({ status: 'ok', value: { deleted: true } });
   });
+
+  it('tests a draft server on its machine: the team’s on a team machine by an Owner or Admin, your own on yours, refusing offline machines and old releases', async () => {
+    const owner = await account();
+    const lead = await person('member');
+    const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    const machine = async (label: string, options: { owner?: string; state?: 'online' | 'offline'; features?: string[] } = {}) => {
+      const id = `${label}-${crypto.randomUUID().slice(0, 8)}`;
+      await catalog.putMachine({ id, label, kind: 'physical', provider: 'physical', state: options.state ?? 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null, ...(options.owner === undefined ? {} : { owner: options.owner }) });
+      await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machineProtocol(id, { version: null, platform: 'linux-x64', features: options.features ?? [MCP_TEST_FEATURE] });
+      return id;
+    };
+    const [team, leads, away, old] = await Promise.all([machine('ledger-cloud-2'), machine('rinas-mac', { owner: lead.principalId }), machine('ledger-away', { state: 'offline' }), machine('ledger-old', { features: [] })]);
+    const draft = (machineId: string) => ({ id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'machine', machineId }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 5_000 });
+    const test = async (fixture: { request: (envelope: unknown) => Request }, scope: 'team' | 'personal', machineId: string) => parse((await call(fixture, 'mcp.connections.test', { scope, connection: draft(machineId) })).text);
+    const refused = (message: string) => ({ status: 'error', error: { data: { message } } });
+
+    expect(await call(lead, 'mcp.connections.test', { scope: 'team', connection: draft(team) })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await test(lead, 'personal', team)).toMatchObject(refused('ledger-cloud-2 isn’t yours: a server of your own runs on one of your machines'));
+    expect(await test(owner, 'team', leads)).toMatchObject(refused('rinas-mac isn’t a team machine: a team server runs on a team machine'));
+    expect(await test(owner, 'team', away)).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-host-offline', data: { machineId: away, reason: 'Unavailable: ledger-away is offline' } } });
+    expect(await test(owner, 'team', old)).toMatchObject(refused('ledger-old runs a GitSpace release that can’t test servers: update it, then test again'));
+    // Passing every check, the test goes to the relay, which has no tunnel to rinas-mac here; it is held only meanwhile.
+    expect(await test(lead, 'personal', leads)).toMatchObject({ status: 'error', error: { data: { operation: 'testConnection' } } });
+    expect(await runInDurableObject(env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql.exec<{ held: number }>('SELECT COUNT(*) AS held FROM mcp_connection_tests').one().held)).toBe(0);
+  });
 });
 
 describe('project actions by project role', () => {
@@ -3006,6 +3032,24 @@ describe('team management', () => {
         [admin.principalId, null, 'SHARED', 'root'],
         [owner.userId, null, 'SHARED', 'root'],
       ]);
+    });
+
+    it('keeps secrets given only while holding off team servers, at save and at rule set, and on a personal server', async () => {
+      const { owner, projectId, lead } = await secretsProject();
+      const holding = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false };
+      await value(lead, 'secrets.rule.set', { scope: 'project', projectId, name: 'DEPLOY_KEY', change: { kind: 'rule', rule: holding } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']));
+      const bound = (name: string) => ({ id: 'ledger', label: 'Ledger', enabled: false, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [{ name: 'Authorization', secret: { source: 'project', name } }] }, timeoutMs: 5_000 });
+      const noHolder = 'DEPLOY_KEY’s rule allows it only while holding the workspace, and a team server has no holder: it runs for every project that turns it on';
+      expect((await call(owner, 'mcp.connections.create', { scope: 'team', connection: bound('DEPLOY_KEY') })).text).toContain(noHolder);
+      expect(await value(owner, 'mcp.connections.create', { scope: 'personal', connection: { ...bound('DEPLOY_KEY'), id: 'own-ledger' } })).toMatchObject({ scope: 'personal' });
+      expect(await value(owner, 'mcp.connections.create', { scope: 'team', connection: bound('SHARED') })).toMatchObject({ scope: 'team', revision: 1 });
+      expect((await call(owner, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 1, connection: bound('DEPLOY_KEY') })).text).toContain(noHolder);
+
+      const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false };
+      const team = { scope: 'team', name: 'SHARED' };
+      expect((await call(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).text)
+        .toContain('The team server Ledger binds SHARED, and a team server has no holder: it runs for every project that turns it on');
+      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, whileHolding: false } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { whileHolding: false }, stored: true });
     });
 
     it('lets a Lead define what a project asks each holder for and not an Engineer, and keeps each person’s value theirs', async () => {

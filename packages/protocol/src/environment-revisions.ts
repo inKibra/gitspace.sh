@@ -18,6 +18,11 @@ export const EnvironmentSnapshotSchema = z.object({
 }).strict();
 export type EnvironmentSnapshot = z.infer<typeof EnvironmentSnapshotSchema>;
 
+/** What a machine reads for agent commands, hub terminals and services (`project.environment.revision`): the current
+ * saved revision's number and its `terminal`, whose `path` entries are relative to the workspace root. */
+export const EnvironmentRevisionTerminalSchema = z.object({ n: z.number().int().positive(), terminal: BundleTerminalSectionSchema.nullable() }).strict();
+export type EnvironmentRevisionTerminal = z.infer<typeof EnvironmentRevisionTerminalSchema>;
+
 export const EnvironmentImportStateSchema = z.enum(['pending', 'proposed', 'done', 'nothing-found']);
 
 export const EnvironmentRevisionSchema = z.object({

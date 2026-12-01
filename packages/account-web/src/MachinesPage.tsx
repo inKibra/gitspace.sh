@@ -21,6 +21,9 @@ export interface MachinesPageProps {
   placements: readonly SpacePlacementView[];
   workspaces: readonly { id: string; projectId: string; name: string }[];
   projects: readonly { id: string; name: string }[];
+  /** The MCP servers pinned to machines that the viewer sees: their own, and the team's they manage or lead a project
+   * of; `projects`: where a team server is on, by name, among those. */
+  servers: readonly { id: string; label: string; machineId: string; scope: 'team' | 'personal'; projects: readonly string[] }[];
   /** Null when this install reports no deployment status; each machine's release then reads unknown. */
   deployment: DeploymentStatusView | null;
   error: string | null;
@@ -37,9 +40,9 @@ function releaseText(deployment: DeploymentStatusView | null, machineId: string)
   return { text: on, failed: false };
 }
 
-/** The account's machines as a live page: each machine's state, release and the workspaces placed on it. Configuring a
- * machine happens in Settings → Machines. */
-export function MachinesPage({ machines, placements, workspaces, projects, deployment, error, onOpenWorkspace, onConfigure }: MachinesPageProps): ReactElement {
+/** The account's machines as a live page: each machine's state, release, the workspaces placed on it and the MCP
+ * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
+export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
   const runs = (machineId: string) => placements.filter((placement) => placement.holderId === machineId).map((placement) => ({
     projectId: placement.projectId,
@@ -77,6 +80,14 @@ export function MachinesPage({ machines, placements, workspaces, projects, deplo
                     <span className={release.failed ? 'text-destructive' : 'text-muted-foreground'}>{release.text}</span>
                     <span className="font-medium text-foreground">{placed.length ? `Runs ${placed.length} ${placed.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
                     {placed.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpenWorkspace(run.projectId, run.workspaceId)}>{run.name}</button>)}
+                    {servers.some((server) => server.machineId === machine.id) ? <div data-machine-servers="" className="flex flex-col gap-1 pt-2">
+                      <span className="font-medium text-foreground">MCP servers</span>
+                      {servers.filter((server) => server.machineId === machine.id).map((server) => <span key={`${server.scope}:${server.id}`} data-server={server.id} className="inline-flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                        <span className="text-foreground">{server.label}</span>
+                        <Badge size="compact" color={server.scope === 'team' ? 'gray' : 'blue'}>{server.scope === 'team' ? 'Team' : 'Yours'}</Badge>
+                        {server.scope === 'team' ? <span>{server.projects.length ? `On in ${server.projects.join(', ')}` : 'Not on in any project'}</span> : null}
+                      </span>)}
+                    </div> : null}
                   </div>
                 </CardContent>
                 <CardFooter>

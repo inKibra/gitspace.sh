@@ -43,7 +43,7 @@ export type SecretDeliveryInput = {
 export async function deliverSecrets(env: Env, accountId: string, input: SecretDeliveryInput): Promise<Record<string, string>> {
   if (input.names.length === 0) return {};
   const user = await secretUser(env, accountId, input);
-  const use: DeliveryUse = input.channel === 'autofill' ? { channel: 'autofill', site: input.site } : { channel: input.channel };
+  const use: DeliveryUse = input.channel === 'autofill' ? { channel: 'autofill', site: input.site } : input.channel === 'connection' ? { channel: 'connection', team: input.team } : { channel: 'script' };
   const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, ...use });
   await recordUses(env, accountId, input, delivered);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));

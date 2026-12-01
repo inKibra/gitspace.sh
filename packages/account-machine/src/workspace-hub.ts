@@ -9,6 +9,7 @@ import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, t
 import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { checkoutTerminalEnvironment, inheritedCommandEnvironment } from '@gitspace/runtime-machine';
+import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
   daemonClientForProject,
   type DaemonBrokerClient,
@@ -85,6 +86,8 @@ export interface WorkspaceCheckouts {
   /** Workspace ids with a ready checkout. */
   list(): string[];
   use(spaceId: string): Promise<void>;
+  /** The project's current saved Environment revision's command environment; null while the project has none. */
+  environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null>;
 }
 
 type HubClientFactory = (projectDirectory: string) => Promise<DaemonBrokerClient>;
@@ -261,8 +264,8 @@ export class WorkspaceHubTerminalCoordinator {
     }
   }
 
-  /** A user shell in the space's ready checkout on this machine,
-   * with the checkout's `.gitspace/bundle.json` terminal PATH and variables applied. */
+  /** A user shell in the space's ready checkout on this machine, with the project's command environment
+   * (`checkoutTerminalEnvironment`) applied. */
   async createShell(spaceId: string): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
@@ -270,11 +273,12 @@ export class WorkspaceHubTerminalCoordinator {
     const rootFiles = this.checkouts.rootFiles(spaceId);
     if (!rootFiles) throw new WorkspaceHubSpaceUnavailable(spaceId);
     const shell = process.env.SHELL || (process.platform === 'win32' ? process.env.COMSPEC : undefined) || '/bin/bash';
+    const revision = projectId === null ? null : await this.checkouts.environmentRevision(projectId);
     const spec: DaemonStartSpec = {
       name: `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`,
       application: shell,
       args: [],
-      env: await checkoutTerminalEnvironment(rootFiles, { ...inheritedCommandEnvironment(), ...(projectId === null ? {} : { GITSPACE_PROJECT_ID: projectId }), GITSPACE_WORKSPACE_ID: spaceId }),
+      env: await checkoutTerminalEnvironment({ workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, { ...inheritedCommandEnvironment(), ...(projectId === null ? {} : { GITSPACE_PROJECT_ID: projectId }), GITSPACE_WORKSPACE_ID: spaceId }),
       cwd: scope.space.rootPath,
       pty: true,
       restart: 'no',

@@ -118,7 +118,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   if (operation.op === 'restart' && current.state !== 'stopped') await client.request({ op: 'stop', name: current.terminalName });
   const cwd = await checkoutPath(local.rootPath, definition.cwd);
   const ports = await manager.allocateDefinitionPorts(attachment.workspaceId, definition);
-  const env = await manager.serviceEnvironment(checkpointRepository(local).root, attachment.workspaceId, definitions, definition, ports);
+  const env = await manager.serviceEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId, definitions, definition, ports);
   const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
   const started = await client.request({ op: 'start', owner, spec: { name: current.terminalName, application: definition.command, args: definition.args, cwd, env, pty: false, restart: 'no', persist: true, detached: false, ready } });
   if (started.op !== 'start') throw new Error('Invalid supervisor start response');

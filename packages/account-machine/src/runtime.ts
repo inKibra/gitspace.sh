@@ -34,8 +34,8 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema } from '@gitspace/protocol-runtime/machine-controls';
-import { hostMcpCall } from './local-mcp.js';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { hostMcpCall, testMcpCall } from './local-mcp.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
 import { machineOperationalTools } from './runtime-operations.js';
 import { driveTransferOperation } from './drive-transfer.js';
@@ -114,6 +114,7 @@ export async function startMachineRuntime() {
     projectId: spaceId => readyCheckout(spaceId)?.attachment.projectId ?? null,
     list: () => [...new Set((executorRuntime?.journal.attachments() ?? []).filter(local => local.attachment.state === 'ready').map(local => local.attachment.workspaceId))],
     use: async spaceId => { if (executorRuntime) await executorRuntime.useWorkspace(spaceId); },
+    environmentRevision: projectId => authority.environmentRevision(projectId),
   };
   // Every checkout this machine holds, so a covered origin's credential helper answers only for a live grant.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
@@ -356,6 +357,10 @@ export async function startMachineRuntime() {
         if (preparingReplacement) return Response.json({ error: 'Machine is prepared for provider replacement' }, { status: 503 });
         return hostMcpCall(request, { mcp, claim: input => cloudRuntime.call('runtime.mcp.call', RuntimeMcpHostCallInputSchema.parse(input), RuntimeMcpHostCallSchema) });
       }
+      if (new URL(request.url).pathname === '/runtime/mcp/test') {
+        if (preparingReplacement) return Response.json({ error: 'Machine is prepared for provider replacement' }, { status: 503 });
+        return testMcpCall(request, { machineId: mcp.machineId, claim: input => cloudRuntime.call('runtime.mcp.test', RuntimeMcpTestInputSchema.parse(input), RuntimeMcpTestCallSchema) });
+      }
       if (service) return service;
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return null;
@@ -402,6 +407,7 @@ export async function startMachineRuntime() {
   startup('rpc-server');
   executorRuntime = await createMachineExecutor({
     environmentRoot, managedSpaceRoot, machineId, cloud: cloudRuntime, gitRemote, lfs,
+    environmentRevision: projectId => authority.environmentRevision(projectId),
     browser: { enabled: true, services: {
       serviceHostname: hostname => hostname.endsWith(`--${process.env.GITSPACE_SERVICE_NAMESPACE}-srv.${process.env.GITSPACE_SERVICE_DOMAIN}`),
       workspaceServiceHostname: async (hostname, scope) => (await authority.listHostedRoutes(scope.projectId)).routes.some(route => route.workspaceId === scope.workspaceId && route.hostname === hostname),
@@ -413,7 +419,7 @@ export async function startMachineRuntime() {
     },
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
-      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
+      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
         shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema) }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },

@@ -48,7 +48,7 @@ async function countedExecutor() {
       return schema.parse({ assignments: [] });
     }
   }
-  const runtime: MachineExecutorRuntime = await createMachineExecutor({
+  const runtime: MachineExecutorRuntime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new CountingCloud({ baseUrl: 'https://notices.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new ArtifactsGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},

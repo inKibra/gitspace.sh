@@ -19,8 +19,9 @@ import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
-import { questionState, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
-import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
+import { acrossRelease } from './release-worker.js';
+import { questionState, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { claimMcpHostCall, savedToolDispatch } from './runtime-services.js';
@@ -1032,30 +1033,36 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.environment.markDerived(source(state), (await (await this.getRuntime(identity)).cloudFiles.state()).version);
     return state;
   }
-  /** Re-derives the browser origins the workspace's committed HEAD declares; `commit` is the HEAD they were read at,
-   * null in a repository without one. */
-  async refreshBrowserOrigins(raw: unknown): Promise<{ state: LifecycleState; commit: string | null }> {
+  /** Re-derives the workspace's browser origins: the project's current saved Environment revision's, else (a project
+   * with none) those its committed HEAD's `.gitspace/bundle.json` declares. A proposal declares none. */
+  async refreshBrowserOrigins(raw: unknown): Promise<{ state: LifecycleState; source: BrowserSitesSource }> {
     const { identity, project } = await this.environmentReady(raw);
     const shared = await project.environmentShared();
-    const summary = await project.getProject();
-    const metadata = readWorkspaceMetadata(this.ctx.storage);
-    if (!summary || !metadata) throw new Error('Committed environment workspace is unavailable');
-    const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
+    const current = await acrossRelease(() => project.currentEnvironment());
     try {
-      await ensureProjectCodeRepository(this.env, code, summary);
-      await code.forkWorkspace(summary.id, identity.workspaceId);
-      const { commit, origins } = await committedBrowserOrigins({
-        code, repository: artifactsWorkspaceRepository(identity.workspaceId), branch: metadata.branch,
-        checkpoint: () => this.runtimeCodeCheckpoint(identity),
-      });
-      const result = this.environment.setBrowserOrigins(identity.projectId, identity.workspaceId, origins, shared);
+      let read: { source: BrowserSitesSource; origins: LifecycleState['browserOrigins'] };
+      if (current) read = { source: { kind: 'environment', n: current.n }, origins: await Promise.all(current.snapshot.browser.origins.map(async pattern => ({ pattern, hash: await browserOriginHash(pattern) }))) };
+      else read = await this.committedBrowserOrigins(identity, await project.getProject());
+      const result = this.environment.setBrowserOrigins(identity.projectId, identity.workspaceId, read.origins, shared);
       if (result.shared) await project.applyEnvironmentShared(result.shared);
-      return { state: result.state, commit };
+      return { state: result.state, source: read.source };
     } catch (error) {
       // Unavailable is not an observed removal: retain membership and approvals.
       this.environment.markBrowserOriginsUnavailable(identity.projectId, identity.workspaceId, shared);
       throw error;
     }
+  }
+  private async committedBrowserOrigins(identity: { projectId: string; workspaceId: string }, summary: CloudProjectSummary | null): Promise<{ source: BrowserSitesSource; origins: LifecycleState['browserOrigins'] }> {
+    const metadata = readWorkspaceMetadata(this.ctx.storage);
+    if (!summary || !metadata) throw new Error('Committed environment workspace is unavailable');
+    const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
+    await ensureProjectCodeRepository(this.env, code, summary);
+    await code.forkWorkspace(summary.id, identity.workspaceId);
+    const { commit, origins } = await committedBrowserOrigins({
+      code, repository: artifactsWorkspaceRepository(identity.workspaceId), branch: metadata.branch,
+      checkpoint: () => this.runtimeCodeCheckpoint(identity),
+    });
+    return { source: { kind: 'repository', commit }, origins };
   }
   /** A cloud/destroy run this mutation ends is recorded in the workspace journal. */
   async mutateLifecycleState(raw: unknown, input: LifecycleMutation, actor: LifecycleActor): Promise<{ status: 'ok'; state: LifecycleState } | { status: 'error'; failure: EnvironmentFailure }> {

@@ -5,7 +5,7 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -221,6 +221,14 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     if (input.machineId !== machine) throw new Error('MCP call target does not match the authenticated machine');
     const access = await requireWorkspaceAccess(env, userId, input, false);
     return access.authority.runtimeMcpHostCall(input);
+  }
+  if (operation === 'runtime.mcp.test') {
+    // A test of a server not yet saved (`mcp.connections.test`): only the machine it was queued for claims it, once.
+    const input = RuntimeMcpTestInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new Error('MCP test target does not match the authenticated machine');
+    const call = await acrossRelease(() => accountObject(env.USER_MCP_CONNECTIONS, userId).claimTest(input.callId, machine));
+    if (!call) throw new Error('This MCP test is not this machine’s, or is over');
+    return call;
   }
   const identity = RuntimeIdentitySchema.parse(payload);
   const access = await requireWorkspaceAccess(env, userId, identity, operation !== 'runtime.snapshot');

@@ -25,7 +25,7 @@ afterAll(async () => {
 async function bash(command: string, attemptId: string) {
   const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'attachment', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['bash'], updatedAt: new Date().toISOString() });
   const dispatch = RuntimeToolDispatchSchema.parse({ conversationKind: 'main', version: 1, conversationId: 'conversation', taskId: 'task', attachmentId: 'attachment', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, requestId: attemptId, attemptId, tool: 'bash', args: { command }, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: 'unsafe' });
-  const content = await executeMachineTool(dispatch, { attachment, rootPath, executionSecret: 'unused', prerequisitesComplete: true }, new AbortController().signal, { runCommand: runSupervisorCommand });
+  const content = await executeMachineTool(dispatch, { attachment, rootPath, executionSecret: 'unused', prerequisitesComplete: true }, new AbortController().signal, { runCommand: runSupervisorCommand, environmentRevision: async () => null });
   const stored = new Map<string, string>();
   const kept = await keepWholeOutput({ output: content.flatMap(item => item.type === 'text' ? [{ type: 'text' as const, text: item.text }] : []) }, {
     async put(input) { stored.set(input.callId, input.text); return `result://workspace/${input.conversationId}/${input.callId}`; },

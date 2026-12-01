@@ -22,7 +22,7 @@ async function run(storeImage: NonNullable<MachineExecutorOptions['storeImage']>
   });
   // A screenshot, as the machine browser returns one.
   const executor = new MachineExecutor({
-    machineId: 'machine-a', journal, runCommand: async () => ({ exitCode: 0, output: '' }), storeImage,
+    machineId: 'machine-a', journal, environmentRevision: async () => null, runCommand: async () => ({ exitCode: 0, output: '' }), storeImage,
     operations: { browser: async () => [{ type: 'text', text: 'Shot' }, { type: 'image', data: 'AAEC', mimeType: 'image/png' }] },
   });
   return executor.execute(RuntimeToolDispatchSchema.parse({

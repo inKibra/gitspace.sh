@@ -27,7 +27,7 @@ async function fixture() {
   const release = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   // Like the supervisor's runner, a command stops when its signal is cancelled.
-  const executor = new MachineExecutor({ machineId: 'machine-a', journal, runCommand: async command => {
+  const executor = new MachineExecutor({ machineId: 'machine-a', journal, environmentRevision: async () => null, runCommand: async command => {
     runs += 1;
     started.resolve();
     const cancelled = Promise.withResolvers<never>();

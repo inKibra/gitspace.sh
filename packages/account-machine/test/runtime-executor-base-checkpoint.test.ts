@@ -119,7 +119,7 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
   let runtime: MachineExecutorRuntime | undefined;
-  runtime = await createMachineExecutor({
+  runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://base-checkpoint.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},

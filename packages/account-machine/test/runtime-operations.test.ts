@@ -26,7 +26,7 @@ test('a cache accepts the human run the account authorized, including interactiv
   const accepted: Array<{ spaceId: string; request: LifecycleRunRequest; principalId: string | null | undefined }> = [];
   const operations = machineOperationalTools({
     environments: { async acceptRun(spaceId, request, _local, principalId) { accepted.push({ spaceId, request, principalId }); return run; } },
-    get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
+    get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({
@@ -68,7 +68,7 @@ test('import_ref publishes the origin ref the base checkout fetched, leaving its
     const before = git(base, 'for-each-ref', '--format=%(refname)');
     const published: Array<{ ref: string; commit: string; repository: string }> = [];
     const operations = machineOperationalTools({
-      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, repository: input.binding.repository }); } },
       originEnvironment: async () => ({}), get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     });
@@ -119,7 +119,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     } });
     let originReads = 0;
     const operations = machineOperationalTools({
-      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote, originEnvironment: async () => { originReads++; return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
@@ -187,7 +187,7 @@ test('publish_commit runs git in the first repository\'s root, not the workspace
     const commit = git(join(workspace, 'web'), 'rev-parse', 'HEAD');
     const published: string[] = [];
     const operations = machineOperationalTools({
-      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push(input.repositoryPath); } },
       get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     });
@@ -225,7 +225,7 @@ test('import_ref and publish_commit with `repo` act on that repository of a two-
     const published: Array<{ ref: string; commit: string; binding: ArtifactsRepositoryBinding; repositoryPath: string }> = [];
     const reached: string[] = [];
     const operations = machineOperationalTools({
-      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, binding: input.binding, repositoryPath: input.repositoryPath }); } },
       originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     });
@@ -270,7 +270,7 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
   const secret = 'shell-secret-value-42';
   const asked: string[] = [];
   const operations = machineOperationalTools({
-    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
     // The account's answer for the attempt's shells.
     async shells(attachment, attemptId) { asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return { SHELL_TOKEN: secret }; },

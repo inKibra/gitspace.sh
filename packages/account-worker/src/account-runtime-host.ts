@@ -287,6 +287,12 @@ export function dispatchRuntimeMcp(env: Env, input: { machineId: string; body: s
   return dispatchThroughRelay(env, input.machineId, '/runtime/mcp', {}, input.body, input.signal);
 }
 
+/** A test of a server not yet saved, on the machine it would run on (`MCP_TEST_FEATURE`): `body` names the test
+ * (`RuntimeMcpTestRequestSchema`), which the machine claims from the account before it starts anything. */
+export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, '/runtime/mcp/test', {}, input.body, input.signal);
+}
+
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {
   const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);
   if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') throw new ExecutorNotConnected(machineId);

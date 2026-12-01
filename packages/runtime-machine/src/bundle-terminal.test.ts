@@ -3,18 +3,25 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { checkoutTerminalEnvironment, executeMachineTool, type MachineToolOptions } from './tools.js';
 
 const roots: string[] = [];
+/** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
+let revision: EnvironmentRevisionTerminal | null = null;
+const asked: string[] = [];
 // Like the supervisor launch (inheritEnv: false), the child sees exactly the environment the tool supplies.
-const options: MachineToolOptions = { runCommand: command => {
-  const { promise, resolve } = Promise.withResolvers<{ exitCode: number; output: string }>();
-  execFile(command.application, command.args, { cwd: command.cwd, env: command.env ?? {} }, (error, stdout, stderr) => {
-    resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, output: stdout + stderr });
-  });
-  return promise;
-} };
+const options: MachineToolOptions = {
+  runCommand: command => {
+    const { promise, resolve } = Promise.withResolvers<{ exitCode: number; output: string }>();
+    execFile(command.application, command.args, { cwd: command.cwd, env: command.env ?? {} }, (error, stdout, stderr) => {
+      resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, output: stdout + stderr });
+    });
+    return promise;
+  },
+  environmentRevision: async projectId => { asked.push(projectId); return revision; },
+};
 
 async function checkout(bundle: string | null) {
   const rootPath = await mkdtemp(join(tmpdir(), 'runtime-bundle-terminal-'));
@@ -37,7 +44,11 @@ async function bash(rootPath: string, command: string) {
 
 const bundle = (terminal: unknown) => JSON.stringify({ version: 1, profiles: { base: {} }, terminal });
 
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => {
+  revision = null;
+  asked.length = 0;
+  await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
 
 test('bash resolves checkout tools listed in bundle terminal.path and receives terminal.env', async () => {
   const output = await bash(await checkout(bundle({ path: ['node_modules/.bin'], env: { BUNDLE_MODE: 'dev' } })), 'bundle-tool && echo "mode=$BUNDLE_MODE" && command -v ls');
@@ -55,6 +66,36 @@ test('bash does not see checkout tools without a terminal section, and an invali
   }
 });
 
+test('a project with a saved Environment revision gets its terminal, and the checkout bundle is not read', async () => {
+  const root = await checkout(bundle({ path: [], env: { BUNDLE_MODE: 'file' } }));
+  revision = { n: 3, terminal: { path: ['node_modules/.bin'], env: { BUNDLE_MODE: 'revision' } } };
+  const output = await bash(root, 'bundle-tool && echo "mode=$BUNDLE_MODE"');
+  expect(output).toContain('bundle-tool ran');
+  expect(output).toContain('mode=revision');
+  expect(asked).toEqual(['project']);
+  // A revision without a command environment adds nothing, whatever the checkout's bundle says.
+  await writeFile(join(root, '.gitspace', 'bundle.json'), bundle({ path: ['node_modules/.bin'], env: { BUNDLE_MODE: 'file' } }));
+  revision = { n: 4, terminal: null };
+  const bare = await bash(root, 'bundle-tool; echo "mode=$BUNDLE_MODE"');
+  expect(bare).toContain('bundle-tool: command not found');
+  expect(bare).toContain('mode=\n');
+});
+
+test('a revision’s path entries are relative to the workspace root; the bundle’s to the first repository’s', async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bundle-workspace-')));
+  roots.push(workspace);
+  const first = join(workspace, 'app');
+  await mkdir(join(first, 'node_modules', '.bin'), { recursive: true });
+  await mkdir(join(first, '.gitspace'));
+  await writeFile(join(first, '.gitspace', 'bundle.json'), bundle({ path: ['node_modules/.bin'] }));
+  const inherited = { PATH: '/usr/bin:/bin', HOME: workspace };
+  const checkoutRoots = { workspace, firstRepository: first };
+  expect((await checkoutTerminalEnvironment(checkoutRoots, null, inherited)).PATH).toBe(`${first}/node_modules/.bin:/usr/bin:/bin`);
+  expect((await checkoutTerminalEnvironment(checkoutRoots, { n: 1, terminal: { path: ['app/node_modules/.bin'] } }, inherited)).PATH).toBe(`${workspace}/app/node_modules/.bin:/usr/bin:/bin`);
+  // The workspace root has no node_modules: an entry naming the first repository's own folder is dropped.
+  expect((await checkoutTerminalEnvironment(checkoutRoots, { n: 2, terminal: { path: ['node_modules/.bin'] } }, inherited)).PATH).toBe('/usr/bin:/bin');
+});
+
 test('terminal.path keeps only existing directories whose real path stays inside the checkout or home', async () => {
   const root = await realpath(await checkout(bundle({ path: ['bin', 'node_modules/.bin', 'missing', 'inner', '~/tools', '~/linked'] })));
   const outside = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bundle-outside-')));
@@ -65,7 +106,7 @@ test('terminal.path keeps only existing directories whose real path stays inside
   await symlink(join(root, 'node_modules'), join(root, 'inner'));
   await mkdir(join(home, 'tools'));
   await symlink(outside, join(home, 'linked'));
-  const environment = await checkoutTerminalEnvironment(root, { PATH: '/usr/bin:/bin', HOME: home });
+  const environment = await checkoutTerminalEnvironment({ workspace: root, firstRepository: root }, null, { PATH: '/usr/bin:/bin', HOME: home });
   expect(environment.PATH).toBe(`${root}/node_modules/.bin:${root}/inner:${home}/tools:/usr/bin:/bin`);
   const output = await bash(root, 'escape-tool; bundle-tool');
   expect(output).toContain('escape-tool: command not found');

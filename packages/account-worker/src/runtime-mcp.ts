@@ -150,7 +150,7 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
       // channel; the audit row names the person the conversation acts as.
       const values = await deliverSecrets(env, env.ACCOUNT_ID, {
         principalId: connection.principalId, actor: { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId },
-        projectId: identity.projectId, workspaceId: scope, names: transport.headers.map(binding => binding.secret.name), channel: 'connection', purpose: connection.label,
+        projectId: identity.projectId, workspaceId: scope, names: transport.headers.map(binding => binding.secret.name), channel: 'connection', team: connection.scope === 'team', purpose: connection.label,
       });
       headers = Object.fromEntries(transport.headers.map(binding => {
         const value = values[binding.secret.name];

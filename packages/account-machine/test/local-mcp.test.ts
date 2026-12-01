@@ -8,7 +8,7 @@ import type {
   McpConnectionStatus,
   ProjectMcpGrant,
 } from '@gitspace/protocol';
-import { MachineMcpCoordinator, hostMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
+import { MachineMcpCoordinator, hostMcpCall, testMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import type { SecretUse } from '../src/cloud-space-authority.js';
 
@@ -117,8 +117,8 @@ describe('MachineMcpCoordinator', () => {
     const result = await coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'stdio', name: 'echo', arguments: { value: 'hello' } } });
     expect(JSON.stringify(result)).toContain('hello');
     expect(authority.uses).toEqual([
-      { principalId: 'principal-a', channel: 'connection', purpose: 'stdio' },
-      { principalId: 'principal-a', channel: 'connection', purpose: 'stdio' },
+      { principalId: 'principal-a', channel: 'connection', team: true, purpose: 'stdio' },
+      { principalId: 'principal-a', channel: 'connection', team: true, purpose: 'stdio' },
     ]);
     authority.grants = [];
     await expect(coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'stdio', name: 'echo' } })).rejects.toThrow('not granted');
@@ -170,7 +170,7 @@ describe('hostMcpCall', () => {
     expect(text).toContain('content');
     expect(asked).toEqual([{ projectId: 'project-a', workspaceId: 'workspace-b', callId: 'call-1', machineId: 'machine-a' }]);
     expect(new Set(authority.owners)).toEqual(new Set(['p-maya']));
-    expect(authority.uses).toEqual([{ principalId: 'p-maya', channel: 'connection', purpose: 'Ledger' }]);
+    expect(authority.uses).toEqual([{ principalId: 'p-maya', channel: 'connection', team: false, purpose: 'Ledger' }]);
   });
 
   it('answers a hosted listing as mcp_discover does: names and short descriptions', async () => {
@@ -228,5 +228,25 @@ describe('hostMcpCall', () => {
     expect(await response.json()).toEqual({ error: 'This MCP call was not sent to this machine, or is over' });
     expect(authority.uses).toEqual([]);
     expect(authority.owners).toEqual([]);
+  });
+});
+
+describe('testMcpCall', () => {
+  const request = () => new Request('http://machine-a.test/runtime/mcp/test', { method: 'POST', body: JSON.stringify({ callId: 'test-1' }) });
+  const fixture = { type: 'stdio' as const, command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: import.meta.dir };
+
+  it('starts a claimed draft and lists its tools as mcp_discover does, claiming it by its id for this machine', async () => {
+    const asked: unknown[] = [];
+    const response = await testMcpCall(request(), { machineId: 'machine-a', claim: async (input) => { asked.push(input); return { start: fixture, timeoutMs: 5_000 }; } });
+    expect(await response.json()).toEqual({ value: [{ name: 'echo', description: 'Echo a value' }, { name: 'wait', description: 'Wait until canceled' }] });
+    expect(asked).toEqual([{ callId: 'test-1', machineId: 'machine-a' }]);
+  });
+
+  it('answers why a server didn’t start, and why the account didn’t answer for a test', async () => {
+    const missing = await testMcpCall(request(), { machineId: 'machine-a', claim: async () => ({ start: { ...fixture, command: join(import.meta.dir, 'fixtures', 'no-such-mcp') }, timeoutMs: 5_000 }) });
+    expect(missing.status).toBe(409);
+    expect(z.object({ error: z.string().min(1) }).safeParse(await missing.json()).success).toBe(true);
+    const refused = await testMcpCall(request(), { machineId: 'machine-a', claim: async () => { throw new Error('This MCP test is not this machine’s, or is over'); } });
+    expect(await refused.json()).toEqual({ error: 'This MCP test is not this machine’s, or is over' });
   });
 });

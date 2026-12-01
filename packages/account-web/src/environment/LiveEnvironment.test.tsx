@@ -26,9 +26,11 @@ vi.mock('../rpc-client.js', () => ({
 vi.mock('result-rpc/react', () => ({
   useResultQuery: (procedure: string) => reads.has(procedure) ? { state: 'success', value: reads.get(procedure), fetch: 'idle', refetch: async () => {} } : { state: 'pending', fetch: 'idle', refetch: async () => {} },
 }));
+/** The live lifecycle state the workspace's synchronization delivers; undefined until it delivers one. */
+const live = vi.hoisted((): { state: unknown } => ({ state: undefined }));
 vi.mock('../SynchronizationProvider.js', () => ({
   useAccountMachines: () => ({ state: 'success', value: fleet.machines, refetch: async () => {} }),
-  useEnvironmentSynchronization: () => ({ value: undefined }),
+  useEnvironmentSynchronization: () => ({ value: live.state }),
   useViewer: () => ({ principalId: 'p-maya', accountRole: 'member', owner: { principalId: 'p-owner', name: 'Owner' } }),
 }));
 
@@ -58,13 +60,15 @@ function environment(): WorkspaceEnvironmentView {
     ],
     runs: [],
     lifecycle: { ...lifecycle, bundleJson: '{}', approvals: [{ scope: 'project', executionHash: nodeHash, approvedBy: 'device', approvedAt: stamp }, { scope: 'project', executionHash: loginHash, approvedBy: 'device', approvedAt: stamp }] },
+    browserOriginsRevision: null,
     browserSites: [],
   };
 }
-/** The view with `lifecycle` and the working copy's browser origins, its sites as the server reports them. */
-function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, workingCopy: string[]): WorkspaceEnvironmentView {
+/** The view with `lifecycle` and the working copy's browser origins, its sites as the server reports them; `revision`:
+ * the project's current saved Environment revision. */
+function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, workingCopy: string[], revision: number | null = null): WorkspaceEnvironmentView {
   const bundleJson = JSON.stringify({ ...JSON.parse(view.bundleJson), browser: { origins: workingCopy } });
-  return { ...view, bundleJson, lifecycle, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }).browserSites };
+  return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision).browserSites };
 }
 
 type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null };
@@ -109,6 +113,7 @@ beforeEach(() => {
   for (const mock of Object.values(rpc)) mock.mockReset().mockResolvedValue({ status: 'ok', value: {} });
   openTerminal.mockReset();
   reads.clear();
+  live.state = undefined;
   reads.set('environment', environment());
   fleet.machines = [{ id: 'lab', label: 'Lab', state: 'online', kind: 'physical' }, { id: 'sandbox', label: 'Sandbox', state: 'sleeping', kind: 'sandbox' }, { id: 'mbp', label: 'MacBook Pro', state: 'offline', kind: 'physical' }];
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
@@ -225,6 +230,20 @@ it('approves a committed browser site for the project at the chosen level, shows
   expect(rpc.approve.mock.calls).toEqual([[{ spaceId: 'workspace', scope: 'project', executionHash: hash, level: 'full' }], [{ spaceId: 'workspace', scope: 'workspace', executionHash: hash, level: 'full' }]]);
   await click('Revoke', step('Browser access'));
   expect(rpc.revokeApproval).toHaveBeenCalledWith({ spaceId: 'workspace', scope: 'project', executionHash: hash });
+});
+
+it('shows no working-copy site in a project whose saved Environment revision declares the sites, as read or as synchronized', async () => {
+  const hash = await browserOriginHash('bank.example');
+  const view = environment();
+  const lifecycle = { ...view.lifecycle, browserOrigins: [{ pattern: 'bank.example', hash }] };
+  reads.set('environment', withSites(view, lifecycle, ['bank.example', 'staging.example'], 4));
+  await render(snapshot([{ id: 'lab' }]));
+  expect(step('Browser access').querySelector('[aria-label="Site bank.example"]')?.textContent).toContain('Needs approval');
+  expect(step('Browser access').querySelector('[aria-label="Site staging.example"]')).toBeNull();
+  live.state = { ...lifecycle, bundleJson: JSON.stringify({ version: 1, profiles: { base: {} }, browser: { origins: ['bank.example', 'staging.example'] } }) };
+  await render(snapshot([{ id: 'lab' }]));
+  expect(step('Browser access').querySelector('[aria-label="Site bank.example"]')).not.toBeNull();
+  expect(step('Browser access').querySelector('[aria-label="Site staging.example"]')).toBeNull();
 });
 
 it('lists secrets and values by name and never renders a value', async () => {

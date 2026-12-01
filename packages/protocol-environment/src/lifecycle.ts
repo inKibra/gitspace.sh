@@ -213,31 +213,40 @@ export async function deriveLifecycleExecutions(input: {
   }];
   return [...checks, ...scripts.flat(), ...declared];
 }
-/** A browser site of the workspace. Approval reads the committed HEAD, so a site only the working copy declares is
- * `uncommitted`: it cannot be approved until it is committed. */
+/** A browser site of the workspace. With no saved Environment revision approval reads the committed HEAD, so a site
+ * only the working copy declares is `uncommitted`: it cannot be approved until it is committed. A project with a saved
+ * revision declares its sites there only, and has no `uncommitted` site. */
 export type BrowserSiteView =
   | { pattern: string; state: 'approved'; hash: string; level: BrowserSiteLevel }
   | { pattern: string; state: 'needs-approval'; hash: string }
   | { pattern: string; state: 'uncommitted' };
-export function projectEnvironmentState(lifecycle: LifecycleState) {
+/** The workspace's lifecycle executions with whether each is interactive and the widest scope approving it. */
+export function environmentExecutionViews(lifecycle: LifecycleState) {
+  return lifecycle.executions.map((execution) => ({
+    ...execution,
+    ...(execution.kind === 'script' ? { interactive: isInteractiveLifecycleScript(execution.content) } : {}),
+    approval: lifecycle.approvals.find((entry) => entry.executionHash === execution.hash && entry.scope === 'project')?.scope
+      ?? lifecycle.approvals.find((entry) => entry.executionHash === execution.hash && entry.scope === 'workspace')?.scope ?? null,
+  }));
+}
+/** `browserOriginsRevision`: the project's current saved Environment revision, which declares the browser origins;
+ * null while it has none and the committed `.gitspace/bundle.json` declares them. */
+export function projectEnvironmentState(lifecycle: LifecycleState, browserOriginsRevision: number | null) {
   const bundle = lifecycle.bundleJson === null ? loadEnvironmentBundle({ version: 1, profiles: { base: {} } }) : parseEnvironmentBundleJson(lifecycle.bundleJson);
   const selectedProfile = lifecycle.selectedProfile ?? bundle.defaultProfile;
   const effective = resolveEnvironmentProfile(bundle, selectedProfile);
+  const workingCopy = browserOriginsRevision === null ? bundle.browser.origins : [];
   return {
     projectId: lifecycle.projectId, spaceId: lifecycle.spaceId, bundleJson: lifecycle.bundleJson ?? JSON.stringify(bundle), selectedProfile, effective,
     values: { ...lifecycle.values, effective: effectiveEnvironmentValues(bundle, effective, lifecycle.values) },
-    executions: lifecycle.executions.map((execution) => ({
-      ...execution,
-      ...(execution.kind === 'script' ? { interactive: isInteractiveLifecycleScript(execution.content) } : {}),
-      approval: lifecycle.approvals.find((entry) => entry.executionHash === execution.hash && entry.scope === 'project')?.scope
-        ?? lifecycle.approvals.find((entry) => entry.executionHash === execution.hash && entry.scope === 'workspace')?.scope ?? null,
-    })),
+    executions: environmentExecutionViews(lifecycle),
+    browserOriginsRevision,
     browserSites: [
       ...lifecycle.browserOrigins.map(({ pattern, hash }): BrowserSiteView => {
         const level = browserOriginLevel(lifecycle, hash);
         return level ? { pattern, state: 'approved', hash, level } : { pattern, state: 'needs-approval', hash };
       }),
-      ...bundle.browser.origins.filter((pattern) => !lifecycle.browserOrigins.some((entry) => entry.pattern === pattern)).map((pattern): BrowserSiteView => ({ pattern, state: 'uncommitted' })),
+      ...workingCopy.filter((pattern) => !lifecycle.browserOrigins.some((entry) => entry.pattern === pattern)).map((pattern): BrowserSiteView => ({ pattern, state: 'uncommitted' })),
     ],
     runs: lifecycle.runs, lifecycle,
   };

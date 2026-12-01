@@ -48,8 +48,15 @@ const COMMENTS_SHOWN = 100;
 /** On your Chrome, Capture here records screencast frames; video with sound needs your click in Chrome itself. */
 const CHROME_CAPTURE_HINT = 'Capture here records the tab without sound. For video with sound, click Capture on the tab in Chrome (the GitSpace toolbar on the page or the extension’s popup).';
 const TAB_ORIGIN: Record<NonNullable<Tab['addedBy']>, string> = { agent: 'Opened by agent', you: 'You added it', page: 'Opened by a page' };
-/** What the composer gets from Ask agent to add a site; the user names the site and sends it. */
+/** What the composer gets from Ask agent to add a site, offered while the project has no saved Environment revision;
+ * the user names the site and sends it. */
 const ADD_SITE_REQUEST = 'Please add this site to browser.origins in .gitspace/bundle.json and commit it, so I can approve it in Environment: ';
+/** Where the approved sites are declared, up to the Environment link that follows it. */
+function sitesCaption(sites: RuntimeBrowserOverview['sites']): string {
+  if (sites.source.kind === 'environment') return sites.origins.length ? `From Environment revision ${sites.source.n}, approved in ` : 'No sites approved yet. Add them to the project’s browser origins in Project settings › Environment, then approve them in ';
+  if (!sites.origins.length) return 'No sites approved yet. They come from .gitspace/bundle.json once you approve them in ';
+  return sites.source.commit ? `From .gitspace/bundle.json at ${sites.source.commit.slice(0, 7)}, approved in ` : 'From .gitspace/bundle.json, approved in ';
+}
 const PlusGlyph = glyph(Plus);
 const StopGlyph = glyph(StopCircle);
 /** Chrome's own tab-group colours, the ones the extension draws its group dots with, so a group looks the same here as
@@ -266,9 +273,9 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
     {overview === null && !browsers.error ? <p role="status" className="text-caption text-muted-foreground">Loading browsers…</p> : null}
     {overview ? <>
       <section aria-label="Approved sites" className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2"><h3 className="text-body font-medium">Approved sites</h3>{onCompose ? <Button variant="ghost" size="compact" onClick={() => onCompose(ADD_SITE_REQUEST)}>Ask agent to add a site</Button> : null}</div>
+        <div className="flex items-center justify-between gap-2"><h3 className="text-body font-medium">Approved sites</h3>{onCompose && overview.sites.source.kind === 'repository' ? <Button variant="ghost" size="compact" onClick={() => onCompose(ADD_SITE_REQUEST)}>Ask agent to add a site</Button> : null}</div>
         {overview.sites.origins.length ? <ul className="flex flex-wrap gap-1.5">{overview.sites.origins.map(site => <li key={site.pattern} className="inline-flex items-center gap-1 rounded-md bg-surface-3 px-2 py-0.5 font-mono text-caption">{site.pattern}<span className="font-sans text-muted-foreground">· {site.level}</span></li>)}</ul> : null}
-        <p className="text-caption text-muted-foreground">{overview.sites.origins.length ? overview.sites.revision ? `From .gitspace/bundle.json at ${overview.sites.revision.slice(0, 7)}, approved in ` : 'From .gitspace/bundle.json, approved in ' : 'No sites approved yet. They come from .gitspace/bundle.json once you approve them in '}<button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onOpenEnvironment}>Environment</button>. Your Chrome only opens these; the cloud browser is unrestricted.</p>
+        <p className="text-caption text-muted-foreground">{sitesCaption(overview.sites)}<button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onOpenEnvironment}>Environment</button>. Your Chrome only opens these; the cloud browser is unrestricted.</p>
       </section>
       {approved.length === 0 ? overview.chromes.length ? <section aria-label="Chrome approval" className="flex flex-col gap-3 rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/10 p-3">
         <div>

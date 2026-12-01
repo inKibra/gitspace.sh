@@ -90,7 +90,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
   writeFileSync(join(repo, '.hooks', 'pre-commit'), '#!/bin/sh\ntouch .git/hooked\n', { mode: 0o755 });
   const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
   const operations = machineOperationalTools({
-    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
   });
@@ -130,7 +130,7 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
   const asked: string[] = [];
   const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
   const operations = machineOperationalTools({
-    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get shells() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
     // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named);

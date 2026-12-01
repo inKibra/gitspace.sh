@@ -44,7 +44,7 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
   const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, ...chrome }] };
   const recorded: Omit<SecureInputRecord, 'state'>[] = [];
   const held: RuntimeBrowserHolder[] = [];
-  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], revision: null }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
+  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
     env: {
       ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'relay',
       CREDENTIALS: { getByName: () => ({ secureInputRecord(record: Omit<SecureInputRecord, 'state'>) { recorded.push(record); } }) },
@@ -126,7 +126,7 @@ async function autofilling() {
   /** What the cloud browser answers each fill (`answer` changes it). */
   let browserAnswer: RuntimeSecureFillResult = { filled: true };
   let actor: ActingPerson = { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
-  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, approvedSites: async () => ({ sites: [], revision: null }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
+  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
     secret: (input) => autofillSecret(env, { actor, projectId, workspaceId, name: input.name, origin: input.origin }),
     env: {
       ACCOUNT_ID: env.ACCOUNT_ID, ACCOUNT_URL: env.ACCOUNT_URL, RELAY_NAME: 'relay',

@@ -14,6 +14,7 @@ import {
   type McpConnectionScope,
   type McpConnectionStatus,
 } from '@gitspace/protocol';
+import { RuntimeMcpTestCallSchema, type RuntimeMcpTestCall } from '@gitspace/protocol-runtime/machine-controls';
 import { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -206,6 +207,11 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
           expires_at TEXT NOT NULL,
           consumed_at TEXT,
           connected_account_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS mcp_connection_tests(
+          call_id TEXT PRIMARY KEY,
+          machine_id TEXT NOT NULL,
+          call_json TEXT NOT NULL
         );
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(composio_authorizations)').toArray().some((column) => column.name === 'connected_account_id')) {
@@ -556,5 +562,22 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       after ?? '',
       boundedLimit,
     ).toArray().map(auditEvent);
+  }
+
+  /** Holds a test of a server not yet saved (`mcp.connections.test`) for machine `machineId` to claim by `callId`. */
+  queueTest(callId: string, machineId: string, call: RuntimeMcpTestCall): void {
+    this.ctx.storage.sql.exec('INSERT INTO mcp_connection_tests(call_id,machine_id,call_json) VALUES(?,?,?)', callId, machineId, JSON.stringify(RuntimeMcpTestCallSchema.parse(call)));
+  }
+
+  /** The test `callId`, once, to the machine it was queued for (`runtime.mcp.test`); null when it isn't that machine's,
+   * was claimed already, or is over. */
+  claimTest(callId: string, machineId: string): RuntimeMcpTestCall | null {
+    const row = this.ctx.storage.sql.exec<{ call_json: string }>('DELETE FROM mcp_connection_tests WHERE call_id=? AND machine_id=? RETURNING call_json', callId, machineId).toArray()[0];
+    return row ? RuntimeMcpTestCallSchema.parse(JSON.parse(row.call_json)) : null;
+  }
+
+  /** Ends test `callId`, claimed or not. */
+  dropTest(callId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM mcp_connection_tests WHERE call_id=?', callId);
   }
 }

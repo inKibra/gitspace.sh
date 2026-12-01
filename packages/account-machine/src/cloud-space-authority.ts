@@ -30,6 +30,7 @@ import {
 } from '@gitspace/protocol';
 import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type StreamingBlobStore } from './checkpoint-blobs.js';
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
+import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
 import { EnvironmentError, EnvironmentFailureSchema, ServiceTokenGrantSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
@@ -415,13 +416,11 @@ export class CloudDataCheckpointBlobStore implements StreamingBlobStore {
 }
 
 /** What a secret delivery is for (TEAMS-DESIGN §7): the person a run's scripts or a connection's bindings use the
- * secrets as (null: the account, for a run no person asked for), the channel, and the lifecycle phase or connection
- * its audit row names. */
-export interface SecretUse {
-  readonly principalId: string | null;
-  readonly channel: 'script' | 'connection';
-  readonly purpose: string;
-}
+ * secrets as (null: the account, for a run no person asked for), the channel (`team`: the connection is the team's,
+ * which has no holder), and the lifecycle phase or connection its audit row names. */
+export type SecretUse =
+  | { readonly principalId: string | null; readonly channel: 'script'; readonly purpose: string }
+  | { readonly principalId: string | null; readonly channel: 'connection'; readonly team: boolean; readonly purpose: string };
 
 export interface FleetMachineDefinition {
   id: string;
@@ -466,6 +465,11 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
 
   getLifecycleRunLog(projectId: string, spaceId: string, runId: string, offset = 0): Promise<LifecycleRunLog> {
     return this.call('project.environment.runLog', { projectId, spaceId, runId, offset });
+  }
+
+  /** The project's current saved Environment revision's command environment; null while the project has none. */
+  async environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> {
+    return EnvironmentRevisionTerminalSchema.nullable().parse(await this.call('project.environment.revision', { projectId }));
   }
 
   listProjectWorkspaces(projectId: string): Promise<CloudWorkspaceDefinition[]> {
@@ -525,7 +529,7 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
 
   /** The values of `names` for `use`; the account checks each against its secret's rule and refuses naming why. */
   materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>> {
-    return this.call('secrets.materialize', { projectId, names, workspaceId, ...(use.principalId === null ? {} : { principalId: use.principalId }), channel: use.channel, purpose: use.purpose });
+    return this.call('secrets.materialize', { projectId, names, workspaceId, ...(use.principalId === null ? {} : { principalId: use.principalId }), channel: use.channel, ...(use.channel === 'connection' ? { team: use.team } : {}), purpose: use.purpose });
   }
 
   listEffectiveSecrets(projectId: string, workspaceId: string | null): Promise<EffectiveSecretMetadata[]> {

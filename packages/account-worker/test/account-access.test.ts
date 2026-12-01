@@ -119,6 +119,23 @@ it('keeps signed machine lifecycle mutations scoped and unable to self-approve e
   expect(await detachedPreparation.json()).toMatchObject({ status: 'ok', value: { claim: { status: 'claimed' }, runs: [{ phase: 'machine/prepare', machineId: 'machine', generation: null }] } });
 });
 
+it('tells a machine the current saved Environment revision\'s command environment, never a proposal\'s', async () => {
+  const fixture = await account();
+  const projectId = 'terminal-project';
+  const authority = env.PROJECT_AUTHORITY.getByName(`${fixture.userId}:${projectId}`);
+  await authority.bootstrap({ id: projectId, name: 'Meadowlark', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' });
+  const current = async () => (await SELF.fetch('https://auth.test/v1/control', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed('project.environment.revision', { projectId })),
+  })).json();
+  expect(await current()).toEqual({ status: 'ok', value: null });
+  const terminal = { path: ['node_modules/.bin'], env: { MEADOWLARK_MODE: 'dev' } };
+  await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] } }, summary: 'Commands', by: 'lead', via: null });
+  expect(await current()).toEqual({ status: 'ok', value: { n: 1, terminal: null } });
+  await authority.saveEnvironmentRevision({ expected: 1, snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] }, terminal }, summary: 'Commands', by: 'lead', via: null });
+  await authority.proposeEnvironmentRevision({ snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] }, terminal: { env: { MEADOWLARK_MODE: 'proposed' } } }, summary: 'Mode', by: 'member', via: null });
+  expect(await current()).toEqual({ status: 'ok', value: { n: 2, terminal } });
+});
+
 function nextSocketEvent(socket: WebSocket): Promise<{ type: 'close' | 'message'; data?: string; code?: number }> {
   const { promise, resolve } = Promise.withResolvers<{ type: 'close' | 'message'; data?: string; code?: number }>();
   const message = (event: MessageEvent) => { socket.removeEventListener('close', close); resolve({ type: 'message', data: String(event.data) }); };

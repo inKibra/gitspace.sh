@@ -192,6 +192,23 @@ describe('UserMcpConnectionsDO', () => {
     });
     expect(kept).toEqual({ before: null, after: [{ name: 'pick', description: 'Picks a row' }], revisions: [1, 1] });
   });
+
+  it('hands a queued test only to the machine it is for, once, and an object made before tests starts and keeps its connections', async () => {
+    const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-tests');
+    const claimed = await runInDurableObject(stub, async (authority: UserMcpConnectionsDO, state) => {
+      authority.create('principal-a', 'personal', { ...remoteDraft('http'), id: 'kept' });
+      state.storage.sql.exec('DROP TABLE mcp_connection_tests');
+      const reopened = new UserMcpConnectionsDO(state, mcpEnv);
+      await state.blockConcurrencyWhile(async () => {});
+      const call = { start: { type: 'stdio' as const, command: '/usr/local/bin/ledger-mcp', args: ['--stdio'], cwd: null }, timeoutMs: 5_000 };
+      reopened.queueTest('test-1', 'ledger-cloud-2', call);
+      reopened.queueTest('test-2', 'ledger-cloud-2', call);
+      const claims = [reopened.claimTest('test-1', 'ledger-old'), reopened.claimTest('test-1', 'ledger-cloud-2'), reopened.claimTest('test-1', 'ledger-cloud-2')];
+      reopened.dropTest('test-2');
+      return { claims, dropped: reopened.claimTest('test-2', 'ledger-cloud-2'), kept: reopened.get('principal-a', 'kept')?.id, call };
+    });
+    expect(claimed).toEqual({ claims: [null, claimed.call, null], dropped: null, kept: 'kept', call: claimed.call });
+  });
 });
 
 describe('ProjectAuthorityDO MCP grants', () => {

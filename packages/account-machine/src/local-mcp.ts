@@ -5,7 +5,7 @@ import { executeMcpNetwork, executeMcpStdio, type McpStdioResult } from '@gitspa
 import type { McpAuditEvent, McpConnection, McpConnectionStatus, ProjectMcpGrant } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { discoveredMcpTools } from '@gitspace/protocol-runtime';
-import { RuntimeMcpHostRequestSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeMcpHostRequestSchema, RuntimeMcpTestRequestSchema, type RuntimeMcpHostCall, type RuntimeMcpTestCall } from '@gitspace/protocol-runtime/machine-controls';
 import type { SecretUse } from './cloud-space-authority.js';
 
 /** `owner`: the person whose store holds the connection, for a server this machine hosts; absent, the account's store. */
@@ -53,8 +53,9 @@ export class MachineMcpCoordinator {
     const transport = connection.transport;
     if (transport.type === 'composio') throw new Error('Composio plugins run in the cloud');
     const bindings = transport.type === 'stdio' ? transport.environment : transport.headers;
-    // A binding is used as the person who made the connection, through the connection channel.
-    const values = await this.authority.materializeProjectSecrets(input.projectId, bindings.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', purpose: connection.label });
+    // A binding is used as the person who made the connection, through the connection channel; a team connection's
+    // never takes a secret given only while holding.
+    const values = await this.authority.materializeProjectSecrets(input.projectId, bindings.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', team: connection.scope === 'team', purpose: connection.label });
     const bound = Object.fromEntries(bindings.map(binding => {
       const value = values[binding.secret.name];
       if (value === undefined) throw new Error('MCP project secret is unavailable');
@@ -162,6 +163,25 @@ export async function hostMcpCall(request: Request, options: { mcp: MachineMcpCo
     const result = await options.mcp.execute({ projectId: parsed.data.projectId, workspaceId: call.workspaceId, workspacePath: null, hosted: { owner: call.owner, holders: call.holders }, operation: call.operation, args: call.args, signal: request.signal });
     const value = call.operation === 'discover' ? discoveredMcpTools(z.array(z.object({ name: z.string() }).passthrough()).parse(result), call.args.name) : result;
     return Response.json({ value });
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+  }
+}
+
+/** Answers `/runtime/mcp/test` (`MCP_TEST_FEATURE`): starts a server not yet saved and lists its tools. The request
+ * names only the test; `claim` asks the account for it (`runtime.mcp.test`), which answers it once and only to this
+ * machine. It starts with none of the server's secret bindings, and saves and audits nothing. */
+export async function testMcpCall(request: Request, options: { machineId: string; claim: (input: { callId: string; machineId: string }) => Promise<RuntimeMcpTestCall> }): Promise<Response> {
+  if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
+  const parsed = RuntimeMcpTestRequestSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return new Response('Invalid MCP test', { status: 400 });
+  try {
+    const { start, timeoutMs } = await options.claim({ ...parsed.data, machineId: options.machineId });
+    const operation = { timeoutMs, operation: 'discover' as const, signal: request.signal, authorize: async () => {} };
+    const { value } = start.type === 'stdio'
+      ? await executeMcpStdio({ ...operation, command: start.command, args: start.args, cwd: start.cwd ?? homedir(), env: {} })
+      : await executeMcpNetwork({ ...operation, type: start.type, url: start.url, headers: {} });
+    return Response.json({ value: discoveredMcpTools(z.array(z.object({ name: z.string() }).passthrough()).parse(value), undefined) });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
   }

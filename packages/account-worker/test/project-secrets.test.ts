@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import type { DeliveredSecret, DeliveryChannel, ProjectSecretsDO, SecretUser } from '../src/project-secrets.js';
+import type { DeliveredSecret, DeliveryUse, ProjectSecretsDO, SecretUser } from '../src/project-secrets.js';
 
 const ROLES = ['lead', 'engineer', 'viewer'];
 /** Who grants a team secret to a project, and the project roles a grant gives it. */
@@ -18,12 +18,15 @@ function person(change: Partial<SecretUser['actor']> = {}): SecretUser {
     name: 'Rina', roleIds: ROLES, projectName: 'Crumb', roleNames: { lead: 'Lead', engineer: 'Engineer', viewer: 'Viewer' },
   };
 }
+/** A binding of a personal server, whose maker is the user, and of a team server. */
+const PERSONAL_SERVER: DeliveryUse = { channel: 'connection', team: false };
+const TEAM_SERVER: DeliveryUse = { channel: 'connection', team: true };
 /** The values `materialize` delivers, by name. */
 async function delivered(
-  secrets: { materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; channel: DeliveryChannel }): Promise<DeliveredSecret[]> },
-  projectId: string, names: readonly string[], workspaceId: string | null, user: SecretUser = person(), channel: DeliveryChannel = 'script',
+  secrets: { materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser } & DeliveryUse): Promise<DeliveredSecret[]> },
+  projectId: string, names: readonly string[], workspaceId: string | null, user: SecretUser = person(), use: DeliveryUse = { channel: 'script' },
 ): Promise<Record<string, string>> {
-  return Object.fromEntries((await secrets.materialize({ projectId, names, workspaceId, user, channel })).map((secret) => [secret.name, secret.value]));
+  return Object.fromEntries((await secrets.materialize({ projectId, names, workspaceId, user, ...use })).map((secret) => [secret.name, secret.value]));
 }
 
 describe('ProjectSecretsDO', () => {
@@ -205,7 +208,8 @@ describe('ProjectSecretsDO', () => {
       for (const projectRole of ROLES) {
         const member = person({ principalId: `p-${projectRole}`, accountRole: 'member', projectRole });
         expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], 'workspace-a', member)).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
-        expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], null, member, 'connection')).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
+        expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], null, member, PERSONAL_SERVER)).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
+        expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], null, member, TEAM_SERVER)).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
         expect(instance.listEffective('project-a', 'workspace-a', member).map((secret) => secret.name)).toEqual(['LOCAL', 'SHARED']);
       }
       expect((await instance.materialize({ projectId: 'project-a', names: ['LOCAL', 'SHARED'], workspaceId: null, user: person(), channel: 'script' })).map((secret) => secret.scope)).toEqual(['project', 'team']);
@@ -226,7 +230,7 @@ describe('ProjectSecretsDO', () => {
       expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer)).toEqual({ LOCAL: 'local-value' });
       instance.setRule({ target: { scope: 'project', projectId: 'project-a', name: 'LOCAL' }, rule: { accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ['lead'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ROLES, updatedBy: 'p-lead' });
       await expect(delivered(instance, 'project-a', ['LOCAL', 'OPEN'], 'workspace-a', engineer)).rejects.toThrow('Rina’s project role in Crumb (Engineer) can’t use LOCAL: its rule allows Leads in Crumb');
-      await expect(delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer, 'connection')).rejects.toThrow('can’t use LOCAL');
+      await expect(delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer, PERSONAL_SERVER)).rejects.toThrow('can’t use LOCAL');
       expect(await delivered(instance, 'project-a', ['OPEN'], 'workspace-a', engineer)).toEqual({ OPEN: 'open-value' });
       expect(await delivered(instance, 'project-a', ['LOCAL', 'OPEN'], 'workspace-a', lead)).toEqual({ LOCAL: 'local-value', OPEN: 'open-value' });
       expect(instance.listEffective('project-a', 'workspace-a', engineer).map((secret) => secret.name)).toEqual(['OPEN']);
@@ -235,17 +239,40 @@ describe('ProjectSecretsDO', () => {
     });
   });
 
-  it('gives a while-holding secret to the holder’s scripts only, and to connections whoever holds', async () => {
+  it('gives a while-holding secret to the holder’s scripts and personal servers only, and never to a team server', async () => {
     const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
     await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'OPEN', value: 'open-value', updatedBy: 'owner' });
       instance.setRule({ target: { scope: 'project', projectId: 'project-a', name: 'LOCAL' }, rule: { accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ROLES, updatedBy: 'p-lead' });
       const engineer = person({ principalId: 'p-eng', accountRole: 'member', projectRole: 'engineer' });
+      const holder = { ...engineer, actor: { ...engineer.actor, holding: true } };
       await expect(delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer)).rejects.toThrow('LOCAL’s rule allows it only while holding the workspace, and Rina doesn’t hold it');
-      expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', { ...engineer, actor: { ...engineer.actor, holding: true } })).toEqual({ LOCAL: 'local-value' });
-      expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer, 'connection')).toEqual({ LOCAL: 'local-value' });
-      expect(instance.listEffective('project-a', 'workspace-a', engineer).map((secret) => secret.name)).toEqual(['LOCAL']);
+      expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', holder)).toEqual({ LOCAL: 'local-value' });
+      await expect(delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', engineer, PERSONAL_SERVER)).rejects.toThrow('LOCAL’s rule allows it only while holding the workspace, and Rina doesn’t hold it');
+      expect(await delivered(instance, 'project-a', ['LOCAL'], 'workspace-a', holder, PERSONAL_SERVER)).toEqual({ LOCAL: 'local-value' });
+      await expect(delivered(instance, 'project-a', ['LOCAL', 'OPEN'], 'workspace-a', holder, TEAM_SERVER)).rejects.toThrow('LOCAL’s rule allows it only while holding the workspace, and a team server has no holder: it runs for every project that turns it on');
+      expect(await delivered(instance, 'project-a', ['OPEN'], 'workspace-a', engineer, TEAM_SERVER)).toEqual({ OPEN: 'open-value' });
+      expect(instance.listEffective('project-a', 'workspace-a', engineer).map((secret) => secret.name)).toEqual(['LOCAL', 'OPEN']);
+    });
+  });
+
+  it('names the secrets a team or project rule gives only while holding', async () => {
+    const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
+      const holding = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false };
+      await instance.putAccount({ name: 'TEAM_HELD', value: 'a', updatedBy: 'owner' });
+      await instance.putAccount({ name: 'TEAM_FREE', value: 'b', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'PROJECT_HELD', value: 'c', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'LEGACY', value: 'd', updatedBy: 'owner' });
+      instance.setRule({ target: { scope: 'team', name: 'TEAM_HELD' }, rule: holding, roleIds: ROLES, updatedBy: 'p-owner' });
+      instance.setRule({ target: { scope: 'team', name: 'TEAM_FREE' }, rule: { ...holding, whileHolding: false }, roleIds: ROLES, updatedBy: 'p-owner' });
+      instance.setRule({ target: { scope: 'project', projectId: 'project-a', name: 'PROJECT_HELD' }, rule: holding, roleIds: ROLES, updatedBy: 'p-owner' });
+      expect(instance.holdingOnly(['TEAM_FREE', 'PROJECT_HELD', 'LEGACY', 'TEAM_HELD', 'MISSING'])).toEqual(['PROJECT_HELD', 'TEAM_HELD']);
+      expect(instance.delete('project-a', 'PROJECT_HELD')).toBe(true);
+      expect(instance.holdingOnly(['PROJECT_HELD', 'TEAM_FREE'])).toEqual([]);
     });
   });
 
@@ -268,7 +295,7 @@ describe('ProjectSecretsDO', () => {
         expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'project-value' });
         await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
         expect(await instance.materialize({ projectId: 'project-a', names: ['TOKEN'], workspaceId: 'workspace-a', user: engineer(true), channel: 'script' })).toEqual([{ name: 'TOKEN', scope: 'personal', value: 'own-value' }]);
-        expect(await delivered(instance, 'project-a', [], 'workspace-a', engineer(true), 'connection')).toEqual({ TOKEN: 'own-value' });
+        expect(await delivered(instance, 'project-a', [], 'workspace-a', engineer(true), PERSONAL_SERVER)).toEqual({ TOKEN: 'own-value' });
         expect(instance.listEffective('project-a', 'workspace-a', engineer(false))).toMatchObject([{ name: 'TOKEN', source: 'personal', updatedBy: 'p-eng' }]);
         expect(instance.deletePersonal('p-eng', 'project-a', 'TOKEN')).toBe(true);
         expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'project-value' });
@@ -281,7 +308,7 @@ describe('ProjectSecretsDO', () => {
         await asked(instance);
         await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
         expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(false))).toEqual({ TOKEN: 'team-value' });
-        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(false), 'connection')).toEqual({ TOKEN: 'team-value' });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(false), PERSONAL_SERVER)).toEqual({ TOKEN: 'team-value' });
         expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'own-value' });
       });
     });

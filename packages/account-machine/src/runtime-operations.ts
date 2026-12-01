@@ -38,7 +38,7 @@ export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Pro
 
 /** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
  * as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of a command's cleared shells. */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets }): Record<string, ExecutorOperationHandler> {
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets }): Record<string, ExecutorOperationHandler> {
   // Every secret value delivered to a bash command here (`GH_TOKEN`, a cleared shell's secrets), kept in memory: a
   // command's result and any command's background logs are redacted for all of them (`redactKnown`).
   const delivered = new Set<string>();
@@ -114,7 +114,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         z.object({ op: z.enum(['logs', 'cancel']), attemptId: z.string().min(1), lines: z.number().int().positive().max(10_000).optional(), head: z.boolean().optional(), cursor: z.number().int().nonnegative().optional() }).strict(),
       ]).parse(dispatch.args);
       if ('command' in args) {
-        const checkout = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+        const checkout = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
         const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
         if (github) delivered.add(github.token);
         // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,

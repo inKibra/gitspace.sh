@@ -104,7 +104,7 @@ async function watcherProof(run: (proof: {
     const lfs = async () => ({ store: { has: unavailable, put: unavailable, get: unavailable }, originEnvironment: async () => ({}) });
     // Every capture sets up its LFS publication while it runs; the human edit lands there.
     const publish = async () => { const action = captureAction; captureAction = undefined; await action?.(); return lfs(); };
-    const start = () => createMachineExecutor({
+    const start = () => createMachineExecutor({ environmentRevision: async () => null,
       checkpointClock: clock,
       checkpointEvents: (_root, changed) => { watchers++; event = changed; return () => { watchers--; }; },
       environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',

@@ -277,6 +277,7 @@ export const PROCEDURE_AUDIT = {
   'mcp.connections.delete': resource,
   'mcp.connections.status': null,
   'mcp.connections.signIn': resource,
+  'mcp.connections.test': resource,
   'mcp.composio.setup.get': null,
   'mcp.composio.setup.put': resource,
   'mcp.composio.setup.delete': resource,

@@ -68,7 +68,7 @@ async function editAndSync() {
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({
+  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
@@ -151,7 +151,7 @@ test('a repository whose publication fails leaves another repository of the chec
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({
+  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
@@ -224,7 +224,7 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
   }
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
-  const runtime = await createMachineExecutor({
+  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
     gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},

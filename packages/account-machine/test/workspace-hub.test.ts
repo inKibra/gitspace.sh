@@ -6,6 +6,7 @@ import { terminalStreamResource, type MachineLiveNotice } from '@gitspace/protoc
 import { closeDaemonClients, daemonClientForProject } from '@gitspace/supervisor';
 import { WorkspaceHubTerminalCoordinator, type WorkspaceCheckouts } from '../src/workspace-hub.js';
 import type { TerminalSnapshot } from '../src/terminal-stream.js';
+import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 
 /** Every live notice a coordinator announces. */
 class NoticeLog {
@@ -44,14 +45,16 @@ async function follow(coordinator: WorkspaceHubTerminalCoordinator, log: NoticeL
   }
 }
 
-/** Ready checkouts of project-a by workspace id. */
-function checkouts(held = new Map<string, string>(), use: WorkspaceCheckouts['use'] = async () => {}): WorkspaceCheckouts {
+/** Ready checkouts of project-a by workspace id; `revision`: project-a's current saved Environment revision's command
+ * environment. */
+function checkouts(held = new Map<string, string>(), use: WorkspaceCheckouts['use'] = async () => {}, revision: EnvironmentRevisionTerminal | null = null): WorkspaceCheckouts {
   return {
     path: (spaceId) => held.get(spaceId) ?? null,
     rootFiles: (spaceId) => held.get(spaceId) ?? null,
     projectId: (spaceId) => held.has(spaceId) ? 'project-a' : null,
     list: () => [...held.keys()],
     use,
+    environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
   };
 }
 
@@ -178,6 +181,22 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     const exited = await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 });
     expect(exited).toMatchObject({ op: 'wait', timedOut: false });
     expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain('bundle-tool:bundle-env');
+  }, 20_000);
+
+  it('starts a user shell with the saved Environment revision\'s terminal instead of the bundle\'s', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-workspace-hub-'));
+    roots.push(root);
+    const cachePath = join(root, 'workspace');
+    mkdirSync(join(cachePath, '.gitspace'), { recursive: true });
+    mkdirSync(join(cachePath, 'tools', 'bin'), { recursive: true });
+    writeFileSync(join(cachePath, '.gitspace', 'bundle.json'), JSON.stringify({ version: 1, profiles: { base: {} }, terminal: { path: [], env: { HUB_FIXTURE_GREETING: 'bundle-env' } } }));
+    writeFileSync(join(cachePath, 'tools', 'bin', 'hub-fixture-tool'), "#!/bin/sh\nprintf 'revision-tool:%s\\n' \"$HUB_FIXTURE_GREETING\"\n", { mode: 0o755 });
+    const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]]), async () => {}, { n: 5, terminal: { path: ['tools/bin'], env: { HUB_FIXTURE_GREETING: 'revision-env' } } }));
+    const terminal = await coordinator.createShell('workspace-a');
+    await coordinator.send('workspace-a', terminal.name, 'hub-fixture-tool; exit\r');
+    const hub = await daemonClientForProject(cachePath);
+    expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
+    expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain('revision-tool:revision-env');
   }, 20_000);
 
   it('announces each commit of an observed cache shell and its output, and stops observing what nobody watches', async () => {

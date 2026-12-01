@@ -37,7 +37,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   // Keyed by the request: generation or machine changes do not change what environment.get returns.
   const retained = useRetainedRead(query, spaceId);
   const synchronized = useEnvironmentSynchronization(spaceId);
-  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value) } : retained.value };
+  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value, retained.value.browserOriginsRevision) } : retained.value };
   const directory = useRetainedQueryValue(machinesQuery, 'machines');
   const runtime = useResultQuery(rpcClient.runtime.snapshot, identity, { enabled: !runtimeContext });
   const savedRuntime = useRetainedQueryValue(runtime, spaceId);

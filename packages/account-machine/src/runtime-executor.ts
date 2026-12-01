@@ -13,7 +13,7 @@ import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUn
 import type { GitIntermediateCheckpoint, GitTreeChange } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
-import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent } from '@gitspace/runtime-machine';
+import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
 import { daemonClientForProject } from '@gitspace/supervisor';
 import { checkoutGitLfs, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
@@ -81,6 +81,8 @@ export async function createMachineExecutor(options: {
   gitRemote: ArtifactsGitRemote;
   lfs?: MachineGitLfsAccess;
   operations?: Record<string, ExecutorOperationHandler>;
+  /** The project's current saved Environment revision's command environment, for agent commands. */
+  environmentRevision: MachineToolOptions['environmentRevision'];
   storeImage?: MachineExecutorOptions['storeImage'];
   browser?: Pick<MachineBrowserOptions, 'enabled' | 'services'>;
   /** `repoId` names the workspace repository the checkpoint belongs to; absent for the first. */
@@ -537,7 +539,7 @@ export async function createMachineExecutor(options: {
     if (current.attachment.state === 'ready') void keepSyncing(current).catch((error: unknown) => console.error('[runtime-sync]', local.attachment.attachmentId, message(error)));
   };
   const executor = new MachineExecutor({
-    machineId: options.machineId, journal, runCommand: runSupervisorCommand,
+    machineId: options.machineId, journal, runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
     ...(options.storeImage ? { storeImage: options.storeImage } : {}),
     activeChanged: attachmentId => {
       const local = journal.attachment(attachmentId);

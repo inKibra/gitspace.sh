@@ -55,6 +55,8 @@ export const controlOperationSchema = z.enum([
   'project.environment.get',
   'project.environment.mutate',
   'project.environment.runLog',
+  /** The project's current saved Environment revision's command environment; null while it has none. */
+  'project.environment.revision',
   'project.workspaces.list',
   'project.mcp.grants.list',
   'project.routes.list',
@@ -113,6 +115,9 @@ export const controlOperationSchema = z.enum([
   /** A call to an MCP server pinned to this machine, by its id (`RuntimeMcpHostCallInputSchema`): answered once, only
    *  to the machine the workspace sent it to. `space.control`. */
   'runtime.mcp.call',
+  /** A test of a server not yet saved, by its id (`RuntimeMcpTestInputSchema`): answered once, only to the machine it
+   *  was queued for. `space.control`. */
+  'runtime.mcp.test',
   'runtime.browser.authority',
   'runtime.snapshot',
   'runtime.submit',

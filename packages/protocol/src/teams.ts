@@ -522,6 +522,7 @@ export const PROCEDURE_POLICY = {
   'mcp.connections.delete': personal,
   'mcp.connections.status': personal,
   'mcp.connections.signIn': personal,
+  'mcp.connections.test': personal,
   'mcp.composio.setup.get': view,
   'mcp.composio.setup.put': { account: 'account.connections' },
   'mcp.composio.setup.delete': { account: 'account.connections' },
@@ -777,6 +778,7 @@ export const BOT_MANAGED_PROCEDURES = {
   'mcp.connections.delete': true,
   'mcp.connections.status': true,
   'mcp.connections.signIn': true,
+  'mcp.connections.test': true,
   'mcp.composio.catalog': true,
   'mcp.composio.authorize': true,
   'mcp.composio.reconnect': true,
@@ -806,11 +808,12 @@ const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z
 const MachineInput = z.object({ machineId: z.string() });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
 
-/** The connection procedures that change a connection, or start its sign-in: on the caller's own (`scope: 'personal'`)
- * they need nothing more; on the team's (`scope: 'team'`) they are Owners' and Admins' (`account.connections`). Reading
- * either is anyone's, and a project's Lead turns a team connection on with `mcp.grants.put`. */
+/** The connection procedures that change a connection, start its sign-in or test one on a machine: on the caller's own
+ * (`scope: 'personal'`) they need nothing more; on the team's (`scope: 'team'`) they are Owners' and Admins'
+ * (`account.connections`). Reading either is anyone's, and a project's Lead turns a team connection on with
+ * `mcp.grants.put`. */
 const TEAM_CONNECTION_PROCEDURES: Readonly<Record<string, true>> = {
-  'mcp.connections.create': true, 'mcp.connections.update': true, 'mcp.connections.delete': true, 'mcp.connections.signIn': true,
+  'mcp.connections.create': true, 'mcp.connections.update': true, 'mcp.connections.delete': true, 'mcp.connections.signIn': true, 'mcp.connections.test': true,
   'mcp.composio.authorize': true, 'mcp.composio.reconnect': true, 'mcp.composio.refresh': true, 'mcp.composio.updateTools': true, 'mcp.composio.disconnect': true,
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 

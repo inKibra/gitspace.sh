@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from '../src/workspace-hub.js';
+import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, signServiceAssertion } from '@gitspace/protocol/service-access';
@@ -23,14 +24,16 @@ function terminal(spaceId: string, name: string, state: WorkspaceTerminalView['s
   return { spaceId, name, id: name, kind: 'service', state, machineId: 'machine-a', owner, command: 'bun service.ts', cwd: '/', createdAt: new Date('2026-08-31T00:00:00.000Z'), exitCode: null };
 }
 
-/** The checkout of `space-a` at `rootPath`, its root files read at `rootFiles` (its first repository's root). */
-function checkouts(rootPath: string, rootFiles = rootPath): WorkspaceCheckouts {
+/** The checkout of `space-a` at `rootPath`, its root files read at `rootFiles` (its first repository's root);
+ * `revision`: project-a's current saved Environment revision's command environment. */
+function checkouts(rootPath: string, rootFiles = rootPath, revision: EnvironmentRevisionTerminal | null = null): WorkspaceCheckouts {
   return {
     path: (spaceId) => spaceId === 'space-a' ? rootPath : null,
     rootFiles: (spaceId) => spaceId === 'space-a' ? rootFiles : null,
     projectId: (spaceId) => spaceId === 'space-a' ? 'project-a' : null,
     list: () => ['space-a'],
     use: async () => {},
+    environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
   };
 }
 
@@ -151,6 +154,38 @@ describe('WorkspaceServiceManager', () => {
       await manager.start('space-a', 'api');
       expect(output).toBe('mode=first-repository\n');
     } finally { await manager.dispose(); }
+  });
+
+  it('starts services with the saved Environment revision\'s terminal, its paths relative to the workspace root, and not the bundle\'s', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-revision-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    const first = join(workspace, 'api');
+    mkdirSync(join(first, '.gitspace'), { recursive: true });
+    mkdirSync(join(first, 'bin'), { recursive: true });
+    writeFileSync(join(first, 'bin', 'api-web'), '#!/bin/sh\necho "mode=$BUNDLE_MODE"\n', { mode: 0o755 });
+    writeFileSync(join(first, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'api', command: 'api-web', ports: [{ name: 'web', protocol: 'http' }] }] }));
+    writeFileSync(join(first, '.gitspace', 'bundle.json'), JSON.stringify({ version: 1, profiles: { base: {} }, terminal: { path: ['bin'], env: { BUNDLE_MODE: 'first-repository' } } }));
+    const envs: Record<string, string>[] = [];
+    const terminals = {
+      list: async () => [],
+      startService: async (spaceId: string, serviceName: string, _application: string, _args: string[], _cwd: string, env: Record<string, string>) => {
+        envs.push(env);
+        return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'exited', `gitspace:${spaceId}:service:${serviceName}`);
+      },
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-api', 'exited', 'gitspace:space-a:service:api'),
+    };
+    const start = async (revision: EnvironmentRevisionTerminal) => {
+      const manager = new WorkspaceServiceManager(checkouts(workspace, first, revision), terminals, 'machine-a', join(root, `runtime-${revision.n}`), null, null, new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+      try { await manager.start('space-a', 'api'); } finally { await manager.dispose(); }
+    };
+    const bin = join(realpathSync(first), 'bin');
+    await start({ n: 2, terminal: { path: ['api/bin'], env: { BUNDLE_MODE: 'revision' } } });
+    // The bundle's entry is relative to the first repository; a revision's is relative to the workspace root.
+    await start({ n: 3, terminal: { path: ['bin'], env: { BUNDLE_MODE: 'revision' } } });
+    expect(envs.map(env => env.BUNDLE_MODE)).toEqual(['revision', 'revision']);
+    expect(envs[0]?.PATH?.split(':')[0]).toBe(bin);
+    expect(envs[1]?.PATH?.split(':')).not.toContain(bin);
   });
 
   it('tells a declared service every declared http port\'s workspace URL, and refuses invalid signed caller routes', async () => {

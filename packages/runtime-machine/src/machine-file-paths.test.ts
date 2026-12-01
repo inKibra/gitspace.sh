@@ -7,7 +7,7 @@ import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/pr
 import { executeMachineTool, type MachineToolOptions } from './tools.js';
 
 const roots: string[] = [];
-const options: MachineToolOptions = { runCommand: command => {
+const options: MachineToolOptions = { environmentRevision: async () => null, runCommand: command => {
   const { promise, resolve } = Promise.withResolvers<{ exitCode: number; output: string }>();
   execFile(command.application, command.args, { cwd: command.cwd, env: command.env ?? {} }, (error, stdout, stderr) => {
     resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, output: stdout + stderr });

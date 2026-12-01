@@ -67,7 +67,7 @@ function fixture(script: string, phase = 'cloud/provision') {
     rootFiles: (spaceId) => spaceId === 'workspace-a' ? checkout : null,
     projectId: (spaceId) => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
-    use: async () => {},
+    use: async () => {}, environmentRevision: async () => null,
   };
   const ledger = new Ledger();
   ledger.workspaces.push(cloudWorkspaceDefinitionSchema.parse({

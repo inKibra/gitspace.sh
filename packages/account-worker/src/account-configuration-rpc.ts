@@ -32,6 +32,7 @@ import {
   deleteMcpConnectionContract,
   getMcpConnectionStatusContract,
   signInMcpConnectionContract,
+  testMcpConnectionContract,
   listProjectMcpGrantsContract,
   putProjectMcpGrantContract,
   deleteProjectMcpGrantContract,
@@ -62,7 +63,7 @@ import {
   listAutomationExceptionsContract,
   setAutomationExceptionContract,
 } from '@gitspace/protocol/rpc-contract';
-import { ruleLine, secretRuleSubject, SecretRuleSchema, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import type { AuditConfirmation } from './audit-batch.js';
 import { appendAuditBestEffort } from './turn-starters.js';
@@ -79,6 +80,9 @@ import { mcpOAuthGranted, probeMcpSignIn, resetMcpSignIn, startMcpSignIn } from 
 import { signComposioState } from './application.js';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
 import { RuntimeToolResultSchema, RuntimeJsonSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeMcpHostResultSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
+import { dispatchRuntimeMcpTest } from './account-runtime-host.js';
 import { z } from 'zod';
 
 function mcpConnectionView(connection: McpConnection) {
@@ -86,6 +90,11 @@ function mcpConnectionView(connection: McpConnection) {
 }
 function projectMcpGrantView(grant: ProjectMcpGrant) {
   return { ...grant, createdAt: new Date(grant.createdAt), updatedAt: new Date(grant.updatedAt) };
+}
+/** The secret names a connection's environment or header bindings use; a Composio plugin binds none. */
+function boundSecrets(transport: McpTransport): string[] {
+  if (transport.type === 'composio') return [];
+  return (transport.type === 'stdio' ? transport.environment : transport.headers).map((binding) => binding.secret.name);
 }
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
@@ -153,6 +162,12 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     const wanted = signIn?.method === 'preregistered' && signIn.hasSecret;
     if (clientSecret !== undefined && (!wanted || clientSecret.trim() === '')) throw new McpConnectionValidationError('clientSecret', wanted ? 'The client secret cannot be empty' : 'A client secret belongs only to a pre-registered client that has one');
     if (wanted && clientSecret === undefined && !keepsStored) throw new McpConnectionValidationError('clientSecret', 'Enter the client secret. A stored one is reused only for the same server address and client id.');
+  };
+  /** A team server has no holder, so it binds no secret a team or project secret's rule gives only while holding. */
+  const checkTeamBindings = async (transport: McpTransport): Promise<void> => {
+    const names = boundSecrets(transport);
+    const held = names.length === 0 ? [] : await acrossRelease(() => secrets.holdingOnly(names));
+    if (held[0] !== undefined) throw new McpConnectionValidationError('transport', `${held[0]}’s rule allows it only while holding the workspace, and ${TEAM_SERVER_HOLDER}`);
   };
   const listSecrets = server.implement(listProjectSecretsContract).handler(async ({ input, errors }) => {
     try {
@@ -236,6 +251,10 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
         throw new Error('Only Owners and Admins forbid or allow shell delivery');
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
+      if (rule.whileHolding && !current.rule.whileHolding) {
+        const binder = (await teamConnections.list(userId, 'team')).find((candidate) => boundSecrets(candidate.transport).includes(target.name));
+        if (binder) throw new Error(`The team server ${binder.label} binds ${target.name}, and ${TEAM_SERVER_HOLDER}`);
+      }
       const saved = await secrets.setRule({ target, rule, roleIds: ids, updatedBy: principalId });
       const projectName = new Map(listed.map((entry) => [entry.id, entry.name]));
       const roleName = new Map(roles.map((role) => [role.roleId, role.name]));
@@ -389,6 +408,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     try {
       const draft = input.connection as McpConnectionDraft;
       checkClientSecret(draft.transport, input.clientSecret, false);
+      if (input.scope === 'team') await checkTeamBindings(draft.transport);
       const { owner, store } = owned(input.scope);
       const saved = await store.create(owner, input.scope, draft);
       if (saved.transport.type === 'http' || saved.transport.type === 'sse') await resetMcpSignIn(env, saved.id, saved.transport.signIn, input.clientSecret ?? null);
@@ -404,6 +424,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const draft = input.connection as McpConnectionDraft;
       const sameTarget = signInTarget(before.transport) === signInTarget(draft.transport);
       checkClientSecret(draft.transport, input.clientSecret, sameTarget);
+      if (input.scope === 'team') await checkTeamBindings(draft.transport);
       const saved = await owned(input.scope).store.update(before.principalId, input.connectionId, input.expectedRevision, draft);
       // A grant or client belongs to the server and client it was issued for; neither is reused once they change.
       if (!sameTarget || input.clientSecret !== undefined) {
@@ -447,6 +468,38 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       if (error instanceof McpConnectionNotFoundError) return err(errors.McpNotFound({ resource: 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
       return err(errors.OperationFailed({ operation: 'signIn', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  /** Starts the draft on its machine and lists its tools, through the relay: the machine claims the test by its id
+   * (`runtime.mcp.test`) and starts the server without its secret bindings. Nothing is saved. */
+  const testConnection = server.implement(testMcpConnectionContract).handler(async ({ input, errors }) => {
+    try {
+      const draft = input.connection as McpConnectionDraft;
+      if (draft.target.kind !== 'machine') throw new McpConnectionValidationError('target', 'A test starts the server on the machine it runs on: pick one');
+      const { machineId } = draft.target;
+      const [machine, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, userId).getMachine(machineId), accountObject(env.TENANT_RELEASES, userId).machineReports()]);
+      if (!machine) throw new McpConnectionValidationError('target', `No machine ${machineId} is in this account`);
+      if (input.scope === 'team' ? machine.owner !== undefined : machine.owner !== principalId) {
+        throw new McpConnectionValidationError('target', input.scope === 'team' ? `${machine.label} isn’t a team machine: a team server runs on a team machine` : `${machine.label} isn’t yours: a server of your own runs on one of your machines`);
+      }
+      if (machine.state !== 'online' || machine.desiredState !== 'online') return err(errors.McpHostOffline({ connectionId: draft.id, machineId, reason: `Unavailable: ${machine.label} is offline` }));
+      if (!reports[machineId]?.features.includes(MCP_TEST_FEATURE)) throw new Error(`${machine.label} runs a GitSpace release that can’t test servers: update it, then test again`);
+      const { transport } = draft;
+      const start = transport.type === 'stdio' ? { type: 'stdio' as const, command: transport.command, args: transport.args, cwd: transport.cwd } : { type: transport.type, url: transport.url };
+      const callId = crypto.randomUUID();
+      await acrossRelease(() => teamConnections.queueTest(callId, machineId, { start, timeoutMs: draft.timeoutMs }));
+      try {
+        const response = await dispatchRuntimeMcpTest(env, { machineId, body: JSON.stringify({ callId }), signal: AbortSignal.timeout(draft.timeoutMs + 30_000) });
+        const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
+        if (!result.success) throw new Error(`${machine.label} answered ${response.status} ${response.statusText}`);
+        if ('error' in result.data) throw new Error(result.data.error);
+        return ok({ tools: z.array(z.object({ name: z.string(), description: z.string().nullable() })).parse(result.data.value) });
+      } finally {
+        await teamConnections.dropTest(callId);
+      }
+    } catch (error) {
+      if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
+      return err(errors.OperationFailed({ operation: 'testConnection', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const listGrants = server.implement(listProjectMcpGrantsContract).handler(async ({ input, errors }) => {
@@ -805,6 +858,6 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException } },
-    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, delete: deleteConnection, status: connectionStatus, signIn }, grants: { list: listGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
+    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

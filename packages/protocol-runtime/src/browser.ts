@@ -336,8 +336,15 @@ export type RuntimeBrowserRun = z.infer<typeof RuntimeBrowserRunSchema>;
 /** The workspace's browser runs the Browser tab lists, newest first: at most this many, from the last `BROWSER_RUNS_DAYS`. */
 export const BROWSER_RUNS_KEPT = 50;
 export const BROWSER_RUNS_DAYS = 7;
-/** The workspace's browsers for the Inspector's Browser tab (`manage` `overview`): the approved sites (`revision`: the
- * commit their `.gitspace/bundle.json` was read at, null when there is none), the cloud browser, the attached
+/** Where a workspace's browser origins are declared: the project's current saved Environment revision `n`, or, for a
+ * project with none, the `.gitspace/bundle.json` committed at `commit` (null when there is no commit). */
+export const BrowserSitesSourceSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('environment'), n: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal('repository'), commit: z.string().max(64).nullable() }),
+]);
+export type BrowserSitesSource = z.infer<typeof BrowserSitesSourceSchema>;
+/** The workspace's browsers for the Inspector's Browser tab (`manage` `overview`): the approved sites and where they are
+ * declared (`source`), the cloud browser, the attached
  * machines' headless browsers, every Chrome confirmed on the account with whether this project approved it, and the
  * workspace's recent runs. `groupId` is the workspace's group on that browser, null until one exists; on a Chrome,
  * `groupColor` is its colour in Chrome's tab strip (null until its extension reports it) and `agents` who acts there
@@ -346,7 +353,7 @@ export const BROWSER_RUNS_DAYS = 7;
  * `powers`: what this project's approval gives agents on that Chrome; `powersSupported`: its extension enforces powers
  * (from 5.11); `everything`: Everything is on for this workspace there until `expiresAt`, else null. */
 export const RuntimeBrowserOverviewSchema = z.strictObject({
-  sites: z.strictObject({ origins: z.array(z.strictObject({ pattern: BrowserOriginPatternSchema, level: BrowserSiteLevelSchema })), revision: z.string().max(64).nullable() }),
+  sites: z.strictObject({ origins: z.array(z.strictObject({ pattern: BrowserOriginPatternSchema, level: BrowserSiteLevelSchema })), source: BrowserSitesSourceSchema }),
   cloud: z.strictObject({ groupId: z.string().uuid().nullable(), running: z.number().int().nonnegative(), tabs: z.array(RuntimeBrowserTabViewSchema).max(200), held: z.array(RuntimeBrowserHolderSchema).max(200).default([]) }),
   chromes: z.array(z.strictObject({
     pairingId: z.string().uuid(), name: RuntimeBrowserNameSchema, note: z.string().max(2048), connected: z.boolean(), approved: z.boolean(), isDefault: z.boolean(),

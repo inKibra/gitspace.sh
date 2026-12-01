@@ -53,3 +53,17 @@ export const RuntimeMcpHostCallSchema = z.object({
 export type RuntimeMcpHostCall = z.infer<typeof RuntimeMcpHostCallSchema>;
 /** What `/runtime/mcp` answers: the server's tools or result, redacted on the machine, or why the call failed. */
 export const RuntimeMcpHostResultSchema = z.union([z.object({ value: z.json() }).strict(), z.object({ error: z.string() }).strict()]);
+/** A test of a server not yet saved (`mcp.connections.test`), as the relay carries it to `/runtime/mcp/test`: only its
+ * id, which the machine claims from the account once (`runtime.mcp.test`, `RuntimeMcpTestInputSchema`). */
+export const RuntimeMcpTestRequestSchema = z.object({ callId: z.string().min(1).max(128) }).strict();
+export const RuntimeMcpTestInputSchema = RuntimeMcpTestRequestSchema.extend({ machineId: RuntimeMachineIdSchema }).strict();
+/** A claimed test: how the server starts, a command over stdio or a URL on the machine, with none of its secret
+ * bindings, and how long its listing may take. It answers as `/runtime/mcp` does (`RuntimeMcpHostResultSchema`). */
+export const RuntimeMcpTestCallSchema = z.object({
+  start: z.union([
+    z.object({ type: z.literal('stdio'), command: z.string().min(1), args: z.array(z.string()), cwd: z.string().nullable() }).strict(),
+    z.object({ type: z.enum(['http', 'sse']), url: z.string().url() }).strict(),
+  ]),
+  timeoutMs: z.number().int().positive(),
+}).strict();
+export type RuntimeMcpTestCall = z.infer<typeof RuntimeMcpTestCallSchema>;

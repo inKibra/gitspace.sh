@@ -1,4 +1,4 @@
-import { executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
+import { environmentExecutionViews, executionHash, type LifecycleState } from '@gitspace/protocol-environment';
 import { RuntimeEnvironmentArgumentsSchema, RuntimeLifecycleApprovalAnswerSchema, type RuntimeLifecycleApprovalQuestion, type RuntimeLifecycleApprovalRequest, type RuntimeLifecycleApprovalScript } from '@gitspace/protocol-runtime';
 import type { ArtifactsRepositoryReader } from '@gitspace/runtime-workspace-do';
 
@@ -27,7 +27,7 @@ export async function lifecycleApprovalRequest(input: {
   const approvedCards = input.cards.filter(card => { const answer = RuntimeLifecycleApprovalAnswerSchema.safeParse(card.answer); return answer.success && answer.data !== 'not-now'; });
   const searchHistory = input.history ? historySearch(input.history, approvedBy) : null;
   const scripts: RuntimeLifecycleApprovalScript[] = [];
-  for (const execution of projectEnvironmentState(input.state).executions) {
+  for (const execution of environmentExecutionViews(input.state)) {
     if (execution.kind === 'ingress' || execution.approval !== null) continue;
     if (phase === 'checks' ? execution.kind !== 'check' : execution.kind !== 'script' || execution.phase !== phase || execution.interactive === true) continue;
     const script: RuntimeLifecycleApprovalScript = { hash: execution.hash, kind: execution.kind, label: execution.label, phase: execution.phase, fileName: execution.fileName, content: execution.content, previous: null };

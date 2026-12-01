@@ -33,10 +33,10 @@ it('asks for secrets as the person and through the channel each use names, namin
       return Response.json({ status: 'ok', value: {} });
     }) as typeof fetch,
   });
-  await authority.materializeProjectSecrets('project-a', ['TOKEN'], 'space-a', { principalId: 'p-rina', channel: 'connection', purpose: 'Orchard' });
+  await authority.materializeProjectSecrets('project-a', ['TOKEN'], 'space-a', { principalId: 'p-rina', channel: 'connection', team: false, purpose: 'Orchard' });
   await authority.materializeProjectSecrets('project-a', ['TOKEN'], null, { principalId: null, channel: 'script', purpose: 'machine/prepare' });
   expect(payloads).toEqual([
-    { projectId: 'project-a', names: ['TOKEN'], workspaceId: 'space-a', principalId: 'p-rina', channel: 'connection', purpose: 'Orchard' },
+    { projectId: 'project-a', names: ['TOKEN'], workspaceId: 'space-a', principalId: 'p-rina', channel: 'connection', team: false, purpose: 'Orchard' },
     { projectId: 'project-a', names: ['TOKEN'], workspaceId: null, channel: 'script', purpose: 'machine/prepare' },
   ]);
 });

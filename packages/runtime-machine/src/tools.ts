@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { RuntimeContentSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { ApplyPatchArgumentsSchema, applyTextEdits, prepareV4APatch, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeBashCommandArgumentsSchema, RuntimeFindArgumentsSchema, RuntimeGrepArgumentsSchema, RuntimeAstGrepArgumentsSchema, RuntimeAstEditArgumentsSchema, RuntimeAstResolveArgumentsSchema } from '@gitspace/protocol-runtime';
 import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
+import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { checkpointRepository, type LocalAttachment, type ExecutorJournal } from './journal.js';
 import { proposalPath, stageProposal, resolveProposal } from './ast-proposals.js';
 import { inheritedCommandEnvironment, type RunExecutorCommand } from './commands.js';
@@ -16,7 +17,9 @@ import { materializeSearchSnapshot } from './search-snapshot.js';
 
 export type ExecutorContent = z.infer<typeof RuntimeContentSchema>[];
 export type ExecutorOperationHandler = (dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal) => Promise<ExecutorContent>;
-export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler> };
+/** `environmentRevision`: the project's current saved Environment revision's command environment
+ * (`project.environment.revision`), null while the project has none. */
+export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> };
 const ProposalSchema = z.object({ changes: z.array(z.object({ path: z.string(), before: z.string(), after: z.string() })) });
 
 /** `path` resolved inside `root`, including through symlinks of the part that exists; `area` names `root` in errors. */
@@ -56,15 +59,22 @@ export async function machineFilePath(root: string, path: string): Promise<strin
   return containedPath(MACHINE_TMP, inTmp, MACHINE_TMP);
 }
 
+/** A checkout's roots: the workspace root, and its first repository's root, where root files are read as the cloud
+ * reads them. They are the same folder when the first repository is at `.`; with several repositories the workspace
+ * root is a plain folder (multi-repo flag 6). */
+export type CheckoutRoots = { workspace: string; firstRepository: string };
+
 /**
- * Applies the checkout's committed `.gitspace/bundle.json` terminal section; an unreadable or invalid bundle adds nothing.
- * Path entries must exist and resolve (through symlinks) inside `rootPath` or home; others are dropped.
- * `rootPath` is where root files are read: the first repository's root (`checkpointRepository`), as the cloud reads
- * them; with several repositories the workspace root is a plain folder (multi-repo flag 6).
+ * Applies a command environment to `inherited`. A project with a saved Environment revision (`revision`) uses its
+ * `terminal`, whose path entries are relative to the workspace root, so with several repositories an entry names its
+ * repository's folder. A project with none (null) uses the checkout's `.gitspace/bundle.json` terminal section at the
+ * first repository's root, its entries relative to that root; an unreadable or invalid bundle adds nothing.
+ * Path entries must exist and resolve (through symlinks) inside their root or home; others are dropped.
  */
-export async function checkoutTerminalEnvironment(rootPath: string, inherited: Record<string, string>): Promise<Record<string, string>> {
-  const json = await checkoutPath(rootPath, '.gitspace/bundle.json').then(path => readFile(path, 'utf8')).catch(() => null);
-  const bundle = bundleTerminalSection(json);
+export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision: EnvironmentRevisionTerminal | null, inherited: Record<string, string>): Promise<Record<string, string>> {
+  const rootPath = revision ? roots.workspace : roots.firstRepository;
+  const bundle = revision ? revision.terminal
+    : bundleTerminalSection(await checkoutPath(rootPath, '.gitspace/bundle.json').then(path => readFile(path, 'utf8')).catch(() => null));
   const root = await realpath(rootPath).catch(() => null);
   if (bundle === null || root === null) return { ...inherited };
   const home = await realpath(inherited.HOME ?? homedir()).catch(() => null);
@@ -142,7 +152,7 @@ export async function executeMachineTool(dispatch: RuntimeToolDispatch, local: L
         return operation(dispatch, local, signal);
       }
       const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
-      const env = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+      const env = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
       const result = await command('/bin/bash', ['-c', args.command], args.cwd ? await machineFilePath(local.rootPath, args.cwd) : local.rootPath, env);
       return text(`Exit code: ${result.exitCode}\n${result.output}`);
     }

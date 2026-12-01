@@ -33,7 +33,7 @@ function machine(id: string, label: string, state: FleetMachineDefinition['state
 it('lists each machine with its state, release and the workspaces placed on it, and sends Configure to Settings → Machines', async () => {
   const onOpenWorkspace = vi.fn<MachinesPageProps['onOpenWorkspace']>();
   const onConfigure = vi.fn<MachinesPageProps['onConfigure']>();
-  await act(() => root.render(<MachinesPage
+  await act(() => root.render(<MachinesPage servers={[]}
     machines={[machine('studio', 'Studio desk', 'online', 'physical'), machine('desktop', 'Spare cloud', 'sleeping', 'sandbox')]}
     placements={[
       { spaceId: 'bakery-menu', projectId: 'bakery', kind: 'worktree', holderId: 'studio', state: 'open', generation: 1, endpoint: 'https://studio.test' },
@@ -58,4 +58,19 @@ it('lists each machine with its state, release and the workspaces placed on it, 
   expect(onOpenWorkspace).toHaveBeenLastCalledWith('bakery', null);
   await act(() => card('desktop').querySelector<HTMLButtonElement>('button[aria-label="Configure Spare cloud"]')!.click());
   expect(onConfigure).toHaveBeenCalledTimes(1);
+});
+
+it('lists the MCP servers pinned to each machine: whose they are and, for the team’s, the projects that turn them on', async () => {
+  await act(() => root.render(<MachinesPage
+    machines={[machine('ledger-cloud-2', 'ledger-cloud-2', 'online', 'physical'), machine('studio', 'Studio desk', 'online', 'physical')]}
+    placements={[]} workspaces={[]} projects={[{ id: 'crumb', name: 'Crumb' }]}
+    servers={[
+      { id: 'label-printer', label: 'Label printer', machineId: 'ledger-cloud-2', scope: 'team', projects: ['Crumb'] },
+      { id: 'ledger', label: 'Ledger', machineId: 'ledger-cloud-2', scope: 'team', projects: [] },
+      { id: 'simulator', label: 'iOS simulator', machineId: 'studio', scope: 'personal', projects: [] },
+    ]}
+    deployment={null} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+  const servers = (id: string) => Array.from(container.querySelectorAll(`[data-machine="${id}"] [data-server]`), (row) => row.textContent);
+  expect(servers('ledger-cloud-2')).toEqual(['Label printerTeamOn in Crumb', 'LedgerTeamNot on in any project']);
+  expect(servers('studio')).toEqual(['iOS simulatorYours']);
 });

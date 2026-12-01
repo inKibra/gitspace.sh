@@ -16,7 +16,7 @@ import type { BrowserSiteLevel } from '@gitspace/protocol-environment';
 import { BROWSER_EXTENSION_PROTOCOL, RuntimeAccountBrowserGroupRowSchema, RuntimeBrowserCaptureViewSchema, RuntimeBrowserCommentThreadSchema, RuntimeBrowserCommentThreadViewSchema, RuntimeBrowserConnectedTabSchema, RuntimeBrowserManagementSchema, RuntimeBrowserOverviewSchema, RuntimeBrowserPreviewSchema, RuntimeBrowserShareSchema, RuntimeBrowserToolArgumentsSchema, browserBase64, type RuntimeBrowserCommentThread, type RuntimeBrowserManagement, type RuntimeBrowserPreview, type RuntimeBrowserShare, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import type { UserRelayDO } from '../src/index.js';
-import { RuntimeBrowserCaptureSchema, type RuntimeBrowserCapture } from '@gitspace/protocol-runtime';
+import { RuntimeBrowserCaptureSchema, type BrowserSitesSource, type RuntimeBrowserCapture } from '@gitspace/protocol-runtime';
 import { withCaptureSummaries } from '../src/browser-capture-agent.js';
 /** The relay object as the browser tools reach it. */
 type BrowserRelayObject = Pick<UserRelayDO, 'browserRelayPlacement' | 'browserRelayProjectSettings' | 'browserRelayExecute' | 'browserRelayPowers' | 'browserRelayEverything'>;
@@ -41,7 +41,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   harnesses.push(harness);
   const root = await harness.root(BACKGROUND_CONTEXT);
   /** `revision`: the commit the approved sites were read at; `relayContent`: what the relay answers a step instead of `{ targetId }`. */
-  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; revision: string | null; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, revision: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8', relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], powers: [], powersSupported: true, everything: null };
+  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; source: BrowserSitesSource; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' }, relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], powers: [], powersSupported: true, everything: null };
   const dispatches: Array<RuntimeToolDispatch | RuntimeAccountBrowserAuthorization> = [];
   const pairing = { kind: 'account-relay' as const, accountId: 'account', pairingId: crypto.randomUUID(), generation: 1, approvalId: crypto.randomUUID() };
   const forgottenPairings = new Set<string>();
@@ -144,7 +144,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
     if (!selected) throw new Error('No selected browser cache is ready');
     return selected;
-  }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), revision: state.revision }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
+  }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
   comments: { personName: async principalId => names[principalId] ?? '', announce: written => announceComment({ live: () => {}, event: event => runtime.browserEvent(event), relay: async thread => { relayed.push(thread); } }, written) } });
@@ -164,6 +164,14 @@ test('groups are created without approving missing environment origins', async (
   await f.authority.execute(f.input);
   f.state.origins = [];
   await expect(f.authority.prepare({ ...f.input, attemptId: 'missing' })).rejects.toThrow('.gitspace/bundle.json');
+});
+test('a project whose saved Environment revision declares the sites tells the agent to ask for them there, not in the bundle', async () => {
+  const f = await fixture();
+  f.state.source = { kind: 'environment', n: 3 };
+  f.state.origins = [];
+  const refused = f.authority.prepare({ ...f.input, attemptId: 'revision' });
+  await expect(refused).rejects.toThrow('Project settings › Environment');
+  await expect(f.authority.prepare({ ...f.input, attemptId: 'revision-again' })).rejects.not.toThrow('.gitspace');
 });
 test('yolo cannot prepare unapproved Chrome and project revocation invalidates an already prepared group', async () => {
   const f = await fixture(); f.state.projectApproved = false;
@@ -463,7 +471,7 @@ test('the Browser tab sees the approved sites and their commit, the cloud browse
   await f.storage.put(`runtime.browser.chrome:${relay.groupId}`, { pairingId: f.pairing.pairingId, browser: 'Work Chrome', groupId: relay.groupId, groupName: 'Workspace', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 2, color: 'blue', agents: [agent], tabs: [{ targetId: 'dragged', url: 'https://news.example/', title: 'News', addedBy: 'you', site: 'news.example', usable: true }] });
   const overview = async () => RuntimeBrowserOverviewSchema.parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'overview' }));
   expect(await overview()).toEqual({
-    sites: { origins: [{ pattern: 'example.com', level: 'full' }, { pattern: 'other.test', level: 'full' }], revision: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' },
+    sites: { origins: [{ pattern: 'example.com', level: 'full' }, { pattern: 'other.test', level: 'full' }], source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' } },
     cloud: { groupId: cloud.groupId, running: 1, tabs: [{ targetId: 'cloud-tab', url: 'https://example.com/', title: 'Example', addedBy: null, usable: true, holder: 'agent' }], held: [] },
     machines: [],
     chromes: [

@@ -6174,7 +6174,9 @@ const worker = {
         if (body.operation.startsWith('secrets.')) {
           // `principalId`: the person a run or a connection's binding uses the secrets as; a machine that names no one
           // uses them as the account, the Owner, as before rules. `purpose`: the lifecycle phase or the connection.
-          const use = z.object({ principalId: z.string().min(1).optional(), channel: z.enum(['script', 'connection']).default('script'), purpose: z.string().max(256).default('') }).parse(body.payload);
+          // `team`: the connection is the team's; a machine from before it was sent counts one bound as the account
+          // (or as no one) as the team's.
+          const use = z.object({ principalId: z.string().min(1).optional(), channel: z.enum(['script', 'connection']).default('script'), team: z.boolean().optional(), purpose: z.string().max(256).default('') }).parse(body.payload);
           const projectId = String(body.payload.projectId ?? '');
           const workspaceId = await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId);
           let value: unknown;
@@ -6185,7 +6187,8 @@ const worker = {
             case 'secrets.materialize':
               value = await deliverSecrets(env, body.userId, {
                 principalId: use.principalId ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId },
-                projectId, workspaceId, names: Array.isArray(body.payload.names) ? body.payload.names.map(String) : [], channel: use.channel, purpose: use.purpose,
+                projectId, workspaceId, names: Array.isArray(body.payload.names) ? body.payload.names.map(String) : [], purpose: use.purpose,
+                ...(use.channel === 'connection' ? { channel: 'connection', team: use.team ?? (use.principalId === undefined || use.principalId === body.userId) } : { channel: 'script' }),
               });
               break;
             default: throw new Error('Unsupported secret operation');
@@ -6274,6 +6277,11 @@ const worker = {
             case 'project.get':
               value = await authority.getProject();
               break;
+            case 'project.environment.revision': {
+              const current = await acrossRelease(() => authority.currentEnvironment());
+              value = current && { n: current.n, terminal: current.snapshot.terminal ?? null };
+              break;
+            }
             case 'project.workspaces.list':
               value = await authority.listWorkspaces();
               break;

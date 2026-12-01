@@ -60,6 +60,7 @@ async function openAddDialog(onCreate: Create, owner: 'Team' | 'Yours' = 'Team')
     onAuthorizeComposio={async () => 'https://connect.composio.test'} onReconnectComposio={async () => 'https://connect.composio.test'}
     onSignIn={async () => null} onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop}
     onDiscover={async () => []} onRevokeGrant={noop} onCreate={onCreate} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
+    viewerId="principal-a" onTest={async () => []}
   /></Toasts>));
   await act(async () => {});
   await click([...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.startsWith(owner)));
@@ -130,7 +131,8 @@ async function turnOnLedger(state: string, onSetGrant: SetGrant) {
       target: { kind: 'machine', machineId: 'machine-b' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 30_000,
       status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
     }]}
-    machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state }]}
+    machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state, owner: null }]}
+    viewerId="principal-a" onTest={async () => []}
     onDiscover={async () => []} onRevokeGrant={noop} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={onSetGrant} onRefresh={noop}
   /></Toasts>));
   await act(async () => {});

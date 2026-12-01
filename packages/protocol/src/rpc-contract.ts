@@ -173,7 +173,8 @@ export const rpcErrors = defineErrors('gitspace', {
     httpStatus: 404,
   },
   /** A grant turned on for a server pinned to a machine that is offline, without `confirmOffline`: its tools stay
-   * listed but no call runs until the machine is back. `reason`: "Unavailable: <machine> is offline". */
+   * listed but no call runs until the machine is back. Also a test of a server on a machine that is offline, which
+   * starts nothing. `reason`: "Unavailable: <machine> is offline". */
   mcpHostOffline: {
     data: wire.object({ connectionId: wire.string, machineId: wire.string, reason: wire.string }),
     httpStatus: 409,
@@ -504,6 +505,9 @@ export const WorkspaceEnvironmentViewCodec = wire.object({
     effective: wire.record(wire.string),
   }),
   executions: wire.array(EnvironmentExecutionViewCodec),
+  /** The project's current saved Environment revision, which declares the browser origins; null while it has none and
+   * the committed `.gitspace/bundle.json` declares them. */
+  browserOriginsRevision: wire.nullable(wire.number),
   browserSites: wire.array(wire.union([
     wire.object({ pattern: wire.string, state: wire.literal('approved'), hash: wire.string, level: wire.enum(['read', 'interact', 'full']) }),
     wire.object({ pattern: wire.string, state: wire.literal('needs-approval'), hash: wire.string }),
@@ -1357,6 +1361,16 @@ export const getMcpConnectionStatusContract = gitspaceRpc
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
+
+/** Starts a server not yet saved on the machine it is pinned to and lists its tools (TEAMS-DESIGN §13), without its
+ * secret bindings: GitSpace hands those over only in a project's workspaces. A personal server is tested on one of the
+ * caller's machines, a team server on a team machine (Owners' and Admins', `procedurePolicyFor`). Saves nothing. */
+export const testMcpConnectionContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: McpConnectionScopeCodec, connection: McpConnectionDraftCodec }))
+  .output(wire.object({ tools: wire.array(wire.object({ name: wire.string, description: wire.nullable(wire.string) })) }))
+  .errors({ McpInvalid: rpcErrors.mcpInvalid, McpHostOffline: rpcErrors.mcpHostOffline, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 
 /** Starts OAuth sign-in for a Streamable HTTP or SSE connection: returns the authorization server's page to open, or
  * null when the stored grant was refreshed without one. The account Worker's callback finishes it. */
@@ -3828,6 +3842,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       delete: deleteMcpConnectionContract,
       status: getMcpConnectionStatusContract,
       signIn: signInMcpConnectionContract,
+      test: testMcpConnectionContract,
     },
     composio: {
       setup: {

@@ -45,7 +45,7 @@ function rule(delivery: Delivery, overrides: Partial<SecretRule> = {}): SecretRu
 const engineer: SecretActor = { principalId: 'maya', kind: 'person', accountRole: 'member', projectRole: 'engineer', holding: true, device: 'browser' };
 const USES: Readonly<Record<SecretUse['channel'], SecretUse>> = {
   script: { channel: 'script', projectId: 'crumb', place: 'workspace', sponsorApproved: false },
-  connection: { channel: 'connection', projectId: 'crumb', place: 'workspace' },
+  connection: { channel: 'connection', projectId: 'crumb', place: 'workspace', team: false },
   autofill: { channel: 'autofill', projectId: 'crumb', place: 'workspace', origin: 'staging.crumb.example' },
   shell: { channel: 'shell', projectId: 'crumb', place: 'workspace', minutes: 20 },
 };
@@ -82,12 +82,20 @@ describe('delivery by channel', () => {
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.shell), actor: { ...engineer, device: 'client' }, use: USES.shell, names })).toBe('A cleared shell for STAGING_LOGIN opens only from the browser, with a passkey');
     expect(secretRefusal({ secret: value, rule: rule(DELIVERIES.shell), actor: engineer, use: USES.shell, names })).toBe('AWS_REGION is plain env, not a secret: it isn’t opened in a shell');
   });
-  it('while holding: refused to a non-holder except over a connection', () => {
+  it('while holding: refused to a non-holder, over a personal server too (its owner’s holding)', () => {
     const notHolding = { ...engineer, holding: false };
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: notHolding, use: USES.script, names, subject: 'Maya' }))
       .toBe('STAGING_LOGIN’s rule allows it only while holding the workspace, and Maya doesn’t hold it');
-    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: notHolding, use: USES.connection, names })).toBeNull();
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: notHolding, use: USES.connection, names, subject: 'Maya' }))
+      .toBe('STAGING_LOGIN’s rule allows it only while holding the workspace, and Maya doesn’t hold it');
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: engineer, use: USES.connection, names })).toBeNull();
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts, { whileHolding: false }), actor: notHolding, use: USES.script, names })).toBeNull();
+  });
+  it('a team server never takes a secret given only while holding, even when its maker holds', () => {
+    const teamServer: SecretUse = { channel: 'connection', projectId: 'crumb', place: 'workspace', team: true };
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts), actor: engineer, use: teamServer, names }))
+      .toBe('STAGING_LOGIN’s rule allows it only while holding the workspace, and a team server has no holder: it runs for every project that turns it on');
+    expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.scripts, { whileHolding: false }), actor: { ...engineer, holding: false }, use: teamServer, names })).toBeNull();
   });
 });
 

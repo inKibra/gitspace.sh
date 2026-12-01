@@ -4,7 +4,7 @@ import type { ServiceView } from '@gitspace/protocol/inspector-contract';
 import type { HostedRouteLease, HostedRoutes, HostedServiceRoute } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, stripGitSpaceCredentials, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from './workspace-hub.js';
-import { checkoutTerminalEnvironment, inheritedCommandEnvironment } from '@gitspace/runtime-machine';
+import { checkoutTerminalEnvironment, inheritedCommandEnvironment, type CheckoutRoots } from '@gitspace/runtime-machine';
 import { resolveServiceIngress, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 
 const MIN_SERVICE_PORT = 17_000;
@@ -219,11 +219,11 @@ export class WorkspaceServiceManager {
       });
     });
   }
-  /** A declared service's environment: the checkout's terminal environment (its bundle read at `rootFiles`), its own
-   * `env`, then its ports and every workspace URL. */
-  async serviceEnvironment(rootFiles: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
+  /** A declared service's environment: the project's command environment in the checkout at `roots`
+   * (`checkoutTerminalEnvironment`), its own `env`, then its ports and every workspace URL. */
+  async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
     const env: Record<string, string> = {
-      ...await checkoutTerminalEnvironment(rootFiles, inheritedCommandEnvironment()), ...definition.env,
+      ...await checkoutTerminalEnvironment(roots, await this.checkouts.environmentRevision(projectId), inheritedCommandEnvironment()), ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
       ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, definitions)),
     };
@@ -343,7 +343,7 @@ export class WorkspaceServiceManager {
     const cwd = resolve(space.rootPath, definition.cwd);
     if (!inside(space.rootPath, cwd)) throw new Error(`Service ${serviceName} cwd escapes the workspace`);
     const ports = await this.allocatedPorts(spaceId, definition, true);
-    const env = await this.serviceEnvironment(space.rootFiles, spaceId, definitions, definition, ports);
+    const env = await this.serviceEnvironment({ workspace: space.rootPath, firstRepository: space.rootFiles }, space.projectId, spaceId, definitions, definition, ports);
     await this.terminals.startService(spaceId, definition.name, definition.command, definition.args, cwd, env);
     const started = (await this.list(spaceId)).find((service) => service.id === definition.name);
     if (!started) throw new Error(`Service ${serviceName} is not configured`);

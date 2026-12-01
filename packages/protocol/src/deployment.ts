@@ -301,9 +301,18 @@ export const SECRET_SHELL_FEATURE = 'secret-shell';
  * from the account (`runtime.mcp.call`) before it runs the server. The cloud sends a pinned server's calls to a host
  * that reports it; any other runs them only on a checkout of the calling workspace there, as before. */
 export const MCP_HOST_FEATURE = 'mcp-host';
+/** The feature of a machine that tests a server before it is saved (`mcp.connections.test`): it answers
+ * `/runtime/mcp/test` through its relay, claiming the draft from the account (`runtime.mcp.test`) by the request's id,
+ * then starts it and lists its tools. The cloud tests only on a machine that reports it. */
+export const MCP_TEST_FEATURE = 'mcp-test';
+/** The feature of a machine that applies the project's current saved Environment revision's `terminal` to agent
+ * commands, hub terminals and services (`project.environment.revision`), and reads the checkout's
+ * `.gitspace/bundle.json` only for a project with no saved revision. A machine without it reads the file always, so a
+ * repository keeps `.gitspace/` until its machines report it. */
+export const PROJECT_ENVIRONMENT_FEATURE = 'project-environment';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

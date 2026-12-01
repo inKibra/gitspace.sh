@@ -23,6 +23,8 @@ const composioProps = {
   onDiscover: async () => [],
   onRevokeGrant: noop,
   browsers,
+  viewerId: 'principal-a',
+  onTest: async () => [],
 } as const;
 
 describe('PluginsPage', () => {
@@ -36,7 +38,7 @@ describe('PluginsPage', () => {
         status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: 'sha256:test', serverVersion: '1.0.0', revision: 1, createdAt: now, updatedAt: now,
       }]}
       grants={[{ projectId: 'project-a', connectionId: 'paper', enabled: true, projectSpaceEnabled: true, workspacesEnabled: true, revision: 1, createdBy: 'machine-a', createdAt: now, updatedAt: now }]}
-      machines={[{ id: 'machine-a', label: 'Studio', state: 'online' }]}
+      machines={[{ id: 'machine-a', label: 'Studio', state: 'online', owner: null }]}
       {...composioProps}
       onCreate={noop}
       onUpdate={noop}
@@ -136,7 +138,7 @@ describe('PluginsPage', () => {
         target: { kind: 'machine', machineId: 'machine-b' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 30_000,
         status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
       }]}
-      grants={[]} machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state: 'offline' }]} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
+      grants={[]} machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state: 'offline', owner: null }]} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
     /></Toasts>);
     expect(html).toContain('Unavailable: ledger-cloud-2 is offline');
   });

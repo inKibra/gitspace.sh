@@ -91,7 +91,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   vi.clearAllMocks();
-  overview = { sites: { origins: [{ pattern: 'httpbin.org', level: 'interact' }, { pattern: 'github.com', level: 'read' }, { pattern: 'localhost', level: 'full' }], revision: null }, cloud: { groupId: null, running: 0, tabs: [] }, machines: [], chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: false, isDefault: false, ...empty }], runs: [] };
+  overview = { sites: { origins: [{ pattern: 'httpbin.org', level: 'interact' }, { pattern: 'github.com', level: 'read' }, { pattern: 'localhost', level: 'full' }], source: { kind: 'repository', commit: null } }, cloud: { groupId: null, running: 0, tabs: [] }, machines: [], chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: false, isDefault: false, ...empty }], runs: [] };
   previews = {};
   captures = [];
   shares = [];
@@ -813,9 +813,22 @@ it('Show on page brings a Chrome thread’s tab forward, opens a share thread’
 });
 
 it('names the commit the approved sites were read at', async () => {
-  overview = { ...overview, sites: { ...overview.sites, revision: 'dd0a157c4b1e9f2a3d5c6b7a8e9f0a1b2c3d4e5f' } };
+  overview = { ...overview, sites: { ...overview.sites, source: { kind: 'repository', commit: 'dd0a157c4b1e9f2a3d5c6b7a8e9f0a1b2c3d4e5f' } } };
   await render();
   expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('From .gitspace/bundle.json at dd0a157, approved in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
+});
+
+it('names the Environment revision that declares the sites, and offers no agent request to edit the bundle', async () => {
+  overview = { ...overview, sites: { ...overview.sites, source: { kind: 'environment', n: 7 } } };
+  await render([], vi.fn<(text: string) => void>());
+  expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('From Environment revision 7, approved in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
+  expect(labelled('Approved sites').textContent).not.toContain('Ask agent to add a site');
+});
+
+it('says where to add sites when the Environment revision declares none approved', async () => {
+  overview = { ...overview, sites: { origins: [], source: { kind: 'environment', n: 7 } } };
+  await render();
+  expect(labelled('Approved sites').querySelector('p')?.textContent).toBe('No sites approved yet. Add them to the project’s browser origins in Project settings › Environment, then approve them in Environment. Your Chrome only opens these; the cloud browser is unrestricted.');
 });
 
 it('lists recent runs newest first with when and where they ran, failures and refusals in red, and their details on demand', async () => {

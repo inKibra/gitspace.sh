@@ -1612,7 +1612,9 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     connections={connectionRead.value ?? []}
     teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
     grants={grants.filter((grant) => projects.some((project) => project.id === grant.projectId))}
-    machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline' }))}
+    machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline', owner: machine.owner ?? null }))}
+    viewerId={viewer?.principalId ?? null}
+    onTest={async (scope, connection) => (await configurationResult(rpcClient.mcp.connections.test({ scope, connection }))).tools}
     composioCatalog={catalogRead.value ?? { configured: false, toolkits: [] }}
     loading={connectionRead.initialLoading}
     catalogLoading={catalogRead.initialLoading}
@@ -1663,13 +1665,32 @@ function AccountAutomations() {
     onOpenWorkspace={(projectId, workspaceId) => selectInspection(projectId, workspaceId === projectId ? null : workspaceId)} />;
 }
 
-/** The Machines page: the directory's machines and placements, and each machine's release from the deployment status. */
+/** The Machines page: the directory's machines and placements, each machine's release from the deployment status, and
+ * the MCP servers pinned to each: the viewer's own, and the team's for Owners and Admins or, for a Lead, those turned
+ * on in a project they lead. */
 function AccountMachines() {
   const directory = useAccountDirectorySnapshot();
   const deployment = useResultQuery(rpcClient.deployment.status, {});
   const deploymentValue = useRetainedQueryValue(deployment, 'deployment');
+  const connections = useResultQuery(rpcClient.mcp.connections.list, {});
+  const connectionValues = useRetainedQueryValue(connections, 'connections');
+  const viewer = useViewer();
   const snapshot = directory.value;
-  return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []}
+  const staff = viewer !== null && whyAccount(viewer.accountRole, 'account.connections') === null;
+  const led = (snapshot?.projects ?? []).filter((project) => staff || project.viewerRole?.id === 'lead');
+  const ledKey = led.map((project) => project.id).join('|');
+  const [grants, setGrants] = useState<ProjectMcpGrantRpcView[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all(led.map((project) => configurationResult(rpcClient.mcp.grants.list({ projectId: project.id })))).then((result) => { if (!cancelled) setGrants(result.flat()); }, () => undefined);
+    return () => { cancelled = true; };
+  }, [ledKey]);
+  const servers = (connectionValues ?? []).flatMap((connection) => {
+    if (connection.target.kind !== 'machine') return [];
+    const on = led.filter((project) => grants.some((grant) => grant.connectionId === connection.id && grant.projectId === project.id && grant.enabled)).map((project) => project.name);
+    return connection.scope === 'personal' || staff || on.length ? [{ id: connection.id, label: connection.label, machineId: connection.target.machineId, scope: connection.scope, projects: on }] : [];
+  });
+  return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
     onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} />;
 }

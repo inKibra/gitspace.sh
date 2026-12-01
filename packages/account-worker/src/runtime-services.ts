@@ -233,8 +233,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     selectExecution: (args, candidates) => selections.cache(args, candidates),
     services: () => authority().workspaceServices(identity.workspaceId),
     approvedSites: async () => {
-      const { state, commit } = await options.environment.refreshBrowserOrigins(identity);
-      return { sites: approvedBrowserSites(state), revision: commit };
+      const { state, source } = await options.environment.refreshBrowserOrigins(identity);
+      return { sites: approvedBrowserSites(state), source };
     },
     groupName: async () => {
       const project = await authority().getProject();
@@ -572,7 +572,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (method === 'get') {
       const lifecycle = await options.environment.currentLifecycleState(identity);
       lifecycle.values.global = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).getEnvironmentValues();
-      return completed(input, projectEnvironmentState(lifecycle));
+      return completed(input, projectEnvironmentState(lifecycle, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null));
     }
     if (method === 'runLog' || method === 'log') {
       const request = args;
@@ -592,7 +592,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A cloud actor has no machine claim and cannot approve, abandon or recover runs.
       const result = await options.environment.mutateLifecycleState(identity, mutation, { machineId: `cloud:${identity.workspaceId}`, actorId: `conversation:${input.conversationId}`, kind: 'client', lifecycleControl: false });
       if (result.status === 'error') throw new Error(result.failure.message);
-      return completed(input, projectEnvironmentState(result.state));
+      return completed(input, projectEnvironmentState(result.state, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null));
     }
     if (method === 'token') {
       const { method: ignored, ...request } = args;

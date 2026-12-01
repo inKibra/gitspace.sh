@@ -49,6 +49,7 @@ import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProjectAssignmentMatrix } from './ProjectAssignmentMatrix.js';
 import { BrowserPlugins, PairChromeDialog, type BrowserPluginsState, type PairChromeRequest } from './BrowserPlugins.js';
 import { useToasts } from './toasts.js';
+import { AddMachineServer, type ServerMachine, type TestedTool } from './plugins/AddMachineServer.js';
 
 /** Every change names the `scope` of the connection it acts on: the team's or the viewer's own. */
 export interface PluginsPageProps {
@@ -62,7 +63,12 @@ export interface PluginsPageProps {
   grants: readonly ProjectMcpGrantRpcView[];
   projects: readonly { id: string; name: string }[];
   onDiscover(projectId: string): Promise<readonly DiscoveredMcpToolRpcView[]>;
-  machines: readonly { id: string; label: string; state: string }[];
+  /** `owner`: the person whose machine it is; null for the team's. */
+  machines: readonly ServerMachine[];
+  /** The principal this browser acts as, whose own machines take their own servers. */
+  viewerId: string | null;
+  /** Starts a server not yet saved on its machine and lists its tools (`mcp.connections.test`). */
+  onTest(scope: McpConnectionScope, connection: McpConnectionDraftInput): Promise<readonly TestedTool[]>;
   composioCatalog: ComposioPluginCatalogRpcView;
   loading?: boolean;
   catalogLoading?: boolean;
@@ -141,6 +147,7 @@ function MultilineField({ value, onChange, placeholder, label }: { value: string
 
 export function PluginsPage(props: PluginsPageProps) {
   const [creatingCustom, setCreatingCustom] = useState(false);
+  const [addingServer, setAddingServer] = useState(false);
   const [connectingToolkit, setConnectingToolkit] = useState<string | null>(null);
   const [accountLabel, setAccountLabel] = useState('');
   const [pending, setPending] = useState<string | null>(null);
@@ -326,6 +333,7 @@ export function PluginsPage(props: PluginsPageProps) {
       </TabsSubtle>
       <InputGroup className="w-full sm:ml-auto sm:max-w-xs"><InputField index={0} label="Filter plugins" labelHidden icon={SearchGlyph} placeholder="Search plugins" value={query} onChange={setQuery} /></InputGroup>
       <Button variant="ghost" leadingIcon={RefreshGlyph} aria-label="Refresh plugins" onClick={() => void settle('refresh', tab === 2 ? props.browsers.refresh : props.onRefresh)} disabled={pending !== null}>Refresh</Button>
+      {tab === 1 ? <Button variant="secondary" leadingIcon={ServerGlyph} onClick={() => setAddingServer(true)}>Add server on a machine</Button> : null}
       {tab === 1 && editable ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button> : null}
       {tab === 2 ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setPairing({ projectId: null })}>Pair a Chrome</Button> : null}
     </div>
@@ -373,6 +381,7 @@ export function PluginsPage(props: PluginsPageProps) {
       <BrowserPlugins projects={props.projects} browsers={props.browsers} query={query} onPair={setPairing} manage={linked.get('manage')} />
     </TabsSubtlePanel>
     {pairing ? <PairChromeDialog request={pairing} projects={props.projects} browsers={props.browsers} onClose={() => setPairing(null)} /> : null}
+    {addingServer ? <AddMachineServer teamRefusal={props.teamRefusal} viewerId={props.viewerId} machines={props.machines} projects={props.projects} onTest={props.onTest} onCreate={props.onCreate} onSetGrant={props.onSetGrant} onClose={() => setAddingServer(false)} /> : null}
     {tab !== 2 ? <section aria-label="Runtime diagnostics" className="mt-8 flex flex-col gap-3 border-t border-border pt-6">
       <h2 className="text-subtitle font-semibold">Runtime diagnostics</h2>
       <p className="text-body text-muted-foreground">Discover granted tools for a project from the cloud. HTTP connections do not need a machine. Stdio servers use the project’s authorized machine placement; discovery may start those servers.</p>

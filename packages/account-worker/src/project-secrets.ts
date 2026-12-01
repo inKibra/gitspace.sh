@@ -60,11 +60,14 @@ export interface SecretUser {
   readonly projectName: string;
   readonly roleNames: Readonly<Record<string, string>>;
 }
-/** The channels a value leaves the cloud by: a script's env, or an MCP connection's header or env binding. */
-export type DeliveryChannel = 'script' | 'connection';
-/** One delivery's channel: a `DeliveryChannel`, the browser filling a form on `site` (a host, as an autofill rule
- * names it), or a cleared shell of `minutes`. */
-export type DeliveryUse = { readonly channel: DeliveryChannel } | { readonly channel: 'autofill'; readonly site: string } | { readonly channel: 'shell'; readonly minutes: number };
+/** One delivery's channel: a script's env, an MCP connection's header or env binding (`team`: the connection is the
+ * team's, which has no holder), the browser filling a form on `site` (a host, as an autofill rule names it), or a
+ * cleared shell of `minutes`. */
+export type DeliveryUse =
+  | { readonly channel: 'script' }
+  | { readonly channel: 'connection'; readonly team: boolean }
+  | { readonly channel: 'autofill'; readonly site: string }
+  | { readonly channel: 'shell'; readonly minutes: number };
 /** One delivered value, with the scope it came from. */
 export interface DeliveredSecret {
   readonly name: string;
@@ -366,6 +369,17 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
     this.writeRule(subject, rule, input.updatedBy);
     return this.ruleView(target, input.roleIds);
+  }
+
+  /** Of `names`, those a team or project secret's rule gives only while holding the workspace (`whileHolding`), each
+   * once, sorted: a team server, which has no holder, can't bind them. A secret with no stored rule never requires it. */
+  holdingOnly(names: readonly string[]): string[] {
+    const wanted = new Set(names.map(validateSecretName));
+    const held = new Set<string>();
+    for (const row of this.ctx.storage.sql.exec<{ name: string; rule_json: string }>("SELECT name, rule_json FROM secret_rules WHERE scope IN ('team', 'project')").toArray()) {
+      if (wanted.has(row.name) && SecretRuleSchema.parse(JSON.parse(row.rule_json)).whileHolding) held.add(row.name);
+    }
+    return [...held].sort();
   }
 
   async put(input: { projectId: string; name: string; value: string; updatedBy: string }): Promise<ProjectSecretMetadata> {
@@ -765,7 +779,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         use: use.channel === 'script' ? { channel: 'script', projectId, place, sponsorApproved: false }
           : use.channel === 'autofill' ? { channel: 'autofill', projectId, place, origin: use.site }
           : use.channel === 'shell' ? { channel: 'shell', projectId, place, minutes: use.minutes }
-          : { channel: use.channel, projectId, place },
+          : { channel: 'connection', projectId, place, team: use.team },
         names: { person: (principalId) => principalId, project: (id) => id === projectId ? user.projectName : id, projectRole: (roleId) => user.roleNames[roleId] ?? roleId },
         subject: user.name,
       });

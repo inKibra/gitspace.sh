@@ -18,7 +18,7 @@ test('search advertised file filters change real search results and find rejects
   let searchPath = '';
   const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'attachment', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['grep', 'find'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath, executionSecret: 'unused', prerequisitesComplete: true };
-  const options: MachineToolOptions = { runCommand: command => {
+  const options: MachineToolOptions = { environmentRevision: async () => null, runCommand: command => {
     const { promise, resolve, reject } = Promise.withResolvers<{ exitCode: number; output: string }>();
     execFile(command.application, command.args, { cwd: command.cwd, env: { ...process.env, PATH: searchPath } }, (error, stdout, stderr) => {
       if (error && (typeof error.code !== 'number' || error.code > 1)) { reject(error); return; }

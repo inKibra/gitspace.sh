@@ -612,6 +612,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "mcp.connections.test": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  },
   "mcp.composio.setup.get": {
     "readOnlyHint": true,
     "openWorldHint": false
