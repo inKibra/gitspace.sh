@@ -1,0 +1,113 @@
+// Handle requests (TEAMS-DESIGN §6, Q-H8–Q-H10) in the workspace header's handle menu: someone who does not hold a
+// held workspace asks its holders, with a note; a holder answers each request: Add, Hand over or Decline. Requests are
+// read from `workspace.handle.read` each time the menu opens and after each answer; the holders come on the status row.
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, MenuItem, Tooltip } from '@gitspace/ui';
+import { DEFAULT_PROJECT_ROLES, whyHandle } from '@gitspace/protocol/teams';
+import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
+import { useEffect, useState } from 'react';
+import { Refusal } from './AppSidebar.js';
+import { LiveHandleMenu, useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
+import { formatRelativeTime } from './relative-time.js';
+import { rpcClient } from './rpc-client.js';
+import { useStackToast } from './sidebar/stack-toast.js';
+
+type RequestsDialog = 'ask' | 'decide' | null;
+
+/** "Rina", "Rina and Theo", "Rina, Theo and Maya". */
+function listed(names: readonly string[]): string {
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('');
+}
+
+/** Reads the workspace's open requests when it mounts: inside the dropdown, that is each time the menu opens. */
+function ReadOnOpen({ read }: { read(): void }) {
+  useEffect(read, []);
+  return null;
+}
+
+/** The header's handle menu with Ask for the handle (anyone but a holder, while it is held) and a holder's Requests,
+ * and their dialogs. */
+export function HandleRequestsMenu({ projectId, projectName, workspaceId, workspaceName }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string }) {
+  const handle = useHandle();
+  const holders = useHandleHolders(workspaceId);
+  const role = useViewerProjectRole(projectId);
+  const toast = useStackToast();
+  const [requests, setRequests] = useState<readonly HandleRequest[]>([]);
+  const [dialog, setDialog] = useState<RequestsDialog>(null);
+  const [note, setNote] = useState('');
+  const [pending, setPending] = useState(false);
+  // A free workspace has no requests (letting go cancels them); a read that fails leaves the last list shown.
+  const held = handle !== null && holders.length > 0;
+  const read = (): void => {
+    if (!held) { setRequests([]); return; }
+    void rpcClient.workspace.handle.read({ workspaceId }).then((answer) => { if (answer.status === 'ok') setRequests(answer.value.requests); }, () => undefined);
+  };
+  useEffect(read, [workspaceId, holders, held]);
+  if (!handle) return <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} />;
+
+  const mine = holders.includes(handle.principalId);
+  const holderNames = listed(holders.map((principalId) => handle.nameOf(principalId)));
+  const asked = requests.some((request) => request.requester === handle.principalId);
+  // An unknown role (`undefined`) is read as Lead: only the holders refuse here, and the server checks the role.
+  const refusal = asked ? `You asked · waiting on ${holderNames}`
+    : whyHandle({ change: 'ask', actor: { principalId: handle.principalId, role: role ?? DEFAULT_PROJECT_ROLES.lead }, project: projectName, workspace: workspaceName, holders: holders.map((principalId) => ({ principalId, name: handle.nameOf(principalId) })) });
+  /** Runs one call; on success shows `said` and the requests it answered. */
+  const run = (call: Promise<{ status: 'ok'; value: WorkspaceHandle } | { status: 'error'; error: Error }>, operation: string, said: string): void => {
+    setPending(true);
+    void call.then((answer) => {
+      if (answer.status === 'error') { toast.refused(answer.error, operation); return; }
+      setRequests(answer.value.requests);
+      toast.applied(said, null);
+      if (operation === 'Ask for the handle' || answer.value.requests.length === 0) setDialog(null);
+    }, (failure: unknown) => toast.refused(failure, operation)).finally(() => setPending(false));
+  };
+
+  const items = <>
+    <ReadOnOpen read={read} />
+    {mine ? requests.length ? <MenuItem index={1} label={`Requests (${requests.length})`} onSelect={() => setDialog('decide')} /> : null
+      : holders.length ? <><MenuItem index={1} label={`Ask ${holderNames} for the handle`} disabled={refusal !== null} onSelect={() => { setNote(''); setDialog('ask'); }} />{refusal ? <Refusal why={refusal} /> : null}</> : null}
+  </>;
+
+  return <>
+    <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} requestItems={items} />
+    <Dialog open={dialog === 'ask'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Ask for the handle</DialogTitle>
+          <DialogDescription>Ask {holderNames} for {workspaceName}. They’re told; nothing changes until one of them answers. A request no one answers lapses after a day.</DialogDescription>
+        </DialogHeader>
+        <label className="flex flex-col gap-1.5 text-caption text-muted-foreground">Note (optional)
+          <textarea aria-label="Note" value={note} rows={3} maxLength={HANDLE_REQUEST_NOTE_MAX} placeholder="What you want to do with it" onChange={(event) => setNote(event.currentTarget.value)}
+            className="w-full resize-y rounded-md border border-border bg-surface-2 p-2 text-body text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" />
+        </label>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => setDialog(null)}>Cancel</Button>
+          <Button variant="primary" disabled={pending} onClick={() => run(rpcClient.workspace.handle.ask({ workspaceId, note }), 'Ask for the handle', `Asked ${holderNames} for ${workspaceName} · nothing changes until one of them answers`)}>Ask</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={dialog === 'decide' && mine} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Requests for {workspaceName}</DialogTitle>
+          <DialogDescription>Add someone to hold it with you, hand it over (you let go), or decline. Whoever asked is told.</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          {requests.map((request) => {
+            const from = handle.nameOf(request.requester);
+            return <div key={request.requestId} data-request={request.requestId} className="flex min-w-0 flex-col gap-1.5">
+              <p className="text-caption text-muted-foreground"><span className="font-medium text-foreground">{from}</span> asks for the handle · {formatRelativeTime(new Date(request.createdAt), Date.now())}</p>
+              {request.note ? <p className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed text-muted-foreground">“{request.note}”</p> : null}
+              <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+                <Button variant="ghost" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'decline' }), 'Decline', `Declined · ${from} is told`)}>Decline</Button>
+                <Tooltip content={`You let go; ${from} holds it with anyone else holding it`} side="top">
+                  <Button variant="secondary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'hand-over' }), 'Hand over', `You handed ${workspaceName} to ${from}`)}>Hand over</Button>
+                </Tooltip>
+                <Button variant="primary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'add' }), `Add ${from}`, `You gave ${from} the handle on ${workspaceName} · you hold it together`)}>Add {from}</Button>
+              </div>
+            </div>;
+          })}
+        </div>
+      </DialogContent>
+    </Dialog>
+  </>;
+}

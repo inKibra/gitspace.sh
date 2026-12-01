@@ -1844,14 +1844,18 @@ export const revokePersonCredentialContract = gitspaceRpc
   .output(wire.object({ kind: PersonCredentialKindCodec, id: wire.string, revokedAt: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** What was done to something the caller connected, newest first. `actor`: who did it, by name, else email. */
-export const PrincipalNoticeCodec = wire.object({
-  id: wire.integer({ min: 1 }),
-  at: wire.string,
-  actor: wire.string,
-  kind: wire.literal('credential.revoked'),
-  credential: wire.object({ kind: PersonCredentialKindCodec, label: wire.string }),
-});
+/** What was done to the caller or asked of them, newest first. `actor`: who did it, by name, else email.
+ * `credential.revoked`: something they connected was revoked. `handle.requested`: the actor asked them, a holder, for a
+ * workspace's handle. `handle.request-accepted`: the actor gave them the handle they asked for (`mode`).
+ * `handle.request-declined`: the actor declined their request. */
+const noticeBase = { id: wire.integer({ min: 1 }), at: wire.string, actor: wire.string };
+const noticeWorkspace = wire.object({ workspaceId: wire.string, name: wire.string, projectId: wire.string });
+export const PrincipalNoticeCodec = wire.union([
+  wire.object({ ...noticeBase, kind: wire.literal('credential.revoked'), credential: wire.object({ kind: PersonCredentialKindCodec, label: wire.string }) }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.requested'), workspace: noticeWorkspace, note: wire.string }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.request-accepted'), workspace: noticeWorkspace, mode: wire.enum(['add', 'hand-over']) }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.request-declined'), workspace: noticeWorkspace }),
+]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
 export const listPrincipalNoticesContract = gitspaceRpc
   .procedure()
@@ -2179,9 +2183,21 @@ export const WorkspaceHandleHolderCodec = wire.object({
   via: wire.enum(['claim', 'takeover', 'assign', 'accept', 'created']),
   by: wire.nullable(wire.string),
 });
-/** Who holds a workspace's handle, oldest first; none: it is free. */
-export const WorkspaceHandleCodec = wire.object({ workspaceId: wire.string, projectId: wire.string, holders: wire.array(WorkspaceHandleHolderCodec) });
+/** An open request for a workspace's handle (TEAMS-DESIGN §6). `note`: what the asker wrote, empty when nothing.
+ * `expiresAt`: ISO time after which it reads as expired, about a day after it was made. */
+export const HandleRequestCodec = wire.object({
+  requestId: wire.string,
+  requester: wire.string,
+  note: wire.string,
+  createdAt: wire.string,
+  expiresAt: wire.string,
+});
+export type HandleRequest = InputOf<typeof HandleRequestCodec>;
+/** Who holds a workspace's handle, oldest first (none: it is free), and its open requests, oldest first. */
+export const WorkspaceHandleCodec = wire.object({ workspaceId: wire.string, projectId: wire.string, holders: wire.array(WorkspaceHandleHolderCodec), requests: wire.array(HandleRequestCodec) });
 export type WorkspaceHandle = InputOf<typeof WorkspaceHandleCodec>;
+/** The longest note a handle request carries. */
+export const HANDLE_REQUEST_NOTE_MAX = 500;
 export const readWorkspaceHandleContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string }))
@@ -2199,6 +2215,22 @@ export const claimWorkspaceHandleContract = gitspaceRpc
 export const releaseWorkspaceHandleContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Asks the holders of a held workspace for its handle, with an optional note (at most `HANDLE_REQUEST_NOTE_MAX`
+ * characters). One open request per asker and workspace: asking again while one is open is refused. */
+export const askWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, note: wire.optional(wire.string) }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A holder answers an open request: `add` gives the asker the handle alongside its holders, `hand-over` lets the
+ * decider go and gives it to the asker, `decline` leaves the holders as they are. The asker is told. */
+export const decideWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, requestId: wire.string, mode: wire.enum(['add', 'hand-over', 'decline']) }))
   .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3443,7 +3475,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
     shipPlan: shipPlanContract,
-    handle: { read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract },
+    handle: { read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract },
   },
   terminals: {
     events: terminalEventsContract,

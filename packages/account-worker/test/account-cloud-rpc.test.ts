@@ -2845,4 +2845,95 @@ describe('the workspace handle', () => {
     ownerTab.socket.close();
     outsideTab.socket.close();
   });
+
+  describe('requests', () => {
+    const Requests = z.object({ status: z.literal('ok'), value: z.object({ holders: z.array(z.object({ principalId: z.string() })), requests: z.array(z.object({ requestId: z.string(), requester: z.string(), note: z.string() })) }) });
+    /** The holders and open requests a successful handle call answers. */
+    const handle = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => {
+      const { text } = await call(fixture, path, input);
+      const parsed = Requests.safeParse(parse(text));
+      if (!parsed.success) throw new Error(`${path}: ${text}`);
+      return { holders: parsed.data.value.holders.map((holder) => holder.principalId), requests: parsed.data.value.requests };
+    };
+    const Notices = z.object({ status: z.literal('ok'), value: z.array(z.object({ kind: z.string(), actor: z.string(), workspace: z.object({ name: z.string() }).optional(), note: z.string().optional(), mode: z.string().optional() })) });
+    const notices = async (fixture: { request: (envelope: unknown) => Request }) => Notices.parse(parse((await call(fixture, 'people.notices', {})).text)).value
+      .filter((notice) => notice.kind.startsWith('handle.')).map(({ kind, actor, workspace, note, mode }) => ({ kind, actor, workspace: workspace?.name, note, mode }));
+    /** A workspace Designer holds, with Engineer and Viewer in its project and an outsider in none. */
+    async function held() {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      const [designer, engineer, viewer, outsider] = await Promise.all([member(projectId, 'designer'), member(projectId, 'engineer'), member(projectId, 'viewer'), member(null, 'engineer')]);
+      expect(await holders(designer, 'workspace.handle.claim', spaceId)).toEqual([designer.principalId]);
+      return { owner, projectId, spaceId, designer, engineer, viewer, outsider };
+    }
+    /** Engineer asks with a note; the answer and Designer's read list the request, and Designer is told. */
+    async function asked({ spaceId, designer, engineer }: { spaceId: string; designer: Fixture; engineer: Fixture }) {
+      const after = await handle(engineer, 'workspace.handle.ask', { workspaceId: spaceId, note: '  I can take the review  ' });
+      expect(after).toEqual({ holders: [designer.principalId], requests: [{ requestId: expect.any(String), requester: engineer.principalId, note: 'I can take the review' }] });
+      expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual(after.requests);
+      expect(await notices(designer)).toEqual([{ kind: 'handle.requested', actor: engineer.principalId, workspace: 'Review', note: 'I can take the review', mode: undefined }]);
+      return after.requests[0]?.requestId ?? '';
+    }
+
+    it('adds the asker alongside the holder, telling them, and refuses a second request, an outsider and a non-holder', async () => {
+      const fixture = await held();
+      const { projectId, spaceId, designer, engineer, viewer, outsider } = fixture;
+      const requestId = await asked(fixture);
+      expect((await call(engineer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain(`You asked already: waiting on ${designer.principalId}`);
+      expect((await call(outsider, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('workspace-not-found');
+      expect((await call(designer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('You already hold Review');
+      expect((await call(viewer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('You don’t hold Review: only its holders answer requests');
+      expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).toEqual({ holders: [designer.principalId, engineer.principalId], requests: [] });
+      expect(await notices(engineer)).toEqual([{ kind: 'handle.request-accepted', actor: designer.principalId, workspace: 'Review', note: undefined, mode: 'add' }]);
+      expect((await call(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('That request is no longer open');
+      expect(await auditRows(spaceId)).toEqual([
+        ['workspace.handle.claim', designer.principalId, projectId, 'done'],
+        ['workspace.handle.ask', engineer.principalId, projectId, 'done'],
+        ['workspace.handle.decide', designer.principalId, projectId, 'done'],
+      ]);
+    });
+
+    it('hands the handle over: the decider lets go and only the asker holds it', async () => {
+      const fixture = await held();
+      const { projectId, spaceId, designer, engineer } = fixture;
+      const requestId = await asked(fixture);
+      expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'hand-over' })).toEqual({ holders: [engineer.principalId], requests: [] });
+      expect(await notices(engineer)).toEqual([{ kind: 'handle.request-accepted', actor: designer.principalId, workspace: 'Review', note: undefined, mode: 'hand-over' }]);
+      expect((await auditRows(spaceId)).at(-1)).toEqual(['workspace.handle.decide', designer.principalId, projectId, 'done']);
+    });
+
+    it('declines: the holders stay and the asker is told', async () => {
+      const fixture = await held();
+      const { projectId, spaceId, designer, engineer } = fixture;
+      const requestId = await asked(fixture);
+      expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'decline' })).toEqual({ holders: [designer.principalId], requests: [] });
+      expect(await notices(engineer)).toEqual([{ kind: 'handle.request-declined', actor: designer.principalId, workspace: 'Review', note: undefined, mode: undefined }]);
+      expect((await auditRows(spaceId)).at(-1)).toEqual(['workspace.handle.decide', designer.principalId, projectId, 'done']);
+    });
+
+    it('lets a request lapse a day after it was made, after which it cannot be answered and the asker may ask again', async () => {
+      const fixture = await held();
+      const { owner, spaceId, designer, engineer } = fixture;
+      const requestId = await asked(fixture);
+      await runInDurableObject(env.USER_PROJECTS.getByName(owner.userId), (_instance, context) => {
+        context.storage.sql.exec('UPDATE handle_requests SET created_at=created_at-?,expires_at=expires_at-? WHERE request_id=?', 86_400_000, 86_400_000, requestId);
+      });
+      expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
+      expect((await call(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('That request is no longer open');
+      expect((await handle(engineer, 'workspace.handle.ask', { workspaceId: spaceId })).requests.map((request) => request.requester)).toEqual([engineer.principalId]);
+    });
+
+    it('cancels a request when the asker leaves the project, and when every holder lets go', async () => {
+      const fixture = await held();
+      const { owner, projectId, spaceId, designer, engineer, viewer } = fixture;
+      await asked(fixture);
+      expect(await env.USER_PROJECTS.getByName(owner.userId).removeProjectMember(projectId, engineer.principalId)).toBe(true);
+      expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
+
+      expect((await handle(viewer, 'workspace.handle.ask', { workspaceId: spaceId })).requests.map((request) => request.requester)).toEqual([viewer.principalId]);
+      expect(await handle(designer, 'workspace.handle.release', { workspaceId: spaceId })).toEqual({ holders: [], requests: [] });
+      expect(await holders(designer, 'workspace.handle.claim', spaceId)).toEqual([designer.principalId]);
+      expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
+    });
+  });
 });

@@ -50,6 +50,7 @@ import { phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { FilterBar } from './sidebar/FilterBar.js';
 import { GROUP_BYS, listEntries, matches, readCollapsedGroups, relationsOf, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
+import { HandleChips, useHandle } from './handle.js';
 import { BoardBody, BoardHeader, BoardRailButton, InboxBoardRailButton, useViewportWidth } from './board/BoardView.js';
 import { InboxSourcesContext } from './inbox/index.js';
 import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
@@ -104,6 +105,8 @@ export interface SidebarSpaceSummary {
   stateSince?: Date | null;
   /** Since when its oldest open item waits; null with nothing open. */
   waitingSince?: Date | null;
+  /** Its handle holders' principals, oldest first (its status row's `holders`); none or absent while it is free. */
+  handleHolders?: readonly string[];
 }
 
 function summaryLabel(summary: SidebarSpaceSummary): string {
@@ -234,7 +237,7 @@ interface StackAction { key: string; label: string; icon: IconComponent; act(): 
 export interface PhaseSection { current: WorkspaceView['phase'] | null; refusal(phase: WorkspaceView['phase']): string | null; onSet(phase: WorkspaceView['phase']): void }
 
 /** Why a menu item or a picked row is refused, under it. */
-function Refusal({ why }: { why: string }) {
+export function Refusal({ why }: { why: string }) {
   return <span className="flex items-start gap-1 px-2 pb-1.5 text-[11px] leading-snug text-muted-foreground"><Lock01 width={11} height={11} className="mt-[2px] shrink-0" />{why}</span>;
 }
 
@@ -455,6 +458,8 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
   volume?: ReactNode;
 }) {
   const { summary } = item;
+  // Chips only where the account gives the handle (not in pickers and previews outside it).
+  const handled = useHandle() !== null;
   const tone = kin === 'upstream' ? UPSTREAM_TONE : kin === 'downstream' ? DOWNSTREAM_TONE : null;
   const released = summary?.holder.kind === 'released';
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
@@ -472,6 +477,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
       {renaming ? <RenameInline name={item.name} onDone={renaming.onDone} />
         : <span onDoubleClick={onStartRename && !target ? (event) => { event.preventDefault(); onStartRename(); } : undefined} className={`min-w-0 truncate text-body ${released ? 'text-muted-foreground' : item.state === 'needs-you' || (selected && !target) || source ? 'font-medium text-foreground' : 'text-foreground/90'}`}>{item.name}</span>}
       {renaming ? null : caption}
+      {renaming || target || !handled || summary?.closedAt ? null : <span className="ml-auto flex shrink-0 items-center"><HandleChips holders={item.handleHolders} /></span>}
       {flags}
     </span>
     {/* The second line is as tall as a pull request chip, its tallest part, whatever it holds: a preview never changes the
@@ -542,8 +548,9 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const { base, workspaces, graph } = project;
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph));
-  const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined));
+  const viewer = useHandle()?.principalId ?? null;
+  const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph, viewer));
+  const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined, viewer));
   const baseSelected = selected?.workspaceId === null && selected.projectId === project.id;
   const selectedId = selected?.projectId === project.id ? selected.workspaceId : null;
   // A folded project still shows its selected workspace, without rewriting the stored preference.
@@ -732,6 +739,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
   const [filter, setFilter] = useState<SidebarFilter>('all');
+  const viewer = useHandle()?.principalId ?? null;
   const [storedGroupBy, setStoredGroupBy] = useState(readGroupBy);
   const [storedPicked, setStoredPicked] = useState(readPicked);
   // A drag past the snap width shows the list as the board's columns before the board opens.
@@ -792,7 +800,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const shown = projects.map((project) => selectedSummary && selected?.projectId === project.id
     ? selected.workspaceId === null
       ? { ...project, baseSummary: selectedSummary }
-      : { ...project, workspaces: project.workspaces.map((workspace) => workspace.id === selected.workspaceId ? { ...workspace, summary: { ...selectedSummary, preview: selectedSummary.preview ?? workspace.summary?.preview ?? null, goal: selectedSummary.goal ?? workspace.summary?.goal ?? null, stateSince: workspace.summary?.stateSince ?? null, waitingSince: workspace.summary?.waitingSince ?? null } } : workspace) }
+      : { ...project, workspaces: project.workspaces.map((workspace) => workspace.id === selected.workspaceId ? { ...workspace, summary: { ...selectedSummary, preview: selectedSummary.preview ?? workspace.summary?.preview ?? null, goal: selectedSummary.goal ?? workspace.summary?.goal ?? null, stateSince: workspace.summary?.stateSince ?? null, waitingSince: workspace.summary?.waitingSince ?? null, handleHolders: workspace.summary?.handleHolders ?? [] } } : workspace) }
     : project);
   const active = shown.filter((project) => !ARCHIVED_PROJECT[project.lifecycle ?? '']);
   const archivedProjects = shown.filter((project) => ARCHIVED_PROJECT[project.lifecycle ?? '']);
@@ -803,12 +811,12 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     else next.add(projectId);
     setOpenArchivedProjects(next);
   };
-  const everyItem = active.flatMap((project) => project.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, project.graph)));
+  const everyItem = active.flatMap((project) => project.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, project.graph, viewer)));
   const pickedIds = picked.filter((id) => active.some((project) => project.id === id));
   const scoped = active.filter((project) => !pickedIds.length || pickedIds.includes(project.id));
   const items = everyItem.filter((item) => scoped.some((project) => project.id === item.workspace.projectId));
   const modeProject = mode ? shown.find((project) => project.id === mode.projectId) : undefined;
-  const modeItems = modeProject ? modeProject.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, modeProject.graph)) : [];
+  const modeItems = modeProject ? modeProject.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, modeProject.graph, viewer)) : [];
   const source = mode ? modeItems.find((item) => item.id === mode.id) : undefined;
   const leave = (): void => { setMode(null); setPickHover(null); };
   // The workspace being chosen for left the list (archived, deleted): nothing is left to choose for.

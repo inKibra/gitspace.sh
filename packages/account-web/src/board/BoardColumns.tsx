@@ -10,6 +10,7 @@ import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 import { matches, STATE_LABEL, type RowGroup, type RowItem, type Run, type SidebarFilter, type SidebarGroupBy } from '../sidebar/rows.js';
 import { stackPosition } from '../sidebar/StackChain.js';
 import { boardColumns, type BoardProject } from './columns.js';
+import { HandleChips, useHandle } from '../handle.js';
 
 /** A card being dragged between Phase columns: where the pointer is, where it holds the card, and the column under it. */
 interface CardDrag { item: RowItem; x: number; y: number; dx: number; dy: number; width: number; over: string | null }
@@ -60,6 +61,8 @@ function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, 
   const elsewhere = !column.holds(item);
   const color = item.summary ? workspaceStatusColor(item.summary) : 'dim';
   const preview = item.summary?.closedAt ? null : item.summary?.preview ?? null;
+  // Its holders show where the account gives the handle.
+  const handled = useHandle() !== null;
   return <article data-card={item.id} aria-label={item.name} aria-current={selected || undefined} onPointerDown={onDragStart ? (event) => onDragStart(item, event) : undefined}
     onClick={() => onOpen(item)}
     className={`group/card relative flex min-w-0 cursor-pointer select-none flex-col gap-2 rounded-2xl border bg-card px-3 py-2.5 transition-[opacity,border-color,box-shadow] duration-150 ${selected ? 'border-[#6B97FF]/70 shadow-[0_0_0_1px_rgba(107,151,255,0.5)]' : 'border-border hover:border-foreground/20'} ${dimmed ? 'opacity-40' : dragging ? 'opacity-30' : ''}`}>
@@ -89,6 +92,7 @@ function WorkspaceCard({ item, items, pulls, column, waiting, selected, dimmed, 
         <StatusDot color={color} pulse={color === 'green'} />
         <span className="truncate text-foreground/80">{elsewhere ? `${STATE_LABEL[item.state]} · with its stack` : item.summary ? workspaceStatusLabel(item.summary) : 'Status unknown'}</span>
       </span>
+      {handled && !item.summary?.closedAt ? <span className="flex min-w-0 items-center"><HandleChips holders={item.handleHolders} size={18} label /></span> : null}
       {preview ? <span data-workspace-preview="" className="line-clamp-2 text-muted-foreground/90">{preview}</span> : null}
     </div>
     {waiting === 'line' ? <WaitingLine workspaceId={item.id} /> : null}

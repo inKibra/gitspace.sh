@@ -237,6 +237,8 @@ export interface GitSpaceShellProps {
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
   /** The project's Chatter button, in the header next to Ask a ghost; its pane drops down under it. */
   chatter?: ReactNode;
+  /** A workspace's handle: its holders and the handle menu, in the header after its status. */
+  handle?: ReactNode;
   /** Signed-in user shown in the sidebar footer. */
   user?: { name: string; handle?: string | null };
   /** Machine-local model provider auth state; drives the composer's not-connected notice. */
@@ -802,7 +804,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, user, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, user, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const beside = useContext(BoardBesideContext);
@@ -1014,6 +1016,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
           <span className="flex items-center gap-1.5 text-muted-foreground"><GitBranch01 width={14} height={14} strokeWidth={1.5} /><span className="max-w-48 truncate" title={workspace.projectName}>{workspace.projectName}</span><span>/</span><span className="max-w-64 truncate font-mono text-caption" title={workspace.branch}>{workspace.branch}</span></span>
           {workspace.kind === 'workspace' ? <><span className="text-muted-foreground">·</span><span className="max-w-80 truncate font-semibold text-foreground" title={workspace.name}>{workspace.name}</span></> : null}
           <StatusBadge color={workspaceStatusColor(selectedSummary)} label={recovering ? 'Recovering agent…' : workspaceStatusLabel(selectedSummary)} />
+          {workspace.kind === 'workspace' ? handleMenu : null}
           {history?.saved ? <SavedCopyIndicator loading={history.loading} /> : null}
           {workspace.kind === 'workspace' && projectGraph?.pullRequests ? pullRequests.length ? <PrChips pulls={pullRequests} full /> : <span className="text-caption text-muted-foreground">no PR</span> : null}
         </nav>

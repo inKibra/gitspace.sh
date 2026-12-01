@@ -359,6 +359,8 @@ export const PROCEDURE_AUDIT = {
   'workspace.handle.read': null,
   'workspace.handle.claim': rpc('handle'),
   'workspace.handle.release': rpc('handle'),
+  'workspace.handle.ask': rpc('handle'),
+  'workspace.handle.decide': rpc('handle'),
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,
@@ -519,6 +521,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
     case 'workspace.handle.release': said = 'Let go of the handle of a workspace'; break;
+    case 'workspace.handle.ask': said = 'Asked for the handle of a workspace'; break;
+    case 'workspace.handle.decide': said = 'Answered a request for the handle of a workspace'; break;
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

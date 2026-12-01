@@ -115,6 +115,15 @@ export interface PersonPageProps {
 }
 
 const NOTICE_NOUN: Readonly<Record<RevokeTarget['kind'], string>> = { device: 'device', passkey: 'passkey', 'mcp-client': 'MCP client', plugin: 'plugin sign-in' };
+/** One notice as a sentence. */
+function noticeTitle(notice: PrincipalNotice): string {
+  switch (notice.kind) {
+    case 'credential.revoked': return `${notice.actor} revoked your ${NOTICE_NOUN[notice.credential.kind]} ${notice.credential.label}`;
+    case 'handle.requested': return `${notice.actor} asked you for the handle of ${notice.workspace.name}${notice.note ? `: “${notice.note}”` : ''}`;
+    case 'handle.request-accepted': return notice.mode === 'add' ? `${notice.actor} gave you the handle of ${notice.workspace.name}; you hold it together` : `${notice.actor} handed ${notice.workspace.name} to you`;
+    case 'handle.request-declined': return `${notice.actor} declined your request for the handle of ${notice.workspace.name}`;
+  }
+}
 
 /** One person's page: presence, roles, and what they've connected, each with Revoke for them, and for Owners and Admins
  * (Owners' only for Owners). */
@@ -164,9 +173,9 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
       {connections === undefined ? error ? null : <Note>Loading what {own ? 'you’ve' : `${name} has`} connected…</Note> : groups.map((group) => <Section key={group.key} title={<span className="inline-flex items-center gap-2">{group.icon}{group.title}</span>}>
         <Rows label={group.title}>{group.rows.length ? group.rows : <Row title={group.empty} />}</Rows>
       </Section>)}
-      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, and by whom.">
-        <Rows label="Notices">{notices.length ? notices.map((notice) => <Row key={notice.id} title={`${notice.actor} revoked your ${NOTICE_NOUN[notice.credential.kind]} ${notice.credential.label}`}
-          description={formatRelativeTime(new Date(notice.at), now)} />) : <Row title="No notices" description="When someone revokes something of yours, it shows here." />}</Rows>
+      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, and handle requests: who asked you, and how yours were answered.">
+        <Rows label="Notices">{notices.length ? notices.map((notice) => <Row key={notice.id} title={noticeTitle(notice)}
+          description={formatRelativeTime(new Date(notice.at), now)} />) : <Row title="No notices" description="When someone revokes something of yours or asks you for a handle, it shows here." />}</Rows>
       </Section> : null}
     </div>
   </PageCanvas>;

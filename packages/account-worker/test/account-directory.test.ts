@@ -205,7 +205,7 @@ describe('directory WebSocket authentication', () => {
     await index.publishDirectory({ ...source, cursor: 1 });
     const messages = [await opened.events.next(), await opened.events.next()];
     expect(messages).toEqual(expect.arrayContaining([
-      { type: 'message', value: { type: 'directory.projects', projects: [{ ...project, repositories: [{ id: 'origin', url: null, path: '.', baseBranch: 'main' }], updatedAt: expect.any(String) }] } },
+      { type: 'message', value: { type: 'directory.projects', projects: [{ ...project, repositories: [{ id: 'origin', url: null, path: '.', baseBranch: 'main' }], updatedAt: expect.any(String), viewerRole: expect.objectContaining({ id: 'lead' }) }] } },
       { type: 'message', value: { type: 'directory.project', projectId: project.id, revision: 1, workspaces: [{ ...workspace, cloudRuntime: false, relations: none }], placements: [], operations: [] } },
     ]));
     await index.publishDirectory({ ...source, cursor: 2, workspaces: [] });
@@ -292,6 +292,46 @@ describe('directory visibility', () => {
     let joinable = await adminSocket.events.next();
     while (joinable.type === 'message' && joinable.value.type !== 'directory.projects') joinable = await adminSocket.events.next();
     expect(joinable).toMatchObject({ type: 'message', value: { type: 'directory.projects', projects: [], joinable: [{ projectId: project.id, memberCount: 0 }, { projectId: other.id, memberCount: 0 }] } });
+  });
+
+  it('each directory project carries the viewer\'s project role there, Lead for an Owner, and an edit to the role reaches its members', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.publishDirectory({ ...source, cursor: 1 });
+    await index.putProjectMember({ projectId: project.id, principalId: 'robin-meadowlark', roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    const owner = await browserDevice();
+    const member = await browserDevice();
+    await actAs(member.deviceId, 'robin-meadowlark', 'member');
+    const ownerSocket = await openDirectory(owner.request());
+    expect(await ownerSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id, viewerRole: { id: 'lead', name: 'Lead', allowed: expect.arrayContaining(['workspace.claim', 'workspace.assign']) } }] } } });
+    const memberSocket = await openDirectory(member.request());
+    const opened = await memberSocket.events.next();
+    expect(opened).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id, viewerRole: { id: 'viewer', name: 'Viewer', allowed: ['workspace.ask', 'chatter.post'] } }] } } });
+
+    await index.updateProjectRole({ roleId: 'viewer', name: 'Viewer', description: 'Reads and claims', allowed: ['workspace.ask', 'workspace.claim'] });
+    let next = await memberSocket.events.next();
+    while (next.type === 'message' && next.value.type !== 'directory.projects') next = await memberSocket.events.next();
+    expect(next).toMatchObject({ type: 'message', value: { type: 'directory.projects', projects: [{ id: project.id, viewerRole: { id: 'viewer', allowed: ['workspace.ask', 'workspace.claim'] } }] } });
+  });
+
+  it('a workspace that has not reported a status reaches the tabs with its holders when claimed, and without them when let go', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.publishDirectory({ ...source, cursor: 1 });
+    const owner = await browserDevice();
+    const opened = await openDirectory(owner.request());
+    // Status rows share the socket; the events helper skips them, so they are collected here.
+    const rows: unknown[] = [];
+    opened.socket.addEventListener('message', (event) => {
+      const decoded: unknown = JSON.parse(String(event.data));
+      const parsed = workspaceStatusMessageSchema.safeParse(decoded);
+      if (parsed.success && parsed.data.type === 'status') rows.push(decoded);
+    });
+    await opened.events.next();
+    await index.claimHandle({ workspaceId: workspace.id, principalId: 'robin-meadowlark', via: 'claim' });
+    await vi.waitFor(() => expect(rows).toEqual([expect.objectContaining({ workspaceId: workspace.id, status: expect.objectContaining({ primaryColor: 'dim' }), holders: ['robin-meadowlark'] })]));
+    await index.releaseHandle({ workspaceId: workspace.id, principalId: 'robin-meadowlark' });
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    expect(rows[1]).toMatchObject({ type: 'status', workspaceId: workspace.id, status: { primaryColor: 'dim' } });
+    expect(rows[1]).not.toHaveProperty('holders');
   });
 
   it('closes a socket whose person\'s account role changed, so it reopens under what they may now see', async () => {

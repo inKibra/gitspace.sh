@@ -4,7 +4,7 @@ import { PHASE_LABEL, PHASES, STATUS_COLOR, workspaceStatusColor, type Workspace
 import type { ProjectGraph } from './project-graph.js';
 import type { ChainWorkspace } from './StackChain.js';
 
-export type SidebarFilter = 'all' | 'needs-you' | 'running' | 'review' | 'ship';
+export type SidebarFilter = 'all' | 'needs-you' | 'running' | 'mine' | 'free' | 'review' | 'ship';
 /** How the list nests a project's rows and how the board makes its columns. Project: the list's plain tree; the board's
  * column per project. */
 export type SidebarGroupBy = 'project' | 'state' | 'phase';
@@ -15,21 +15,25 @@ export const STATE_OF: Record<WorkspaceStatusColor, RowState> = { orange: 'needs
 export const STATE_LABEL: Record<RowState, string> = { 'needs-you': 'Needs you', failed: 'Failed', running: 'Running', waiting: 'Waiting' };
 export const STATE_COLOR: Record<RowState, WorkspaceStatusColor> = { 'needs-you': 'orange', failed: 'red', running: 'green', waiting: 'blue' };
 export const STATE_ORDER: readonly RowState[] = ['needs-you', 'failed', 'running', 'waiting'];
-export const FILTERS: readonly { id: SidebarFilter; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'needs-you', label: 'Needs you' }, { id: 'running', label: 'Running' }, { id: 'review', label: 'Review' }, { id: 'ship', label: 'Ship' }];
+export const FILTERS: readonly { id: SidebarFilter; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'needs-you', label: 'Needs you' }, { id: 'running', label: 'Running' }, { id: 'mine', label: 'Mine' }, { id: 'free', label: 'Free' }, { id: 'review', label: 'Review' }, { id: 'ship', label: 'Ship' }];
 export const GROUP_BYS: readonly { id: SidebarGroupBy; label: string }[] = [{ id: 'project', label: 'Project' }, { id: 'state', label: 'State' }, { id: 'phase', label: 'Phase' }];
 
 /** An open workspace as its row, the board's card, the stack chain and the phase rule read it: its relations, as the
  * account directory holds them (`known` once listed there), and its branch's position against its parent and whether it
- * is ahead of that parent, as the project view last published them. */
-export interface RowItem extends ChainWorkspace { workspace: SidebarWorkspace; summary: SidebarSpaceSummary | undefined; state: RowState; phase: WorkspaceView['phase'] | null; relatedTo: readonly string[]; aheadOfParent: string | null; known: boolean }
+ * is ahead of that parent, as the project view last published them. `handleHolders`: who holds its handle (none: free);
+ * `mine`: the viewer is one of them. */
+export interface RowItem extends ChainWorkspace { workspace: SidebarWorkspace; summary: SidebarSpaceSummary | undefined; state: RowState; phase: WorkspaceView['phase'] | null; relatedTo: readonly string[]; aheadOfParent: string | null; known: boolean; handleHolders: readonly string[]; mine: boolean }
 
-export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undefined): RowItem {
+/** `viewer`: the principal looking, null before it is known (then nothing is theirs). */
+export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undefined, viewer: string | null): RowItem {
   const summary = sidebarWorkspaceSummary(workspace);
   const relations = graph?.relations[workspace.id];
+  const handleHolders = summary?.handleHolders ?? [];
   return {
     id: workspace.id, name: workspace.name, branch: workspace.branch, dependsOn: relations?.dependsOn ?? [], relatedTo: relations?.relatedTo ?? [], stackedOn: relations?.stackedOn ?? null,
     position: relations?.position ?? null, aheadOfParent: relations?.aheadOfParent ?? null, known: relations !== undefined,
     status: summary, workspace, summary, state: STATE_OF[summary ? workspaceStatusColor(summary) : 'dim'], phase: workspace.definition?.phase ?? workspace.phase ?? null,
+    handleHolders, mine: viewer !== null && handleHolders.includes(viewer),
   };
 }
 
@@ -40,6 +44,8 @@ export function relationsOf(item: RowItem): WorkspaceView['relations'] {
 export function matches(item: RowItem, filter: SidebarFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'needs-you' || filter === 'running') return item.state === filter;
+  if (filter === 'mine') return item.mine;
+  if (filter === 'free') return item.handleHolders.length === 0;
   return item.phase === filter;
 }
 

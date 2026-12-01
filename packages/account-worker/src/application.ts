@@ -365,6 +365,14 @@ export interface TeamActor {
 
 /** A `credential.revoked` notice's detail: what was revoked. */
 const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
+const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
+/** A handle notice's detail, by kind (TEAMS-DESIGN §6). */
+const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
+  z.object({ kind: z.literal('handle.request-accepted'), workspace: noticeWorkspaceSchema, mode: z.enum(['add', 'hand-over']) }),
+  z.object({ kind: z.literal('handle.request-declined'), workspace: noticeWorkspaceSchema }),
+]);
+export type HandleNotice = z.infer<typeof handleNoticeDetailSchema>;
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -1436,15 +1444,29 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
   }
 
+  /** Leaves each of `to` a handle notice from `actor`. */
+  leaveHandleNotices(input: { to: readonly string[]; actor: string; notice: HandleNotice }): void {
+    const at = Date.now();
+    const { kind, ...detail } = handleNoticeDetailSchema.parse(input.notice);
+    for (const principalId of input.to) {
+      this.ctx.storage.sql.exec('INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, ?, ?, ?)', principalId, at, kind, input.actor, JSON.stringify(detail));
+    }
+  }
+
   /** `principalId`'s notices, newest first; the actor is named by display name, else email, else id. */
   principalNotices(principalId: string): PrincipalNotice[] {
-    return this.ctx.storage.sql.exec<{ id: number; at: number; detail_json: string; actor: string }>(`
-      SELECT n.id, n.at, n.detail_json, COALESCE(p.display_name, p.email, n.actor_principal) AS actor
+    return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
+      SELECT n.id, n.at, n.kind, n.detail_json, COALESCE(p.display_name, p.email, n.actor_principal) AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
       WHERE n.principal_id = ? ORDER BY n.id DESC LIMIT 100
-    `, principalId).toArray().map((row) => {
-      const detail = credentialNoticeDetailSchema.parse(JSON.parse(row.detail_json));
-      return { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor, kind: 'credential.revoked', credential: { kind: detail.kind, label: detail.label } };
+    `, principalId).toArray().map((row): PrincipalNotice => {
+      const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
+      const detail: unknown = JSON.parse(row.detail_json);
+      if (row.kind === 'credential.revoked') {
+        const credential = credentialNoticeDetailSchema.parse(detail);
+        return { ...base, kind: 'credential.revoked', credential: { kind: credential.kind, label: credential.label } };
+      }
+      return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
 

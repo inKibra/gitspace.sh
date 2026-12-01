@@ -124,6 +124,10 @@ export interface ProjectRole {
   readonly allowed: ReadonlySet<ProjectAction>;
 }
 const PROJECT_ALL = PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action));
+const PROJECT_ACTION_SET: ReadonlySet<string> = new Set(PROJECT_ALL);
+export function isProjectAction(value: string): value is ProjectAction {
+  return PROJECT_ACTION_SET.has(value);
+}
 const BASE: readonly ProjectAction[] = ['workspace.create', 'workspace.claim', 'workspace.ask', 'workspace.archive', 'phase.plan', 'automations.propose', 'chatter.post'];
 export const DEFAULT_PROJECT_ROLES: Readonly<Record<DefaultProjectRoleId, ProjectRole>> = {
   lead: { id: 'lead', name: 'Lead', description: 'Fixed, with every permission, including managing members and their project roles.', fixed: true, custom: false, allowed: new Set(PROJECT_ALL) },
@@ -232,6 +236,8 @@ export function driveRefusal(attempt: Omit<HandleAttempt, 'change' | 'target'>):
 
 /** The handle is enforced only while the account has this many active people; a solo account drives as before (Q-H1). */
 export const HANDLE_ENFORCED_PEOPLE = 2;
+/** A handle request no holder answered reads as expired this long after it was made: about a day (Q-H8). */
+export const HANDLE_REQUEST_TTL_MS = 24 * 60 * 60_000;
 /** How far back a prompt seeds a holder when enforcement first applies (Q-H1). */
 export const HANDLE_SEED_WINDOW_MS = 7 * 24 * 60 * 60_000;
 /** Who holds a free workspace when enforcement first applies to it: its last person to prompt within the seed window,
@@ -582,6 +588,9 @@ export const PROCEDURE_POLICY = {
   'workspace.handle.read': visible,
   'workspace.handle.claim': { project: 'workspace.claim' },
   'workspace.handle.release': visible,
+  // Asking needs `workspace.ask`; deciding is a holder's, which the handler checks against the holders.
+  'workspace.handle.ask': { project: 'workspace.ask' },
+  'workspace.handle.decide': visible,
   'terminals.events': resources,
   'terminals.live': resources,
   'terminals.list': resources,

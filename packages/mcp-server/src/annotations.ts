@@ -807,6 +807,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "workspace.handle.read": { readOnlyHint: true, openWorldHint: false },
   "workspace.handle.claim": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.handle.release": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.handle.ask": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.handle.decide": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "terminals.events": {
     "readOnlyHint": true,
     "openWorldHint": false

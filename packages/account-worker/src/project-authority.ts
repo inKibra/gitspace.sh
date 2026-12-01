@@ -30,12 +30,12 @@ import { accountLiveKey, liveClientMessageSchema, liveKeyId, liveNoticeSchema, M
 import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
-import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
-import type { PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
+import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
+import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, emptyRelations, emptyWaiting, normalizeRelations, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, normalizeRelations, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
 import { gitLfsObjectKey } from './git-lfs-store.js';
@@ -125,30 +125,33 @@ export type ProjectAccess = { status: 'member'; project: string; role: ProjectRo
 export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string }
 const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this account';
 
-const PROJECT_ACTIONS: ReadonlySet<string> = new Set(PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action)));
-function isProjectAction(value: string): value is ProjectAction {
-  return PROJECT_ACTIONS.has(value);
-}
+/** A directory project's `viewerRole`, as sent. */
+interface DirectoryRole { id: string; name: string; allowed: ProjectAction[] }
+const LEAD_ROLE: DirectoryRole = { id: DEFAULT_PROJECT_ROLES.lead.id, name: DEFAULT_PROJECT_ROLES.lead.name, allowed: [...DEFAULT_PROJECT_ROLES.lead.allowed] };
 const DEFAULT_ROLES: ReadonlyMap<string, ProjectRole> = new Map(Object.values(DEFAULT_PROJECT_ROLES).map((role) => [role.id, role]));
 const HandleViaSchema = z.enum(['claim', 'takeover', 'assign', 'accept', 'created']);
 
-/** What one group of directory sockets sees. `projects`: the project ids shown, null for every project (an Owner).
- * `key` names the group: sockets whose people see the same projects share their slices. */
+/** What one group of directory sockets sees. `projects`: the project ids shown, each with its viewer's role there; null
+ * for every project, as Lead (an Owner). `key` names the group: sockets whose people see the same projects in the same
+ * roles share their slices. */
 interface DirectoryView {
   key: string;
-  projects: ReadonlySet<string> | null;
+  projects: ReadonlyMap<string, DirectoryRole> | null;
   machines: boolean;
   joinable: JoinableProject[] | null;
 }
 const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, machines: true, joinable: null };
 
-/** The directory as one view shows it. Machines are shown to Owners and Admins only until people have machines of
- * their own (Teams step 6). */
+/** The directory as one view shows it, each project with the viewer's role. Machines are shown to Owners and Admins
+ * only until people have machines of their own (Teams step 6). */
 function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryView): AccountDirectorySnapshot {
   const shown = view.projects;
-  if (shown === null) return directory;
+  if (shown === null) return { ...directory, projects: directory.projects.map((project) => ({ ...project, viewerRole: LEAD_ROLE })) };
   return {
-    projects: directory.projects.filter((project) => shown.has(project.id)),
+    projects: directory.projects.flatMap((project) => {
+      const viewerRole = shown.get(project.id);
+      return viewerRole ? [{ ...project, viewerRole }] : [];
+    }),
     workspaces: directory.workspaces.filter((workspace) => shown.has(workspace.projectId)),
     placements: directory.placements.filter((placement) => shown.has(placement.projectId)),
     machines: view.machines ? directory.machines : [],
@@ -516,6 +519,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         -- rows is free. \`via\`: how they came to hold it; \`by\`: who gave it, null when they took it.
         CREATE TABLE IF NOT EXISTS workspace_handles(workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,since INTEGER NOT NULL,via TEXT NOT NULL CHECK(via IN ('claim','takeover','assign','accept','created')),by TEXT,PRIMARY KEY(workspace_id,principal_id));
         CREATE INDEX IF NOT EXISTS workspace_handles_principal ON workspace_handles(principal_id);
+        -- Requests for a workspace's handle (Q-H8, Q-H9). An open request past expires_at reads as expired; none is
+        -- rewritten when it lapses. \`mode\`: what an accepting holder chose.
+        CREATE TABLE IF NOT EXISTS handle_requests(request_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,requester TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('open','accepted','declined','cancelled')),decided_by TEXT,decided_at INTEGER,mode TEXT CHECK(mode IN ('add','hand-over')));
+        CREATE INDEX IF NOT EXISTS handle_requests_workspace ON handle_requests(workspace_id,state);
       `);
       for (const column of ['role TEXT', 'source_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
@@ -594,7 +601,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (viewer.accountRole === 'owner') return OWNER_VIEW;
     const memberOf = this.memberships(viewer.principalId);
     const admin = viewer.accountRole === 'admin';
-    return { key: JSON.stringify([viewer.accountRole, [...memberOf.keys()].sort()]), projects: new Set(memberOf.keys()), machines: admin, joinable: admin ? this.joinable(memberOf) : null };
+    const projects = new Map([...memberOf].map(([projectId, roleId]): [string, DirectoryRole] => {
+      const { id, name, allowed } = this.projectRole(roleId);
+      return [projectId, { id, name, allowed: [...allowed] }];
+    }));
+    return { key: JSON.stringify([viewer.accountRole, [...memberOf].sort(([a], [b]) => a.localeCompare(b))]), projects, machines: admin, joinable: admin ? this.joinable(memberOf) : null };
   }
 
   /** Puts a principal in a project as `roleId`, or changes their role there. The caller has decided who may
@@ -627,10 +638,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return added;
   }
 
-  /** Takes a principal out of a project; their open tabs drop it. False when they were not in it. */
+  /** Takes a principal out of a project; their open tabs drop it, and their open handle requests there are cancelled
+   * (Q-H8). False when they were not in it. */
   removeProjectMember(projectId: string, principalId: string): boolean {
     const before = new Set(this.memberships(principalId).keys());
-    const removed = this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0);
+    const removed = this.ctx.storage.transactionSync(() => {
+      const gone = this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
+      if (gone) this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE project_id=? AND requester=? AND state='open'", Date.now(), projectId, principalId);
+      return gone;
+    });
     if (!removed) return false;
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
@@ -682,6 +698,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const role = this.projectRoleFields(input.roleId, input);
     this.ctx.storage.sql.exec(`INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES(?,?,?,?,?)
       ON CONFLICT(role_id) DO UPDATE SET name=excluded.name,description=excluded.description,allowed_json=excluded.allowed_json`, input.roleId, role.name, role.description, custom ? 1 : 0, JSON.stringify(role.allowed));
+    // Its members' directory projects carry it as their `viewerRole`.
+    this.broadcastDirectory();
     return this.roleView(input.roleId);
   }
 
@@ -776,10 +794,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.sendStatus(row.workspaceId);
   }
 
-  /** Sends a workspace's row, as the tabs read it, to every open tab whose person sees its project; nothing before its
-   * first status. A socket admitted under an earlier attachment version names no person and gets none. */
+  /** Sends a workspace's row, as the tabs read it, to every open tab whose person sees its project. A workspace with no
+   * row (unreported, and its last holder let go) is sent as unreported with no holders, so tabs drop the holders they
+   * showed; one the directory does not place sends nothing. A socket admitted under an earlier attachment version names
+   * no person and gets none. */
   private sendStatus(workspaceId: string): void {
-    const row = this.statusRows(workspaceId)[0];
+    const located = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', workspaceId).toArray()[0];
+    const row = this.statusRows(workspaceId)[0] ?? (located ? { projectId: located.project_id, workspaceId, status: emptyWorkspaceStatus } : undefined);
     if (!row) return;
     const message = JSON.stringify({ type: 'status', ...row });
     for (const socket of this.ctx.getWebSockets()) {
@@ -835,17 +856,25 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return Object.fromEntries(rows.map(row => [row.workspace_id, WorkspaceJournalLinesSchema.parse(JSON.parse(row.journal_json))]));
   }
 
-  /** Status rows as the tabs read them, every row or one workspace's: the goal joins the plan step of its status. */
+  /** Status rows as the tabs read them, every row or one workspace's: the goal joins the plan step of its status. A held
+   * workspace that has not reported a status yet has a row too, with the unreported status, so its holders reach the
+   * tabs. */
   private statusRows(workspaceId?: string): WorkspaceStatusRow[] {
-    const filter = workspaceId === undefined ? '' : ' WHERE s.workspace_id=?';
-    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; goal_json: string | null; holders_json: string }>(
-      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,g.goal_json,
-        (SELECT json_group_array(principal_id) FROM (SELECT h.principal_id FROM workspace_handles h WHERE h.workspace_id=s.workspace_id ORDER BY h.since,h.principal_id)) AS holders_json
-       FROM workspace_statuses s LEFT JOIN workspace_goals g ON g.workspace_id=s.workspace_id${filter}`, ...(workspaceId === undefined ? [] : [workspaceId])).toArray()
+    const reported = workspaceId === undefined ? '' : ' WHERE s.workspace_id=?';
+    const held = workspaceId === undefined ? '' : ' AND p.workspace_id=?';
+    const holdersOf = (column: string) => `(SELECT json_group_array(principal_id) FROM (SELECT h.principal_id FROM workspace_handles h WHERE h.workspace_id=${column} ORDER BY h.since,h.principal_id)) AS holders_json`;
+    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; summary: string | null; preview: string | null; waiting_json: string | null; plan_step_json: string | null; since: string | null; goal_json: string | null; holders_json: string }>(
+      `SELECT s.workspace_id,s.project_id,s.summary,s.preview,s.waiting_json,s.plan_step_json,s.since,g.goal_json,${holdersOf('s.workspace_id')}
+       FROM workspace_statuses s LEFT JOIN workspace_goals g ON g.workspace_id=s.workspace_id${reported}
+       UNION ALL
+       SELECT p.workspace_id,p.project_id,NULL,NULL,NULL,NULL,NULL,g.goal_json,${holdersOf('p.workspace_id')}
+       FROM workspace_projects p LEFT JOIN workspace_goals g ON g.workspace_id=p.workspace_id
+       WHERE EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=p.workspace_id) AND NOT EXISTS (SELECT 1 FROM workspace_statuses s WHERE s.workspace_id=p.workspace_id)${held}`,
+      ...(workspaceId === undefined ? [] : [workspaceId, workspaceId])).toArray()
       .map(row => {
         const holders = z.array(z.string()).parse(JSON.parse(row.holders_json));
         return workspaceStatusRowSchema.parse({
-          projectId: row.project_id, workspaceId: row.workspace_id, status: JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since,
+          projectId: row.project_id, workspaceId: row.workspace_id, status: row.summary === null ? emptyWorkspaceStatus : JSON.parse(row.summary), preview: row.preview, waiting: JSON.parse(row.waiting_json ?? 'null'), since: row.since,
           goal: row.goal_json === null ? null : { ...JSON.parse(row.goal_json), step: JSON.parse(row.plan_step_json ?? 'null') },
           ...(holders.length > 0 ? { holders } : {}),
         });
@@ -858,32 +887,97 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       .map((row) => ({ principalId: row.principal_id, since: new Date(row.since).toISOString(), via: HandleViaSchema.parse(row.via), by: row.by }));
   }
 
-  /** Who holds a workspace's handle; null for a workspace the directory does not place or one in a project `viewer`
-   * is not in. */
+  /** A workspace's open handle requests, oldest first; one past its expiry reads as expired, so it is not listed. */
+  private handleRequests(workspaceId: string): HandleRequest[] {
+    return this.ctx.storage.sql.exec<{ request_id: string; requester: string; note: string; created_at: number; expires_at: number }>(
+      "SELECT request_id,requester,note,created_at,expires_at FROM handle_requests WHERE workspace_id=? AND state='open' AND expires_at>? ORDER BY created_at,request_id", workspaceId, Date.now(),
+    ).toArray().map((row) => ({ requestId: row.request_id, requester: row.requester, note: row.note, createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString() }));
+  }
+
+  private handleOf(workspaceId: string, projectId: string): WorkspaceHandle {
+    return { workspaceId, projectId, holders: this.handleHolders(workspaceId), requests: this.handleRequests(workspaceId) };
+  }
+
+  /** Who holds a workspace's handle and its open requests; null for a workspace the directory does not place or one in
+   * a project `viewer` is not in. */
   workspaceHandle(workspaceId: string, viewer: ProjectViewer): WorkspaceHandle | null {
     const projectId = this.locateWorkspace(workspaceId, viewer);
-    return projectId === null ? null : { workspaceId, projectId, holders: this.handleHolders(workspaceId) };
+    return projectId === null ? null : this.handleOf(workspaceId, projectId);
+  }
+
+  private workspaceProject(workspaceId: string): string {
+    const projectId = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', workspaceId).toArray()[0]?.project_id;
+    if (projectId === undefined) throw new Error(`Workspace ${workspaceId} is not in this account`);
+    return projectId;
   }
 
   /** Gives `principalId` the handle of a free workspace (`via` `created`: they created it, Q-H2), and sends its status
    * row. A held workspace is left as it is and answered `held` with its holders. The caller has checked the role; free
    * or held is decided in this one step, so two claims never both win. */
   claimHandle(input: { workspaceId: string; principalId: string; via: 'claim' | 'created' }): { status: 'claimed' | 'held'; handle: WorkspaceHandle } {
-    const projectId = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', input.workspaceId).toArray()[0]?.project_id;
-    if (projectId === undefined) throw new Error(`Workspace ${input.workspaceId} is not in this account`);
-    const held = this.handleHolders(input.workspaceId);
-    if (held.length > 0) return { status: 'held', handle: { workspaceId: input.workspaceId, projectId, holders: held } };
+    const projectId = this.workspaceProject(input.workspaceId);
+    if (this.handleHolders(input.workspaceId).length > 0) return { status: 'held', handle: this.handleOf(input.workspaceId, projectId) };
     this.ctx.storage.sql.exec('INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,?,NULL)', input.workspaceId, projectId, input.principalId, Date.now(), input.via);
     this.sendStatus(input.workspaceId);
-    return { status: 'claimed', handle: { workspaceId: input.workspaceId, projectId, holders: this.handleHolders(input.workspaceId) } };
+    return { status: 'claimed', handle: this.handleOf(input.workspaceId, projectId) };
   }
 
-  /** `principalId` lets go of a workspace's handle; `released` false when they did not hold it. Sends its status row
-   * when it changed. */
-  releaseHandle(input: { workspaceId: string; principalId: string }): { released: boolean; holders: WorkspaceHandle['holders'] } {
-    const released = this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=? RETURNING principal_id', input.workspaceId, input.principalId).toArray().length > 0;
+  /** `principalId` lets go of a workspace's handle; `released` false when they did not hold it. When no one holds it
+   * any more, its open requests are cancelled (Q-H8). Sends its status row when it changed. */
+  releaseHandle(input: { workspaceId: string; principalId: string }): { released: boolean; handle: WorkspaceHandle } {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const released = this.ctx.storage.transactionSync(() => {
+      const gone = this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=? RETURNING principal_id', input.workspaceId, input.principalId).toArray().length > 0;
+      if (gone && this.handleHolders(input.workspaceId).length === 0) {
+        this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND state='open'", Date.now(), input.workspaceId);
+      }
+      return gone;
+    });
     if (released) this.sendStatus(input.workspaceId);
-    return { released, holders: this.handleHolders(input.workspaceId) };
+    return { released, handle: this.handleOf(input.workspaceId, projectId) };
+  }
+
+  /** `principalId` asks a workspace's holders for its handle. `free`, `holder` and `already-asked` (they have an open
+   * request) change nothing; the caller has checked the role. A new request expires `HANDLE_REQUEST_TTL_MS` later. */
+  askHandle(input: { workspaceId: string; principalId: string; note: string }): { status: 'asked' | 'free' | 'holder' | 'already-asked'; handle: WorkspaceHandle; requestId: string | null } {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const now = Date.now();
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const holders = this.handleHolders(input.workspaceId);
+      if (holders.length === 0) return { status: 'free' as const, requestId: null };
+      if (holders.some((holder) => holder.principalId === input.principalId)) return { status: 'holder' as const, requestId: null };
+      if (this.handleRequests(input.workspaceId).some((request) => request.requester === input.principalId)) return { status: 'already-asked' as const, requestId: null };
+      const requestId = crypto.randomUUID();
+      this.ctx.storage.sql.exec("INSERT INTO handle_requests(request_id,workspace_id,project_id,requester,note,created_at,expires_at,state) VALUES(?,?,?,?,?,?,?,'open')",
+        requestId, input.workspaceId, projectId, input.principalId, input.note, now, now + HANDLE_REQUEST_TTL_MS);
+      return { status: 'asked' as const, requestId };
+    });
+    return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
+  }
+
+  /** A holder answers an open request of a workspace: `add` gives the asker the handle alongside the holders,
+   * `hand-over` lets the decider go and gives it to the asker, `decline` changes no holders. `missing`: no open request
+   * by that id in the workspace (decided, expired or cancelled); `not-holder`: the decider does not hold it. Sends the
+   * status row when the holders changed. */
+  decideHandleRequest(input: { workspaceId: string; requestId: string; principalId: string; mode: 'add' | 'hand-over' | 'decline' }):
+    { status: 'decided'; requester: string; handle: WorkspaceHandle } | { status: 'missing' | 'not-holder'; handle: WorkspaceHandle } {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const request = this.handleRequests(input.workspaceId).find((candidate) => candidate.requestId === input.requestId);
+      if (request === undefined) return { status: 'missing' as const };
+      if (!this.handleHolders(input.workspaceId).some((holder) => holder.principalId === input.principalId)) return { status: 'not-holder' as const };
+      const now = Date.now();
+      if (input.mode === 'hand-over') this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=?', input.workspaceId, input.principalId);
+      if (input.mode !== 'decline') {
+        this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'accept',?) ON CONFLICT(workspace_id,principal_id) DO NOTHING",
+          input.workspaceId, projectId, request.requester, now, input.principalId);
+      }
+      this.ctx.storage.sql.exec('UPDATE handle_requests SET state=?,mode=?,decided_by=?,decided_at=? WHERE request_id=?',
+        input.mode === 'decline' ? 'declined' : 'accepted', input.mode === 'decline' ? null : input.mode, input.principalId, now, input.requestId);
+      return { status: 'decided' as const, requester: request.requester };
+    });
+    if (outcome.status === 'decided' && input.mode !== 'decline') this.sendStatus(input.workspaceId);
+    return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
   /** Every status row of the projects one view shows. */
@@ -1352,6 +1446,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,

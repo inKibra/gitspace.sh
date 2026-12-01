@@ -4,15 +4,22 @@ import { streamCursorSchema, streamEventSchema } from '@gitspace/protocol-sync';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
 import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema } from '@gitspace/protocol-workspace';
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
+import { isProjectAction } from './teams.js';
 
 export type FleetMachineDefinition = InputOf<typeof FleetMachineViewCodec>;
 /** A project an Admin is not in, as the Admin sees it (TEAMS-DESIGN Q15): its name and its member count, nothing more. */
 export const joinableProjectSchema = z.object({ projectId: z.string().min(1), name: z.string(), memberCount: z.number().int().nonnegative() });
 export type JoinableProject = z.infer<typeof joinableProjectSchema>;
+/** The viewer's project role in a directory project, for disabled controls and refusal text (`whyProject`): an Owner's
+ * is Lead. `allowed` keeps only the project actions this build knows. */
+export const directoryProjectRoleSchema = z.object({
+  id: z.string().min(1), name: z.string(),
+  allowed: z.array(z.string()).transform((actions) => actions.filter(isProjectAction)),
+});
 /** A tab's directory holds only the projects its person sees: every project for an Owner, their projects for anyone
- * else. `joinable` is present only for an Admin. */
+ * else. `joinable` is present only for an Admin. A project's `viewerRole` is absent from workers before it. */
 export const accountDirectorySnapshotSchema = z.object({
-  projects: z.array(cloudProjectSummarySchema),
+  projects: z.array(cloudProjectSummarySchema.extend({ viewerRole: directoryProjectRoleSchema.optional() })),
   /** `cloudRuntime`: the workspace lives in its cloud runtime (machines only cache it), so legacy placements do not describe it.
    * `relations`: what it is stacked on, waits on and is related to, as its project holds them; null while the directory
    * does not know them (its project's entry was stored before entries carried them, as in copies saved then). */

@@ -395,8 +395,9 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 | `workspace.setPhase`<br>`workspace.setRelations` | `rpc.write` | F | F | T | F | Tool | Reversible phase/dependency selections, subject to dependency phase constraints. The agent is informed of phase changes. |
 | `workspace.stackStatus` | `rpc.read` | T | - | - | F | Tool | Bounded inspection; preserve resource ownership and generation checks. Never implicitly open a space or start its runtime. |
 | `workspace.shipPlan` | `rpc.read` | T | - | - | T | Tool | Read-only Ship preview per repository (changed, blockers, linked pull request) from stored cloud state and history; never pushes, opens a pull request, opens a runtime or asks a machine. Reads GitHub access for GitHub origins. |
-| `workspace.handle.read` | `rpc.read` | T | - | - | F | Tool | Who holds a workspace's handle, oldest first; none means free. Membership in its project only. |
+| `workspace.handle.read` | `rpc.read` | T | - | - | F | Tool | Who holds a workspace's handle, oldest first (none means free), and its open requests. Membership in its project only. |
 | `workspace.handle.claim`<br>`workspace.handle.release` | `rpc.write` | F | F | F | F | Tool | Claim a free workspace (project action `workspace.claim`; a held one is refused naming its holders) or let go of one's own handle. The handle belongs to the person, so an MCP client claims for its person. Each change writes a `handle` audit row ahead of the call and fails closed when it cannot. Not enforced on prompts yet. |
+| `workspace.handle.ask`<br>`workspace.handle.decide` | `rpc.write` | F | T | F | F | Tool | Ask the holders for the handle with a note (project action `workspace.ask`; one open request per person and workspace; holders get a notice), or, as a holder, answer a request: `add`, `hand-over` (the decider lets go) or `decline` (the asker gets a notice). A request expires about a day after it was made and is cancelled when the asker leaves the project or every holder lets go. Each writes a `handle` audit row ahead of the call and fails closed. |
 
 ### terminals
 

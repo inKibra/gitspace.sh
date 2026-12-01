@@ -284,6 +284,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.handle.read': 'cloud',
   'workspace.handle.claim': 'cloud',
   'workspace.handle.release': 'cloud',
+  'workspace.handle.ask': 'cloud',
+  'workspace.handle.decide': 'cloud',
   'terminals.events': 'machine',
   'terminals.live': 'machine',
   'terminals.list': 'machine',
