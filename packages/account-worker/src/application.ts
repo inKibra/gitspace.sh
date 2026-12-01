@@ -146,12 +146,13 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
-import { AuditDetailSchema, auditEntry, isAuditAction, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
+import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
+import { deliverSecrets, secretUser } from './secret-delivery.js';
 import {
   McpConnectionNotFoundError,
   McpConnectionRevisionConflictError,
@@ -5433,19 +5434,21 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation.startsWith('secrets.')) {
-          const secrets = projectSecrets(env, body.userId);
+          // `principalId`: the person a run or a connection's binding uses the secrets as; a machine that names no one
+          // uses them as the account, the Owner, as before rules. `purpose`: the lifecycle phase or the connection.
+          const use = z.object({ principalId: z.string().min(1).optional(), channel: z.enum(['script', 'connection']).default('script'), purpose: z.string().max(256).default('') }).parse(body.payload);
           const projectId = String(body.payload.projectId ?? '');
+          const workspaceId = await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId);
           let value: unknown;
           switch (body.operation) {
             case 'secrets.effective.list':
-              value = await secrets.listEffective(projectId, await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId));
+              value = await projectSecrets(env, body.userId).listEffective(projectId, workspaceId, use.principalId === undefined ? null : await secretUser(env, body.userId, { principalId: use.principalId, projectId, workspaceId }));
               break;
             case 'secrets.materialize':
-              value = await secrets.materialize(
-                String(body.payload.projectId ?? ''),
-                Array.isArray(body.payload.names) ? body.payload.names.map(String) : [],
-                await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId),
-              );
+              value = await deliverSecrets(env, body.userId, {
+                principalId: use.principalId ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId },
+                projectId, workspaceId, names: Array.isArray(body.payload.names) ? body.payload.names.map(String) : [], channel: use.channel, purpose: use.purpose,
+              });
               break;
             default: throw new Error('Unsupported secret operation');
           }

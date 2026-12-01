@@ -8,6 +8,7 @@ import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { WorkspaceEnvironmentManager, type EnvironmentLifecycleRunner } from '../src/workspace-environment.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
 import type { WorkspaceCheckouts } from '../src/workspace-hub.js';
+import type { SecretUse } from '../src/cloud-space-authority.js';
 import { HostedRoutesFake } from './hosted-routes-fake.js';
 
 const roots: string[] = [];
@@ -74,7 +75,7 @@ function fixture(script: string, phase = 'cloud/provision') {
     sourceKind: 'branch', sourceRef: 'main', lifecycle: 'active', goalId: null, revision: 1, archivedAt: null,
     createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
   }));
-  let materializations = 0;
+  const uses: SecretUse[] = [];
   let beforeRun: (() => void) | undefined;
   const runner: EnvironmentLifecycleRunner = {
     async runLifecyclePlan(_spaceId, _phase, steps, env, options) {
@@ -96,9 +97,9 @@ function fixture(script: string, phase = 'cloud/provision') {
   const services = new WorkspaceServiceManager(checkouts, { list: async () => [], startService: async () => { throw new Error('unused'); }, stop: async () => { throw new Error('unused'); } }, 'machine-a', join(root, 'services'), 'gssh.dev', 'test', new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
   const manager = new WorkspaceEnvironmentManager(checkouts, {
     async listEffectiveSecrets() { return [{ projectId: 'project-a', name: 'TOKEN', revision: 1, updatedAt: '2026-09-01T00:00:00.000Z', updatedBy: 'human-browser', source: 'project' }]; },
-    async materializeProjectSecrets() { materializations += 1; return { TOKEN: 'private-provider-credential' }; },
+    async materializeProjectSecrets(_projectId, _names, _workspaceId, use) { uses.push(use); return { TOKEN: 'private-provider-credential' }; },
   }, runner, ledger, { machineId: 'machine-a', stateRoot: join(root, 'runs'), services });
-  return { root, checkout, scriptPath, ledger, manager, materializations: () => materializations, beforeRun: (callback: () => void) => { beforeRun = callback; } };
+  return { root, checkout, scriptPath, ledger, manager, materializations: () => uses.length, uses: () => uses, beforeRun: (callback: () => void) => { beforeRun = callback; } };
 }
 
 /** `api` takes signed callers on both of its `http` ports; `web-app` has a workspace URL and no declared routes. */
@@ -183,6 +184,18 @@ describe('WorkspaceEnvironmentManager', () => {
     context.ledger.state.approvals.push({ ...context.ledger.state.approvals[0]!, scope: 'project' });
     expect((await context.manager.view('workspace-a')).executions[0]?.approval).toBe('project');
     expect((await context.manager.runPhase('workspace-a', 'cloud/provision')).map((result) => result.stdout.trim())).toEqual(['3000:simulator', 'ios']);
+  });
+
+  it('delivers a run’s secrets through the script channel as the person who asked for it, naming its phase; the account’s own run names no one', async () => {
+    const context = fixture('echo "$TOKEN" > token.txt\n');
+    await approveActive(context.manager, context.ledger);
+    await context.manager.runPhase('workspace-a', 'cloud/provision');
+    await context.manager.runPhase('workspace-a', 'cloud/provision', true, { runId: 'run-rina', principalId: 'p-rina', accepted: () => undefined });
+    expect(readFileSync(join(context.checkout, 'token.txt'), 'utf8')).toBe('private-provider-credential\n');
+    expect(context.uses()).toEqual([
+      { principalId: null, channel: 'script', purpose: 'cloud/provision' },
+      { principalId: 'p-rina', channel: 'script', purpose: 'cloud/provision' },
+    ]);
   });
 
   it('refuses unapproved content before secret materialization and executes frozen approved bytes', async () => {

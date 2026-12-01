@@ -89,7 +89,8 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
     },
     lifecycle: async (dispatch, local) => {
       const { on: _on, ...args } = RuntimeLifecycleDispatchArgumentsSchema.parse(dispatch.args);
-      const accepted = await options.environments.acceptRun(dispatch.workspaceId, args, local);
+      // Its scripts use secrets as the person who asked for the run (`principal`); none: the account's own run.
+      const accepted = await options.environments.acceptRun(dispatch.workspaceId, args, local, dispatch.principal?.principalId ?? null);
       return [{ type: 'text', text: JSON.stringify(accepted) }];
     },
     service: async (dispatch, local) => {

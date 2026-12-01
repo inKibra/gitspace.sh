@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
+import { secretUser } from './secret-delivery.js';
 import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
@@ -40,11 +41,14 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const { space, identity } = await authorityFor(spaceId);
     return space.currentLifecycleState(identity);
   };
-  /** Account values and the workspace's secret names join the state; a project's base workspace has the project's id. */
+  /** Account values and the secret names the viewer's scripts may use there join the state (`listEffective` by rule);
+   * a project's base workspace has the project's id. */
   const view = async (spaceId: string, lifecycle: LifecycleState): Promise<WorkspaceEnvironmentView> => {
+    const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
     const [global, metadata] = await Promise.all([
       projects.getEnvironmentValues(),
-      accountObject(env.PROJECT_SECRETS, userId).listEffective(lifecycle.projectId, spaceId === lifecycle.projectId ? null : spaceId),
+      secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId })
+        .then((user) => accountObject(env.PROJECT_SECRETS, userId).listEffective(lifecycle.projectId, workspaceId, user)),
     ]);
     lifecycle.values.global = global;
     return {
@@ -181,7 +185,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     assertLifecycleCommandAuthorized(request.phase, { lifecycleControl: deviceCanAdminister(await currentDevice(), 'lifecycle.control') });
     const { projectId } = await authorityFor(spaceId);
     if (viewer.accountRole !== 'owner') assertLifecycleCommandAuthorized(request.phase, { lifecycleControl: projectRefusal(await projects.projectAccess(viewer, projectId), 'environment.approve') === null });
-    const result = await accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).runtimeEnvironmentRun({ projectId, workspaceId: spaceId, machineId, request });
+    const result = await accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).runtimeEnvironmentRun({ projectId, workspaceId: spaceId, machineId, principalId, request });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);
     return result.run;
   };

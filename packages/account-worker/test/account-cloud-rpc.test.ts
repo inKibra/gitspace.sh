@@ -36,6 +36,7 @@ import { AccountAuditDO } from '../src/audit-log.js';
 import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
+import { deliverSecrets, secretUser } from '../src/secret-delivery.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
 import { enrollPasskey, passkeyChallenge, passkeyProof } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
@@ -652,17 +653,19 @@ describe('account cloud RPC without machines', () => {
     expect(await rpc('configuration.values.put', { scope: 'project', name: 'REGION', value: 'bad' })).toMatchObject({ status: 'error' });
     // Secret changes name the principal the device acts as: the owner, the account ID.
     expect(await rpc('secrets.account.put', { name: 'TOKEN', value: 'private-secret-value' })).toMatchObject({ status: 'ok', value: { name: 'TOKEN', grants: [], updatedBy: fixture.userId } });
-    expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({});
+    // A script run the Owner asked for, as the machine control op delivers it.
+    const materialize = (workspaceId: string | null) => deliverSecrets(env, fixture.userId, { principalId: fixture.userId, actor: { principalId: fixture.userId, via: null, deviceId: null }, projectId, workspaceId, names: ['TOKEN'], channel: 'script', purpose: 'workspace/materialize' });
+    expect(await materialize(spaceId)).toEqual({});
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId: 'foreign-project', projectSpaceEnabled: true, workspacesEnabled: true })).toMatchObject({ status: 'error' });
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId, projectSpaceEnabled: false, workspacesEnabled: true })).toMatchObject({ status: 'ok', value: { grants: [{ projectId, projectSpaceEnabled: false, workspacesEnabled: true }] } });
-    expect(await secrets.materialize(projectId, ['TOKEN'], null)).toEqual({});
-    expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({ TOKEN: 'private-secret-value' });
+    expect(await materialize(null)).toEqual({});
+    expect(await materialize(spaceId)).toEqual({ TOKEN: 'private-secret-value' });
     expect(await rpc('environment.get', { spaceId })).toMatchObject({ status: 'ok', value: { secretMetadata: [{ name: 'TOKEN', source: 'account' }], values: { effective: { REGION: 'project' } } } });
     expect(await rpc('secrets.put', { projectId, name: 'TOKEN', value: 'project-override' })).toMatchObject({ status: 'ok', value: { updatedBy: fixture.userId } });
-    expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({ TOKEN: 'project-override' });
+    expect(await materialize(spaceId)).toEqual({ TOKEN: 'project-override' });
     expect(await rpc('secrets.account.revoke', { name: 'TOKEN', projectId })).toMatchObject({ status: 'ok', value: { grants: [] } });
     expect(await rpc('secrets.delete', { projectId, name: 'TOKEN' })).toMatchObject({ status: 'ok', value: { deleted: true } });
-    expect(await secrets.materialize(projectId, ['TOKEN'], spaceId)).toEqual({});
+    expect(await materialize(spaceId)).toEqual({});
     expect(await env.FLEET_CATALOG.getByName(fixture.userId).listMachines()).toEqual([]);
   });
 
@@ -2954,6 +2957,25 @@ describe('the workspace handle', () => {
     const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { group: 'handle' }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
     return page.rows.filter((row) => row.workspaceId === workspaceId).toReversed().map((row) => [row.action, row.actor, row.projectId, row.outcome]);
   };
+
+  it('lists to each person only the secrets whose rule lets their scripts use them, and reads their holding from the handle', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [designer, engineer] = await Promise.all([member(projectId, 'designer'), member(projectId, 'engineer')]);
+    const secrets = env.PROJECT_SECRETS.getByName(owner.userId);
+    await secrets.bootstrap({ userId: owner.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
+    await secrets.put({ projectId, name: 'BUILD_KEY', value: 'build-value', updatedBy: owner.userId });
+    await secrets.put({ projectId, name: 'OPEN', value: 'open-value', updatedBy: owner.userId });
+    const roleIds = (await env.USER_PROJECTS.getByName(owner.userId).projectRoles()).map((role) => role.roleId);
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'BUILD_KEY' }, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds, updatedBy: owner.userId });
+    const listed = async (fixture: Caller) => z.object({ value: z.object({ configuredSecrets: z.array(z.string()) }) }).parse(parse((await call(fixture, 'environment.get', { spaceId })).text)).value.configuredSecrets;
+    expect(await listed(engineer)).toEqual(['BUILD_KEY', 'OPEN']);
+    expect(await listed(designer)).toEqual(['OPEN']);
+    const actor = async () => (await secretUser(env, owner.userId, { principalId: engineer.principalId, projectId, workspaceId: spaceId })).actor;
+    expect(await actor()).toMatchObject({ accountRole: 'member', projectRole: 'engineer', holding: false });
+    await holders(engineer, 'workspace.handle.claim', spaceId);
+    expect(await actor()).toMatchObject({ holding: true });
+  });
 
   it('claims a free workspace, refuses a held one naming its holder, lets only a holder go, and records each change', async () => {
     const owner = await account(capabilities);

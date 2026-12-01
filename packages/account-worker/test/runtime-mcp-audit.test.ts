@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createMcpHandler, Server } from '@modelcontextprotocol/server';
-import { credentialProtocolBase64 } from '@gitspace/protocol';
+import { credentialProtocolBase64, type McpHeaderBinding } from '@gitspace/protocol';
 import { principalObject } from '../src/account-objects.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { createCloudRuntimeMcp } from '../src/runtime-mcp.js';
@@ -13,25 +13,28 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 const URL_ = 'https://orchard-tools.example/mcp';
 
-/** A server whose `pick` answers `picked`, served in-process for every request to `URL_`. */
+/** A server whose `pick` answers `picked` and the `x-orchard-key` header it was called with, served in-process for
+ * every request to `URL_`. */
 function serveTools() {
+  let key: string | null = null;
   const handler = createMcpHandler(() => {
     const server = new Server({ name: 'orchard', version: '1.0.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'pick', inputSchema: { type: 'object', properties: {} } }] }));
-    server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: 'picked' }] }));
+    server.setRequestHandler('tools/call', async () => ({ content: [{ type: 'text', text: key === null ? 'picked' : `picked with ${key}` }] }));
     return server;
   });
   const real = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const request = new Request(input, init);
+    key = request.headers.get('x-orchard-key');
     return request.url.startsWith(URL_) ? handler.fetch(request) : real(request);
   });
 }
 
-/** A connection of `principalId`'s to `url`, granted to the project's workspaces. */
-async function connect(projectId: string, principalId: string, label: string, url = URL_) {
+/** A connection of `principalId`'s to `url`, granted to the project's workspaces, sending `headers`. */
+async function connect(projectId: string, principalId: string, label: string, url = URL_, headers: McpHeaderBinding[] = []) {
   const connectionId = `${label.toLowerCase()}-${crypto.randomUUID()}`;
-  await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, { id: connectionId, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url, headers: [] }, timeoutMs: 5_000 });
+  await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, { id: connectionId, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url, headers }, timeoutMs: 5_000 });
   await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putMcpGrant({ connectionId, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, createdBy: env.ACCOUNT_ID });
   return connectionId;
 }
@@ -113,4 +116,23 @@ test('a tool call whose mcp.call row cannot be written still answers its result,
   const result = await createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(env.ACCOUNT_ID)).invoke({ connectionId, name: 'pick', arguments: {} });
   expect(JSON.stringify(result.value)).toContain('picked');
   expect(errors.mock.calls.map(([line]) => String(line))).toContainEqual(expect.stringContaining('"event":"audit_append_failed","action":"mcp.call"'));
+});
+
+test('a header binding reaches the server as the person who made the connection, one secret.use row per value, the value redacted from the result; a rule that excludes that person refuses it', async () => {
+  const { projectId, workspaceId } = await granted();
+  const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  await secrets.put({ projectId, name: 'ORCHARD_KEY', value: 'orchard-key-value', updatedBy: env.ACCOUNT_ID });
+  const connectionId = await connect(projectId, env.ACCOUNT_ID, 'Keyed', URL_, [{ name: 'x-orchard-key', secret: { source: 'project', name: 'ORCHARD_KEY' } }]);
+  const member = `p-member-${crypto.randomUUID()}`;
+  const from = new Date().toISOString();
+  const mcp = createCloudRuntimeMcp(env, { projectId, workspaceId }, startedBy(member, 'Quill Desktop'));
+  const text = JSON.stringify((await mcp.invoke({ connectionId, name: 'pick', arguments: {} })).value);
+  expect(text).toContain('picked with [redacted]');
+  expect(text).not.toContain('orchard-key-value');
+  expect(await logged(from)).toEqual([
+    { action: 'mcp.call', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { connectionId, connection: 'Keyed', tool: 'pick', outcome: 'succeeded' } },
+    { action: 'secret.use', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { name: 'ORCHARD_KEY', scope: 'project', channel: 'connection', connection: 'Keyed' } },
+  ]);
+  await secrets.setRule({ target: { scope: 'project', projectId, name: 'ORCHARD_KEY' }, rule: { accountRoles: ['member'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer', 'viewer'], updatedBy: env.ACCOUNT_ID });
+  await expect(mcp.invoke({ connectionId, name: 'pick', arguments: {} })).rejects.toThrow('account role (Owner) can’t use ORCHARD_KEY');
 });

@@ -1,6 +1,6 @@
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import type { AccountSecretMetadata, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret } from '@gitspace/protocol/rpc-contract';
-import { legacyRule, ruleRefusal, secretRuleSubject, SecretRuleSchema, type SecretRule, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { legacyRule, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, type SecretActor, type SecretRule, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 // This scope cannot be a valid project id, keeping AES-GCM account/project data distinct.
@@ -35,6 +35,24 @@ export interface ResolvedRule {
   rule: SecretRule;
   stored: boolean;
   revision: number;
+}
+
+/** Who a delivery or a listing is for, as the cloud resolved them in one project (`secretUser`): the person and their
+ * roles, every project role id (today's behaviour reaches them all, `legacyRule`), and names for refusals. */
+export interface SecretUser {
+  readonly actor: SecretActor;
+  readonly name: string;
+  readonly roleIds: readonly string[];
+  readonly projectName: string;
+  readonly roleNames: Readonly<Record<string, string>>;
+}
+/** The channels a value leaves the cloud by: a script's env, or an MCP connection's header or env binding. */
+export type DeliveryChannel = 'script' | 'connection';
+/** One delivered value, with the scope it came from. */
+export interface DeliveredSecret {
+  readonly name: string;
+  readonly scope: 'team' | 'project';
+  readonly value: string;
 }
 
 interface SecretRuleRow extends Record<string, SqlStorageValue> {
@@ -282,9 +300,13 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.accountMetadata(row);
   }
 
-  listEffective(projectIdInput: string, workspaceId: string | null): EffectiveSecretMetadata[] {
+  /** The secrets that reach `projectId`'s `workspaceId` (null: its project space). With `user`, only those whose rule
+   * lets that person's scripts use them there while holding it: what they would see delivered. */
+  listEffective(projectIdInput: string, workspaceId: string | null, user: SecretUser | null): EffectiveSecretMetadata[] {
     const projectId = validateProjectId(projectIdInput);
-    return this.effectiveRows(projectId, workspaceId).map((row) => ({
+    const rows = this.effectiveRows(projectId, workspaceId);
+    const listed = user === null ? rows : rows.filter((row) => this.refusal(row, projectId, workspaceId, { ...user, actor: { ...user.actor, holding: true } }, 'script') === null);
+    return listed.map((row) => ({
       projectId,
       name: row.name,
       revision: row.revision,
@@ -294,15 +316,35 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }));
   }
 
-  async materialize(projectIdInput: string, namesInput: string[], workspaceId: string | null): Promise<Record<string, string>> {
-    const projectId = validateProjectId(projectIdInput);
-    const names = [...new Set(namesInput.map(validateSecretName))];
+  /** The values of `names` (every effective secret when empty) that reach `projectId`'s `workspaceId` (null: its project
+   * space), delivered to `user` through `channel`. Each is checked against its rule as it reads now (`secretRefusal`);
+   * one refusal refuses the delivery, naming why. A name with no secret is left out. */
+  async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; channel: DeliveryChannel }): Promise<DeliveredSecret[]> {
+    const projectId = validateProjectId(input.projectId);
+    const names = [...new Set(input.names.map(validateSecretName))];
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
-    const rows = this.effectiveRows(projectId, workspaceId, names);
+    const rows = this.effectiveRows(projectId, input.workspaceId, names);
+    for (const row of rows) {
+      const refused = this.refusal(row, projectId, input.workspaceId, input.user, input.channel);
+      if (refused !== null) throw new Error(refused);
+    }
     const key = credentialProtocolBase64.decode(config.vault_key);
-    const values = await Promise.all(rows.map(async (row) => [row.name, await open(row, key)] as const));
-    return Object.fromEntries(values);
+    return Promise.all(rows.map(async (row) => ({ name: row.name, scope: row.project_id === ACCOUNT_SECRET_SCOPE ? 'team' : 'project', value: await open(row, key) })));
+  }
+
+  /** Why `user` may not have effective secret `row` through `channel`, under its rule as it reads now, or null. */
+  private refusal(row: SecretRow, projectId: string, workspaceId: string | null, user: SecretUser, channel: DeliveryChannel): string | null {
+    const target: SecretRuleTarget = row.project_id === ACCOUNT_SECRET_SCOPE ? { scope: 'team', name: row.name } : { scope: 'project', projectId, name: row.name };
+    const place = workspaceId === null ? 'base' : 'workspace';
+    return secretRefusal({
+      secret: secretRuleSubject(target),
+      rule: this.ruleView(target, user.roleIds).rule,
+      actor: user.actor,
+      use: channel === 'script' ? { channel, projectId, place, sponsorApproved: false } : { channel, projectId, place },
+      names: { person: (principalId) => principalId, project: (id) => id === projectId ? user.projectName : id, projectRole: (roleId) => user.roleNames[roleId] ?? roleId },
+      subject: user.name,
+    });
   }
 
   /** `target` with its project id and name checked, once the secret it names exists. */

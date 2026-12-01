@@ -414,6 +414,15 @@ export class CloudDataCheckpointBlobStore implements StreamingBlobStore {
   }
 }
 
+/** What a secret delivery is for (TEAMS-DESIGN §7): the person a run's scripts or a connection's bindings use the
+ * secrets as (null: the account, for a run no person asked for), the channel, and the lifecycle phase or connection
+ * its audit row names. */
+export interface SecretUse {
+  readonly principalId: string | null;
+  readonly channel: 'script' | 'connection';
+  readonly purpose: string;
+}
+
 export interface FleetMachineDefinition {
   id: string;
   label: string;
@@ -514,8 +523,9 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('settings.git.update', { ...input });
   }
 
-  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null): Promise<Record<string, string>> {
-    return this.call('secrets.materialize', { projectId, names, workspaceId });
+  /** The values of `names` for `use`; the account checks each against its secret's rule and refuses naming why. */
+  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>> {
+    return this.call('secrets.materialize', { projectId, names, workspaceId, ...(use.principalId === null ? {} : { principalId: use.principalId }), channel: use.channel, purpose: use.purpose });
   }
 
   listEffectiveSecrets(projectId: string, workspaceId: string | null): Promise<EffectiveSecretMetadata[]> {

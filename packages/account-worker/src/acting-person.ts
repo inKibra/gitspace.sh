@@ -24,6 +24,19 @@ export interface ActingPerson {
 /** A key of the inference admission records this object keeps. */
 export const inferenceKey = (kind: string, ...parts: string[]) => `runtime-inference:${JSON.stringify([kind, ...parts])}`;
 
+/** The key that keeps who asked for a person's environment run, a management request with id `requestId`, while it
+ * is dispatched. */
+export const environmentRunKey = (requestId: string) => `environment-run-requester:${requestId}`;
+
+/** Who a lifecycle run's scripts use secrets as (TEAMS-DESIGN §7): the person who asked for it through the account
+ * (`environmentRunKey`), else the person `conversationId` acts as; null for the system. */
+export async function lifecycleRequester(storage: DurableObjectStorage, requestId: string, conversationId: string): Promise<string | null> {
+  const asked = z.string().optional().parse(await storage.get<unknown>(environmentRunKey(requestId)));
+  if (asked !== undefined) return asked;
+  const actor = await actingFor(storage, conversationId);
+  return actor.system ? null : actor.principalId;
+}
+
 /** The actor of the prompt `requestId`: the starter of the turn it started or, as a steer, joined; null when no prompt
  * with that request id was recorded. */
 export function promptActor(storage: DurableObjectStorage, requestId: string): AdmissionActor | null {

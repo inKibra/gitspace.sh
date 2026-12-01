@@ -2,6 +2,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { executeMcpStdio } from '@gitspace/supervisor';
 import type { McpAuditEvent, McpConnection, McpConnectionStatus, ProjectMcpGrant } from '@gitspace/protocol';
+import type { SecretUse } from './cloud-space-authority.js';
 
 export interface MachineMcpAuthority {
   getMcpConnectionStatus(connectionId: string): Promise<McpConnection | null>;
@@ -14,7 +15,7 @@ export interface MachineMcpAuthority {
     serverVersion?: string | null;
   }): Promise<McpConnection>;
   listProjectMcpGrants(projectId: string): Promise<ProjectMcpGrant[]>;
-  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null): Promise<Record<string, string>>;
+  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>>;
   appendMcpAudit(event: Omit<McpAuditEvent, 'id' | 'principalId' | 'machineId' | 'createdAt'>): Promise<McpAuditEvent>;
 }
 
@@ -43,7 +44,8 @@ export class MachineMcpCoordinator {
     const cwd = resolve(input.workspacePath, configured);
     const relativeCwd = relative(input.workspacePath, cwd);
     if (connection.target.kind !== 'machine' && (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd))) throw new Error('MCP cwd escapes its assigned checkout');
-    const values = await this.authority.materializeProjectSecrets(input.projectId, transport.environment.map(binding => binding.secret.name), input.workspaceId);
+    // A binding is used as the person who made the connection, through the connection channel.
+    const values = await this.authority.materializeProjectSecrets(input.projectId, transport.environment.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', purpose: connection.label });
     const env = Object.fromEntries(transport.environment.map(binding => {
       const value = values[binding.secret.name];
       if (value === undefined) throw new Error('MCP project secret is unavailable');

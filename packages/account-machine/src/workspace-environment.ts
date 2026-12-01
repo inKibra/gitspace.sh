@@ -13,7 +13,7 @@ import {
 } from '@gitspace/protocol-environment';
 import type { EffectiveSecretMetadata } from '@gitspace/protocol';
 import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyclePlanStep } from './workspace-hub.js';
-import type { CloudSpaceCheckpointAuthority } from './cloud-space-authority.js';
+import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
 import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
@@ -47,7 +47,16 @@ export interface WorkspaceEnvironmentView {
 }
 export interface EnvironmentSecretMaterializer {
   listEffectiveSecrets(projectId: string, workspaceId: string | null): Promise<EffectiveSecretMetadata[]>;
-  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null): Promise<Record<string, string>>;
+  materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>>;
+}
+/** An accepted run's request: `principalId` is the person who asked for it, whose secrets' rules its scripts meet
+ * (absent: the account's own run). */
+interface LifecycleRunOptions {
+  runId: string;
+  interactive?: boolean;
+  deadlineAt?: string;
+  principalId?: string | null;
+  accepted: (run: LifecycleRun) => void;
 }
 export interface EnvironmentLifecycleRunner {
   runLifecyclePlan(spaceId: string, phase: LifecycleRunPhase, steps: readonly WorkspaceLifecyclePlanStep[], env: Record<string, string>, options?: { runId?: string; interactive?: boolean; deadlineAt?: string; redactNames?: readonly string[]; onStarted?: () => Promise<void>; onOutput?: (output: string) => Promise<void>; directory?: string }): Promise<WorkspaceLifecyclePlanResult>;
@@ -130,8 +139,8 @@ export class WorkspaceEnvironmentManager {
   }
 
 
-  /** The request ends after durable acceptance; no caller signal owns execution. */
-  async acceptRun(spaceId: string, candidate: LifecycleRunRequest, attachment?: LocalAttachment): Promise<LifecycleRun> {
+  /** The request ends after durable acceptance; no caller signal owns execution. `principalId`: who asked for the run. */
+  async acceptRun(spaceId: string, candidate: LifecycleRunRequest, attachment?: LocalAttachment, principalId: string | null = null): Promise<LifecycleRun> {
     const request = parseLifecycleRunRequest(candidate);
     const key = `${spaceId}:${request.runId}`;
     const accepting = this.accepting.get(key);
@@ -153,7 +162,7 @@ export class WorkspaceEnvironmentManager {
     }
     const accepted = Promise.withResolvers<LifecycleRun>();
     this.accepting.set(key, { phase: request.phase, interactive: request.interactive, promise: accepted.promise });
-    const options = { ...request, accepted: (run: LifecycleRun) => { this.accepting.delete(key); accepted.resolve(run); } };
+    const options = { ...request, principalId, accepted: (run: LifecycleRun) => { this.accepting.delete(key); accepted.resolve(run); } };
     const execution = attachment && !request.phase.startsWith('cloud/')
       ? this.runApproved(spaceId, request.phase, request.rerun ?? true, attachment.rootPath, options, attachment)
       : request.phase === 'checks'
@@ -179,7 +188,7 @@ export class WorkspaceEnvironmentManager {
     return this.runApproved(spaceId, 'checks', true);
   }
 
-  async runPhase(spaceId: string, phase: LifecyclePhase, rerun = false, request?: { runId: string; interactive?: boolean; deadlineAt?: string; accepted: (run: LifecycleRun) => void }): Promise<readonly EnvironmentExecutionResult[]> {
+  async runPhase(spaceId: string, phase: LifecyclePhase, rerun = false, request?: LifecycleRunOptions): Promise<readonly EnvironmentExecutionResult[]> {
     const current = await this.view(spaceId);
     if (phase === 'cloud/provision') await this.authority.mutateLifecycleState(current.projectId, spaceId, { op: 'policy', automatic: true });
     let result: readonly EnvironmentExecutionResult[] = [];
@@ -250,7 +259,7 @@ export class WorkspaceEnvironmentManager {
     return this.authority.getLifecycleRunLog(space.projectId, spaceId, runId, offset);
   }
 
-  private async runApproved(spaceId: string, phase: LifecycleRunPhase, rerun: boolean, workingDirectory?: string, request?: { runId: string; interactive?: boolean; deadlineAt?: string; accepted: (run: LifecycleRun) => void }, attachment?: LocalAttachment): Promise<readonly EnvironmentExecutionResult[]> {
+  private async runApproved(spaceId: string, phase: LifecycleRunPhase, rerun: boolean, workingDirectory?: string, request?: LifecycleRunOptions, attachment?: LocalAttachment): Promise<readonly EnvironmentExecutionResult[]> {
     const space = this.space(spaceId, attachment);
     const current = await this.view(spaceId, workingDirectory !== undefined, attachment);
     // The `ingress` execution is approved, never run.
@@ -343,7 +352,7 @@ export class WorkspaceEnvironmentManager {
     request?.accepted(acceptedRun);
     try {
       const definition = (await this.authority.listProjectWorkspaces(current.projectId)).find((workspace) => workspace.id === spaceId && workspace.projectId === current.projectId);
-      secretValues = secretNames.length ? await this.secrets?.materializeProjectSecrets(current.projectId, secretNames, space.kind === 'base' ? null : space.id) ?? {} : {};
+      secretValues = secretNames.length ? await this.secrets?.materializeProjectSecrets(current.projectId, secretNames, space.kind === 'base' ? null : space.id, { principalId: request?.principalId ?? null, channel: 'script', purpose: phase }) ?? {} : {};
       redactions = Object.values(secretValues).filter(Boolean).sort((left, right) => right.length - left.length);
       retainedLogCharacters = Math.max(256, ...redactions.map((value) => value.length));
       if (secretNames.some((name) => secretValues[name] === undefined)) throw new EnvironmentError('MissingSecret', 'Project secret materialization is unavailable');

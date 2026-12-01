@@ -8,6 +8,7 @@ import type {
   ProjectMcpGrant,
 } from '@gitspace/protocol';
 import { MachineMcpCoordinator, type MachineMcpAuthority } from '../src/local-mcp.js';
+import type { SecretUse } from '../src/cloud-space-authority.js';
 
 function connection(input: Partial<McpConnection> & Pick<McpConnection, 'id' | 'label' | 'target' | 'transport'>): McpConnection {
   return {
@@ -46,6 +47,7 @@ class FakeMcpAuthority implements MachineMcpAuthority {
   readonly audit: Array<Omit<McpAuditEvent, 'principalId' | 'machineId'>> = [];
   readonly secretValues: Record<string, string> = {};
   secretMetadata: EffectiveSecretMetadata[] | null = null;
+  readonly uses: SecretUse[] = [];
   unavailable = false;
 
   async getMcpConnectionStatus(connectionId: string): Promise<McpConnection | null> {
@@ -80,7 +82,8 @@ class FakeMcpAuthority implements MachineMcpAuthority {
       projectId, name, revision: 1, source: 'project' as const, updatedAt: '2026-08-31T00:00:00.000Z', updatedBy: 'user-a',
     }));
   }
-  async materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null): Promise<Record<string, string>> {
+  async materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>> {
+    this.uses.push(use);
     const authorized = await this.listEffectiveSecrets(projectId, workspaceId);
     if (names.some((name) => !authorized.some((secret) => secret.name === name))) throw new Error('Secret is not authorized');
     return Object.fromEntries(names.map((name) => [name, this.secretValues[name]!]).filter((entry) => entry[1] !== undefined));
@@ -100,13 +103,17 @@ describe('MachineMcpCoordinator', () => {
     return authority;
   }
   const scope = { projectId: 'project-a', workspaceId: 'workspace-a', workspacePath: import.meta.dir };
-  it('executes granted stdio tools and rejects calls after revocation', async () => {
+  it('executes granted stdio tools, its bindings as the person who made the connection through the connection channel, and rejects calls after revocation', async () => {
     const authority = stdioAuthority();
     const coordinator = new MachineMcpCoordinator(authority, 'machine-a');
     const tools = await coordinator.execute({ ...scope, operation: 'discover', args: { connectionId: 'stdio' } });
     expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'echo', annotations: expect.objectContaining({ readOnlyHint: true }) })]));
     const result = await coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'stdio', name: 'echo', arguments: { value: 'hello' } } });
     expect(JSON.stringify(result)).toContain('hello');
+    expect(authority.uses).toEqual([
+      { principalId: 'principal-a', channel: 'connection', purpose: 'stdio' },
+      { principalId: 'principal-a', channel: 'connection', purpose: 'stdio' },
+    ]);
     authority.grants = [];
     await expect(coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'stdio', name: 'echo' } })).rejects.toThrow('not granted');
   });

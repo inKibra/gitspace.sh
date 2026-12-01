@@ -365,4 +365,28 @@ describe('account lifecycle authorization', () => {
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ status: 'error' });
   });
+
+  it('delivers a secret over the machine channel only as a person its rule allows, one secret.use row per delivery', async () => {
+    const a = await account();
+    const projectId = `crumb-${crypto.randomUUID()}`;
+    const authority = env.PROJECT_AUTHORITY.getByName(`${a.userId}:${projectId}`);
+    await env.USER_PROJECTS.getByName(a.userId).put(await authority.bootstrap({ id: projectId, name: 'Crumb', baseBranch: 'main', repositoryReference: null, createdBy: 'machine' }));
+    const secrets = env.PROJECT_SECRETS.getByName(a.userId);
+    await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
+    await secrets.put({ projectId, name: 'TOKEN', value: 'machine-secret-value', updatedBy: a.userId });
+    const from = new Date().toISOString();
+    const materialize = async (use: Record<string, unknown>) => (await SELF.fetch('https://auth.test/v1/control', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed('secrets.materialize', { projectId, workspaceId: null, names: ['TOKEN'], ...use })),
+    })).json();
+    // An older machine names no one: the account's own run, as before rules.
+    expect(await materialize({})).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
+    expect(await materialize({ principalId: a.userId, channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
+    expect(await materialize({ principalId: 'p-stranger', channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'error', error: { code: 'BAD_REQUEST', message: 'p-stranger isn’t a member of Crumb, so can’t use TOKEN: its rule allows Leads, Engineers, Designers, Contributors and Viewers in Crumb' } });
+    await a.vault.forwardAudit();
+    const { rows } = await env.AUDIT_LOG.getByName(a.userId).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+    expect(rows.filter((row) => row.action === 'secret.use').map(({ actor, viaDevice, projectId: project, detail }) => ({ actor, viaDevice, project, detail }))).toEqual([
+      { actor: a.userId, viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: 'workspace/materialize' } },
+      { actor: 'system', viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: '' } },
+    ]);
+  });
 });

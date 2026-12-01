@@ -1,4 +1,5 @@
 import { accountObject, principalObject } from './account-objects.js';
+import { environmentRunKey } from './acting-person.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
@@ -972,10 +973,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return (await this.getRuntime(identity)).attachments.list().some(item => item.machineId === machineId && isAttachmentReady(item));
   }
   /** A human environment run, accepted here and dispatched to the cache machine the caller named exactly as an agent's
-   * lifecycle run is. A machine that is not a ready or resumable cache of this workspace is refused before dispatch;
-   * the lifecycle ledger's run id, not this request, makes a retry return the run already accepted. */
+   * lifecycle run is, its scripts using secrets as `principalId`, who asked for it. A machine that is not a ready or
+   * resumable cache of this workspace is refused before dispatch; the lifecycle ledger's run id, not this request,
+   * makes a retry return the run already accepted. */
   async runtimeEnvironmentRun(raw: unknown): Promise<{ status: 'ok'; run: LifecycleRun } | { status: 'error'; failure: EnvironmentFailure }> {
-    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), request: LifecycleRunRequestSchema }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1), request: LifecycleRunRequestSchema }).parse(raw);
     const context = { spaceId: input.workspaceId, machineId: input.machineId, runId: input.request.runId };
     const detached: EnvironmentFailure = { code: 'RunnerUnavailable', message: `Machine ${input.machineId} is not attached to this workspace; attach it to run environment phases there`, context };
     if (await this.ctx.storage.get('runtime.identity') === undefined) return { status: 'error', failure: detached };
@@ -984,7 +986,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!runtime.attachments.list().some(item => item.machineId === input.machineId && (isAttachmentReady(item) || item.state === 'attaching'))) return { status: 'error', failure: detached };
     // Absent optional fields cross Worker RPC as undefined, which is not JSON.
     const args = RuntimeJsonSchema.parse(Object.fromEntries(Object.entries({ ...input.request, on: input.machineId }).filter(([, value]) => value !== undefined)));
-    const result = await runtime.manage({ tool: 'lifecycle', requestId: `environment:${input.request.runId}:${crypto.randomUUID()}`, args });
+    const requestId = `environment:${input.request.runId}:${crypto.randomUUID()}`;
+    // The dispatch reads it once (`lifecycleRequester`) and keeps it on the dispatch.
+    await this.ctx.storage.put(environmentRunKey(requestId), input.principalId);
+    const result = await runtime.manage({ tool: 'lifecycle', requestId, args }).finally(() => this.ctx.storage.delete(environmentRunKey(requestId)));
     const text = result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
     if (result.status === 'completed') return { status: 'ok', run: LifecycleRunSchema.parse(JSON.parse(text)) };
     return { status: 'error', failure: result.status === 'failed'

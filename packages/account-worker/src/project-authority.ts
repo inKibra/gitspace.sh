@@ -592,6 +592,21 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return listed.filter((project) => projects.has(project.id));
   }
 
+  /** What a secret's rule reads of `principalId` (account role `accountRole`, null when not an active person) in
+   * `projectId`'s `workspaceId` (null: its project space, the workspace with the project's id): their project role
+   * there (Lead for an Owner), whether they hold it, and every project role with its name. */
+  secretReach(input: { principalId: string; accountRole: AccountRole | null; projectId: string; workspaceId: string | null }): { projectRole: string | null; holding: boolean; projectName: string; roleIds: string[]; roleNames: Record<string, string> } {
+    const project = this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM user_projects WHERE project_id=?', input.projectId).toArray()[0];
+    const roles = this.projectRoles();
+    return {
+      projectRole: input.accountRole === null ? null : input.accountRole === 'owner' ? DEFAULT_PROJECT_ROLES.lead.id : this.memberships(input.principalId).get(input.projectId) ?? null,
+      holding: this.handleHolders(input.workspaceId ?? input.projectId).some((holder) => holder.principalId === input.principalId),
+      projectName: project?.name ?? input.projectId,
+      roleIds: roles.map((role) => role.roleId),
+      roleNames: Object.fromEntries(roles.map((role) => [role.roleId, role.name])),
+    };
+  }
+
   /** The most `viewer` may grant an MCP client (`sliceCeiling`): their active projects, each with their role there. */
   sliceCeiling(viewer: ProjectViewer): SliceCeiling {
     const memberOf = this.memberships(viewer.principalId);

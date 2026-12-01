@@ -24,6 +24,23 @@ it('signs each control operation with the enrolled machine key', async () => {
   expect(verifySignedControlRequest(request, ed25519.getPublicKey(privateKey))).toBe(true);
 });
 
+it('asks for secrets as the person and through the channel each use names, naming no one for the account’s own run', async () => {
+  const payloads: unknown[] = [];
+  const authority = new CloudSpaceCheckpointAuthority({
+    baseUrl: 'https://control.example', userId: 'user-a', machineId: 'machine-a', signingPrivateKey: new Uint8Array(32).fill(5),
+    fetcher: (async (_input, init) => {
+      payloads.push(signedControlRequestSchema.parse(JSON.parse(String(init?.body))).payload);
+      return Response.json({ status: 'ok', value: {} });
+    }) as typeof fetch,
+  });
+  await authority.materializeProjectSecrets('project-a', ['TOKEN'], 'space-a', { principalId: 'p-rina', channel: 'connection', purpose: 'Orchard' });
+  await authority.materializeProjectSecrets('project-a', ['TOKEN'], null, { principalId: null, channel: 'script', purpose: 'machine/prepare' });
+  expect(payloads).toEqual([
+    { projectId: 'project-a', names: ['TOKEN'], workspaceId: 'space-a', principalId: 'p-rina', channel: 'connection', purpose: 'Orchard' },
+    { projectId: 'project-a', names: ['TOKEN'], workspaceId: null, channel: 'script', purpose: 'machine/prepare' },
+  ]);
+});
+
 describe('interrupted release acknowledgement', () => {
   it.each(['applied', 'wrong-worker', 'partial-selection', 'failed'] as const)('reconciles a lost response only for a confirmed release: %s', async (outcome) => {
     const sha = 'release-after-worker-swap';

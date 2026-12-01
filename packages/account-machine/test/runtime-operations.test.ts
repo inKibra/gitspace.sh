@@ -16,15 +16,15 @@ function git(cwd: string, ...args: string[]): string {
 
 const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
 
-test('a cache accepts the human run the account authorized, including interactive and cloud destruction runs', async () => {
+test('a cache accepts the human run the account authorized, including interactive and cloud destruction runs, as the person who asked for it', async () => {
   const run: LifecycleRun = {
     id: 'run', projectId: 'project', spaceId: 'workspace', phase: 'cloud/destroy', status: 'accepted', profile: 'base', machineId: 'machine', generation: 1,
     executionHashes: [], terminalName: null, results: [], output: '', exitCode: null, startedAt: new Date().toISOString(), finishedAt: null,
     deadlineAt: new Date(Date.now() + 60_000).toISOString(), cancelRequestedAt: null, failure: null, incidents: [],
   };
-  const accepted: Array<{ spaceId: string; request: LifecycleRunRequest }> = [];
+  const accepted: Array<{ spaceId: string; request: LifecycleRunRequest; principalId: string | null | undefined }> = [];
   const operations = machineOperationalTools({
-    environments: { async acceptRun(spaceId, request) { accepted.push({ spaceId, request }); return run; } },
+    environments: { async acceptRun(spaceId, request, _local, principalId) { accepted.push({ spaceId, request, principalId }); return run; } },
     get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); },
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); },
   });
@@ -39,12 +39,13 @@ test('a cache accepts the human run the account authorized, including interactiv
       version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache',
       generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: args.runId,
       attemptId: args.runId, tool: 'lifecycle', args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+      ...(args.runId === 'login' ? { principal: { principalId: 'p-rina', git: null } } : {}),
     });
     expect(await operations.lifecycle!(dispatch, local, new AbortController().signal)).toEqual([{ type: 'text', text: JSON.stringify(run) }]);
   }
   expect(accepted).toEqual([
-    { spaceId: 'workspace', request: { runId: 'destroy', phase: 'cloud/destroy' } },
-    { spaceId: 'workspace', request: { runId: 'login', phase: 'machine/prepare', interactive: true } },
+    { spaceId: 'workspace', request: { runId: 'destroy', phase: 'cloud/destroy' }, principalId: null },
+    { spaceId: 'workspace', request: { runId: 'login', phase: 'machine/prepare', interactive: true }, principalId: 'p-rina' },
   ]);
 });
 

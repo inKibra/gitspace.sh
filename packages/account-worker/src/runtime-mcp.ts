@@ -1,6 +1,7 @@
 import type { McpConnection as PluginConnection } from '@gitspace/protocol';
 import { personalPrincipals, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
+import { deliverSecrets } from './secret-delivery.js';
 import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 import { RuntimeMcpDiscoverArgumentsSchema, RuntimeMcpInvokeArgumentsSchema, RuntimeMcpTaskReferenceSchema, RuntimeJsonSchema, discoveredMcpTools, type RuntimeMcpElicit, type RuntimeMcpHandoff, type RuntimeMcpTaskReference } from '@gitspace/protocol-runtime';
@@ -70,8 +71,12 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
       timeout = materialized.timeoutMs;
     } else {
       const transport = connection.transport;
-      const secrets = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
-      const values = await secrets.materialize(identity.projectId, transport.headers.map(binding => binding.secret.name), scope);
+      // A binding is used as the person who made the connection (the team's: the account), through the connection
+      // channel; the audit row names the person the conversation acts as.
+      const values = await deliverSecrets(env, env.ACCOUNT_ID, {
+        principalId: connection.principalId, actor: { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId },
+        projectId: identity.projectId, workspaceId: scope, names: transport.headers.map(binding => binding.secret.name), channel: 'connection', purpose: connection.label,
+      });
       headers = Object.fromEntries(transport.headers.map(binding => {
         const value = values[binding.secret.name];
         if (value === undefined) throw new Error(`MCP secret ${binding.secret.name} is unavailable`);
