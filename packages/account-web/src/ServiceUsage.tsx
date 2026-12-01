@@ -8,7 +8,7 @@ import { AccountDirectoryContext } from './useAccountDirectory.js';
 
 /** Days of Service usage the view reads. */
 export const SERVICE_USAGE_DAYS = 30;
-const SERVICE_LABEL: Record<ServiceUsageRow['service'], string> = { ghost: 'Ghosts', decision: 'Decisions' };
+export const SERVICE_LABEL: Record<ServiceUsageRow['service'], string> = { ghost: 'Ghosts', decision: 'Decisions' };
 const SERVICES: readonly ServiceUsageRow['service'][] = ['ghost', 'decision'];
 export interface ServiceUsageProps {
   rows: readonly ServiceUsageRow[] | null;

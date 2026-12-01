@@ -1,4 +1,4 @@
-import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, type RuntimeAccountBrowserRelayStatus } from '@gitspace/protocol-runtime';
 import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from './LfsTransition.js';
 import { useBrowserPlugins } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
@@ -27,7 +27,7 @@ import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
@@ -45,6 +45,9 @@ import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPa
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
 import { MachinesPage } from './MachinesPage.js';
+import { BrowsersPage } from './BrowsersPage.js';
+import { USAGE_PAGE_DAYS, UsagePage, type ProfileUsage } from './UsagePage.js';
+import { accountBrowserStatus } from './browser-relay-client.js';
 import { AccountDirectoryContext, useWorkspaceProjection } from './useAccountDirectory.js';
 import { useOriginCheck } from './useOriginCheck.js';
 import { invalidatesRead, useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
@@ -66,7 +69,7 @@ import type { GitHubAppManifestForm, GitHubAppOwner } from '@gitspace/protocol/g
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
 import { useRuntimeInspectorState } from './useRuntimeInspectorState.js';
 import { RuntimeServices } from './RuntimeServices.js';
-import { browserActivity, RuntimeBrowserTab, useWorkspaceBrowsers } from './RuntimeBrowserTab.js';
+import { BROWSER_REFRESH_MS, browserActivity, RuntimeBrowserTab, useVisibleInterval, useWorkspaceBrowsers } from './RuntimeBrowserTab.js';
 import { RuntimeSubagentHistory } from './RuntimeSubagentHistory.js';
 import { CloudCreationProgress } from './CloudCreationProgress.js';
 import { latestOperation, useAccountOperations } from './OperationProgress.js';
@@ -1585,6 +1588,59 @@ function AccountMachines() {
     onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} />;
 }
 
+/** The Browsers page: the relay's paired Chromes and open cloud browsers, read on open and again every
+ * `BROWSER_REFRESH_MS` while the page shows. */
+function AccountBrowsers() {
+  const [status, setStatus] = useState<RuntimeAccountBrowserRelayStatus | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const read = () => {
+    accountBrowserStatus().then((value) => { setStatus(value); setError(null); }, (cause: unknown) => setError(rpcErrorMessage(cause, 'Read your browsers')));
+  };
+  useEffect(read, []);
+  useVisibleInterval(read, BROWSER_REFRESH_MS);
+  return <BrowsersPage status={status} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(browserPluginsUrl())} />;
+}
+
+/** One profile's usage reads for the Usage page, or why one failed. */
+async function profileUsage(id: string, name: string): Promise<ProfileUsage> {
+  try {
+    const [providers, usage, services] = await Promise.all([
+      rpcClient.providers.list({ profileId: id }),
+      rpcClient.providers.usage({ profileId: id, providerId: null, refresh: false }),
+      rpcClient.providers.serviceUsage({ profileId: id, days: USAGE_PAGE_DAYS }),
+    ]);
+    if (providers.status === 'error') return { id, name, error: rpcErrorMessage(providers.error, 'providers.list') };
+    if (usage.status === 'error') return { id, name, error: rpcErrorMessage(usage.error, 'providers.usage') };
+    if (services.status === 'error') return { id, name, error: rpcErrorMessage(services.error, 'providers.serviceUsage') };
+    return { id, name, error: null, providers: providers.value.providers, usage: usage.value, services: services.value.rows };
+  } catch (cause) {
+    return { id, name, error: rpcErrorMessage(cause, 'Read usage') };
+  }
+}
+
+/** The Usage page: every inference profile's usage windows and Service spend, read on open and again when the
+ * profiles change. */
+function AccountUsage() {
+  const inference = useInference();
+  const directory = useAccountDirectorySnapshot();
+  const profiles = inference?.state?.profiles;
+  const [usage, setUsage] = useState<readonly ProfileUsage[] | undefined>(undefined);
+  useEffect(() => {
+    if (!profiles) return;
+    let current = true;
+    void Promise.all(profiles.map((profile) => profileUsage(profile.id, profile.name))).then((read) => { if (current) setUsage(read); });
+    return () => { current = false; };
+  }, [profiles]);
+  const snapshot = directory.value;
+  return <UsagePage profiles={usage} error={inference?.error ?? null} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()}
+    onOpenInference={(profileId) => {
+      const url = settingsUrl('inference');
+      if (profileId) { url.searchParams.set('profile', profileId); url.searchParams.set('tab', 'providers'); }
+      navigateProductUrl(url);
+    }}
+    onOpenProject={(projectId) => selectInspection(projectId, null)} />;
+}
+
 function AccountProductRoute() {
   const location = useProductLocation();
   const route = productRouteFromLocation(location);
@@ -1601,6 +1657,8 @@ function AccountProductRoute() {
     : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
       : route === 'machines' ? <AccountMachines />
+      : route === 'browsers' ? <AccountBrowsers />
+      : route === 'usage' ? <AccountUsage />
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
           : <GitSpaceProduct />;

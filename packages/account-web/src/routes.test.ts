@@ -9,6 +9,10 @@ describe('stable product routes', () => {
     expect(productPath('projects')).toBe('/projects');
     expect(productPath('machines')).toBe('/machines');
     expect(productRouteFromLocation({ pathname: '/machines', search: '' })).toBe('machines');
+    expect(productPath('browsers')).toBe('/browsers');
+    expect(productRouteFromLocation({ pathname: '/browsers', search: '' })).toBe('browsers');
+    expect(productPath('usage')).toBe('/usage');
+    expect(productRouteFromLocation({ pathname: '/usage/', search: '' })).toBe('usage');
     expect(productPath('automations')).toBe('/automations');
     expect(productPath('monitoring')).toBe('/monitoring');
     expect(productPath('settings')).toBe('/settings');

@@ -56,8 +56,9 @@ const StopGlyph = glyph(StopCircle);
  * in Chrome's tab strip. */
 const GROUP_COLORS: Record<RuntimeBrowserGroupColor, string> = { grey: '#5f6368', blue: '#1a73e8', red: '#d93025', yellow: '#f9ab00', green: '#188038', pink: '#d01884', purple: '#a142f4', cyan: '#007b83', orange: '#fa903e' };
 
-/** Runs `tick` every `ms` while the page is visible, the way the Browser tab and its previews refresh. */
-function useVisibleInterval(tick: () => void, ms: number) {
+/** Runs `tick` every `ms` while the page is visible, the way the Browser tab, its previews and the Browsers page
+ * refresh. */
+export function useVisibleInterval(tick: () => void, ms: number) {
   const latest = useRef(tick);
   latest.current = tick;
   useEffect(() => {
