@@ -21,20 +21,34 @@ function projectRole(view: ProjectRoleView): ProjectRole {
   return { id: view.roleId, name: view.name, description: view.description, fixed: view.fixed, custom: view.custom, allowed: new Set(view.allowed.filter(isProjectAction)) };
 }
 
-/** The account's bots, and Create bot for Owners and Admins. */
+/** The account's bots, and Create bot for Owners and Admins. A blocked bot says why and when its sign-ins expire, and
+ * an Owner or Admin takes it over: they become its sponsor and it is unblocked. */
 export function BotsSection({ people, viewerId, role, projects, onChanged }: { people: readonly PersonView[]; viewerId: string; role: AccountRole; projects: readonly InviteProject[]; onChanged(): void }) {
   const [creating, setCreating] = useState(false);
   const [signIns, setSignIns] = useState<PersonView | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const bots = people.filter((entry) => entry.kind === 'bot' && entry.status === 'active');
   const manage = whyAccount(role, 'account.bots');
+  const takeOver = async (bot: PersonView) => {
+    setError(null);
+    const result = await rpcClient.bots.reassign({ principalId: bot.principalId, sponsorId: viewerId });
+    if (result.status === 'error') setError(refusalOf(result.error, `Take over ${personName(bot)}`));
+    else onChanged();
+  };
   return <Section title="Bots" scope="Team"
     description="Principals with account role Member and no passkey. Each has a sponsor, an Owner or Admin whose name goes on its actions. Owners and Admins create bots."
     actions={<Act reason={manage} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>Create bot</Act>}>
+    {error ? <FlowError>{error}</FlowError> : null}
     <Rows label="Bots">{bots.length ? bots.map((bot, index) => {
       const sponsor = bot.bot?.sponsor ?? null;
+      const blocked = bot.bot?.blocked ?? null;
+      const expires = blocked ? new Date(blocked.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+      const standing = sponsor ? `Sponsored by ${sponsor.principalId === viewerId ? 'you' : sponsor.name}`
+        : blocked ? `Blocked: its sponsor ${blocked.formerSponsor.name} ${blocked.reason === 'left' ? 'left the team' : 'lost Admin'} · its sign-ins ${Date.parse(blocked.expiresAt) <= Date.now() ? 'expired' : 'are refused and expire'} ${expires}` : 'No sponsor';
       return <Row key={bot.principalId} index={index}
-        title={<span data-bot-row={bot.principalId} className="flex flex-wrap items-center gap-2">{personName(bot)}<Pill tone="violet">Bot</Pill><Pill>{bot.bot?.handle ?? ''}</Pill></span>}
-        description={[sponsor ? `Sponsored by ${sponsor.principalId === viewerId ? 'you' : sponsor.name}` : 'No sponsor', bot.bot?.description || null].filter((part) => part !== null).join(' · ')}>
+        title={<span data-bot-row={bot.principalId} className="flex flex-wrap items-center gap-2">{personName(bot)}<Pill tone="violet">Bot</Pill><Pill>{bot.bot?.handle ?? ''}</Pill>{sponsor ? null : <Pill tone="amber">Blocked</Pill>}</span>}
+        description={[standing, bot.bot?.description || null].filter((part) => part !== null).join(' · ')}>
+        {sponsor ? null : <Act reason={manage} variant="primary" data-bot-take-over={bot.principalId} onClick={() => void takeOver(bot)}>Take it over</Act>}
         <Act reason={manage} variant="secondary" data-bot-signins={bot.principalId} onClick={() => setSignIns(bot)}>Sign-ins</Act>
       </Row>;
     }) : <Row title="No bots yet" description={manage ? 'An Owner or Admin creates them here.' : 'Create one for an agent or script that works on its own.'} />}</Rows>

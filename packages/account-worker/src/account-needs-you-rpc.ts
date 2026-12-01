@@ -6,6 +6,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -34,10 +35,15 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
       const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
       const shown = await Promise.all(rows.map(async (row) => (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
         || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : []));
-      const items = shown.flat().map(({ id, kind, projectId, since, updatedAt, count, automation: { enabledBy, ...automation } }): NeedsYouItem => ({
-        id, kind, projectId, since, updatedAt, count,
-        automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } },
-      }));
+      const items = shown.flat().map((row): NeedsYouItem => {
+        const { id, since, updatedAt, count } = row;
+        if (row.kind === 'bot') {
+          const { blockedAt, formerSponsor, ...bot } = row.bot;
+          return { id, kind: 'bot', since, updatedAt, count, bot: { ...bot, formerSponsor: { principalId: formerSponsor, name: names.get(formerSponsor) ?? formerSponsor }, blockedAt: new Date(blockedAt).toISOString(), expiresAt: new Date(blockedAt + BLOCKED_SIGNIN_TTL_MS).toISOString() } };
+        }
+        const { enabledBy, ...automation } = row.automation;
+        return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
+      });
       return ok({ items, notices });
     } catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
   });

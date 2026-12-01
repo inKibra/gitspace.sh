@@ -23,7 +23,7 @@ const person = (principalId: string, displayName: string, accountRole: AccountRo
 const theo = person('theo', 'Theo Park', 'admin');
 const maya = person('maya', 'Maya Chen', 'owner');
 const rina = person('rina', 'Rina Ortiz', 'member');
-const releaseBot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: 'theo', name: 'Theo Park' } } };
+const releaseBot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: 'theo', name: 'Theo Park' }, blocked: null } };
 const roleView = (id: keyof typeof DEFAULT_PROJECT_ROLES): ProjectRoleView => {
   const role = DEFAULT_PROJECT_ROLES[id];
   return { roleId: role.id, name: role.name, description: role.description, fixed: role.fixed, custom: false, allowed: [...role.allowed], holders: 0 };
@@ -84,7 +84,7 @@ it('lists each bot with its handle, sponsor and purpose, and refuses Create bot 
 
 it('creates a bot: suggests its handle, takes only an Owner or Admin as sponsor, offers roles within the creator’s own, and confirms with a passkey naming handle and sponsor', async () => {
   const onChanged = vi.fn();
-  rpc.steppedCreate.mockImplementation(async (input: { handle: string }) => ok({ ...releaseBot, principalId: 'b-deps', displayName: 'Deps', bot: { handle: input.handle, description: '', sponsor: { principalId: 'maya', name: 'Maya Chen' } } }));
+  rpc.steppedCreate.mockImplementation(async (input: { handle: string }) => ok({ ...releaseBot, principalId: 'b-deps', displayName: 'Deps', bot: { handle: input.handle, description: '', sponsor: { principalId: 'maya', name: 'Maya Chen' }, blocked: null } }));
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="theo" role="admin" projects={projects} onChanged={onChanged} />));
   await click(button('Create bot'));
   await type('Name', 'Release');

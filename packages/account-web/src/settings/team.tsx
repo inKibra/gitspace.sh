@@ -79,7 +79,7 @@ export function PeopleAndRoles({ viewerId, role, projects, view }: { viewerId: s
     </TabsSubtle>
     {error ? <FlowError>{error}</FlowError> : state === null ? <Note>Loading people…</Note> : <>
       {tab === 'people' ? <div className="flex flex-col gap-8">
-        <PeopleTab people={persons} viewerId={viewerId} role={role} onChanged={reload} />
+        <PeopleTab people={persons} everyone={state.people} viewerId={viewerId} role={role} onChanged={reload} />
         <BotsSection people={state.people} viewerId={viewerId} role={role} projects={projects} onChanged={reload} />
       </div> : null}
       {tab === 'invites' ? <InvitesTab domains={state.domains} invites={state.invites} roles={state.roles} projects={projects} view={view} role={role} onChanged={reload} /> : null}
@@ -95,7 +95,7 @@ function Initials({ name }: { name: string }) {
   return <span aria-hidden className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--border)]">{letters || '?'}</span>;
 }
 
-function PeopleTab({ people, viewerId, role, onChanged }: { people: readonly PersonView[]; viewerId: string; role: AccountRole; onChanged(): void }) {
+function PeopleTab({ people, everyone, viewerId, role, onChanged }: { people: readonly PersonView[]; everyone: readonly PersonView[]; viewerId: string; role: AccountRole; onChanged(): void }) {
   const [changing, setChanging] = useState<{ person: PersonView; to: AccountRole } | null>(null);
   const [removing, setRemoving] = useState<PersonView | null>(null);
   const manage = whyAccount(role, 'account.team');
@@ -121,8 +121,8 @@ function PeopleTab({ people, viewerId, role, onChanged }: { people: readonly Per
         <Act reason={removeReason} variant="tertiary" size="icon-compact" aria-label={`Remove ${name}`} onClick={() => setRemoving(person)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Act>
       </Row>;
     })}</Rows>
-    {changing ? <RoleChangeDialog person={changing.person} to={changing.to} onClose={() => setChanging(null)} onChanged={onChanged} /> : null}
-    {removing ? <RemovePersonFlow person={removing} onClose={() => setRemoving(null)} onChanged={onChanged} /> : null}
+    {changing ? <RoleChangeDialog person={changing.person} to={changing.to} people={everyone} viewerId={viewerId} onClose={() => setChanging(null)} onChanged={onChanged} /> : null}
+    {removing ? <RemovePersonFlow person={removing} people={everyone} viewerId={viewerId} onClose={() => setRemoving(null)} onChanged={onChanged} /> : null}
   </Section>;
 }
 

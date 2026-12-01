@@ -143,13 +143,13 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'read person', message: message(error) })); }
   });
   const setAccountRole = server.implement(setPersonAccountRoleContract).handler(async ({ input, errors }) => {
-    try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor }))); }
+    try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'change account role', message: message(error) })); }
   });
   /** Removes a person (the vault commits it), then they let go of every handle they hold. */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
     try {
-      const removed = unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor }));
+      const removed = unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }));
       await releaseRemoved([input.principalId], actor.principalId);
       return ok(removed);
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }

@@ -64,6 +64,8 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Created release-bot (sponsored by Theo Park) · Engineer in Crumb · Engineer in Ledger · confirmed with Theo Park’s passkey' }],
     ['a bot taken over while blocked', { actor: 'maya', action: 'bot.reassign', subject: 'release-bot', detail: { from: null, to: 'maya' } },
       { actor: 'Maya Chen', text: 'Took over release-bot as sponsor · its sign-ins work again' }],
+    ['a bot taken over after its sign-ins expired', { actor: 'maya', action: 'bot.reassign', subject: 'release-bot', detail: { from: null, to: 'maya', signIns: 'expired' } },
+      { actor: 'Maya Chen', text: 'Took over release-bot as sponsor · its sign-ins had expired' }],
     ['a bot reassigned to someone else', { actor: 'maya', action: 'bot.reassign', subject: 'release-bot', detail: { from: 'theo', to: 'rina' } },
       { actor: 'Maya Chen', text: 'Reassigned release-bot to Rina Ortiz as sponsor' }],
     ['a bot blocked when its sponsor lost Admin', { actor: 'system', action: 'bot.block', subject: 'release-bot', detail: { from: 'theo', reason: 'lost Admin' } },

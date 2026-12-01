@@ -124,4 +124,22 @@ describe('Needs you', () => {
     expect((await needsYou(jules)).notices.map(notice => notice.id)).toEqual([juless!.id]);
     expect(z.array(z.object({ id: z.number() })).parse(await call(maya, 'people.notices', {})).map(notice => notice.id)).toEqual([mayas!.id]);
   });
+
+  it('tells the Owners and Admins, not Members, that a bot is blocked when its sponsor leaves, until one takes it over', async () => {
+    const [owner, admin, rina, maya] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Rina', accountRole: 'admin' }), browser({ name: 'Maya', accountRole: 'member' })]);
+    const bot = `bot-${crypto.randomUUID()}`;
+    const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+    await vault.createBot({ principalId: bot, name: 'Release bot', handle: `r${crypto.randomUUID().slice(0, 8)}-bot`, description: '', sponsorId: admin.principalId, projects: [], actor: owner.principalId, confirmation: null });
+    await call(owner, 'people.remove', { principalId: admin.principalId });
+    const Blocked = z.object({ items: z.array(z.object({ kind: z.string() }).loose()) });
+    const rows = async (person: Person) => Blocked.parse(await call(person, 'needsYou.list', {})).items.filter(item => item.kind === 'bot');
+    expect(await rows(rina)).toEqual([{
+      id: expect.any(String), kind: 'bot', since: expect.any(String), updatedAt: expect.any(String), count: 1,
+      bot: { principalId: bot, name: 'Release bot', formerSponsor: { principalId: admin.principalId, name: 'Ada' }, reason: 'left', blockedAt: expect.any(String), expiresAt: expect.any(String), stage: 'blocked' },
+    }]);
+    expect(await rows(owner)).toHaveLength(1);
+    expect(await rows(maya)).toEqual([]);
+    await call(rina, 'bots.reassign', { principalId: bot, sponsorId: rina.principalId });
+    expect(await rows(owner)).toEqual([]);
+  });
 });

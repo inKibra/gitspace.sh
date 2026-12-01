@@ -52,7 +52,7 @@ it('opens only the viewer\'s own page for a Member, and says when presence is li
 });
 
 it('lists bots apart from people, with their handle and sponsor, never counting them online', async () => {
-  const bot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, lastPasskeyUse: null, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: admin.principalId, name: 'Ada' } } };
+  const bot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, lastPasskeyUse: null, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: admin.principalId, name: 'Ada' }, blocked: null } };
   await act(() => root.render(<PeoplePage viewer={{ principalId: admin.principalId, accountRole: 'admin' }} people={[owner, admin, bot]} place={place} error={null} now={NOW} onOpen={() => {}} onConfigure={() => {}} presence={[seen(admin.principalId)]} />));
   expect(container.querySelector('[data-people-card="b-release"]')).toBeNull();
   expect(container.querySelector('[data-bot-card="b-release"]')?.textContent).toBe('RBRelease botrelease-botBotSponsored by youCuts releases');

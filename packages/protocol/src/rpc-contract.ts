@@ -2048,12 +2048,16 @@ export const revokeDeviceContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Why a bot is blocked: its sponsor `left` the team or `lost Admin`. */
+export const BotBlockReasonCodec = wire.enum(['left', 'lost Admin']);
 /** A bot's own facts (TEAMS-DESIGN §10): its handle (`release-bot`), what it is for, and its sponsor, null while its
- * sign-ins are blocked. */
+ * sign-ins are blocked. `blocked`: since when (`at`), whose leaving blocked it and why, and when its sign-ins expire
+ * (30 days after `at`); null while it has a sponsor. */
 export const PersonBotCodec = wire.object({
   handle: wire.string,
   description: wire.string,
   sponsor: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
+  blocked: wire.nullable(wire.object({ formerSponsor: wire.object({ principalId: wire.string, name: wire.string }), reason: BotBlockReasonCodec, at: wire.string, expiresAt: wire.string })),
 });
 /** A person or a bot of the account (TEAMS-DESIGN §3, §10). `email`: null for the owner, who has none until they add
  * one, and for a bot. `passkeys`: their active passkeys, and `lastPasskeyUse` when one last confirmed anything; a bot
@@ -2087,18 +2091,20 @@ export const getPersonContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** A promotion, and any Owner's change, takes a passkey step-up (`team.account-role.set`, targets: the principal id
- * and the new role) in the request's `x-gitspace-step-up` header. */
+ * and the new role) in the request's `x-gitspace-step-up` header. A demotion to Member of someone who sponsors bots
+ * hands each bot to the Owner or Admin `handBotsTo` names for it, or blocks it (`block`, or not named). */
 export const setPersonAccountRoleContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string, accountRole: AccountRoleCodec }))
+  .input(wire.object({ principalId: wire.string, accountRole: AccountRoleCodec, handBotsTo: wire.optional(wire.record(wire.string)) }))
   .output(PersonViewCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** Revokes the person's devices and passkeys and cancels their pending invitations; their row stays, so history keeps
- * their name. Removing an Owner takes a `team.person.remove` step-up naming them. */
+ * their name. Removing an Owner takes a `team.person.remove` step-up naming them. Each bot they sponsor goes to the
+ * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused. */
 export const removePersonContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string }))
+  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)) }))
   .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2185,11 +2191,22 @@ export const listPrincipalNoticesContract = gitspaceRpc
  * it opened; `updatedAt`: its latest raise; `count`: how many times it was raised while open. `automation`: an
  * automation's runs are failing; `runId` and `outcome` are the latest failed run's; `enabledBy` is who last enabled,
  * approved or changed it, null for an automation saved before GitSpace recorded who. It is for the Owners, the Admins,
- * the project's Leads and that person, and resolves when a later run of the automation finishes. */
-export const NeedsYouItemCodec = wire.object({
-  id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
-  automation: wire.object({ automationId: wire.string, name: wire.string, runId: wire.string, outcome: wire.string, enabledBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })) }),
-});
+ * the project's Leads and that person, and resolves when a later run of the automation finishes. `bot`: a bot is
+ * blocked because its sponsor left or lost Admin; `stage` is `expiring` from 23 days after `blockedAt` and `expired`
+ * from `expiresAt`, when its sign-ins were revoked. It is for the Owners and Admins, and resolves when one takes it over. */
+export const NeedsYouItemCodec = wire.union([
+  wire.object({
+    id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    automation: wire.object({ automationId: wire.string, name: wire.string, runId: wire.string, outcome: wire.string, enabledBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })) }),
+  }),
+  wire.object({
+    id: wire.string, kind: wire.literal('bot'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    bot: wire.object({
+      principalId: wire.string, name: wire.string, formerSponsor: wire.object({ principalId: wire.string, name: wire.string }), reason: BotBlockReasonCodec,
+      blockedAt: wire.string, expiresAt: wire.string, stage: wire.enum(['blocked', 'expiring', 'expired']),
+    }),
+  }),
+]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
  * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops. */

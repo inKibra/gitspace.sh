@@ -149,7 +149,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
-import { botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, sponsorRefusal } from '@gitspace/protocol/bots';
+import { BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -407,8 +407,15 @@ export type AttentionAudience = z.infer<typeof attentionAudienceSchema>;
 /** A failing automation's row: the latest failed run, and who last enabled it (null before that was recorded). */
 const automationAttentionSchema = z.object({ automationId: z.string(), name: z.string(), runId: z.string(), outcome: z.string(), enabledBy: z.string().nullable() });
 export type AutomationAttention = z.infer<typeof automationAttentionSchema>;
+/** A blocked bot's row: the bot, the sponsor whose leaving or demotion blocked it and why, when, and its stage
+ * (`botSignInStage`), which the alarm moves on. */
+const botAttentionSchema = z.object({
+  principalId: z.string(), name: z.string(), formerSponsor: z.string(), reason: z.enum(['left', 'lost Admin']), blockedAt: z.number(), stage: z.enum(['blocked', 'expiring', 'expired']),
+});
+export type BotAttention = z.infer<typeof botAttentionSchema>;
 /** One open Needs-you row as stored: `count` raises since it opened. */
-export interface AttentionRecord { id: string; kind: 'automation'; projectId: string; subjectKey: string; since: string; updatedAt: string; count: number; audience: AttentionAudience; automation: AutomationAttention }
+export type AttentionRecord = { id: string; subjectKey: string; since: string; updatedAt: string; count: number; audience: AttentionAudience }
+  & ({ kind: 'automation'; projectId: string; automation: AutomationAttention } | { kind: 'bot'; bot: BotAttention });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -899,6 +906,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!principalColumns.some(column => column.name === 'handle')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN handle TEXT');
       if (!principalColumns.some(column => column.name === 'description')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN description TEXT');
       if (!principalColumns.some(column => column.name === 'sponsor_principal')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN sponsor_principal TEXT');
+      // A blocked bot (sponsor_principal null) keeps who sponsored it, when it was blocked and why ('left' | 'lost Admin').
+      if (!principalColumns.some(column => column.name === 'former_sponsor')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN former_sponsor TEXT');
+      if (!principalColumns.some(column => column.name === 'blocked_at')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_at INTEGER');
+      if (!principalColumns.some(column => column.name === 'blocked_reason')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_reason TEXT');
       this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS principals_handle ON principals(handle)');
       this.seedOwnerPrincipal();
       // Passkeys, browser invitations and secure-input audit rows name a principal; older rows hold none (owner, or the device's).
@@ -1355,12 +1366,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private personRows(principalId: string | null): PersonView[] {
     const config = this.config();
     if (!config) return [];
-    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null; handle: string | null; description: string | null; sponsor_principal: string | null; sponsor_name: string | null }>(`
+    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null; handle: string | null; description: string | null; sponsor_principal: string | null; sponsor_name: string | null; former_sponsor: string | null; former_name: string | null; blocked_at: number | null; blocked_reason: string | null }>(`
       SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.email, p.handle, p.description, p.sponsor_principal,
-        COALESCE(s.display_name, s.email, s.principal_id) AS sponsor_name,
+        COALESCE(s.display_name, s.email, s.principal_id) AS sponsor_name, p.former_sponsor, COALESCE(f.display_name, f.email, f.principal_id) AS former_name, p.blocked_at, p.blocked_reason,
         (SELECT COUNT(*) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id AND k.revoked_at IS NULL) AS passkeys,
         (SELECT MAX(k.last_used_at) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id) AS last_use
-      FROM principals p LEFT JOIN principals s ON s.principal_id = p.sponsor_principal
+      FROM principals p LEFT JOIN principals s ON s.principal_id = p.sponsor_principal LEFT JOIN principals f ON f.principal_id = p.former_sponsor
       WHERE p.kind IN ('person', 'bot') AND (? IS NULL OR p.principal_id = ?) ORDER BY p.created_at, p.principal_id
     `, config.user_id, config.user_id, principalId, principalId).toArray();
     return rows.map((row) => {
@@ -1373,6 +1384,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         bot: kind === 'person' ? null : {
           handle: row.handle ?? '', description: row.description ?? '',
           sponsor: row.sponsor_principal === null ? null : { principalId: row.sponsor_principal, name: row.sponsor_name ?? row.sponsor_principal },
+          blocked: row.blocked_at === null || row.former_sponsor === null ? null : {
+            formerSponsor: { principalId: row.former_sponsor, name: row.former_name ?? row.former_sponsor }, reason: z.enum(['left', 'lost Admin']).parse(row.blocked_reason),
+            at: new Date(row.blocked_at).toISOString(), expiresAt: new Date(row.blocked_at + BLOCKED_SIGNIN_TTL_MS).toISOString(),
+          },
         },
       };
     });
@@ -1457,7 +1472,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Makes `sponsorId`, an active Owner or Admin, the sponsor of the bot `principalId`, as `actor`, who manages it; audited
    * `bot.reassign` (from the former sponsor, null when it had none), and the new sponsor gets a notice unless they did
-   * it. Naming its sponsor changes nothing. */
+   * it. Naming its sponsor changes nothing. A blocked bot is taken over: it is unblocked, and its Needs-you row
+   * resolves; once its sign-ins expired the audit row says so (`expired`). */
   reassignBot(input: { principalId: string; sponsorId: string; actor: string }): CredentialVaultResult<PersonView> {
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
       const bot = this.managedBot(input.principalId, input.actor);
@@ -1465,9 +1481,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (bot.value.sponsor === input.sponsorId) return { status: 'ok', value: null };
       const refusal = this.sponsorCandidateRefusal(input.sponsorId);
       if (refusal) return publicError('BOT_REFUSED', refusal);
-      this.ctx.storage.sql.exec('UPDATE principals SET sponsor_principal = ? WHERE principal_id = ?', input.sponsorId, input.principalId);
-      this.audit({ actor: input.actor, action: 'bot.reassign', subject: input.principalId, detail: { from: bot.value.sponsor, to: input.sponsorId } });
+      const blockedAt = this.ctx.storage.sql.exec<{ blocked_at: number | null }>('SELECT blocked_at FROM principals WHERE principal_id = ?', input.principalId).one().blocked_at;
+      this.ctx.storage.sql.exec('UPDATE principals SET sponsor_principal = ?, former_sponsor = NULL, blocked_at = NULL, blocked_reason = NULL WHERE principal_id = ?', input.sponsorId, input.principalId);
+      const expired = blockedAt !== null && botSignInStage(blockedAt, Date.now()) === 'expired';
+      this.audit({ actor: input.actor, action: 'bot.reassign', subject: input.principalId, detail: { from: bot.value.sponsor, to: input.sponsorId, ...(expired ? { signIns: 'expired' } : {}) } });
       this.noticeSponsor(input.sponsorId, input.actor, { principalId: input.principalId, name: bot.value.name, handle: bot.value.handle });
+      if (blockedAt !== null) this.resolveAttention({ subjectKey: `bot:${input.principalId}`, by: input.actor, resolution: 'taken over' });
       return { status: 'ok', value: null };
     });
     if (result.status === 'error') return result;
@@ -1477,8 +1496,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Changes a principal's account role as `actor`; see `changePrincipal`. */
-  setPrincipalAccountRole(input: { principalId: string; accountRole: AccountRole; actor: TeamActor }): CredentialVaultResult<PersonView> {
-    const changed = this.changePrincipal(input.principalId, input.accountRole, input.actor);
+  setPrincipalAccountRole(input: { principalId: string; accountRole: AccountRole; actor: TeamActor; handBotsTo?: Readonly<Record<string, string>> }): CredentialVaultResult<PersonView> {
+    const changed = this.changePrincipal(input.principalId, input.accountRole, input.actor, input.handBotsTo ?? {});
     if (changed.status === 'error') return changed;
     const [person] = this.personRows(input.principalId);
     return person ? { status: 'ok', value: person } : publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
@@ -1487,9 +1506,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
    * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked as
    * a removal, so the team machines they paired and the browsers of people who joined on their invitations keep working
-   * (`issuerVouching`). The row stays, so history keeps their name. */
-  async removePrincipal(input: { principalId: string; actor: TeamActor }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
-    const changed = this.changePrincipal(input.principalId, 'removed', input.actor);
+   * (`issuerVouching`). The row stays, so history keeps their name. A bot's sign-ins act as the bot, so they stay. */
+  async removePrincipal(input: { principalId: string; actor: TeamActor; handBotsTo?: Readonly<Record<string, string>> }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
+    const changed = this.changePrincipal(input.principalId, 'removed', input.actor, input.handBotsTo ?? {});
     if (changed.status === 'error') return changed;
     const verifier = this.verifier();
     const devices = this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === input.principalId);
@@ -1506,10 +1525,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * a promotion or any Owner's change spends the actor's step-up, and the change is audited. Setting the role a person
    * already holds changes nothing.
    */
-  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor): CredentialVaultResult<{ revokedPasskeys: number }> {
+  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor, handBotsTo: Readonly<Record<string, string>>): CredentialVaultResult<{ revokedPasskeys: number }> {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const { sql } = this.ctx.storage;
+    let blocked = 0;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
       const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
       if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
@@ -1527,6 +1547,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const refusal = lastOwnerRefusal({ activeOwners, current, next });
         if (refusal) return publicError('LAST_OWNER', refusal);
       }
+      const reason = sponsorLapse(next);
+      const bots = reason ? this.sponsoredBots(principalId, handBotsTo) : null;
+      if (bots?.status === 'error') return bots;
       let confirmedWith: string | null = null;
       if (accountChangeNeedsStepUp({ current, next })) {
         const stepped = this.passkeys.consumeStepUp({
@@ -1546,10 +1569,95 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
       }
       this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith });
+      if (reason && bots) blocked = this.lapseSponsor(principalId, reason, bots.value, actor.principalId);
       return { status: 'ok', value: { revokedPasskeys } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
+    if (blocked > 0) this.ctx.waitUntil(this.scheduleAlarm(Date.now() + BLOCKED_WARNING_MS));
     return result;
+  }
+
+  /** The active bots `sponsorId` sponsors, each with the Owner or Admin `handBotsTo` names for it, or `block`; refused
+   * when a named heir can't sponsor (`sponsorRefusal`) or is `sponsorId`. Read before anything is written. */
+  private sponsoredBots(sponsorId: string, handBotsTo: Readonly<Record<string, string>>): CredentialVaultResult<Array<{ principalId: string; name: string; handle: string; to: string }>> {
+    const bots = this.ctx.storage.sql.exec<{ principal_id: string; display_name: string | null; handle: string | null }>("SELECT principal_id, display_name, handle FROM principals WHERE kind = 'bot' AND status = 'active' AND sponsor_principal = ? ORDER BY created_at, principal_id", sponsorId).toArray()
+      .map((row) => ({ principalId: row.principal_id, name: row.display_name ?? row.principal_id, handle: row.handle ?? '', to: handBotsTo[row.principal_id] ?? 'block' }));
+    for (const bot of bots) {
+      if (bot.to === 'block') continue;
+      const refusal = bot.to === sponsorId ? 'its sponsor is the one changing' : this.sponsorCandidateRefusal(bot.to);
+      if (refusal) return publicError('BOT_REFUSED', `${bot.name} can’t go to ${bot.to}: ${refusal}`);
+    }
+    return { status: 'ok', value: bots };
+  }
+
+  /** Hands each of `bots` (`sponsoredBots`) to its heir (`bot.reassign`, and a notice), or blocks it (`bot.block`): its
+   * sponsor cleared, `sponsorId`, the time and `reason` kept, so its sign-ins are kept and refused, and a Needs-you row
+   * raised for the Owners and Admins. In the caller's transaction; answers how many were blocked. */
+  private lapseSponsor(sponsorId: string, reason: BotBlockReason, bots: ReadonlyArray<{ principalId: string; name: string; handle: string; to: string }>, actor: string): number {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    let blocked = 0;
+    for (const bot of bots) {
+      if (bot.to !== 'block') {
+        sql.exec('UPDATE principals SET sponsor_principal = ? WHERE principal_id = ?', bot.to, bot.principalId);
+        this.audit({ actor, action: 'bot.reassign', subject: bot.principalId, detail: { from: sponsorId, to: bot.to } });
+        this.noticeSponsor(bot.to, actor, { principalId: bot.principalId, name: bot.name, handle: bot.handle });
+        continue;
+      }
+      sql.exec('UPDATE principals SET sponsor_principal = NULL, former_sponsor = ?, blocked_at = ?, blocked_reason = ? WHERE principal_id = ?', sponsorId, now, reason, bot.principalId);
+      this.audit({ actor, action: 'bot.block', subject: bot.principalId, detail: { from: sponsorId, reason } });
+      this.raiseBotAttention({ principalId: bot.principalId, name: bot.name, formerSponsor: sponsorId, reason, blockedAt: now, stage: 'blocked' });
+      blocked++;
+    }
+    return blocked;
+  }
+
+  /** Opens or updates the Needs-you row of the blocked bot `bot`, for the Owners and Admins. */
+  private raiseBotAttention(bot: BotAttention): void {
+    this.upsertAttention({ kind: 'bot', projectId: null, subjectKey: `bot:${bot.principalId}`, detail: botAttentionSchema.parse(bot), audience: { staff: true, leadsOf: null, principals: [] } });
+  }
+
+  /**
+   * Moves each blocked bot to its stage (`botSignInStage`), once: from 23 days its Needs-you row warns that its sign-ins
+   * expire; at 30 days they are revoked and its row says they expired. A bot stays blocked, and can still be taken
+   * over. Answers when the next bot changes stage, Infinity when none will.
+   */
+  private async advanceBlockedBots(): Promise<number> {
+    const now = Date.now();
+    const rows = this.ctx.storage.sql.exec<{ principal_id: string; display_name: string | null; former_sponsor: string | null; blocked_at: number; blocked_reason: string | null; detail_json: string | null }>(`
+      SELECT p.principal_id, p.display_name, p.former_sponsor, p.blocked_at, p.blocked_reason, a.detail_json
+      FROM principals p LEFT JOIN attention a ON a.subject_key = 'bot:' || p.principal_id AND a.resolved_at IS NULL
+      WHERE p.kind = 'bot' AND p.status = 'active' AND p.sponsor_principal IS NULL AND p.blocked_at IS NOT NULL
+    `).toArray();
+    let next = Infinity;
+    for (const row of rows) {
+      const stage = botSignInStage(row.blocked_at, now);
+      const shown = row.detail_json === null ? null : botAttentionSchema.parse(JSON.parse(row.detail_json)).stage;
+      if (stage === 'expired' && shown !== 'expired') await this.expireBotSignIns(row.principal_id);
+      if (stage !== shown) {
+        this.raiseBotAttention({
+          principalId: row.principal_id, name: row.display_name ?? row.principal_id, formerSponsor: row.former_sponsor ?? '',
+          reason: z.enum(['left', 'lost Admin']).parse(row.blocked_reason), blockedAt: row.blocked_at, stage: stage === 'active' ? 'blocked' : stage,
+        });
+      }
+      if (stage !== 'expired') next = Math.min(next, row.blocked_at + (stage === 'expiring' ? BLOCKED_SIGNIN_TTL_MS : BLOCKED_WARNING_MS));
+    }
+    return next;
+  }
+
+  /** Revokes every sign-in of the bot `principalId` (its MCP clients and client secrets) and the tokens they hold. */
+  private async expireBotSignIns(principalId: string): Promise<void> {
+    const devices = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql.exec<{ id: string; device_id: string }>('SELECT id, device_id FROM mcp_connections WHERE principal_id = ?', principalId).toArray();
+      for (const row of rows) {
+        this.recordDeviceRevocation(row.device_id);
+        this.ctx.storage.sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', row.id);
+        this.ctx.storage.sql.exec('DELETE FROM mcp_connections WHERE id = ?', row.id);
+      }
+      if (rows.length) this.advanceMcpAccessRevision();
+      return rows.map((row) => row.device_id);
+    });
+    for (const deviceId of devices) await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
   }
 
   /** Writes `change` to the outbox, in the caller's transaction when there is one, and forwards it to the audit log
@@ -1744,6 +1852,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * resolved row opens again from one. A row that opens is posted to the Slack channels of its project that take
    * failed runs. */
   raiseAttention(input: { kind: 'automation'; projectId: string; subjectKey: string; automation: AutomationAttention; audience: AttentionAudience }): void {
+    const opens = this.upsertAttention({ kind: input.kind, projectId: input.projectId, subjectKey: input.subjectKey, detail: automationAttentionSchema.parse(input.automation), audience: input.audience });
+    if (opens) {
+      this.ctx.waitUntil(this.slack.post({ kind: 'failed', projectId: input.projectId, automation: input.automation.name }).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'slack_post_failed', kind: 'failed', projectId: input.projectId, message: error instanceof Error ? error.message : String(error) }));
+      }));
+    }
+  }
+
+  /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -1753,13 +1871,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         raised = CASE WHEN resolved_at IS NULL THEN raised + 1 ELSE 1 END,
         created_at = CASE WHEN resolved_at IS NULL THEN created_at ELSE excluded.created_at END,
         resolved_at = NULL, resolved_by = NULL, resolution = NULL
-    `, crypto.randomUUID(), input.kind, input.projectId, input.subjectKey, JSON.stringify(automationAttentionSchema.parse(input.automation)), JSON.stringify(attentionAudienceSchema.parse(input.audience)), now, now);
+    `, crypto.randomUUID(), input.kind, input.projectId, input.subjectKey, JSON.stringify(input.detail), JSON.stringify(attentionAudienceSchema.parse(input.audience)), now, now);
     this.needsYouChanged();
-    if (opens) {
-      this.ctx.waitUntil(this.slack.post({ kind: 'failed', projectId: input.projectId, automation: input.automation.name }).catch((error: unknown) => {
-        console.error(JSON.stringify({ event: 'slack_post_failed', kind: 'failed', projectId: input.projectId, message: error instanceof Error ? error.message : String(error) }));
-      }));
-    }
+    return opens;
   }
 
   /** Resolves the open row of `subjectKey`, when there is one, as `by` (`resolution` says how); true when one closed. */
@@ -1771,12 +1885,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Every open Needs-you row, oldest first, with who it is for; the caller filters by the reader. */
   openAttention(): AttentionRecord[] {
-    return this.ctx.storage.sql.exec<{ id: string; project_id: string; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind = 'automation' ORDER BY created_at, id",
-    ).toArray().map((row) => ({
-      id: row.id, kind: 'automation', projectId: row.project_id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
-      count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)), automation: automationAttentionSchema.parse(JSON.parse(row.detail_json)),
-    }));
+    return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot') ORDER BY created_at, id",
+    ).toArray().map((row): AttentionRecord => {
+      const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
+      const detail: unknown = JSON.parse(row.detail_json);
+      return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
+    });
   }
 
   /** Tells the account's open tabs to read Needs you again. */
@@ -3748,6 +3863,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Forwards the audit outbox, advances provider logins, and sets the next alarm while either has work left. */
   async alarm(): Promise<void> {
     await this.forwardAudit();
+    const bots = await this.advanceBlockedBots();
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -3762,7 +3878,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       const config = this.config();
       const pending = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
-      let next = Infinity;
+      let next = bots;
       for (const row of pending) {
         if (row.status === 'busy') { next = Math.min(next, Date.now() + 30_000); continue; }
         if (isUpstreamOAuthProvider(row.provider)) { next = Math.min(next, Date.now() + 20_000, row.expires_at); continue; }

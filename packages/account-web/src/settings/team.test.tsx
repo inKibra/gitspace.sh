@@ -196,6 +196,47 @@ it('removes an Owner only after their name is typed and the viewer’s passkey',
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('2 devices and 1 passkey revoked');
 });
 
+/** Release bot, sponsored by Ben. */
+const releaseBot: PersonView = {
+  ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: '', sponsor: { principalId: 'ben', name: 'Ben Ortiz' }, blocked: null },
+};
+
+it('demotes a sponsor to Member only after saying where each bot goes: to an Owner or Admin, the viewer first, or blocked', async () => {
+  await open('ada', 'owner', [ada, ben, cleo, person('dana', 'Dana Hill', 'admin'), releaseBot]);
+  rpc.setAccountRole.mockResolvedValue(ok({ ...ben, accountRole: 'member' }));
+  await click(byLabel('Account role for Ben Ortiz'));
+  await click(option('Member'));
+  expect(document.body.querySelector('[data-bot-hand-over]')?.textContent).toContain('Ben sponsors Release bot. A bot’s sponsor must be an Admin or Owner');
+  await click(byLabel('New sponsor for Release bot'));
+  expect([...document.body.querySelectorAll('[role="option"]')].map((entry) => entry.textContent).slice(-3)).toEqual(['Ada Vance (you) · Owner', 'Dana Hill · Admin', 'Block it']);
+  await click(option('Block it'));
+  await click(button('Change Ben to Member'));
+  expect(rpc.setAccountRole).toHaveBeenCalledWith({ principalId: 'ben', accountRole: 'member', handBotsTo: { 'b-release': 'block' } });
+  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Release bot is blocked until an Admin or Owner takes it over.');
+});
+
+it('removes a sponsor with a Bots step that hands each bot on, and asks nothing about bots of someone who sponsors none', async () => {
+  await open('ada', 'owner', [ada, ben, cleo, releaseBot]);
+  rpc.remove.mockResolvedValue(ok({ principalId: 'ben', revokedDevices: 1, revokedPasskeys: 1 }));
+  await click(byLabel('Remove Ben Ortiz'));
+  await click(button('Next'));
+  expect(document.body.querySelector('[data-bot-hand-over]')?.textContent).toContain('Release bot');
+  await click(button('Next'));
+  await type('Type Ben to confirm', 'ben');
+  await click(button('Remove Ben'));
+  expect(rpc.remove).toHaveBeenCalledWith({ principalId: 'ben', handBotsTo: { 'b-release': 'ada' } });
+  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Release bot is now sponsored by Ada Vance.');
+
+  await click(button('Done'));
+  await click(byLabel('Remove Cleo Park'));
+  await click(button('Next'));
+  expect(document.body.querySelector('[data-bot-hand-over]')).toBeNull();
+  rpc.remove.mockResolvedValue(ok({ principalId: 'cleo', revokedDevices: 0, revokedPasskeys: 1 }));
+  await type('Type Cleo to confirm', 'cleo');
+  await click(button('Remove Cleo'));
+  expect(rpc.remove).toHaveBeenLastCalledWith({ principalId: 'cleo' });
+});
+
 it('refuses a public email provider before sending, and shows the server’s refusal of a domain as is', async () => {
   await open('ada', 'owner', [ada], 'invites');
   await click(button('Add domain'));

@@ -644,7 +644,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'bot.update': said = `Edited ${subject}`; break;
     case 'bot.reassign': {
       const to = text(detail, 'to');
-      said = `${to === entry.actor ? `Took over ${subject} as sponsor` : `Reassigned ${subject} to ${names.person(to)} as sponsor`}${text(detail, 'from') ? '' : ' · its sign-ins work again'}`;
+      said = `${to === entry.actor ? `Took over ${subject} as sponsor` : `Reassigned ${subject} to ${names.person(to)} as sponsor`}${text(detail, 'from') ? '' : text(detail, 'signIns') === 'expired' ? ' · its sign-ins had expired' : ' · its sign-ins work again'}`;
       break;
     }
     case 'bot.block': said = `Blocked ${possessive(subject)} sign-ins: its sponsor ${names.person(text(detail, 'from'))} ${text(detail, 'reason') === 'left' ? 'left the team' : 'lost Admin'}`; break;

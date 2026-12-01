@@ -30,12 +30,14 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
 /** A row no one workspace owns: a machine that should be online and is not, an object the storage watchdog stopped
  * or flagged (one row per object, its newest incident with how many are open, about the workspace or project the
  * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
- * failing automation; the server has already chosen who sees it). An alert whose newest occurrence is over two days
- * old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
+ * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; the server has
+ * already chosen who sees it). An alert whose newest occurrence is over two days old is `stale`: folded and not
+ * counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
   | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
-  | { key: string; kind: 'automation'; projectId: string; item: NeedsYouItem; stale: false };
+  | { key: string; kind: 'automation'; projectId: string; item: Extract<NeedsYouItem, { kind: 'automation' }>; stale: false }
+  | { key: string; kind: 'bot'; projectId: null; item: Extract<NeedsYouItem, { kind: 'bot' }>; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -178,9 +180,10 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     const paused = open.some(incident => incident.kind === 'quarantine');
     return [{ key: `incident:${newest.objectId}`, kind: 'incident', ...place, incident: newest, count: open.length, paused, stale: !paused && !fresh(newest.at, now) }];
   }).sort((left, right) => right.incident.at.localeCompare(left.incident.at));
-  const automations = sources.needsYou.items.filter(item => inScope(scope, item.projectId))
-    .map((item): AccountItem => ({ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }));
-  return [...incidents.filter(item => item.paused), ...machines, ...automations, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  const serverRows = sources.needsYou.items.flatMap((item): AccountItem[] => item.kind === 'bot'
+    ? [{ key: `needs-you:${item.id}`, kind: 'bot', projectId: null, item, stale: false }]
+    : inScope(scope, item.projectId) ? [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }] : []);
+  return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }
 
 /** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its

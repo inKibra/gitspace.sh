@@ -136,3 +136,8 @@ export async function clearNotice(noticeId: number): Promise<void> {
 export async function retryAutomationRun(projectId: string, runId: string): Promise<void> {
   await done(rpcClient.automations.retryRun({ projectId, runId }));
 }
+
+/** Makes `sponsorId` the sponsor of the blocked bot `botId`: it is unblocked and its row resolves. */
+export async function takeOverBot(botId: string, sponsorId: string): Promise<void> {
+  await done(rpcClient.bots.reassign({ principalId: botId, sponsorId }));
+}

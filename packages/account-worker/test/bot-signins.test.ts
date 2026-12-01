@@ -235,8 +235,8 @@ it('makes a client secret with a passkey naming the bot; client_credentials give
   ]);
 });
 
-it('keeps a bot’s client working when its sponsor is removed, and refuses a blocked bot’s sign-ins while listing them', async () => {
-  const [owner, admin] = await Promise.all([caller('owner'), caller('admin')]);
+it('keeps a bot’s client working when its sponsor is removed and hands it over, blocks it when they don’t, and lists it until it is taken over', async () => {
+  const [owner, admin, heir] = await Promise.all([caller('owner'), caller('admin'), caller('admin')]);
   const projectId = await project();
   const bot = await releaseBot(owner, admin.principalId, projectId, 'engineer');
   const invite = invitation(admin, bot, { kind: 'project', projectId }, ['rpc.read'], 'release-ci');
@@ -244,14 +244,18 @@ it('keeps a bot’s client working when its sponsor is removed, and refuses a bl
     await recoveryProof(admin, { purpose: 'bot.client-secret', targets: [bot, invite.invite.inviteId] })));
   const clientId = created.connections[0]?.clientId ?? '';
   const credentials = () => token({ grant_type: 'client_credentials', client_id: clientId, client_secret: created.token ?? '' });
+  const remove = async (principalId: string, handBotsTo: Record<string, string>) => vault().removePrincipal({
+    principalId, handBotsTo, actor: { principalId: owner.principalId, deviceId: owner.deviceId, stepUp: await recoveryProof(owner, { purpose: 'team.person.remove', targets: [principalId] }) },
+  });
 
-  // The Admin who signed it is removed, and their browsers revoked: the bot's client is anchored on the bot, not on them.
-  const removed = await vault().removePrincipal({ principalId: admin.principalId, actor: { principalId: owner.principalId, deviceId: owner.deviceId, stepUp: await recoveryProof(owner, { purpose: 'team.person.remove', targets: [admin.principalId] }) } });
-  expect(removed).toMatchObject({ status: 'ok', value: { revokedDevices: 1 } });
+  // The Admin who signed it is removed, handing it to another Admin, and their browsers revoked: the bot's client is
+  // anchored on the bot, not on them.
+  expect(await remove(admin.principalId, { [bot]: heir.principalId })).toMatchObject({ status: 'ok', value: { revokedDevices: 1 } });
   expect(await credentials()).toMatchObject({ status: 200, json: { scope: 'rpc.read' } });
 
-  // A bot with no sponsor is blocked: no token, nothing new made, and no "Connect as"; its sign-ins stay listed.
-  await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec('UPDATE principals SET sponsor_principal = NULL WHERE principal_id = ?', bot); });
+  // Its new sponsor is removed without handing it on: it is blocked. No token, nothing new made, and no "Connect as";
+  // its sign-ins stay listed.
+  expect(await remove(heir.principalId, {})).toMatchObject({ status: 'ok' });
   invalidateDeviceAuthority();
   expect(await credentials()).toMatchObject({ status: 400, json: { error: 'invalid_grant' } });
   const listed = accepted(await signIns(owner, 'status', bot));
@@ -261,6 +265,11 @@ it('keeps a bot’s client working when its sponsor is removed, and refuses a bl
     .toMatchObject({ status: 'error', error: { code: 'BOT_BLOCKED', message: 'Release bot’s sign-ins are blocked until an Admin or Owner takes it over' } });
   const request = await connectionRequest();
   expect(mcpOAuthConsentViewSchema.parse((await consent(owner, 'view', { requestId: request.requestId })).json.value).bots?.map((entry) => entry.principalId)).not.toContain(bot);
+
+  // The Owner takes it over: the same client works again.
+  await rpc(owner, 'bots.reassign', { principalId: bot, sponsorId: owner.principalId });
+  invalidateDeviceAuthority();
+  expect(await credentials()).toMatchObject({ status: 200, json: { scope: 'rpc.read' } });
 });
 
 it('admits a bot-anchored client only through the vault’s own sign-in paths, and only for a manager', async () => {

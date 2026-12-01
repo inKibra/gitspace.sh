@@ -16,8 +16,9 @@ const rpc = vi.hoisted(() => ({
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
+  reassign: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun } } }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { reassign: rpc.reassign } } }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -266,6 +267,25 @@ it('shows a failing automation with who enabled it and counts it; Run again runs
   expect(container.textContent).toContain('Running again · Nightly triage');
   await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
   expect(rpc.retryRun).toHaveBeenCalledExactlyOnceWith({ projectId: 'crumb', runId: 'run-9' });
+});
+
+it('shows a blocked bot in every project’s scope, says why and when its sign-ins expire, and Take it over makes the viewer its sponsor after Undo runs out', async () => {
+  const bot = { principalId: 'b-release', name: 'Release bot', formerSponsor: { principalId: 'p-theo', name: 'Theo' }, reason: 'lost Admin' as const, blockedAt: minutesAgo(60), expiresAt: '2026-12-23T11:00:00.000Z' };
+  const blocked = { id: 'row-3', kind: 'bot' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, bot: { ...bot, stage: 'blocked' as const } };
+  const value = sources([], { viewer: 'p-maya', needsYou: { items: [blocked], notices: [] } });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-3"]')?.textContent;
+  expect(card).toContain('Release bot is blocked');
+  expect(card).toContain('Account · bots · its sponsor Theo lost Admin · its sign-ins are refused and expire Dec 23');
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+
+  act(() => button('Take it over').click());
+  expect(container.textContent).toContain('Taking it over · Release bot');
+  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
+  expect(rpc.reassign).toHaveBeenCalledExactlyOnceWith({ principalId: 'b-release', sponsorId: 'p-maya' });
+
+  render(sources([], { viewer: 'p-maya', needsYou: { items: [{ ...blocked, id: 'row-4', bot: { ...bot, stage: 'expired' } }], notices: [] } }), <AccountRows scope={null} onOpen={() => {}} />);
+  expect(container.querySelector('[data-needs-you="row-4"]')?.textContent).toContain('its sign-ins expired Dec 23');
 });
 
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {

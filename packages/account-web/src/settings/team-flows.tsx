@@ -56,17 +56,60 @@ export function useConfirmedChange(action: StepUpAction | null, send: (proof: st
   };
 }
 
+/** The active bots someone sponsors, the Owners and Admins who may take them (the viewer first), and where each goes
+ * (`plan`): an heir's principal id, or `block`. */
+interface BotHandOverState {
+  heirs: readonly PersonView[];
+  sponsored: readonly PersonView[];
+  plan: Readonly<Record<string, string>>;
+  setPlan(plan: Readonly<Record<string, string>>): void;
+  viewerId: string;
+}
+function useBotHandOver(person: PersonView, people: readonly PersonView[], viewerId: string): BotHandOverState {
+  const heirs = people.filter((entry) => entry.kind === 'person' && entry.status === 'active' && entry.accountRole !== 'member' && entry.principalId !== person.principalId)
+    .toSorted((left, right) => Number(right.principalId === viewerId) - Number(left.principalId === viewerId));
+  const [sponsored] = useState(() => people.filter((entry) => entry.kind === 'bot' && entry.status === 'active' && entry.bot?.sponsor?.principalId === person.principalId));
+  const [plan, setPlan] = useState<Readonly<Record<string, string>>>(() => Object.fromEntries(sponsored.map((bot) => [bot.principalId, heirs[0]?.principalId ?? 'block'])));
+  return { heirs, sponsored, plan, setPlan, viewerId };
+}
+
+/** Where each bot `first` sponsors goes: to an Owner or Admin, so it keeps working, or blocked. */
+function BotHandOver({ first, handOver }: { first: string; handOver: BotHandOverState }) {
+  const { heirs, sponsored, plan, setPlan, viewerId } = handOver;
+  const one = sponsored.length === 1;
+  return <div className="flex flex-col gap-2" data-bot-hand-over="">
+    <Hint>{first} sponsors {sponsored.map(personName).join(', ')}. A bot’s sponsor must be an Admin or Owner: hand {one ? 'it' : 'each'} to one and it keeps working, or block it. A blocked bot’s sign-ins are kept and refused until an Admin or Owner takes it over; they expire 30 days after.</Hint>
+    {sponsored.map((bot) => <div key={bot.principalId} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{personName(bot)}</span>
+      <Select value={plan[bot.principalId] ?? 'block'} onValueChange={(value) => { if (value) setPlan({ ...plan, [bot.principalId]: value }); }}><SelectTrigger aria-label={`New sponsor for ${personName(bot)}`} /><SelectContent>
+        {heirs.map((heir, index) => <SelectItem key={heir.principalId} value={heir.principalId} index={index}>{`${personName(heir)}${heir.principalId === viewerId ? ' (you)' : ''} · ${accountRoleName(heir.accountRole)}`}</SelectItem>)}
+        <SelectItem value="block" index={heirs.length}>Block it</SelectItem>
+      </SelectContent></Select>
+    </div>)}
+  </div>;
+}
+
+/** What became of each bot in `handOver`, for the success line; empty when there were none. */
+function handOverLine({ heirs, sponsored, plan }: BotHandOverState): string {
+  return sponsored.map((bot) => {
+    const heir = heirs.find((entry) => entry.principalId === plan[bot.principalId]);
+    return heir ? ` ${personName(bot)} is now sponsored by ${personName(heir)}.` : ` ${personName(bot)} is blocked until an Admin or Owner takes it over.`;
+  }).join('');
+}
+
 /** Changing someone's account role. A promotion says what they gain, a demotion what they lose; a promotion and any
- * Owner's change take the viewer's passkey. */
-export function RoleChangeDialog({ person, to, onClose, onChanged }: { person: PersonView; to: AccountRole; onClose(): void; onChanged(): void }) {
+ * Owner's change take the viewer's passkey. Someone made Member hands each bot they sponsor to an Owner or Admin, or
+ * has it blocked. */
+export function RoleChangeDialog({ person, to, people, viewerId, onClose, onChanged }: { person: PersonView; to: AccountRole; people: readonly PersonView[]; viewerId: string; onClose(): void; onChanged(): void }) {
   const from = person.accountRole;
   const name = personName(person);
   const first = firstName(person);
   const stepUp = accountChangeNeedsStepUp({ current: from, next: to });
   const promotion = ACCOUNT_ROLES.indexOf(to) < ACCOUNT_ROLES.indexOf(from);
+  const handOver = useBotHandOver(person, people, viewerId);
+  const losing = to === 'member' && handOver.sponsored.length > 0;
   const [changed, setChanged] = useState(false);
   const change = useConfirmedChange(stepUp ? { purpose: 'team.account-role.set', targets: [person.principalId, to] } : null, async (proof) => {
-    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.setAccountRole({ principalId: person.principalId, accountRole: to });
+    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.setAccountRole({ principalId: person.principalId, accountRole: to, ...(losing ? { handBotsTo: handOver.plan } : {}) });
     if (result.status === 'error') return refusalOf(result.error, 'Change account role');
     setChanged(true);
     onChanged();
@@ -82,10 +125,11 @@ export function RoleChangeDialog({ person, to, onClose, onChanged }: { person: P
       <Button variant="secondary" onClick={onClose} disabled={change.busy}>Cancel</Button>
       <Button variant="primary" leadingIcon={stepUp ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>{stepUp ? `${label} with passkey` : label}</Button>
     </>}>
-    {changed ? <FlowSuccess title="Saved and recorded">{name}’s account role is {accountRoleName(to)} (was {accountRoleName(from)}).</FlowSuccess> : <>
+    {changed ? <FlowSuccess title="Saved and recorded">{name}’s account role is {accountRoleName(to)} (was {accountRoleName(from)}).{losing ? handOverLine(handOver) : ''}</FlowSuccess> : <>
       {promotion
         ? <Facts title={`What ${first} gains`} items={[...gained, ...(to === 'owner' ? ['Lead in every project, including ones made later'] : []), ...(to === 'admin' ? ['Sees only projects they’re a member of; joins others with Join project, which is recorded'] : [])]} />
         : <Facts title={`What ${first} loses`} items={[...lost, ...(from === 'owner' ? ['Lead in every project: they keep only their own memberships'] : [])]} />}
+      {losing ? <BotHandOver first={first} handOver={handOver} /> : null}
       {stepUp ? <Hint>{label} needs your passkey.</Hint> : null}
       {change.prompt}
       {change.error ? <FlowError>{change.error}</FlowError> : null}
@@ -93,34 +137,36 @@ export function RoleChangeDialog({ person, to, onClose, onChanged }: { person: P
   </FlowDialog>;
 }
 
-const REMOVE_STEPS = ['What happens', 'Confirm'] as const;
-
-/** Removing a person: what ends, then their first name typed to confirm; removing an Owner takes the viewer's passkey. */
-export function RemovePersonFlow({ person, onClose, onChanged }: { person: PersonView; onClose(): void; onChanged(): void }) {
+/** Removing a person: what ends, where each bot they sponsor goes (when they sponsor any), then their first name typed
+ * to confirm; removing an Owner takes the viewer's passkey. */
+export function RemovePersonFlow({ person, people, viewerId, onClose, onChanged }: { person: PersonView; people: readonly PersonView[]; viewerId: string; onClose(): void; onChanged(): void }) {
   const name = personName(person);
   const first = firstName(person);
   const stepUp = accountChangeNeedsStepUp({ current: person.accountRole, next: 'removed' });
+  const handOver = useBotHandOver(person, people, viewerId);
+  const steps = handOver.sponsored.length ? ['What happens', 'Bots', 'Confirm'] : ['What happens', 'Confirm'];
+  const confirming = steps.length - 1;
   const [step, setStep] = useState(0);
   const [typed, setTyped] = useState('');
   const [line, setLine] = useState<string | null>(null);
   const change = useConfirmedChange(stepUp ? { purpose: 'team.person.remove', targets: [person.principalId] } : null, async (proof) => {
-    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.remove({ principalId: person.principalId });
+    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.remove({ principalId: person.principalId, ...(handOver.sponsored.length ? { handBotsTo: handOver.plan } : {}) });
     if (result.status === 'error') return refusalOf(result.error, 'Remove person');
-    setLine(`${result.value.revokedDevices} ${result.value.revokedDevices === 1 ? 'device' : 'devices'} and ${result.value.revokedPasskeys} ${result.value.revokedPasskeys === 1 ? 'passkey' : 'passkeys'} revoked. History keeps ${first}’s name.`);
+    setLine(`${result.value.revokedDevices} ${result.value.revokedDevices === 1 ? 'device' : 'devices'} and ${result.value.revokedPasskeys} ${result.value.revokedPasskeys === 1 ? 'passkey' : 'passkeys'} revoked. History keeps ${first}’s name.${handOverLine(handOver)}`);
     onChanged();
     return null;
   });
   const next = () => {
-    if (step === 0) { setStep(1); return; }
+    if (step < confirming) { setStep(step + 1); return; }
     if (typed.trim().toLowerCase() !== first.toLowerCase()) { change.setError(`Type ${first} to confirm.`); return; }
     change.confirm();
   };
-  return <FlowDialog id="remove-person" steps={REMOVE_STEPS} step={step} done={line !== null} onClose={onClose}
+  return <FlowDialog id="remove-person" steps={steps} step={step} done={line !== null} onClose={onClose}
     title={line ? `${name} removed` : `Remove ${name}`}
     description={line ? undefined : 'Their user in this team ends. If they’re in other teams, those users are untouched.'}
     footer={line ? done(onClose) : <>
-      {step > 0 ? <Button variant="ghost" onClick={() => { change.setError(null); setStep(0); }} disabled={change.busy}>Back</Button> : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
-      <Button variant="primary" onClick={next} loading={change.busy} disabled={change.busy || (step === 1 && !change.ready)}>{step === 0 ? 'Next' : stepUp ? `Remove ${first} with passkey` : `Remove ${first}`}</Button>
+      {step > 0 ? <Button variant="ghost" onClick={() => { change.setError(null); setStep(step - 1); }} disabled={change.busy}>Back</Button> : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
+      <Button variant="primary" onClick={next} loading={change.busy} disabled={change.busy || (step === confirming && !change.ready)}>{step < confirming ? 'Next' : stepUp ? `Remove ${first} with passkey` : `Remove ${first}`}</Button>
     </>}>
     {line ? <FlowSuccess title="Removed and recorded">{line}</FlowSuccess> : null}
     {!line && step === 0 ? <Facts title="What happens" items={[
@@ -128,7 +174,8 @@ export function RemovePersonFlow({ person, onClose, onChanged }: { person: Perso
       `${first}’s pending invitations are cancelled.`,
       `${first}’s row stays, so prompts, comments, approvals, commits and the audit log keep their name.`,
     ]} /> : null}
-    {!line && step === 1 ? <>
+    {!line && step > 0 && step < confirming ? <BotHandOver first={first} handOver={handOver} /> : null}
+    {!line && step === confirming ? <>
       <Field label={`Type ${first} to confirm`} value={typed} onChange={(value) => { setTyped(value); change.setError(null); }} placeholder={first} onEnter={next} />
       {stepUp ? <Hint>Removing an Owner needs your passkey.</Hint> : null}
       {change.prompt}
