@@ -483,9 +483,13 @@ function environmentRevisionOf(row: EnvironmentRevisionRow): EnvironmentRevision
   });
 }
 
+/** The Environment's one state row. Not `environment_state`: older project objects still hold a per-workspace table of
+ * that name, which `exportEnvironment` reads until the workspace objects have taken it. */
+export const ENVIRONMENT_REVISION_STATE = 'environment_revision_state';
+
 /** Retires the repository's lifecycle scripts once, at the first revision saved or approved, unless the import's
  * proposal is still open: deciding that proposal comes first (ENVIRONMENT-DESIGN §9). */
-const RETIRE_LIFECYCLE = "UPDATE environment_state SET lifecycle_retired_at=? WHERE id=1 AND lifecycle_retired_at IS NULL AND import_state<>'proposed'";
+const RETIRE_LIFECYCLE = `UPDATE ${ENVIRONMENT_REVISION_STATE} SET lifecycle_retired_at=? WHERE id=1 AND lifecycle_retired_at IS NULL AND import_state<>'proposed'`;
 
 /** A revision write's result: the revision it wrote, or why it wrote nothing. */
 export type EnvironmentRevisionChange = { revision: EnvironmentRevision } | { refused: string };
@@ -1871,14 +1875,14 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           decided_at INTEGER,
           decline_reason TEXT
         );
-        CREATE TABLE IF NOT EXISTS environment_state(
+        CREATE TABLE IF NOT EXISTS ${ENVIRONMENT_REVISION_STATE}(
           id INTEGER PRIMARY KEY CHECK(id=1),
           import_state TEXT NOT NULL CHECK(import_state IN ('pending','proposed','done','nothing-found')),
           imported_commit TEXT,
           imported_at INTEGER,
           lifecycle_retired_at INTEGER
         );
-        INSERT OR IGNORE INTO environment_state(id,import_state) VALUES(1,'pending');
+        INSERT OR IGNORE INTO ${ENVIRONMENT_REVISION_STATE}(id,import_state) VALUES(1,'pending');
       `);
       this.ctx.storage.sql.exec('DROP TABLE IF EXISTS lfs_origin_confirmations');
       // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the QA items this log kept are dropped (exported once
@@ -2627,7 +2631,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspaces');
     this.ctx.storage.sql.exec('DELETE FROM project_mcp_grants');
     this.ctx.storage.sql.exec('DELETE FROM environment_revisions');
-    this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='pending',imported_commit=NULL,imported_at=NULL,lifecycle_retired_at=NULL");
+    this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='pending',imported_commit=NULL,imported_at=NULL,lifecycle_retired_at=NULL`);
     this.ctx.storage.sql.exec(
       'UPDATE project SET lifecycle=?,revision=revision+1,archived_at=NULL,updated_at=?',
       'deleting', new Date().toISOString(),
@@ -3175,7 +3179,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
    * number. */
   environmentRevisions(): EnvironmentRevisionsView {
     const revisions = this.ctx.storage.sql.exec<EnvironmentRevisionRow>('SELECT * FROM environment_revisions ORDER BY n DESC').toArray().map(environmentRevisionOf);
-    const state = this.ctx.storage.sql.exec<{ import_state: string; lifecycle_retired_at: number | null }>('SELECT import_state,lifecycle_retired_at FROM environment_state WHERE id=1').one();
+    const state = this.ctx.storage.sql.exec<{ import_state: string; lifecycle_retired_at: number | null }>(`SELECT import_state,lifecycle_retired_at FROM ${ENVIRONMENT_REVISION_STATE} WHERE id=1`).one();
     return {
       current: revisions.find((revision) => revision.state === 'saved') ?? null, revisions,
       importState: EnvironmentImportStateSchema.parse(state.import_state), lifecycleRetiredAt: state.lifecycle_retired_at,
@@ -3265,7 +3269,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         "UPDATE environment_revisions SET n=?,state='saved',snapshot_json=?,decided_by=?,decided_at=? WHERE n=?",
         number, JSON.stringify(snapshot), by, at, n,
       );
-      if (proposal.source === 'import') this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='done' WHERE id=1");
+      if (proposal.source === 'import') this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='done' WHERE id=1`);
       this.ctx.storage.sql.exec(RETIRE_LIFECYCLE, at);
       return this.environmentRevision(number)!;
     }) };
@@ -3278,7 +3282,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     if (!reason.trim()) return { refused: 'Say why, so the proposer knows what to change' };
     return { revision: this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("UPDATE environment_revisions SET state='declined',decided_by=?,decided_at=?,decline_reason=? WHERE n=?", by, Date.now(), reason.trim(), n);
-      if (proposal.source === 'import') this.ctx.storage.sql.exec("UPDATE environment_state SET import_state='done' WHERE id=1");
+      if (proposal.source === 'import') this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='done' WHERE id=1`);
       return this.environmentRevision(n)!;
     }) };
   }

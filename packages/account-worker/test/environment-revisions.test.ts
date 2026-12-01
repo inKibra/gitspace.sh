@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
+import { ENVIRONMENT_REVISION_STATE, ProjectAuthorityDO } from '../src/project-authority.js';
 
 const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write'];
 
@@ -61,10 +62,31 @@ const view = async (caller: Caller, path: string, input: unknown) => {
 };
 const snapshot = (instructions: string, profiles: string[] = []): EnvironmentSnapshot => ({ instructions, profiles, browser: { origins: [] } });
 const setImportState = (authority: DurableObjectStub, state: string) => runInDurableObject(authority, (_instance, storage) => {
-  storage.storage.sql.exec('UPDATE environment_state SET import_state=? WHERE id=1', state);
+  storage.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state=? WHERE id=1`, state);
 });
 
 describe('environment revisions', () => {
+  it('starts on a project object that still holds the legacy per-workspace environment_state table, and leaves its rows readable', async () => {
+    const { projectId, authority } = await project();
+    const lead = await person(projectId, 'lead');
+    const legacy = JSON.stringify({ revision: 3, spaceId: `${projectId}-legacy` });
+    const exported = await runInDurableObject(authority, async (_instance, state) => {
+      // The object as an earlier release left it: no revision tables, and the workspace environment it still holds.
+      state.storage.sql.exec(`
+        DROP TABLE environment_revisions;
+        DROP TABLE ${ENVIRONMENT_REVISION_STATE};
+        CREATE TABLE environment_state(space_id TEXT PRIMARY KEY,data TEXT NOT NULL);
+        CREATE TABLE lifecycle_runs(id TEXT PRIMARY KEY,space_id TEXT NOT NULL,scope TEXT NOT NULL,data TEXT NOT NULL);
+      `);
+      state.storage.sql.exec('INSERT INTO environment_state(space_id,data) VALUES(?,?)', `${projectId}-legacy`, legacy);
+      const restarted = new ProjectAuthorityDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      return restarted.exportEnvironment(`${projectId}-legacy`);
+    });
+    expect(exported.state).toBe(legacy);
+    expect(await view(lead, 'environment.revisions.list', { projectId })).toEqual({ current: null, revisions: [], importState: 'pending', lifecycleRetiredAt: null });
+  });
+
   it('lets a Lead save the next revision, refuses a stale one, and refuses others with the action they lack', async () => {
     const { projectId, name } = await project();
     const [lead, engineer, outsider] = await Promise.all([person(projectId, 'lead'), person(projectId, 'engineer'), person(projectId, null)]);
