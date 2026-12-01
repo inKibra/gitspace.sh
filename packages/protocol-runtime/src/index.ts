@@ -1,5 +1,6 @@
 export * from './base.js';
 export type { RuntimeGitCheckpoint } from './git-checkpoint.js';
+export * from './workspace-state.js';
 export * from './workspace-controls.js';
 export * from './attachment-controls.js';
 export * from './session-controls.js';

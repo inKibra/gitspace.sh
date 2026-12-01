@@ -3,6 +3,7 @@ export * from './sqlite.js';
 export * from './attachments.js';
 export * from './artifacts.js';
 export * from './cloud-files.js';
+export * from './workspace-state.js';
 export * from './cloud-search-index.js';
 export * from './tool-results.js';
 export { GitDiscoveryError, gitAuthorizationHeaders, readAdvertisedRefs, type GitHttpAuth } from './artifacts-snapshot.js';
