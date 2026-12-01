@@ -92,8 +92,12 @@ test('a new checkout borrows objects from its project\'s base checkout first, th
     expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(join(root('sibling'), '.git'));
     await rm(join(root('sibling'), '.git'), { recursive: true });
     expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(cache);
-    // The cache holds the `origin` repository only.
+    // Another repository borrows from a checkout of that repository before any origin cache.
     expect(await findObjectDonor(journal, local, 'tools', cache)).toBe(join(root('tools'), '.git'));
+    // A repository other than the first, which no checkout here holds, borrows from the cache of its own origin.
+    const docsCache = join(directory, 'origins', 'project', 'docs.git');
+    await mkdir(docsCache, { recursive: true });
+    expect(await findObjectDonor(journal, local, 'docs', docsCache)).toBe(docsCache);
   } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

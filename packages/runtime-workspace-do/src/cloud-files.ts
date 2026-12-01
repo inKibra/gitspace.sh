@@ -746,9 +746,11 @@ export class CloudFileStore {
           commit = this.storage.sql.exec<{ predecessor: string | null }>('SELECT predecessor FROM runtime_code_commits WHERE commit_id=?', commit).toArray()[0]?.predecessor ?? null;
         }
       }
+      // Each machine's base of every repository.
       for (const attachment of this.attachments.list()) {
-        const base = attachment.executionObservation?.materializedCommit;
-        if (attachment.state !== 'detached' && base) keep.add(base);
+        if (attachment.state === 'detached') continue;
+        const observation = attachment.executionObservation;
+        for (const base of [observation?.materializedCommit, ...Object.values(observation?.materializedCommits ?? {})]) if (base) keep.add(base);
       }
       const cutoff = now - HISTORY_KEPT_MS;
       this.storage.sql.exec(`DELETE FROM runtime_code_commits WHERE commit_id IN (SELECT commit_id FROM runtime_code_commits WHERE (recorded_at IS NULL OR recorded_at < ?) AND commit_id NOT IN (SELECT value FROM json_each(?)) LIMIT ${HISTORY_PRUNE_BATCH})`, cutoff, JSON.stringify([...keep]));

@@ -342,13 +342,16 @@ export const RuntimeEnvironmentArgumentsSchema = z.discriminatedUnion('method', 
   }),
 ]);
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git
- * credentials and publishes it to the project's cloud repository, for origins the cloud cannot read. */
+ * credentials and publishes it to the project's cloud repository, for origins the cloud cannot read. `repo` names the
+ * base workspace's repository whose origin and project repository are meant; absent, the first. */
 export const RuntimeImportRefArgumentsSchema = z.object({
   ref: z.string().max(512).regex(/^refs\/(?:(?:heads|tags)\/[^\0\s]+|pull\/[1-9][0-9]*\/head)$/u),
+  repo: z.string().min(1).optional(),
 }).strict();
 /** `publish_commit` runs on a workspace's own checkout: it publishes one commit to the workspace's cloud repository under
- * `refs/gitspace/commits/<commit>`, first fetching it from the checkout's origin by id when the checkout lacks it. */
-export const RuntimePublishCommitArgumentsSchema = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/u) }).strict();
+ * `refs/gitspace/commits/<commit>`, first fetching it from the checkout's origin by id when the checkout lacks it. `repo`
+ * names the workspace repository; absent, the first. */
+export const RuntimePublishCommitArgumentsSchema = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/u), repo: z.string().min(1).optional() }).strict();
 export const RuntimePublishCommitResultSchema = z.object({ ref: z.string().regex(/^refs\/gitspace\/commits\/[0-9a-f]{40}$/u), commit: z.string().regex(/^[0-9a-f]{40}$/u) }).strict();
 /** A machine's report that a workspace process it supervises exited, sent when its supervisor sees the exit. */
 export const RuntimeProcessExitedInputSchema = RuntimeIdentitySchema.extend({ daemon: DaemonSnapshotSchema.extend({ state: z.enum(['exited', 'failed']) }) }).strict();

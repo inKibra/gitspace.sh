@@ -23,6 +23,11 @@ export function checkpointRepositories(local: LocalAttachment): CheckoutReposito
   const list = workspaceRepositories(local);
   return list.map(repo => ({ repo, root: checkoutRootOf(list, local.rootPath, repo.repoId) }));
 }
+/** The `repoId` a repository of the checkout is keyed by where the first keeps the key it had before there were others
+ * (journal rows, origin grants, origin caches): absent for the first. */
+export function extraRepoId(local: LocalAttachment, target: Pick<CheckoutRepository, 'repo'>): string | undefined {
+  return workspaceRepositories(local)[0]?.repoId === target.repo.repoId ? undefined : target.repo.repoId;
+}
 const RowSchema = z.object({ payload: z.string() });
 
 /** The machine's local checkouts (one row per attachment), staged AST proposals, and the results of commands finished

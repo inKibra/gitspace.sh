@@ -533,6 +533,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     const conflicts = code?.conflicts ?? [];
     const cloud = { version: code?.worktreeCommit ?? null, conflicts };
     const machines = attachments.list().filter(item => item.state !== 'detached').map(item => {
+      // `code` and `cloud.version` are the first repository's, so `unapplied` compares the first repository's version.
       const materialized = item.executionObservation?.materializedCommit ?? null;
       return {
         machineId: item.machineId, attachmentId: item.attachmentId, generation: item.generation,

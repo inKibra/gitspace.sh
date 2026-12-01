@@ -5,8 +5,9 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeAttachmentLeaseSchema, RuntimeGitHubTokenInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeGitHubTokenInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { githubRepositoryOf, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
+import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { requireWorkspaceAccess } from './runtime-access.js';
@@ -61,13 +62,14 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
   return { operationId: operation.id };
 }
 
-/** How this machine's checkout reaches its project's origin, and the installation tokens it uses there. Authorized like
- * a checkout's repository lease: this machine's current attachment at its generation, never a detached one; pushing
- * (`write`) needs a ready one. An origin no installation covers is the account SSH key's, and gets no token. */
+/** How this machine's checkout reaches the origin of one of its workspace's repositories (`repoId`, else the first), and
+ * the installation tokens it uses there. Authorized like a checkout's repository lease: this machine's current
+ * attachment at its generation, never a detached one; pushing (`write`) needs a ready one. An origin no installation
+ * covers is the account SSH key's, and gets no token. */
 async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different account');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
-  const input = token ?? RuntimeAttachmentLeaseSchema.parse(payload);
+  const input = token ?? RuntimeOriginAccessInputSchema.parse(payload);
   if (input.machineId !== machine) throw new Error('Origin access target does not match the authenticated machine');
   const write = token?.access === 'write';
   const access = await requireWorkspaceAccess(env, userId, input, write);
@@ -77,10 +79,14 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
   if (write && attachment.state !== 'ready') throw new Error('This attachment cannot push to its origin');
   const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject();
   if (!project) throw new Error('Runtime project is unavailable');
-  const origin = project.repositoryReference === null ? null : await originAccess(env, project.repositoryReference);
+  const list = workspaceRepositories(access.workspace);
+  const repoId = input.repoId ?? list[0]?.repoId;
+  if (!list.some(repo => repo.repoId === repoId)) throw new Error(`Repository ${repoId} is not in the workspace`);
+  const reference = projectRepositories(project).find(entry => entry.id === repoId)?.url ?? null;
+  const origin = reference === null ? null : await originAccess(env, reference);
   if (!token) return origin?.kind === 'github-app' ? { kind: 'github-app', repository: origin.repository } : { kind: 'ssh' };
   if (origin?.kind !== 'github-app') {
-    const repository = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
+    const repository = reference === null ? null : githubRepositoryOf(reference);
     if (repository === null) throw new Error('This project\'s origin is not on GitHub, so no GitHub App token reaches it');
     throw new Error(`A GitHub App token for ${repository} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
   }

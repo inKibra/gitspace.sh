@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { normalizeRemoteRepositoryUrl } from '@gitspace/protocol';
+import { normalizeRemoteRepositoryUrl, projectRepositories, type ProjectRepository } from '@gitspace/protocol';
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsRefDivergedError, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { atomicJson } from './machine-update.js';
@@ -291,12 +291,13 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
 
 export interface ProjectCopyOptions {
   /** The project as the account holds it: its origin and base branch ('HEAD': the origin's default branch). */
-  project(projectId: string): Promise<{ repositoryReference: string | null; baseBranch: string } | null>;
-  /** This machine's data directory. Origin caches (`origins/<projectId>.git`) and each project's latest copy
+  project(projectId: string): Promise<{ repositoryReference: string | null; baseBranch: string; repositories?: readonly ProjectRepository[] } | null>;
+  /** This machine's data directory. Origin caches (`originCachePath`) and each project's latest copy
    * (`origins/<projectId>.copy.json`) live under it. */
   root: string;
-  /** Checkouts of the project on this machine, its base checkout first. */
-  checkouts(projectId: string): readonly string[];
+  /** The Git roots of the project repository `repoId` in the project's checkouts on this machine, its base checkout
+   * first. */
+  checkouts(projectId: string, repoId: string): readonly string[];
   /** How Git reaches an origin address with the account's shared git identity. */
   gitEnvironment(repositoryUrl: string): Record<string, string>;
   projectRepository: Pick<ArtifactsGitRemote, 'readRef' | 'publishRef' | 'advanceRef' | 'clearStaging'>;
@@ -340,15 +341,19 @@ const ProjectCopyRecordSchema = z.object({
   updatedAt: z.string(),
 });
 
-/** The cache of a project's origin under a machine's data directory (`ProjectCopyOptions.root`). */
-export function originCachePath(root: string, projectId: string): string {
-  return join(root, 'origins', `${projectId}.git`);
+/** The cache of the origin of a project's repository under a machine's data directory (`ProjectCopyOptions.root`):
+ * `origins/<projectId>.git` for the project's first repository (`repoId` absent), `origins/<projectId>/<repoId>.git`
+ * for another. */
+export function originCachePath(root: string, projectId: string, repoId?: string): string {
+  return repoId === undefined ? join(root, 'origins', `${projectId}.git`) : join(root, 'origins', projectId, `${repoId}.git`);
 }
 
 type RunningCopy = { view: ProjectCopyOperation; controller: AbortController; stopping: boolean; recorded: Promise<void>; done: Promise<void> };
 
 /**
- * The machine's project copies (`project.seed`): each runs in the background, one per project at a time, and its record
+ * The machine's project copies (`project.seed`) of the project's first repository: a project's other repositories are
+ * never copied through a machine (workspace creation refuses one the cloud cannot read), so the running copies are keyed
+ * by project. Each copy runs in the background, one per project at a time, and its record
  * (`origins/<projectId>.copy.json`) keeps its step, progress and outcome for `project.seedOperation`; the last
  * `KEPT_COPIES` copies that ended stay readable (`origins/<projectId>.copies.json`). A copy has no time limit; it fails
  * only after `stallMs` without progress. A machine stopping (a release update) leaves its running copies recorded as
@@ -541,7 +546,7 @@ export class ProjectCopies {
     const repositoryUrl = normalizeRemoteRepositoryUrl(project.repositoryReference.trim());
     const outcome = await seedProjectRepository({
       projectId, repositoryUrl, baseBranch: project.baseBranch === 'HEAD' ? null : project.baseBranch, cachePath,
-      checkouts: this.options.checkouts(projectId), verify, gitEnvironment: this.options.gitEnvironment(repositoryUrl),
+      checkouts: this.options.checkouts(projectId, projectRepositories(project)[0]!.id), verify, gitEnvironment: this.options.gitEnvironment(repositoryUrl),
       projectRepository: this.options.projectRepository, report, signal,
     });
     if (outcome.state === 'empty') throw new Error(`${project.repositoryReference} has no commits for GitSpace to copy yet: push a first commit to it, then copy again`);

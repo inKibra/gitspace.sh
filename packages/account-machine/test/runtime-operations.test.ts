@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import type { LifecycleRun, LifecycleRunRequest } from '@gitspace/protocol-environment';
 import { machineOperationalTools } from '../src/runtime-operations.js';
-import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
+import { ArtifactsGitRemote, type ArtifactsRepositoryBinding } from '../src/artifacts-git-remote.js';
+import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 
 function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(['git', ...args], { cwd, env: { ...Bun.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -200,5 +201,62 @@ test('publish_commit runs git in the first repository\'s root, not the workspace
     // The commit is in `web`, so it is published without reaching the origin.
     await operations.publish_commit!(dispatch, local, new AbortController().signal);
     expect(published).toEqual([join(workspace, 'web')]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('import_ref and publish_commit with `repo` act on that repository of a two-repository checkout, through its own origin', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'import-ref-repo-'));
+  try {
+    const base = join(root, 'base');
+    const tips: Record<string, string> = {};
+    for (const name of ['api', 'lib']) {
+      const origin = join(root, `${name}-origin`);
+      git(root, 'init', '-q', '-b', 'main', origin);
+      writeFileSync(join(origin, 'a.txt'), name);
+      git(origin, 'add', '.'); git(origin, 'commit', '-qm', name);
+      git(root, 'clone', '-q', origin, join(base, name));
+      git(origin, 'checkout', '-qb', 'staging');
+      writeFileSync(join(origin, 'a.txt'), `${name} staging`);
+      git(origin, 'commit', '-qam', 'staging');
+      tips[name] = git(origin, 'rev-parse', 'HEAD');
+    }
+    const published: Array<{ ref: string; commit: string; binding: ArtifactsRepositoryBinding; repositoryPath: string }> = [];
+    const reached: string[] = [];
+    const operations = machineOperationalTools({
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, get mcp() { return unexpected(); },
+      gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, binding: input.binding, repositoryPath: input.repositoryPath }); } },
+      originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; },
+    });
+    const attachment = RuntimeAttachmentSchema.parse({
+      projectId: 'project', workspaceId: 'project', attachmentId: 'cache', machineId: 'machine', generation: 1,
+      checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString(),
+    });
+    const repositories = [{ repoId: 'api', path: 'api' }, { repoId: 'lib', path: 'lib' }];
+    const local = { attachment, rootPath: base, executionSecret: 'secret', prerequisitesComplete: true, repositories };
+    const dispatch = (tool: string, args: Record<string, string>) => RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'project', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'c', conversationKind: 'main',
+      taskId: 't', requestId: 'r', attemptId: `${tool}:${JSON.stringify(args)}`, tool, args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const lib = join(base, 'lib');
+    const result = await operations.import_ref!(dispatch('import_ref', { ref: 'refs/heads/staging', repo: 'lib' }), local, new AbortController().signal);
+    expect(result).toEqual([{ type: 'text', text: JSON.stringify({ ref: 'refs/heads/staging', commit: tips.lib }) }]);
+    // lib's project repository is the base workspace's copy of lib, named with its workspace.
+    const libRepository = artifactsRepositoryOf(repositories, 'project', 'lib');
+    expect(published).toEqual([{ ref: 'refs/heads/staging', commit: tips.lib, binding: { projectId: 'project', repository: libRepository, workspaceId: 'project' }, repositoryPath: lib }]);
+    expect(reached).toEqual(['lib']);
+
+    // Without `repo`: the first repository, into `project-<projectId>`.
+    await operations.import_ref!(dispatch('import_ref', { ref: 'refs/heads/staging' }), local, new AbortController().signal);
+    expect(published[1]).toEqual({ ref: 'refs/heads/staging', commit: tips.api, binding: { projectId: 'project', repository: 'project-project' }, repositoryPath: join(base, 'api') });
+
+    // A commit only lib's origin holds: lib fetches it from there and publishes it into lib's repository.
+    const libOrigin = join(root, 'lib-origin');
+    writeFileSync(join(libOrigin, 'a.txt'), 'lib later');
+    git(libOrigin, 'commit', '-qam', 'later');
+    const later = git(libOrigin, 'rev-parse', 'HEAD');
+    await operations.publish_commit!(dispatch('publish_commit', { commit: later, repo: 'lib' }), local, new AbortController().signal);
+    expect(published[2]).toEqual({ ref: `refs/gitspace/commits/${later}`, commit: later, binding: { projectId: 'project', repository: libRepository, workspaceId: 'project' }, repositoryPath: lib });
+    expect(reached).toEqual(['lib', 'api', 'lib']);
+    await expect(operations.import_ref!(dispatch('import_ref', { ref: 'refs/heads/staging', repo: 'docs' }), local, new AbortController().signal)).rejects.toThrow('Repository docs is not in the workspace');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

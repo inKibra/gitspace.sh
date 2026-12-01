@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import type { z } from 'zod';
 import type { ControlOperation, GitIdentityDocument, UserSettings } from '@gitspace/protocol';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
-import type { LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepositories, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { SharedGitIdentityCoordinator, type GitIdentityCloud } from '../src/shared-git-identity.js';
 import { createGitHubCredentialHelper, type GitHubCheckoutAccess } from '../src/github-credential-helper.js';
 import { CloudControlError } from '../src/cloud-runtime-client.js';
@@ -181,6 +181,8 @@ async function coveredFixture() {
       requests.push({ operation, payload });
       if (operation === 'runtime.repository.originAccess' && payload.workspaceId === 'unreachable') throw new Error('The control request failed; try again');
       if (operation === 'runtime.repository.originAccess' && payload.workspaceId === 'paused') throw new CloudControlError('Storage quarantined since 2026-11-10T07:07:29.294Z: Runaway writes. Resume it to continue.', 'WORKSPACE_PAUSED');
+      // A workspace's `lib` repository has its own origin, which the App covers.
+      if (operation === 'runtime.repository.originAccess' && payload.repoId === 'lib') return schema.parse({ kind: 'github-app', repository: 'Owner/Lib' });
       if (operation === 'runtime.repository.originAccess') return schema.parse(state.covered ? { kind: 'github-app', repository: 'Owner/Repo' } : { kind: 'ssh' });
       if (operation === 'runtime.repository.githubToken') return schema.parse({ token: TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
       throw new Error(`Unexpected control operation ${operation}`);
@@ -195,6 +197,7 @@ async function coveredFixture() {
     local: async (key: string) => (await run(repository, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1),
     fill: (cwd: string, extra: Record<string, string> = {}) => run(cwd, ['credential', 'fill'], extra, 'protocol=https\nhost=github.com\npath=Owner/Repo.git\n\n'),
     tokenRequests: () => requests.filter(request => request.operation === 'runtime.repository.githubToken').map(request => request.payload),
+    accessRequests: () => requests.filter(request => request.operation === 'runtime.repository.originAccess').map(request => request.payload),
   };
 }
 
@@ -249,7 +252,7 @@ describe('checkout origin routes', () => {
     mkdirSync(unreachable);
     await f.run(unreachable, ['init', '-q']);
     f.state.held = [checkout(unreachable, 'ready', 3, 'unreachable'), ...f.state.held];
-    await expect(f.coordinator.apply(settings)).rejects.toThrow(`Git identity was not applied to 1 of 2 checkouts: ${unreachable}: The control request failed; try again`);
+    await expect(f.coordinator.apply(settings)).rejects.toThrow(`Git identity was not applied to 1 of 2 checkout repositories: ${unreachable}: The control request failed; try again`);
     expect(await f.local('remote.origin.url')).toEqual(['https://github.com/Owner/Repo.git']);
     expect(await f.local('user.email')).toEqual(['brad@example.com']);
   });
@@ -283,7 +286,7 @@ describe('checkout origin routes', () => {
     f.state.held = [checkout(f.repository, 'attaching')];
     const [held] = f.state.held;
     if (!held) throw new Error('The fixture holds no checkout');
-    const covered = await f.coordinator.originEnvironment(held);
+    const covered = await f.coordinator.originEnvironment(held, checkpointRepository(held));
     expect(covered.GIT_SSH_COMMAND).toBeUndefined();
     expect((await f.run(f.repository, ['remote', 'get-url', 'origin'], covered)).stdout.trim()).toBe('https://github.com/Owner/Repo.git');
     const filled = await f.fill(f.repository, covered);
@@ -292,7 +295,7 @@ describe('checkout origin routes', () => {
     expect(f.tokenRequests()).toEqual([expect.objectContaining({ generation: 3, access: 'read' })]);
 
     f.state.covered = false;
-    const uncovered = await f.coordinator.originEnvironment(held);
+    const uncovered = await f.coordinator.originEnvironment(held, checkpointRepository(held));
     expect(uncovered.GIT_SSH_COMMAND).toStartWith('ssh -i ');
     expect(Object.values(uncovered).some(value => value.includes('git-credential-github'))).toBe(false);
   });
@@ -308,6 +311,44 @@ describe('checkout origin routes', () => {
     f.state.held = [];
     expect((await f.fill(f.repository)).stdout).not.toContain('password=');
     expect(f.tokenRequests()).toEqual([]);
+  });
+
+  it('routes each repository of a two-repository workspace in its own root, by its own origin', async () => {
+    const f = await coveredFixture();
+    const workspace = join(f.root, 'workspace');
+    const api = join(workspace, 'api');
+    const lib = join(workspace, 'lib');
+    for (const [path, origin] of [[api, 'git@github.com:Owner/Repo.git'], [lib, 'git@github.com:Owner/Lib.git']]) {
+      if (!path || !origin) throw new Error('A repository of the fixture has no path or origin');
+      mkdirSync(path, { recursive: true });
+      await f.run(path, ['init', '-q']);
+      await f.run(path, ['remote', 'add', 'origin', origin]);
+    }
+    const held: LocalAttachment = { ...checkout(workspace), repositories: [{ repoId: 'api', path: 'api' }, { repoId: 'lib', path: 'lib' }] };
+    f.state.held = [held];
+    // `api` (the first) is reached with the account SSH key; `lib` is covered by the App.
+    f.state.covered = false;
+    await f.coordinator.apply(settings);
+    const local = async (cwd: string, key: string) => (await f.run(cwd, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1);
+    expect(await local(api, 'core.sshCommand')).toEqual([expect.stringMatching(/^ssh -i /u)]);
+    expect(await local(api, 'remote.origin.url')).toEqual(['git@github.com:Owner/Repo.git']);
+    expect(await local(api, 'credential.https://github.com.helper')).toEqual([]);
+    expect(await local(api, 'user.name')).toEqual(['Brad']);
+    expect(await local(lib, 'core.sshCommand')).toEqual([]);
+    expect(await local(lib, 'remote.origin.url')).toEqual(['https://github.com/Owner/Lib.git']);
+    expect(await local(lib, 'user.email')).toEqual(['brad@example.com']);
+    // The first repository's requests name no repository, as a one-repository checkout's do. Both are routed at once.
+    expect(new Set(f.accessRequests().map(request => request.repoId))).toEqual(new Set([undefined, 'lib']));
+
+    // lib's helper asks for a token for lib's origin; a transient fetch in lib runs with lib's helper.
+    expect((await f.fill(lib)).stdout).toContain(`password=${TOKEN}\n`);
+    const target = checkpointRepositories(held).find(entry => entry.repo.repoId === 'lib');
+    if (!target) throw new Error('The checkout has no lib repository');
+    const environment = await f.coordinator.originEnvironment(held, target);
+    expect(environment.GIT_SSH_COMMAND).toBeUndefined();
+    expect((await f.fill(lib, environment)).stdout).toContain(`password=${TOKEN}\n`);
+    const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3, repoId: 'lib', access: 'write' };
+    expect(f.tokenRequests()).toEqual([lease, lease]);
   });
 });
 

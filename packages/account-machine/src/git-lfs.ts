@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { streamBytes, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
-import type { LocalAttachment } from '@gitspace/runtime-machine';
+import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-machine';
 import { downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
 import { committedLfsInventory } from './git-lfs-inventory.js';
 import { cachedLfsObject, installLfsObject, verifiedLfsSource } from './git-lfs-cache.js';
@@ -12,7 +12,7 @@ import { cachedLfsObject, installLfsObject, verifiedLfsSource } from './git-lfs-
 /** Read-only access: restores and hydration can neither pin nor upload. */
 export type MachineGitLfs = {
   store: Pick<GitLfsStore, 'has' | 'get'>;
-  /** How the checkout this access was opened for reaches its origin: installation tokens or the account SSH key. */
+  /** How the repository this access was opened for reaches its origin: installation tokens or the account SSH key. */
   originEnvironment(): Promise<Record<string, string>>;
   canonicalOrigin?: string | null;
 };
@@ -21,10 +21,11 @@ export type MachineGitLfsPublication = Omit<MachineGitLfs, 'store'> & {
   store: GitLfsStore;
   releasePublication?(): Promise<void>;
 };
-/** Reads need only the checkout; protecting or uploading requires an explicit publication identity. */
+/** Reads need only the checkout's repository; protecting or uploading requires an explicit publication identity. Each
+ * repository of a checkout reaches its own origin (`target`). */
 export type MachineGitLfsAccess = {
-  read(checkout: LocalAttachment): Promise<MachineGitLfs>;
-  publish(checkout: LocalAttachment, publicationId: string): Promise<MachineGitLfsPublication>;
+  read(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineGitLfs>;
+  publish(checkout: LocalAttachment, publicationId: string, target: CheckoutRepository): Promise<MachineGitLfsPublication>;
 };
 /** Runs git in `root`; `signal` aborting kills it and rejects with the signal's reason. */
 async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {

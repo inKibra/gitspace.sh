@@ -11,6 +11,7 @@ import { runtimeMachineControl } from '../src/account-runtime-control.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { importedProjectRepository, settleCopiedProject } from '../src/cloud-workspace-lifecycle.js';
+import { ProjectAuthorityDO } from '../src/project-authority.js';
 
 const projectId = 'repository-project';
 const workspaceId = 'repository-workspace';
@@ -239,8 +240,8 @@ describe('signed repository credential authority', () => {
 
 describe('signed checkout origin access', () => {
   const installationToken = { token: 'ghs_test-installation-token', expiresAt: '2099-01-01T00:00:00.000Z' };
-  async function originFixture(repositoryReference: string, capabilities: Array<'storage.access' | 'space.control'> = ['storage.access']) {
-    const f = await fixture(capabilities, repositoryReference);
+  async function originFixture(repositoryReference: string, capabilities: Array<'storage.access' | 'space.control'> = ['storage.access'], repositories?: WorkspaceRepository[]) {
+    const f = await fixture(capabilities, repositoryReference, true, repositories);
     const [attachment] = await f.authority.runtimeAttachmentRecords({ projectId, workspaceId });
     if (!attachment) throw new Error('The fixture attached no checkout');
     const tokens = vi.spyOn(GitHubAppDO.prototype, 'repositoryToken').mockResolvedValue(installationToken);
@@ -321,6 +322,29 @@ describe('signed checkout origin access', () => {
     expect((await f.token('read')).status).toBe(401);
     expect((await f.origin()).status).toBe(401);
     expect(f.tokens).not.toHaveBeenCalled();
+  });
+
+  it('answers each repository of a workspace by its own origin, and no repository the workspace lacks', async () => {
+    const getProject = ProjectAuthorityDO.prototype.getProject;
+    // `lib` and `docs` are both covered; the workspace holds `api` and `lib` only.
+    vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
+      const summary = getProject.call(this);
+      return summary?.id === projectId ? { ...summary, repositories: [
+        { id: 'api', url: 'https://github.com/someone/api.git', path: 'api', baseBranch: 'main' },
+        { id: 'lib', url: 'https://github.com/Owner/Repo.git', path: 'lib', baseBranch: 'main' },
+        { id: 'docs', url: 'https://github.com/Owner/Repo.git', path: 'docs', baseBranch: 'main' },
+      ] } : summary;
+    });
+    const f = await originFixture('https://github.com/someone/api.git', ['storage.access'], [{ repoId: 'api', path: 'api' }, { repoId: 'lib', path: 'lib' }]);
+    // Without `repoId`: the workspace's first repository, which no installation covers.
+    expect(await (await f.origin()).json()).toEqual({ status: 'ok', value: { kind: 'ssh' } });
+    expect((await f.token('read')).status).toBe(400);
+    expect(await (await f.origin({ repoId: 'lib' })).json()).toEqual({ status: 'ok', value: { kind: 'github-app', repository: 'Owner/Repo' } });
+    expect(await (await f.token('read', { repoId: 'lib' })).json()).toEqual({ status: 'ok', value: installationToken });
+    expect(f.tokens).toHaveBeenLastCalledWith('Owner/Repo', 'read');
+    expect((await f.origin({ repoId: 'docs' })).status).toBe(400);
+    expect((await f.token('read', { repoId: 'docs' })).status).toBe(400);
+    expect(f.tokens).toHaveBeenCalledTimes(1);
   });
 });
 

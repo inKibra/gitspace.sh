@@ -118,8 +118,10 @@ In a multi-repo project this applies per repository whose access is "a machine w
 
 1. ~~How existing one-repo workspaces with uncommitted work go through the path migration.~~ No path migration
    (section 2).
-2. Whether the bridge machine's origin cache (`origins/<projectId>.git`) becomes one cache per repository, and how it is
-   named, is not decided.
+2. ~~Whether the bridge machine's origin cache becomes one cache per repository, and how it is named.~~ One per
+   repository: the first keeps `origins/<projectId>.git` and its `.copy.json` / `.copies.json` records; another's is
+   `origins/<projectId>/<repoId>.git`, a checkout's last object donor. Only the first is copied through a machine:
+   workspace creation refuses an extra repository the cloud cannot read.
 3. What a workspace created with a subset does when an agent needs a repository that wasn't cloned (clone on demand, or
    refuse) is not decided.
 4. ~~How CI combines several pull requests at Review.~~ Not a question: phases and CI are not connected

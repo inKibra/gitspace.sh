@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
-import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepositories, extraRepoId, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
@@ -151,21 +151,22 @@ export class SharedGitIdentityCoordinator {
     return repositoryUrl.startsWith('https://github.com/') ? { ...environment, ...configEnvironment([[SSH_REWRITE, 'https://github.com/']]) } : environment;
   }
 
-  /** What a transient fetch through the checkout's `origin` (ref imports, LFS) runs with. A covered origin: HTTPS with
-   *  only the checkout's installation-token helper, scp-style and ssh:// GitHub addresses rewritten to HTTPS, no SSH
-   *  command, so LFS authenticates with git credentials rather than `git-lfs-authenticate`. Any other origin: the
-   *  account SSH key. Never one, then the other. */
-  async originEnvironment(checkout: LocalAttachment): Promise<Record<string, string>> {
-    const access = await this.github.access(checkout.attachment);
+  /** What a transient fetch through the `origin` of a checkout's repository (`target`: ref imports, LFS, submodules)
+   *  runs with. A covered origin: HTTPS with only the repository's installation-token helper, scp-style and ssh://
+   *  GitHub addresses rewritten to HTTPS, no SSH command, so LFS authenticates with git credentials rather than
+   *  `git-lfs-authenticate`. Any other origin: the account SSH key. Never one, then the other. */
+  async originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>> {
+    const repoId = extraRepoId(checkout, target);
+    const access = await this.github.access(checkout.attachment, repoId);
     if (access.kind === 'ssh') {
-      const origin = await git(['-C', checkpointRepository(checkout).root, 'remote', 'get-url', 'origin']);
+      const origin = await git(['-C', target.root, 'remote', 'get-url', 'origin']);
       if (origin.code !== 0) throw new Error(`The checkout's origin is unavailable: ${origin.stderr}`);
       return this.gitEnvironment(origin.stdout);
     }
     return {
       GIT_TERMINAL_PROMPT: '0',
       ...configEnvironment([
-        [GITHUB_HELPER, ''], [GITHUB_HELPER, this.github.helper(checkout.attachment)], [GITHUB_HTTP_PATH, 'true'],
+        [GITHUB_HELPER, ''], [GITHUB_HELPER, this.github.helper(checkout.attachment, repoId)], [GITHUB_HTTP_PATH, 'true'],
         ['url.https://github.com/.insteadOf', 'git@github.com:'], ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
       ]),
     };
@@ -179,41 +180,42 @@ export class SharedGitIdentityCoordinator {
 
   private applying: Promise<void> = Promise.resolve();
 
-  /** Applies the identity and each checkout's origin route. Every apply reads each origin's access again: a relay
-   *  reconnect replays every notice topic because notices sent while it was away are lost, and a GitHub App change
-   *  arrives only as a `settings` notice. Calls are serialized: startup, a settings save, and a cloud settings event
-   *  can all arrive together, and two `git config` writers on one repo collide on its lock. */
+  /** Applies the identity and the origin route of each checkout's repositories. Every apply reads each origin's access
+   *  again: a relay reconnect replays every notice topic because notices sent while it was away are lost, and a GitHub
+   *  App change arrives only as a `settings` notice. Calls are serialized: startup, a settings save, and a cloud
+   *  settings event can all arrive together, and two `git config` writers on one repo collide on its lock. */
   apply(settings: UserSettings, checkouts?: readonly LocalAttachment[]): Promise<void> {
     const run = this.applying.then(() => this.applyNow(settings, checkouts ?? this.checkouts()));
     this.applying = run.catch(() => undefined);
     return run;
   }
 
-  /** `APPLY_CONCURRENCY` checkouts at a time; one that fails does not stop the others. A checkout of a paused workspace
-   *  is skipped: it refuses every request until an administrator resumes it, so it is no failure to retry. */
+  /** `APPLY_CONCURRENCY` repositories at a time; one that fails does not stop the others. A checkout of a paused
+   *  workspace is skipped: it refuses every request until an administrator resumes it, so it is no failure to retry. */
   private async applyNow(settings: UserSettings, checkouts: readonly LocalAttachment[]): Promise<void> {
     if (!this.identity) throw new Error('Shared Git identity is not initialized');
     const sshCommand = this.sshCommand();
     const failures: string[] = [];
-    await forEachConcurrent(checkouts, APPLY_CONCURRENCY, async (checkout) => {
-      const repository = checkpointRepository(checkout).root;
+    const repositories = checkouts.flatMap(checkout => checkpointRepositories(checkout).map(target => ({ checkout, target })));
+    await forEachConcurrent(repositories, APPLY_CONCURRENCY, async ({ checkout, target }) => {
       try {
-        await this.route(checkout, sshCommand);
-        if (settings.git.authorName) await setConfig(repository, 'user.name', settings.git.authorName);
-        if (settings.git.authorEmail) await setConfig(repository, 'user.email', settings.git.authorEmail);
+        await this.route(checkout, target, sshCommand);
+        if (settings.git.authorName) await setConfig(target.root, 'user.name', settings.git.authorName);
+        if (settings.git.authorEmail) await setConfig(target.root, 'user.email', settings.git.authorEmail);
       } catch (error) {
         if (error instanceof CloudControlError && error.code === WORKSPACE_PAUSED_CODE) return;
-        failures.push(`${repository}: ${error instanceof Error ? error.message : String(error)}`);
+        failures.push(`${target.root}: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
-    if (failures.length) throw new Error(`Git identity was not applied to ${failures.length} of ${checkouts.length} checkouts: ${failures.slice(0, 3).join('; ')}`);
+    if (failures.length) throw new Error(`Git identity was not applied to ${failures.length} of ${repositories.length} checkout repositories: ${failures.slice(0, 3).join('; ')}`);
   }
 
-  /** The checkout's origin route: a covered origin over HTTPS with installation tokens only, any other through the
-   *  account SSH key. */
-  private async route(checkout: LocalAttachment, sshCommand: string): Promise<void> {
-    const repository = checkpointRepository(checkout).root;
-    const access = await this.github.access(checkout.attachment);
+  /** The origin route of one repository of a checkout: a covered origin over HTTPS with installation tokens only, any
+   *  other through the account SSH key. */
+  private async route(checkout: LocalAttachment, target: CheckoutRepository, sshCommand: string): Promise<void> {
+    const repository = target.root;
+    const repoId = extraRepoId(checkout, target);
+    const access = await this.github.access(checkout.attachment, repoId);
     if (access.kind === 'github-app') {
       // Agents' plain fetch, push and LFS reach a covered origin over HTTPS with installation tokens only.
       await unsetConfig(repository, 'core.sshCommand');
@@ -221,7 +223,7 @@ export class SharedGitIdentityCoordinator {
       const origin = await git(['-C', repository, 'config', '--local', '--get', 'remote.origin.url']);
       const url = `https://github.com/${access.repository}.git`;
       if (origin.code === 0 && origin.stdout !== url) await writeConfig(repository, ['remote.origin.url', url]);
-      await setConfigValues(repository, GITHUB_HELPER, ['', this.github.helper(checkout.attachment)]);
+      await setConfigValues(repository, GITHUB_HELPER, ['', this.github.helper(checkout.attachment, repoId)]);
       await setConfig(repository, GITHUB_HTTP_PATH, 'true');
     } else {
       await unsetConfig(repository, GITHUB_HELPER);

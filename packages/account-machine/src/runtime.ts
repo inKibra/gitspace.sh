@@ -17,7 +17,8 @@ import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
 import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
-import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
+import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
+import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
 import { appendFileSync, existsSync } from 'node:fs';
@@ -38,7 +39,7 @@ import { driveTransferOperation } from './drive-transfer.js';
 import { machineImageStore } from './machine-images.js';
 import { createGitHubCredentialHelper } from './github-credential-helper.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
-import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepository, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { reconcileBrokers } from '@gitspace/supervisor';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
@@ -165,20 +166,21 @@ export async function startMachineRuntime() {
   const gitRemote = new ArtifactsGitRemote({
     credentials: (binding, scope, signal) => cloudRuntime.call('runtime.repository.credentials', { ...binding, scope }, repositoryCredentialsSchema, signal),
   });
-  // The project's origin is its one repository's: a workspace's source and checkpoint are its first repository's.
-  const lfsOrigin = async (checkout: LocalAttachment) => {
+  // A repository's LFS origin is its project repository's origin.
+  const lfsOrigin = async (checkout: LocalAttachment, target: CheckoutRepository) => {
     const project = await authority.getProject(checkout.attachment.projectId);
     if (!project) throw new Error('LFS project is unavailable');
-    return { canonicalOrigin: project.repositoryReference, originEnvironment: () => gitIdentity.originEnvironment(checkout) };
+    const canonicalOrigin = projectRepositories(project).find(entry => entry.id === target.repo.repoId)?.url ?? null;
+    return { canonicalOrigin, originEnvironment: () => gitIdentity.originEnvironment(checkout, target) };
   };
   const lfs: MachineGitLfsAccess = {
-    read: async checkout => {
-      const origin = await lfsOrigin(checkout);
+    read: async (checkout, target) => {
+      const origin = await lfsOrigin(checkout, target);
       const store = createCloudGitLfsStore({ projectId: checkout.attachment.projectId, blobs: checkpointBlobs, controlOptions });
       return { ...origin, store };
     },
-    publish: async (checkout, publicationId) => {
-      const origin = await lfsOrigin(checkout);
+    publish: async (checkout, publicationId, target) => {
+      const origin = await lfsOrigin(checkout, target);
       const store = createCloudGitLfsPublisher({ projectId: checkout.attachment.projectId, publicationId, blobs: checkpointBlobs, controlOptions });
       return {
         ...origin, store,
@@ -279,10 +281,13 @@ export async function startMachineRuntime() {
   const projectCopy: ProjectCopyOptions = {
     project: id => authority.getProject(id), root: environmentRoot,
     // The base checkout (workspace id = project id) first: it holds the base branch's history.
-    checkouts: projectId => machineCheckouts()
+    checkouts: (projectId, repoId) => machineCheckouts()
       .filter(local => local.attachment.projectId === projectId && local.attachment.state === 'ready')
       .toSorted((left, right) => Number(right.attachment.workspaceId === projectId) - Number(left.attachment.workspaceId === projectId))
-      .map(local => local.rootPath),
+      .flatMap(local => {
+        const list = workspaceRepositories(local);
+        return list.some(repo => repo.repoId === repoId) ? [checkoutRootOf(list, local.rootPath, repoId)] : [];
+      }),
     gitEnvironment: repositoryUrl => gitIdentity.gitEnvironment(repositoryUrl), projectRepository: gitRemote,
     updateBase: async (projectId, copied) => (await authority.updateProjectBase(projectId, copied)).operationId,
   };
@@ -399,11 +404,11 @@ export async function startMachineRuntime() {
     },
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
-      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: checkout => gitIdentity.originEnvironment(checkout) }),
+      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target) }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
-    originEnvironment: checkout => gitIdentity.originEnvironment(checkout),
+    originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target),
     commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,

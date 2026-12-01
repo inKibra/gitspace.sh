@@ -18,14 +18,14 @@ export type RepositoryPreparation = {
   requiresFiltersOrSubmodules: boolean;
   hydrateLfs(directory: string): Promise<void>;
   submoduleEnvironment(directory: string): Promise<Record<string, string>>;
+  /** This machine's cache of the repository's origin, the last donor `findObjectDonor` picks. */
+  originCache?: string;
 };
 export type AttachmentPreparation = {
   enrolled: AttachmentEnrollment;
   source: {
     /** One per repository the cloud sent a source for. */
     repositories: RepositoryPreparation[];
-    /** This machine's cache of the project's origin (the `origin` repository), the last donor `findObjectDonor` picks. */
-    originCache?: string;
   } | null;
   /** The workspace's standard checkout path: its root folder. */
   canonicalPath: string;
@@ -51,7 +51,7 @@ async function unfinishedAcquisition(rootPath: string, git: (args: string[]) => 
 /**
  * The git directory on this machine a new checkout of `local`'s repository `repoId` borrows objects from: the
  * repository's checkout in the project's base workspace (workspace id = project id; it holds the base branch), else in
- * another live workspace of the project, else the origin cache (`originCache`, only for `origin`). Only a finished
+ * another live workspace of the project, else the cache of the repository's origin (`originCache`). Only a finished
  * checkout lends: neither `local`'s own directory nor one still carrying the acquiring marker. Null: none.
  */
 export async function findObjectDonor(journal: ExecutorJournal, local: LocalAttachment, repoId: string, originCache?: string): Promise<string | null> {
@@ -65,7 +65,7 @@ export async function findObjectDonor(journal: ExecutorJournal, local: LocalAtta
       const list = workspaceRepositories(other);
       return list.some(repo => repo.repoId === repoId) ? [join(checkoutRootOf(list, other.rootPath, repoId), '.git')] : [];
     });
-  if (originCache !== undefined && repoId === 'origin') candidates.push(originCache);
+  if (originCache !== undefined) candidates.push(originCache);
   for (const candidate of candidates) {
     if (!(await lstat(candidate).catch(() => null))?.isDirectory()) continue;
     if (await lstat(join(candidate, CHECKOUT_ACQUIRING_MARKER)).then(() => true, () => false)) continue;
@@ -130,7 +130,7 @@ export async function prepareMachineAttachment(journal: ExecutorJournal, options
     const source = options.source.repositories.find(entry => entry.repoId === repo.repoId);
     if (!source) throw new Error(`The cloud did not send a source for repository ${repo.repoId} of this workspace checkout`);
     await acquireCheckout({ name: basename(root), directory: root, source: source.repository, fixed: true, requiresFiltersOrSubmodules: source.requiresFiltersOrSubmodules, host: { ...source.host, root: dirname(root) }, signal: options.signal, hydrateLfs: source.hydrateLfs, submoduleEnvironment: source.submoduleEnvironment,
-      donor: await findObjectDonor(journal, local, repo.repoId, options.source.originCache) });
+      donor: await findObjectDonor(journal, local, repo.repoId, source.originCache) });
     const checkout = await git(['checkout', '-B', attachment.checkout.branch]);
     if (checkout.exitCode !== 0) throw new Error(checkout.output);
     acquired.add(repo.repoId);

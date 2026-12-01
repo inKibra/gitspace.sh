@@ -6,10 +6,15 @@ import { artifactsPushRefusal, smallerArtifactsPush } from '@gitspace/protocol-w
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
 
-export type ArtifactsRepositoryBinding = { projectId: string; repository: string };
+/** `workspaceId`: the workspace whose repository it is, sent for a name that does not say (an extra repository's
+ * `repo-<digest>`); the account leases such a name only with its workspace. */
+export type ArtifactsRepositoryBinding = { projectId: string; repository: string; workspaceId?: string };
 /** The Artifacts repository one repository of the checkout publishes to and fetches from (`artifactsRepositoryOf`). */
 export function repositoryBindingOf(local: LocalAttachment, repo: WorkspaceRepository): ArtifactsRepositoryBinding {
-  return { projectId: local.attachment.projectId, repository: artifactsRepositoryOf(workspaceRepositories(local), local.attachment.workspaceId, repo.repoId) };
+  const list = workspaceRepositories(local);
+  const { projectId, workspaceId } = local.attachment;
+  const repository = artifactsRepositoryOf(list, workspaceId, repo.repoId);
+  return list[0]?.repoId === repo.repoId ? { projectId, repository } : { projectId, repository, workspaceId };
 }
 export type ArtifactsRepositoryCredentials = { remote: string; plaintext: string; expiresAt: string };
 export type ArtifactsGitRemoteOptions = {

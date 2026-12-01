@@ -39,6 +39,10 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   const repositoryLists = new Map<string, Array<{ repoId: string; path: string }>>();
   /** Every heartbeat payload the machine sent. */
   const heartbeats: Array<Record<string, unknown>> = [];
+  /** Every ready announcement the machine sent. */
+  const readies: Array<Record<string, unknown>> = [];
+  /** Settles with the next heartbeat payload. */
+  let heartbeat = Promise.withResolvers<Record<string, unknown>>();
   /** Workspaces whose next reads never answer (until the read's own deadline). */
   const hanging = new Set<string>();
   /** Workspaces whose ready announcements the cloud refuses. */
@@ -69,6 +73,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
         return schema.parse({ assignments: listed.map(attachment => ({ grant: { attachment, executionSecret: 'secret' }, source: source(attachment.workspaceId) })) });
       }
       if (operation === 'runtime.attachment.ready') {
+        readies.push(payload);
         const attachment = byAttachment(payload);
         if (refusingReady.has(attachment.workspaceId)) throw new Error('internal error; reference = ready refused');
         const ready = { ...attachment, state: 'ready' as const };
@@ -76,7 +81,12 @@ async function fleet(workspaceDeadlineMs = 60_000) {
         return schema.parse({ attachment: ready });
       }
       if (operation === 'runtime.attachment.cache.request') return schema.parse({});
-      if (operation === 'runtime.heartbeat') { heartbeats.push(payload); return schema.parse({ attachment: byAttachment(payload) }); }
+      if (operation === 'runtime.heartbeat') {
+        heartbeats.push(payload);
+        heartbeat.resolve(payload);
+        heartbeat = Promise.withResolvers();
+        return schema.parse({ attachment: byAttachment(payload) });
+      }
       if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
@@ -97,7 +107,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
-    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats,
+    runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats, readies, spaces, nextHeartbeat: () => heartbeat.promise,
     /** Puts a checkout on disk for the workspace, one repository in each of `folders`, so its attach can complete. */
     checkout: async (workspaceId: string, folders: readonly string[] = ['.']) => {
       for (const folder of folders) {
@@ -172,6 +182,26 @@ test('an assignment of two repositories in subfolders attaches with each checked
   await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-4' }), 8_000);
   expect(local('workspace-4')).toBe('ready');
   expect(runtime.journal.attachments().find(item => item.attachment.workspaceId === 'workspace-4')?.repositories).toEqual([{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }]);
+}, 15_000);
+
+test('a two-repository checkout\'s ready receipt and reports cover every repository', async () => {
+  const { runtime, clock, repositoryLists, checkout, local, readies, heartbeats, nextHeartbeat, spaces } = await fleet();
+  await checkout('workspace-6', ['web', 'api']);
+  // Each repository's LFS restore left a receipt of a file held back, at its path in that repository.
+  for (const { folder, path } of [{ folder: 'web', path: 'big.bin' }, { folder: 'api', path: 'model.bin' }]) {
+    await writeFile(join(spaces, projectId, 'workspace-6', folder, '.git', 'gitspace-lfs-restored.json'), JSON.stringify([{ path, outcome: 'omitted' }]));
+  }
+  repositoryLists.set('workspace-6', [{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }]);
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-6' }), 8_000);
+  expect(local('workspace-6')).toBe('ready');
+  // Paths are the workspace's.
+  expect(readies.at(-1)?.lfsRestored).toEqual([{ path: 'web/big.bin', outcome: 'omitted' }, { path: 'api/model.bin', outcome: 'omitted' }]);
+  for (const folder of ['web', 'api']) expect(await Bun.file(join(spaces, projectId, 'workspace-6', folder, '.git', 'gitspace-lfs-restored.json')).exists()).toBe(false);
+  // The observation settles after the attach: the clock runs until it is reported.
+  const reported = heartbeats.find(beat => beat.workspaceId === 'workspace-6') ?? await clock.until(nextHeartbeat(), 8_000);
+  const observation = z.object({ executionObservation: z.object({ materializedCommits: z.record(z.string(), z.string().nullable()).optional() }) }).parse(reported);
+  // The first repository's version is `materializedCommit`; every other's is reported by its id.
+  expect(Object.keys(observation.executionObservation.materializedCommits ?? {})).toEqual(['api']);
 }, 15_000);
 
 test('a checkout keeps the repository list its assignment sent', async () => {

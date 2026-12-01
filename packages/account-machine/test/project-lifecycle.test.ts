@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
-import { ProjectCopies, type ProjectCopyOptions } from '../src/project-lifecycle.js';
+import { originCachePath, ProjectCopies, type ProjectCopyOptions } from '../src/project-lifecycle.js';
 import { atomicJson } from '../src/machine-update.js';
 
 const ORIGIN_URL = 'https://github.com/acme-labs/widgets.git';
@@ -390,4 +390,20 @@ it('deletes the staging refs cut-short publications left before publishing, and 
   git(f.origin, 'push', '-q', f.artifacts, `${tip}:${running}`, `${tip}:${cutShort}`, `${tip}:refs/gitspace/staging/untimed/0`);
   expect(await f.copy()).toMatchObject({ state: 'moved', commit: tip });
   expect(f.copied().split('\n').sort()).toEqual([`${running} ${tip}`, `refs/heads/main ${tip}`].sort());
+});
+
+it('keeps the first repository\'s origin cache at origins/<projectId>.git and puts another\'s at origins/<projectId>/<repoId>.git', () => {
+  expect(originCachePath('/data', 'widgets')).toBe(join('/data', 'origins', 'widgets.git'));
+  expect(originCachePath('/data', 'widgets', 'lib')).toBe(join('/data', 'origins', 'widgets', 'lib.git'));
+});
+
+it('copies the project\'s first repository, filling its cache from checkouts of that repository only', async () => {
+  const f = fixture();
+  const tip = f.commit('first');
+  const asked: string[] = [];
+  const project = { repositoryReference: ORIGIN_URL, baseBranch: 'HEAD', repositories: [
+    { id: 'api', url: ORIGIN_URL, path: 'api', baseBranch: 'HEAD' }, { id: 'lib', url: MOVED_URL, path: 'lib', baseBranch: 'HEAD' },
+  ] };
+  expect(await f.copy({ project: async () => project, checkouts: (_projectId, repoId) => { asked.push(repoId); return []; } })).toMatchObject({ state: 'moved', commit: tip });
+  expect(asked).toEqual(['api']);
 });
