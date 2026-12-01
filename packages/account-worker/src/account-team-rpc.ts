@@ -91,9 +91,29 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     return { invite, link: link.href };
   };
 
+  /** Records each handle a removed person let go of: by `by` (who removed them), or by `system` when a later read
+   * retried the release. */
+  const auditReleased = async (released: readonly { principalId: string; workspaceId: string; projectId: string }[], by: string, removedFrom: 'project' | 'account'): Promise<void> => {
+    for (const handle of released) {
+      const workspace = (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
+      await vault.appendAccountAudit({ actor: by, action: 'handle.release', subject: handle.principalId, detail: { workspace, removedFrom }, projectId: handle.projectId, workspaceId: handle.workspaceId });
+    }
+  };
+  /** People removed from the account let go of their handles. Removal does it right after the vault commits; a failure
+   * there is retried by the next read of the account's people, which passes every removed person (a no-op once
+   * released). A failed retry leaves the read answering. */
+  const releaseRemoved = async (principalIds: readonly string[], by: string): Promise<void> => {
+    if (principalIds.length === 0) return;
+    try { await auditReleased(await index.releaseHandles(principalIds), by, 'account'); }
+    catch (error) { console.error(JSON.stringify({ event: 'handle_release_failed', principalIds, message: message(error) })); }
+  };
+
   const list = server.implement(listPeopleContract).handler(async ({ errors }) => {
-    try { return ok(await vault.teamPeople()); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'list people', message: message(error) })); }
+    try {
+      const people = await vault.teamPeople();
+      await releaseRemoved(people.filter((entry) => entry.status === 'removed').map((entry) => entry.principalId), 'system');
+      return ok(people);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'list people', message: message(error) })); }
   });
   /** Anyone reads themself; another person takes Manage the team. Their projects are those the caller sees. */
   const get = server.implement(getPersonContract).handler(async ({ input, errors }) => {
@@ -111,9 +131,13 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor }))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'change account role', message: message(error) })); }
   });
+  /** Removes a person (the vault commits it), then they let go of every handle they hold. */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
-    try { return ok(unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor }))); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
+    try {
+      const removed = unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor }));
+      await releaseRemoved([input.principalId], actor.principalId);
+      return ok(removed);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
   });
   /** Everyone on the account, as the caller may see them (`UserProjectIndexDO.presence`). */
   const presence = server.implement(listPresenceContract).handler(async ({ errors }) => {
@@ -174,6 +198,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const access = await index.projectAccess(viewer, input.projectId);
       if (access.status === 'refused') throw new Error(access.reason);
       const [rows, people] = await Promise.all([index.projectMembers(input.projectId), vault.teamPeople()]);
+      await releaseRemoved(people.filter((entry) => entry.status === 'removed').map((entry) => entry.principalId), 'system');
       const current = new Map(people.filter((entry) => entry.status !== 'removed').map((entry) => [entry.principalId, entry]));
       const owners: ProjectMember[] = [...current.values()].filter((entry) => entry.accountRole === 'owner').map((entry) => ({
         principalId: entry.principalId, displayName: entry.displayName, accountRole: entry.accountRole, roleId: DEFAULT_PROJECT_ROLES.lead.id, role: DEFAULT_PROJECT_ROLES.lead.name, joinedVia: 'owner', addedBy: null, addedAt: null,
@@ -209,8 +234,10 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try {
       const target = await person(input.principalId);
       const project = await manageable(input.projectId, target);
-      if (!await index.removeProjectMember(input.projectId, input.principalId)) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
+      const released = await index.removeProjectMember(input.projectId, input.principalId);
+      if (released === null) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.remove', subject: input.principalId, detail: { projectId: input.projectId } });
+      await auditReleased(released.map((handle) => ({ principalId: input.principalId, ...handle })), actor.principalId, 'project');
       return ok({ projectId: input.projectId, principalId: input.principalId });
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove project member', message: message(error) })); }
   });

@@ -806,9 +806,17 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   },
   "workspace.handle.read": { readOnlyHint: true, openWorldHint: false },
   "workspace.handle.claim": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  "workspace.handle.release": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.handle.release": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "workspace.handle.ask": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "workspace.handle.decide": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  "workspace.handle.takeOver": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  "workspace.handle.assign": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.notes.list": { readOnlyHint: true, openWorldHint: false },
+  "workspace.notes.add": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.notes.edit": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  "workspace.notes.delete": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  "workspace.notes.send": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  "workspace.notes.dismiss": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   "terminals.events": {
     "readOnlyHint": true,
     "openWorldHint": false

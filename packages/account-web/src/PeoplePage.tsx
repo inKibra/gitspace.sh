@@ -122,6 +122,10 @@ function noticeTitle(notice: PrincipalNotice): string {
     case 'handle.requested': return `${notice.actor} asked you for the handle of ${notice.workspace.name}${notice.note ? `: “${notice.note}”` : ''}`;
     case 'handle.request-accepted': return notice.mode === 'add' ? `${notice.actor} gave you the handle of ${notice.workspace.name}; you hold it together` : `${notice.actor} handed ${notice.workspace.name} to you`;
     case 'handle.request-declined': return `${notice.actor} declined your request for the handle of ${notice.workspace.name}`;
+    case 'handle.taken-over': return `${notice.actor} took over ${notice.workspace.name}; you no longer hold it`;
+    case 'handle.assigned': return `${notice.actor} gave you the handle of ${notice.workspace.name}`;
+    case 'handle.released': return `${notice.actor} let go of your handle of ${notice.workspace.name}`;
+    case 'note.dismissed': return `Dismissed by ${notice.actor}: your note in ${notice.workspace.name}, “${notice.excerpt}”`;
   }
 }
 

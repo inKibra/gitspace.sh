@@ -366,11 +366,15 @@ export interface TeamActor {
 /** A `credential.revoked` notice's detail: what was revoked. */
 const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
 const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
-/** A handle notice's detail, by kind (TEAMS-DESIGN §6). */
+/** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
   z.object({ kind: z.literal('handle.request-accepted'), workspace: noticeWorkspaceSchema, mode: z.enum(['add', 'hand-over']) }),
   z.object({ kind: z.literal('handle.request-declined'), workspace: noticeWorkspaceSchema }),
+  z.object({ kind: z.literal('handle.taken-over'), workspace: noticeWorkspaceSchema }),
+  z.object({ kind: z.literal('handle.assigned'), workspace: noticeWorkspaceSchema }),
+  z.object({ kind: z.literal('handle.released'), workspace: noticeWorkspaceSchema }),
+  z.object({ kind: z.literal('note.dismissed'), workspace: noticeWorkspaceSchema, excerpt: z.string() }),
 ]);
 export type HandleNotice = z.infer<typeof handleNoticeDetailSchema>;
 

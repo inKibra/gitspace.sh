@@ -52,6 +52,7 @@ import { projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
+import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit } from './audit-batch.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 
@@ -492,7 +493,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, handle: handleCloudProcedures(env, userId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),

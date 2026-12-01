@@ -30,6 +30,7 @@ import { CanonicalLaunchDialog, LaunchMachineDialog, LaunchSheet } from './Launc
 import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import { LiveChatter } from './chatter/LiveChatter.js';
 import { HandleRequestsMenu } from './handle-requests.js';
+import { LiveNotes } from './notes.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
@@ -363,6 +364,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => draft.onChange(/\S$/u.test(draft.text) ? `${draft.text} ${text}` : `${draft.text}${text}`) : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
       chatter={<LiveChatter projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaces={scope.workspaces.filter(workspace => workspace.closedAt === null).map(({ id, name }) => ({ id, name }))} onOpenWorkspace={props.onSelectWorkspace} />}
       handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
+      notes={<LiveNotes projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} />}
     />
     </SpeechProvider>
     </RequirementAcceptance.Provider>

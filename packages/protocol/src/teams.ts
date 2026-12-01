@@ -24,7 +24,7 @@ export type AccountAction =
 export type ProjectAction =
   | 'members.manage' | 'project.settings'
   | 'workspace.create' | 'workspace.claim' | 'workspace.ask' | 'workspace.takeover' | 'workspace.assign'
-  | 'workspace.archive' | 'workspace.delete'
+  | 'workspace.archive' | 'workspace.delete' | 'notes.delete'
   | 'phase.plan' | 'phase.code' | 'phase.review' | 'phase.ship'
   | 'environment.approve'
   | 'secrets.view' | 'secrets.edit' | 'connections.edit'
@@ -57,6 +57,7 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
     { action: 'workspace.assign', label: 'Assign holders', phrase: 'assign holders' },
     { action: 'workspace.archive', label: 'Archive workspaces', phrase: 'archive workspaces' },
     { action: 'workspace.delete', label: 'Delete workspaces', phrase: 'delete workspaces' },
+    { action: 'notes.delete', label: 'Delete others’ notes', phrase: 'delete others’ notes' },
   ] },
   { title: 'Phase moves', description: 'Per target phase, checked against whoever started the turn.', rows: [
     { action: 'phase.plan', label: 'Move into Plan', phrase: 'move into Plan' },
@@ -584,13 +585,24 @@ export const PROCEDURE_POLICY = {
   'workspace.rename': prompt,
   'workspace.stackStatus': visible,
   'workspace.shipPlan': visible,
-  // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`; anyone lets go of their own.
+  // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their
+  // own; letting go for someone else needs `workspace.assign` (Q-H3), which the handler checks.
   'workspace.handle.read': visible,
   'workspace.handle.claim': { project: 'workspace.claim' },
   'workspace.handle.release': visible,
   // Asking needs `workspace.ask`; deciding is a holder's, which the handler checks against the holders.
   'workspace.handle.ask': { project: 'workspace.ask' },
   'workspace.handle.decide': visible,
+  'workspace.handle.takeOver': { project: 'workspace.takeover' },
+  'workspace.handle.assign': { project: 'workspace.assign' },
+  'workspace.notes.list': visible,
+  // Writing a note is the comment right (Q-H14). Editing and deleting one's own, sending and dismissing (a holder's)
+  // and deleting another's (`notes.delete`) depend on the note and the holders, which the handler checks.
+  'workspace.notes.add': { project: 'chatter.post' },
+  'workspace.notes.edit': visible,
+  'workspace.notes.delete': visible,
+  'workspace.notes.send': visible,
+  'workspace.notes.dismiss': visible,
   'terminals.events': resources,
   'terminals.live': resources,
   'terminals.list': resources,

@@ -2927,13 +2927,98 @@ describe('the workspace handle', () => {
       const fixture = await held();
       const { owner, projectId, spaceId, designer, engineer, viewer } = fixture;
       await asked(fixture);
-      expect(await env.USER_PROJECTS.getByName(owner.userId).removeProjectMember(projectId, engineer.principalId)).toBe(true);
+      expect(await env.USER_PROJECTS.getByName(owner.userId).removeProjectMember(projectId, engineer.principalId)).toEqual([]);
       expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
 
       expect((await handle(viewer, 'workspace.handle.ask', { workspaceId: spaceId })).requests.map((request) => request.requester)).toEqual([viewer.principalId]);
       expect(await handle(designer, 'workspace.handle.release', { workspaceId: spaceId })).toEqual({ holders: [], requests: [] });
       expect(await holders(designer, 'workspace.handle.claim', spaceId)).toEqual([designer.principalId]);
       expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
+    });
+
+    describe('taking over, assigning, letting go for others, and removal', () => {
+      /** A Lead of the held workspace's project; only Leads may take over and assign by default. */
+      async function withLead() {
+        const fixture = await held();
+        return { ...fixture, lead: await member(fixture.projectId, 'lead') };
+      }
+      const Holders = z.object({ status: z.literal('ok'), value: z.object({ holders: z.array(z.object({ principalId: z.string(), via: z.string(), by: z.string().nullable() })) }) });
+      /** The holders a successful handle call answers, with how each came to hold it. */
+      const holdersVia = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => {
+        const { text } = await call(fixture, path, input);
+        const parsed = Holders.safeParse(parse(text));
+        if (!parsed.success) throw new Error(`${path}: ${text}`);
+        return parsed.data.value.holders.map(({ principalId, via, by }) => ({ principalId, via, by }));
+      };
+      /** The handle rows of `workspaceId` with their subject. */
+      const subjectRows = async (workspaceId: string) => {
+        const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { group: 'handle' }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+        return page.rows.filter((row) => row.workspaceId === workspaceId).toReversed().map((row) => [row.action, row.actor, row.subject]);
+      };
+
+      it('takes over a held workspace: its holders let go and are told, and the taker holds it alone', async () => {
+        const { projectId, spaceId, designer, engineer, lead } = await withLead();
+        expect(await handle(lead, 'workspace.handle.assign', { workspaceId: spaceId, principalId: engineer.principalId })).toMatchObject({ holders: [designer.principalId, engineer.principalId] });
+        expect(await call(engineer, 'workspace.handle.takeOver', { workspaceId: spaceId })).toMatchObject({ status: 403, text: expect.stringContaining('(Engineer) can\'t take over a held workspace') });
+        expect(await holdersVia(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).toEqual([{ principalId: lead.principalId, via: 'takeover', by: null }]);
+        expect(await notices(designer)).toEqual([{ kind: 'handle.taken-over', actor: lead.principalId, workspace: 'Review', note: undefined, mode: undefined }]);
+        expect((await notices(engineer)).map((notice) => notice.kind)).toEqual(['handle.taken-over', 'handle.assigned']);
+        expect((await call(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).text).toContain('You already hold Review');
+        expect(await handle(lead, 'workspace.handle.release', { workspaceId: spaceId })).toEqual({ holders: [], requests: [] });
+        expect((await call(lead, 'workspace.handle.takeOver', { workspaceId: spaceId })).text).toContain('Review is free: claim it');
+        expect((await auditRows(spaceId)).filter(([action]) => action === 'workspace.handle.takeOver')).toEqual([['workspace.handle.takeOver', lead.principalId, projectId, 'done']]);
+      });
+
+      it('assigns a member alongside the holders, telling them and closing their request; refuses roles that may not', async () => {
+        const { spaceId, designer, engineer, viewer, outsider, lead } = await withLead();
+        await handle(engineer, 'workspace.handle.ask', { workspaceId: spaceId });
+        expect(await call(designer, 'workspace.handle.assign', { workspaceId: spaceId, principalId: engineer.principalId })).toMatchObject({ status: 403, text: expect.stringContaining('(Designer) can\'t assign holders') });
+        expect((await call(lead, 'workspace.handle.assign', { workspaceId: spaceId, principalId: viewer.principalId })).text).toContain(`${viewer.principalId}’s project role in`);
+        expect((await call(lead, 'workspace.handle.assign', { workspaceId: spaceId, principalId: outsider.principalId })).text).toContain(`${outsider.principalId} isn’t a member of`);
+        expect((await call(lead, 'workspace.handle.assign', { workspaceId: spaceId, principalId: designer.principalId })).text).toContain(`${designer.principalId} already holds Review`);
+        expect(await holdersVia(lead, 'workspace.handle.assign', { workspaceId: spaceId, principalId: engineer.principalId })).toEqual([
+          { principalId: designer.principalId, via: 'claim', by: null },
+          { principalId: engineer.principalId, via: 'assign', by: lead.principalId },
+        ]);
+        expect((await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).requests).toEqual([]);
+        expect(await notices(engineer)).toEqual([{ kind: 'handle.assigned', actor: lead.principalId, workspace: 'Review', note: undefined, mode: undefined }]);
+        expect((await subjectRows(spaceId)).at(-1)).toEqual(['workspace.handle.assign', lead.principalId, engineer.principalId]);
+      });
+
+      it('lets someone with Assign holders let go for another holder, who is told; anyone else only for themself', async () => {
+        const { spaceId, designer, engineer, lead } = await withLead();
+        expect(await call(engineer, 'workspace.handle.release', { workspaceId: spaceId, principalId: designer.principalId })).toMatchObject({ text: expect.stringContaining('(Engineer) can\'t assign holders') });
+        expect(await handle(lead, 'workspace.handle.release', { workspaceId: spaceId, principalId: designer.principalId })).toEqual({ holders: [], requests: [] });
+        expect(await notices(designer)).toEqual([{ kind: 'handle.released', actor: lead.principalId, workspace: 'Review', note: undefined, mode: undefined }]);
+        expect((await call(lead, 'workspace.handle.release', { workspaceId: spaceId, principalId: designer.principalId })).text).toContain(`${designer.principalId} doesn’t hold Review`);
+        expect((await subjectRows(spaceId)).at(-1)).toEqual(['workspace.handle.release', lead.principalId, designer.principalId]);
+      });
+
+      it('removing a person from the project lets go of their handles there and cancels their requests', async () => {
+        const { owner, projectId, spaceId, designer, engineer } = await withLead();
+        await handle(engineer, 'workspace.handle.ask', { workspaceId: spaceId });
+        expect(parse((await call(owner, 'projects.members.remove', { projectId, principalId: engineer.principalId })).text)).toMatchObject({ status: 'ok' });
+        expect(await handle(designer, 'workspace.handle.read', { workspaceId: spaceId })).toEqual({ holders: [designer.principalId], requests: [] });
+        expect(parse((await call(owner, 'projects.members.remove', { projectId, principalId: designer.principalId })).text)).toMatchObject({ status: 'ok' });
+        expect(await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).toEqual({ holders: [], requests: [] });
+        await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', env.ACCOUNT_ID, designer.principalId]));
+      });
+
+      it('removing a person from the account lets go of their handles, and a failed release is retried by the next people read', async () => {
+        const { owner, spaceId, designer, engineer } = await withLead();
+        expect(parse((await call(owner, 'people.remove', { principalId: designer.principalId })).text)).toMatchObject({ status: 'ok' });
+        expect((await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).holders).toEqual([]);
+        await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', env.ACCOUNT_ID, designer.principalId]));
+
+        expect(await holders(engineer, 'workspace.handle.claim', spaceId)).toEqual([engineer.principalId]);
+        const release = vi.spyOn(UserProjectIndexDO.prototype, 'releaseHandles').mockImplementationOnce(() => { throw new Error('index unavailable'); });
+        expect(parse((await call(owner, 'people.remove', { principalId: engineer.principalId })).text)).toMatchObject({ status: 'ok' });
+        release.mockRestore();
+        expect((await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).holders).toEqual([engineer.principalId]);
+        expect(parse((await call(owner, 'people.list', {})).text)).toMatchObject({ status: 'ok' });
+        expect((await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).holders).toEqual([]);
+        await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', 'system', engineer.principalId]));
+      });
     });
   });
 });

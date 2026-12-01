@@ -4,6 +4,7 @@ import {
   RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema,
   RuntimeWatchEventsSchema, RuntimeActionResultSchema,
 } from '@gitspace/protocol-runtime';
+import { COMMENT_NOTE_MAX, CommentAnchorSchema, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema, AgentDefinitionDiagnosticSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
@@ -1847,7 +1848,10 @@ export const revokePersonCredentialContract = gitspaceRpc
 /** What was done to the caller or asked of them, newest first. `actor`: who did it, by name, else email.
  * `credential.revoked`: something they connected was revoked. `handle.requested`: the actor asked them, a holder, for a
  * workspace's handle. `handle.request-accepted`: the actor gave them the handle they asked for (`mode`).
- * `handle.request-declined`: the actor declined their request. */
+ * `handle.request-declined`: the actor declined their request. `handle.taken-over`: the actor took over a workspace the
+ * caller held. `handle.assigned`: the actor gave the caller a workspace's handle. `handle.released`: the actor let go of
+ * the caller's handle of a workspace for them. `note.dismissed`: the actor, a holder, dismissed the caller's note
+ * (`excerpt`: its start). */
 const noticeBase = { id: wire.integer({ min: 1 }), at: wire.string, actor: wire.string };
 const noticeWorkspace = wire.object({ workspaceId: wire.string, name: wire.string, projectId: wire.string });
 export const PrincipalNoticeCodec = wire.union([
@@ -1855,6 +1859,10 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('handle.requested'), workspace: noticeWorkspace, note: wire.string }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.request-accepted'), workspace: noticeWorkspace, mode: wire.enum(['add', 'hand-over']) }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.request-declined'), workspace: noticeWorkspace }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.taken-over'), workspace: noticeWorkspace }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.assigned'), workspace: noticeWorkspace }),
+  wire.object({ ...noticeBase, kind: wire.literal('handle.released'), workspace: noticeWorkspace }),
+  wire.object({ ...noticeBase, kind: wire.literal('note.dismissed'), workspace: noticeWorkspace, excerpt: wire.string }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
 export const listPrincipalNoticesContract = gitspaceRpc
@@ -2211,10 +2219,11 @@ export const claimWorkspaceHandleContract = gitspaceRpc
   .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** Lets go of the caller's own handle of a workspace. */
+/** Lets go of a workspace's handle: the caller's own, or, with `principalId`, that person's (needs `workspace.assign`;
+ * they are told). */
 export const releaseWorkspaceHandleContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ workspaceId: wire.string }))
+  .input(wire.object({ workspaceId: wire.string, principalId: wire.optional(wire.string) }))
   .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2233,6 +2242,91 @@ export const decideWorkspaceHandleContract = gitspaceRpc
   .input(wire.object({ workspaceId: wire.string, requestId: wire.string, mode: wire.enum(['add', 'hand-over', 'decline']) }))
   .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Takes a held workspace's handle from its holders, who are told; the caller becomes its only holder. A turn already
+ * running goes on with the person who started it. */
+export const takeOverWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Gives a project member the handle alongside any holders; they are told. Their role must allow holding it. */
+export const assignWorkspaceHandleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, principalId: wire.string }))
+  .output(WorkspaceHandleCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Where a note points, when it was left on something (Q-H7): a comment anchor. */
+export const NoteAnchorCodec = wire.serializable((value): value is CommentAnchor => CommentAnchorSchema.safeParse(value).success, { id: 'gitspace/comment-anchor/v1', jsonSchema: CommentAnchorSchema });
+/** A note left on a workspace for whoever holds its handle (TEAMS-DESIGN §6). `author`: its writer's principal id;
+ * `via`: the MCP client's label when written through one. `state`: `open` until a holder sends it (it became their
+ * prompt, `decidedBy`) or dismisses it, or the workspace is archived (`closed`). `editedAt`: null until its writer
+ * edits it. */
+export const WorkspaceNoteCodec = wire.object({
+  noteId: wire.string,
+  author: wire.string,
+  via: wire.nullable(wire.string),
+  text: wire.string,
+  anchor: wire.nullable(NoteAnchorCodec),
+  createdAt: wire.string,
+  editedAt: wire.nullable(wire.string),
+  state: wire.enum(['open', 'sent', 'dismissed', 'closed']),
+  decidedBy: wire.nullable(wire.string),
+  decidedAt: wire.nullable(wire.string),
+});
+export type WorkspaceNote = InputOf<typeof WorkspaceNoteCodec>;
+/** The longest note. */
+export const WORKSPACE_NOTE_MAX = COMMENT_NOTE_MAX;
+/** Open notes a workspace keeps at once. */
+export const WORKSPACE_OPEN_NOTES_MAX = 50;
+/** Notes one person writes in a workspace per minute. */
+export const WORKSPACE_NOTES_PER_MINUTE = 10;
+const noteErrors = { WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed };
+/** A workspace's notes, oldest first: the open ones and the past ones (sent, dismissed, closed). */
+export const listWorkspaceNotesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(wire.object({ notes: wire.array(WorkspaceNoteCodec) }))
+  .errors(noteErrors)
+  .query();
+/** Leaves a note (at most `WORKSPACE_NOTE_MAX` characters), optionally on an anchor. Needs `chatter.post`. */
+export const addWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, text: wire.string, anchor: wire.optional(NoteAnchorCodec) }))
+  .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
+  .mutation();
+/** Its writer changes an open note's text. */
+export const editWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string, text: wire.string }))
+  .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
+  .mutation();
+/** Its writer deletes an open note, leaving no trace; a Lead (`notes.delete`) deletes any note, recorded in the audit
+ * log. */
+export const deleteWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string }))
+  .output(wire.object({ noteId: wire.string }))
+  .errors(noteErrors)
+  .mutation();
+/** A holder sends an open note to the agent as their prompt, labelled "note from <writer>, sent by <holder>";
+ * `requestId` is the prompt's, as `runtime.submit` takes it. */
+export const sendWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string, requestId: wire.string }))
+  .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
+  .mutation();
+/** A holder dismisses an open note; its writer gets a notice. */
+export const dismissWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string }))
+  .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
   .mutation();
 export const stackStatusContract = gitspaceRpc
   .procedure()
@@ -3475,7 +3569,14 @@ export const gitspaceContract = gitspaceRpc.contract({
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
     shipPlan: shipPlanContract,
-    handle: { read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract },
+    handle: {
+      read: readWorkspaceHandleContract, claim: claimWorkspaceHandleContract, release: releaseWorkspaceHandleContract, ask: askWorkspaceHandleContract, decide: decideWorkspaceHandleContract,
+      takeOver: takeOverWorkspaceHandleContract, assign: assignWorkspaceHandleContract,
+    },
+    notes: {
+      list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
+      send: sendWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract,
+    },
   },
   terminals: {
     events: terminalEventsContract,

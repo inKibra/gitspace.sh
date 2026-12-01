@@ -638,19 +638,43 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return added;
   }
 
-  /** Takes a principal out of a project; their open tabs drop it, and their open handle requests there are cancelled
-   * (Q-H8). False when they were not in it. */
-  removeProjectMember(projectId: string, principalId: string): boolean {
+  /** Takes a principal out of a project; their open tabs drop it, they let go of every handle there (a workspace no one
+   * else holds is free, its requests cancelled) and their open requests there are cancelled (Q-H8), in one step.
+   * Answers the workspaces they let go of; null when they were not in it. */
+  removeProjectMember(projectId: string, principalId: string): { workspaceId: string; projectId: string }[] | null {
     const before = new Set(this.memberships(principalId).keys());
-    const removed = this.ctx.storage.transactionSync(() => {
+    const released = this.ctx.storage.transactionSync(() => {
       const gone = this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
-      if (gone) this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE project_id=? AND requester=? AND state='open'", Date.now(), projectId, principalId);
-      return gone;
+      return gone ? this.dropHandles(principalId, projectId) : null;
     });
-    if (!removed) return false;
+    if (released === null) return null;
+    for (const handle of released) this.sendStatus(handle.workspaceId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
-    return true;
+    return released;
+  }
+
+  /** People removed from the account let go of every handle they hold, and their open requests are cancelled. Answers
+   * the workspaces each let go of; none when they held nothing, so calling it again changes nothing. */
+  releaseHandles(principalIds: readonly string[]): { principalId: string; workspaceId: string; projectId: string }[] {
+    const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
+    for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendStatus(workspaceId);
+    return released;
+  }
+
+  /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere); a workspace
+   * left with no holders has its open requests cancelled, and so are their own open requests. Answers the workspaces
+   * they let go of. */
+  private dropHandles(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    const released = sql.exec<{ workspace_id: string; project_id: string }>('DELETE FROM workspace_handles WHERE principal_id=? AND (? IS NULL OR project_id=?) RETURNING workspace_id,project_id', principalId, projectId, projectId)
+      .toArray().map((row) => ({ workspaceId: row.workspace_id, projectId: row.project_id }));
+    for (const handle of released) {
+      if (this.handleHolders(handle.workspaceId).length === 0) sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND state='open'", now, handle.workspaceId);
+    }
+    sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE requester=? AND (? IS NULL OR project_id=?) AND state='open'", now, principalId, projectId, projectId);
+    return released;
   }
 
   /** A project's membership rows, oldest first, with each role's name. Owners have none. */
@@ -935,6 +959,41 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     });
     if (released) this.sendStatus(input.workspaceId);
     return { released, handle: this.handleOf(input.workspaceId, projectId) };
+  }
+
+  /** `principalId` takes over a held workspace: every holder lets go and they become its only holder (`via`
+   * `takeover`), and their own open request for it closes. `free` and `holder` (they hold it already) change nothing;
+   * the caller has checked the role. Answers who let go, and sends the status row when it changed. */
+  takeOverHandle(input: { workspaceId: string; principalId: string }): { status: 'taken' | 'free' | 'holder'; replaced: string[]; handle: WorkspaceHandle } {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const holders = this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
+      if (holders.length === 0) return { status: 'free' as const, replaced: [] };
+      if (holders.includes(input.principalId)) return { status: 'holder' as const, replaced: [] };
+      const now = Date.now();
+      this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', input.workspaceId);
+      this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'takeover',NULL)", input.workspaceId, projectId, input.principalId, now);
+      this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
+      return { status: 'taken' as const, replaced: holders };
+    });
+    if (outcome.status === 'taken') this.sendStatus(input.workspaceId);
+    return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
+  }
+
+  /** `by` gives `principalId` a workspace's handle alongside any holders (`via` `assign`), and their open request for it
+   * closes. `holder` (they hold it already) changes nothing; the caller has checked both roles. Sends the status row
+   * when it changed. */
+  assignHandle(input: { workspaceId: string; principalId: string; by: string }): { status: 'assigned' | 'holder'; handle: WorkspaceHandle } {
+    const projectId = this.workspaceProject(input.workspaceId);
+    const status = this.ctx.storage.transactionSync(() => {
+      if (this.handleHolders(input.workspaceId).some((holder) => holder.principalId === input.principalId)) return 'holder' as const;
+      const now = Date.now();
+      this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'assign',?)", input.workspaceId, projectId, input.principalId, now, input.by);
+      this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
+      return 'assigned' as const;
+    });
+    if (status === 'assigned') this.sendStatus(input.workspaceId);
+    return { status, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
   /** `principalId` asks a workspace's holders for its handle. `free`, `holder` and `already-asked` (they have an open

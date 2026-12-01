@@ -1,16 +1,17 @@
 // The workspace handle (TEAMS-DESIGN §6, Teams step 5): who drives each workspace's agent. Holders and requests live
 // in the project index (`workspace_handles`, `handle_requests`), which also puts holders on the directory's status
 // rows. The procedure policy has checked each call's project action; the handlers apply the rules that depend on the
-// holders (`whyHandle`). The audit log records each claim, release, ask and decision from the RPC layer
-// (`PROCEDURE_AUDIT`, group `handle`, fail closed). Nothing is enforced here: driving does not yet read the handle.
+// holders (`whyHandle`). The audit log records each claim, release, ask, decision, takeover and assignment from the RPC
+// layer (`PROCEDURE_AUDIT`, group `handle`, fail closed). A person who loses or is given the handle by someone else gets
+// a notice. Nothing is enforced here: driving does not yet read the handle.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  askWorkspaceHandleContract, claimWorkspaceHandleContract, decideWorkspaceHandleContract, HANDLE_REQUEST_NOTE_MAX, readWorkspaceHandleContract,
-  releaseWorkspaceHandleContract, type WorkspaceHandle,
+  askWorkspaceHandleContract, assignWorkspaceHandleContract, claimWorkspaceHandleContract, decideWorkspaceHandleContract, HANDLE_REQUEST_NOTE_MAX,
+  readWorkspaceHandleContract, releaseWorkspaceHandleContract, takeOverWorkspaceHandleContract, type WorkspaceHandle,
 } from '@gitspace/protocol/rpc-contract';
-import { whyHandle, type HandleChange, type HandleHolder } from '@gitspace/protocol/teams';
+import { whyHandle, type HandleAttempt, type HandleChange, type HandleHolder } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
 
@@ -32,11 +33,20 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
   };
   const workspaceName = async (handle: WorkspaceHandle): Promise<string> =>
     (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
-  /** Throws why the caller may not make `change` to the workspace while `holders` hold it. */
-  const refuse = async (change: HandleChange, handle: WorkspaceHandle, holders: WorkspaceHandle['holders']): Promise<void> => {
+  /** The workspace as notices name it. */
+  const noticed = async (handle: WorkspaceHandle) => ({ workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId });
+  /** A person on the account as `whyHandle` reads a target: their name and their role in the workspace's project. */
+  const targetOf = async (principalId: string, handle: WorkspaceHandle): Promise<NonNullable<HandleAttempt['target']>> => {
+    const person = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status === 'active');
+    if (!person) throw new Error('No such person is on this account');
+    const access = await index.projectAccess({ principalId, accountRole: person.accountRole }, handle.projectId);
+    return { principalId, name: person.displayName ?? person.email ?? principalId, role: access.status === 'member' ? { ...access.role, allowed: new Set(access.role.allowed) } : null };
+  };
+  /** Throws why the caller may not make `change` (to `target`) while `holders` hold the workspace. */
+  const refuse = async (change: HandleChange, handle: WorkspaceHandle, holders: WorkspaceHandle['holders'], target?: HandleAttempt['target']): Promise<void> => {
     const [access, workspace] = await Promise.all([index.projectAccess(viewer, handle.projectId), workspaceName(handle)]);
     const role = access.status === 'member' ? { ...access.role, allowed: new Set(access.role.allowed) } : null;
-    const why = whyHandle({ change, actor: { principalId: viewer.principalId, role }, project: access.status === 'member' ? access.project : handle.projectId, workspace, holders: await named(holders) });
+    const why = whyHandle({ change, actor: { principalId: viewer.principalId, role }, project: access.status === 'member' ? access.project : handle.projectId, workspace, holders: await named(holders), target });
     if (why !== null) throw new Error(why);
   };
   const located = async (workspaceId: string): Promise<WorkspaceHandle> => {
@@ -65,13 +75,18 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       return err(errors.OperationFailed({ operation: 'claim the handle', message: message(error) }));
     }
   });
-  /** Lets go of the caller's own handle (Q-H3: always allowed to a holder). The last holder letting go cancels the
-   * open requests. */
+  /** Lets go of the caller's own handle (Q-H3: always allowed to a holder), or, with `principalId`, that person's: the
+   * caller needs `workspace.assign`, and that person gets a notice. The last holder letting go cancels the open
+   * requests. */
   const release = server.implement(releaseWorkspaceHandleContract).handler(async ({ input, errors }) => {
     try {
       const handle = await located(input.workspaceId);
-      const released = await index.releaseHandle({ workspaceId: input.workspaceId, principalId: viewer.principalId });
-      if (!released.released) await refuse('release', handle, released.handle.holders);
+      const principalId = input.principalId ?? viewer.principalId;
+      const target = principalId === viewer.principalId ? undefined : await targetOf(principalId, handle);
+      if (target !== undefined) await refuse('release', handle, handle.holders, target);
+      const released = await index.releaseHandle({ workspaceId: input.workspaceId, principalId });
+      if (!released.released) await refuse('release', handle, released.handle.holders, target);
+      if (target !== undefined) await vault.leaveHandleNotices({ to: [principalId], actor: viewer.principalId, notice: { kind: 'handle.released', workspace: await noticed(handle) } });
       return ok(released.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
@@ -90,7 +105,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       if (asked.status !== 'asked') await refuse('ask', handle, asked.handle.holders);
       await vault.leaveHandleNotices({
         to: asked.handle.holders.map((holder) => holder.principalId), actor: viewer.principalId,
-        notice: { kind: 'handle.requested', workspace: { workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId }, note },
+        notice: { kind: 'handle.requested', workspace: await noticed(handle), note },
       });
       return ok(asked.handle);
     } catch (error) {
@@ -103,7 +118,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
     try {
       const handle = await located(input.workspaceId);
       const decided = await index.decideHandleRequest({ workspaceId: input.workspaceId, requestId: input.requestId, principalId: viewer.principalId, mode: input.mode });
-      const workspace = { workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId };
+      const workspace = await noticed(handle);
       if (decided.status !== 'decided') {
         throw new Error(decided.status === 'missing' ? 'That request is no longer open: it was answered, cancelled or expired' : `You don’t hold ${workspace.name}: only its holders answer requests`);
       }
@@ -117,6 +132,39 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       return err(errors.OperationFailed({ operation: 'answer the request', message: message(error) }));
     }
   });
+  /** Takes over a held workspace (the policy has checked `workspace.takeover`): its holders let go, each with a notice,
+   * and the caller holds it alone. A turn already running goes on with its starter (Q-H4). A free workspace and one
+   * the caller holds are refused. */
+  const takeOver = server.implement(takeOverWorkspaceHandleContract).handler(async ({ input, errors }) => {
+    try {
+      const handle = await located(input.workspaceId);
+      const taken = await index.takeOverHandle({ workspaceId: input.workspaceId, principalId: viewer.principalId });
+      if (taken.status !== 'taken') await refuse('takeover', handle, taken.handle.holders);
+      await vault.leaveHandleNotices({ to: taken.replaced, actor: viewer.principalId, notice: { kind: 'handle.taken-over', workspace: await noticed(handle) } });
+      return ok(taken.handle);
+    } catch (error) {
+      if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      return err(errors.OperationFailed({ operation: 'take over the handle', message: message(error) }));
+    }
+  });
+  /** Gives a project member the handle alongside any holders (the policy has checked `workspace.assign`); their role
+   * must allow claiming workspaces. Someone other than the caller gets a notice. */
+  const assign = server.implement(assignWorkspaceHandleContract).handler(async ({ input, errors }) => {
+    try {
+      const handle = await located(input.workspaceId);
+      const target = await targetOf(input.principalId, handle);
+      await refuse('assign', handle, handle.holders, target);
+      const assigned = await index.assignHandle({ workspaceId: input.workspaceId, principalId: input.principalId, by: viewer.principalId });
+      if (assigned.status !== 'assigned') await refuse('assign', handle, assigned.handle.holders, target);
+      if (input.principalId !== viewer.principalId) {
+        await vault.leaveHandleNotices({ to: [input.principalId], actor: viewer.principalId, notice: { kind: 'handle.assigned', workspace: await noticed(handle) } });
+      }
+      return ok(assigned.handle);
+    } catch (error) {
+      if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      return err(errors.OperationFailed({ operation: 'assign the handle', message: message(error) }));
+    }
+  });
 
-  return { read, claim, release, ask, decide };
+  return { read, claim, release, ask, decide, takeOver, assign };
 }

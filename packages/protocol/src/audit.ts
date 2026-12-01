@@ -361,6 +361,16 @@ export const PROCEDURE_AUDIT = {
   'workspace.handle.release': rpc('handle'),
   'workspace.handle.ask': rpc('handle'),
   'workspace.handle.decide': rpc('handle'),
+  'workspace.handle.takeOver': rpc('handle'),
+  'workspace.handle.assign': rpc('handle'),
+  'workspace.notes.list': null,
+  'workspace.notes.add': unrecorded('A note names its writer; the log keeps only a Lead deleting someone else’s (Q-A4)'),
+  'workspace.notes.edit': unrecorded('The writer’s own open note, which names them'),
+  // A Lead deleting someone else's note is `note.delete`; a writer deleting their own open note leaves no trace.
+  'workspace.notes.delete': handler('comment'),
+  // A sent note is the holder's prompt, recorded as one.
+  'workspace.notes.send': handler('prompt'),
+  'workspace.notes.dismiss': unrecorded('The note keeps who dismissed it, and its writer is told'),
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,
@@ -520,9 +530,13 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'mcp.call': said = `Called ${text(detail, 'tool')} on ${text(detail, 'connection') || 'an MCP connection'}${text(detail, 'outcome') === 'succeeded' ? '' : ` (${text(detail, 'outcome')})`}`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
-    case 'workspace.handle.release': said = 'Let go of the handle of a workspace'; break;
+    case 'handle.release': said = `Let go of ${possessive(subject)} handle of ${text(detail, 'workspace') || 'a workspace'}: removed from ${text(detail, 'removedFrom') === 'account' ? 'the team' : 'its project'}`; break;
+    case 'workspace.handle.release': said = subject === '' ? 'Let go of the handle of a workspace' : `Let go of ${possessive(subject)} handle of a workspace`; break;
     case 'workspace.handle.ask': said = 'Asked for the handle of a workspace'; break;
     case 'workspace.handle.decide': said = 'Answered a request for the handle of a workspace'; break;
+    case 'workspace.handle.takeOver': said = 'Took over the handle of a workspace'; break;
+    case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
+    case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as Lead: “${text(detail, 'excerpt')}”`; break;
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

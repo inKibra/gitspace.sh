@@ -7,6 +7,7 @@ import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle } fro
 import { useEffect, useState } from 'react';
 import { Refusal } from './AppSidebar.js';
 import { LiveHandleMenu, useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
+import { useHandleManage } from './handle-manage.js';
 import { formatRelativeTime } from './relative-time.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
@@ -25,12 +26,13 @@ function ReadOnOpen({ read }: { read(): void }) {
 }
 
 /** The header's handle menu with Ask for the handle (anyone but a holder, while it is held) and a holder's Requests,
- * and their dialogs. */
+ * then Take over, Assign and Release for roles that may (`useHandleManage`), and their dialogs. */
 export function HandleRequestsMenu({ projectId, projectName, workspaceId, workspaceName }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string }) {
   const handle = useHandle();
   const holders = useHandleHolders(workspaceId);
   const role = useViewerProjectRole(projectId);
   const toast = useStackToast();
+  const manage = useHandleManage({ projectId, projectName, workspaceId, workspaceName, holders, role, from: 2 });
   const [requests, setRequests] = useState<readonly HandleRequest[]>([]);
   const [dialog, setDialog] = useState<RequestsDialog>(null);
   const [note, setNote] = useState('');
@@ -68,7 +70,8 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
   </>;
 
   return <>
-    <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} requestItems={items} />
+    <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} requestItems={items} manageItems={manage.items} />
+    {manage.dialog}
     <Dialog open={dialog === 'ask'} onOpenChange={(open) => { if (!open) setDialog(null); }}>
       <DialogContent>
         <DialogHeader>

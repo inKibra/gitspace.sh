@@ -6,7 +6,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
-import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot, type RuntimeSubmitInput } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
 import { RuntimeBrowserCommentAuthorSchema, RuntimeBrowserCommentFilterSchema, RuntimeBrowserCommentWriteSchema, RuntimeBrowserHolderSchema, RuntimeBrowsersDocumentSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite, type RuntimeBrowserHolder, type RuntimeBrowsersDocumentGroup } from '@gitspace/protocol-runtime';
 import { BROWSER_GROUP_ROWS, retireWorkspaceBrowsers } from './runtime-browser.js';
@@ -41,6 +41,9 @@ import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetad
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { cancelAutomationTurn, submitAutomationTurn } from './automation-turns.js';
 import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, type TurnActor } from './turn-starters.js';
+import { addNote, closeOpenNotes, deleteNote, dismissNote, editNote, listNotes, markNoteSent, notePrompt, readNote, unmarkNoteSent } from './workspace-notes.js';
+import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
@@ -855,7 +858,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** This workspace's own record of its archive. */
   private writeArchived(current: WorkspaceMetadata, name: string): WorkspaceMetadata {
     if (current.lifecycle !== 'active' && current.lifecycle !== 'failed' && current.lifecycle !== 'archived') throw new Error(`Workspace ${name} is ${current.lifecycle}; retry or delete its creation instead`);
-    return writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
+    const archived = writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'archived' });
+    closeOpenNotes(this.ctx.storage);
+    return archived;
   }
 
   /** Archives this workspace: it turns read-only and stops its runtime before the project records it archived. */
@@ -1109,12 +1114,58 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** A message naming captures (`capture://<id>`) reaches the agent with each one's summary after its text
    * (`browser-capture-agent.ts`). `actor` is the person who sent it; a message with none (a machine's) is the system's. */
   async runtimeSubmit(raw: unknown, actor: TurnActor = SYSTEM_TURN_ACTOR) {
-    const input = RuntimeSubmitInputSchema.parse(raw), runtime = await this.getRuntime(input);
+    return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
+  }
+  /** Submits `input` as `actor`'s prompt; `note`: the note a holder sent as it. */
+  private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor, note?: { noteId: string; author: string }) {
+    const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId, ...(note === undefined ? {} : { note }) },
       async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
     this.auditPrompt(audit, input);
     return result;
+  }
+  /** This workspace's notes, oldest first (workspace-notes.ts). */
+  async workspaceNotes(raw: unknown): Promise<WorkspaceNote[]> {
+    await this.runtimeAccess(raw, false);
+    return listNotes(this.ctx.storage);
+  }
+  async workspaceNote(raw: unknown, noteId: string): Promise<WorkspaceNote | null> {
+    await this.runtimeAccess(raw, false);
+    return readNote(this.ctx.storage, noteId);
+  }
+  /** Leaves a note; an archived workspace takes none. */
+  async workspaceNoteAdd(raw: unknown, input: { author: string; via: string | null; text: string; anchor: CommentAnchor | null }): Promise<WorkspaceNote> {
+    await this.runtimeAccess(raw, true);
+    return addNote(this.ctx.storage, input);
+  }
+  async workspaceNoteEdit(raw: unknown, input: { noteId: string; by: string; text: string }): Promise<WorkspaceNote> {
+    await this.runtimeAccess(raw, true);
+    return editNote(this.ctx.storage, input);
+  }
+  /** Deletes a note, leaving no row; the caller has decided who may. */
+  async workspaceNoteDelete(raw: unknown, noteId: string): Promise<WorkspaceNote> {
+    await this.runtimeAccess(raw, true);
+    return deleteNote(this.ctx.storage, noteId);
+  }
+  /** A holder dismisses an open note; the caller tells its writer. */
+  async workspaceNoteDismiss(raw: unknown, input: { noteId: string; by: string }): Promise<WorkspaceNote> {
+    await this.runtimeAccess(raw, true);
+    return dismissNote(this.ctx.storage, input);
+  }
+  /** A holder sends an open note to the agent as their prompt (`notePrompt`), after a running turn ends; the note is
+   * sent from the moment the prompt goes, and opens again when the prompt is refused. */
+  async workspaceNoteSend(raw: unknown, input: { noteId: string; requestId: string; holder: TurnActor; names: { writer: string; holder: string } }): Promise<WorkspaceNote> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    const sent = markNoteSent(this.ctx.storage, { noteId: input.noteId, by: input.holder.principalId, requestId: input.requestId });
+    try {
+      await this.submitPrompt({ ...identity, requestId: input.requestId, text: notePrompt(sent, input.names), whenBusy: 'followUp' }, input.holder, { noteId: sent.noteId, author: sent.author });
+    } catch (error) {
+      unmarkNoteSent(this.ctx.storage, { noteId: input.noteId, requestId: input.requestId });
+      throw error;
+    }
+    return sent;
   }
   /** A prompt's audit row, naming its workspace, written after the prompt is taken (best effort, Q-A6). */
   private auditPrompt(audit: AuditChange | null, identity: RuntimeIdentity): void {

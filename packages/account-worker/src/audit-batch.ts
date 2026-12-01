@@ -1,6 +1,7 @@
 // The audit log's writer for RPC calls (TEAMS-DESIGN §4, §9; Teams step 4). Every call of a signed batch whose
 // `PROCEDURE_AUDIT` spec leaves its row to the RPC layer (`writer: 'rpc'`) gets one row: the caller's principal as
-// actor, the MCP or API client's device label as `via`, and the project and workspace the call names. Rows are
+// actor, the MCP or API client's device label as `via`, the project and workspace the call names, and the person it
+// names (`principalId`, as whom a handle is assigned to) as subject. Rows are
 // written ahead of the batch as pending and settled from its answer: a call answered `ok` confirms its row, any other
 // answer deletes it, so refused and failed calls leave none. A Worker that stops between the two leaves the row
 // pending, which the log reads as outcome `unknown`, never as done.
@@ -22,14 +23,16 @@ const specs: Readonly<Record<string, AuditSpec | null>> = PROCEDURE_AUDIT;
 
 const namedId = z.string().min(1).optional().catch(undefined);
 const NamedTargets = z.object({ projectId: namedId, workspaceId: namedId, spaceId: namedId });
-const CallTargets = NamedTargets.extend({ input: NamedTargets.optional().catch(undefined) });
-/** The project and workspace ids a call names: at its top level, and in an inspector write's `input`. */
-export function namedTargets(input: unknown): { projects: string[]; workspaces: string[] } {
+const CallTargets = NamedTargets.extend({ principalId: namedId, input: NamedTargets.optional().catch(undefined) });
+/** The project and workspace ids a call names, at its top level and in an inspector write's `input`, and the person it
+ * names at its top level. */
+export function namedTargets(input: unknown): { projects: string[]; workspaces: string[]; subject: string | null } {
   const named = CallTargets.safeParse(input).data;
   const levels = named === undefined ? [] : [named, named.input];
   return {
     projects: levels.flatMap((level) => level?.projectId ?? []),
     workspaces: levels.flatMap((level) => [level?.workspaceId, level?.spaceId].filter((id) => id !== undefined)),
+    subject: named?.principalId ?? null,
   };
 }
 
@@ -84,7 +87,7 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
     const projectId = call.projects[0] ?? (workspaceId === null ? null : located.get(workspaceId) ?? workspaceId);
     return {
       position: call.position,
-      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: null, detail: {}, ...via, projectId, workspaceId }),
+      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: call.subject, detail: {}, ...via, projectId, workspaceId }),
       failClosed: FAIL_CLOSED[call.group],
     };
   });

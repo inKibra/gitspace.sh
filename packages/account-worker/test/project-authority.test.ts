@@ -564,7 +564,7 @@ describe('UserProjectIndexDO', () => {
       expect(await index.projectAccess(member, 'lantern')).toEqual({ status: 'refused', reason: 'Project does not belong to this account' });
       expect(await index.locateWorkspace('orchard-space', member)).toBe('orchard');
       expect(await index.locateWorkspace('lantern-space', member)).toBeNull();
-      expect(await index.removeProjectMember('orchard', member.principalId)).toBe(true);
+      expect(await index.removeProjectMember('orchard', member.principalId)).toEqual([]);
       expect(await index.visibleProjects(member)).toEqual([]);
       expect(await index.locateWorkspace('orchard-space', member)).toBeNull();
     });

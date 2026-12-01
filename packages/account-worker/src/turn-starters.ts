@@ -40,9 +40,10 @@ async function recentStarter(storage: DurableObjectStorage, runtime: Pick<Worksp
  * Submits a prompt through `submit` and records it: a steer while a recorded turn runs joins that turn, anything else
  * starts its own. A refused submission records nothing (Q-A7); a retried one (its request id already recorded) records
  * nothing again. Returns the audit row it makes, null for a retry or a system prompt, which the log does not keep.
+ * `note`: the note a holder sent as this prompt, and its writer.
  */
 export async function recordPrompt<T>(
-  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string },
+  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string; note?: { noteId: string; author: string } },
   submit: () => Promise<T>,
 ): Promise<{ result: T; audit: AuditChange | null }> {
   if (storage.sql.exec('SELECT 1 FROM turn_prompts WHERE request_id=?', prompt.requestId).toArray().length > 0) return { result: await submit(), audit: null };
@@ -50,13 +51,15 @@ export async function recordPrompt<T>(
   const result = await submit();
   const { actor } = prompt, at = Date.now(), turnId = running?.requestId ?? prompt.requestId;
   if (running === null) storage.sql.exec('INSERT OR IGNORE INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', prompt.requestId, actor.principalId, actor.via, actor.deviceId, at);
-  storage.sql.exec('INSERT OR IGNORE INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', prompt.requestId, turnId, actor.principalId, actor.via, actor.deviceId, at);
+  storage.sql.exec('INSERT OR IGNORE INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at, via_note, note_author) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    prompt.requestId, turnId, actor.principalId, actor.via, actor.deviceId, at, prompt.note?.noteId ?? null, prompt.note?.author ?? null);
   if (actor.principalId === SYSTEM_ACTOR) return { result, audit: null };
   return {
     result,
     audit: {
       actor: actor.principalId, action: running === null ? 'prompt.submit' : 'prompt.steer', subject: null, via: actor.via, viaDevice: actor.deviceId,
-      projectId: prompt.projectId, workspaceId: prompt.workspaceId, detail: { turn: turnId, excerpt: prompt.text.slice(0, PROMPT_EXCERPT) },
+      projectId: prompt.projectId, workspaceId: prompt.workspaceId,
+      detail: { turn: turnId, excerpt: prompt.text.slice(0, PROMPT_EXCERPT), ...(prompt.note === undefined ? {} : { noteAuthor: prompt.note.author }) },
     },
   };
 }
@@ -72,15 +75,19 @@ const CO_AUTHORS = 64;
 
 /**
  * Who the commits of the turn an agent acts in credit (TEAMS-DESIGN §9): its starter as `principal`, their author, and
- * the other people who prompted the turn as `coAuthors`, in the order they first prompted, each with their personal Git
- * identity (`settings.git`). A turn the system started credits no one: its commits keep the checkout's identity.
+ * the other people who prompted the turn and the writers of notes sent as its prompts as `coAuthors`, in the order they
+ * first prompted or were sent, each with their personal Git identity (`settings.git`). A turn the system started
+ * credits no one: its commits keep the checkout's identity.
  */
 export async function turnCommitCredits(env: Env, storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>): Promise<Pick<RuntimeToolDispatch, 'principal' | 'coAuthors'>> {
   const starter = await currentTurnStarter(storage, runtime);
   if (starter.requestId === null || starter.principalId === SYSTEM_ACTOR) return {};
-  const prompters = storage.sql.exec<{ principal_id: string }>(
-    'SELECT principal_id FROM turn_prompts WHERE turn_id=? AND principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(rowid) LIMIT ?',
-    starter.requestId, starter.principalId, SYSTEM_ACTOR, CO_AUTHORS,
+  const prompters = storage.sql.exec<{ principal_id: string }>(`
+    SELECT principal_id FROM (
+      SELECT principal_id, at, rowid AS row FROM turn_prompts WHERE turn_id=?
+      UNION ALL SELECT note_author, at, rowid FROM turn_prompts WHERE turn_id=? AND note_author IS NOT NULL
+    ) WHERE principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(row) LIMIT ?`,
+    starter.requestId, starter.requestId, starter.principalId, SYSTEM_ACTOR, CO_AUTHORS,
   ).toArray();
   const person = async (principalId: string): Promise<RuntimeTurnPerson> => {
     const { git } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');

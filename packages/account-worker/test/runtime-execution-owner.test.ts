@@ -553,6 +553,32 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
   });
 });
 
+test('a note a holder sent credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {
+  const { identity, people } = await starterProject('starter-note');
+  for (const [principalId, name] of [[people.designer, 'Maya Designer'], [people.engineer, 'Jules Engineer']] as const) {
+    const settings = env.USER_SETTINGS.getByName(principalId);
+    const current = await settings.get('test');
+    expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
+  }
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-note:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
+    const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'note-cache', machineId: 'note-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution'], updatedAt: new Date().toISOString(), online: true });
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    try {
+      // The designer, holding the handle, sent the engineer's note as their prompt.
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-note', text: '(note from Jules, sent by Maya)\n\nUse the holds table', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity, note: { noteId: 'note-1', author: people.engineer } }, async () => undefined);
+      const result = await invoke('bash', { command: 'git commit -am change' });
+      expect(result.status, text(result)).toBe('completed');
+      const dispatch = machine.mock.calls.at(-1)?.[0];
+      expect(dispatch && { principal: dispatch.principal, coAuthors: dispatch.coAuthors }).toEqual({
+        principal: { principalId: people.designer, git: { name: 'Maya Designer', email: `${people.designer}@example.invalid` } },
+        coAuthors: [{ principalId: people.engineer, git: { name: 'Jules Engineer', email: `${people.engineer}@example.invalid` } }],
+      });
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
 test('agents write and edit their own workspace artifacts through drive:// in the cloud', async () => {
   const projectId = 'artifact-project';
   const workspaceId = 'artifact-workspace';

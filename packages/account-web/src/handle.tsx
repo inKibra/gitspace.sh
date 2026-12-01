@@ -2,7 +2,7 @@
 // header, "Free · claim it" when no one holds it, and the header's one handle menu (Claim, Let go). Holders come on the
 // directory's status rows; the viewer's project role comes on the directory's projects, so a refused Claim stays
 // visible with `whyHandle`'s reason. Nothing here enforces the handle: driving does not read it yet.
-import { Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger, MenuItem, Tooltip } from '@gitspace/ui';
+import { Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger, MenuItem, Tooltip } from '@gitspace/ui';
 import { ChevronDown, Hand } from '@untitledui/icons';
 import { DEFAULT_PROJECT_ROLES, whyHandle, type ProjectRole } from '@gitspace/protocol/teams';
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -85,10 +85,11 @@ export function HandleChips({ holders, size = 16, label = false }: { holders: re
 /**
  * The workspace header's handle: its holders' chips and the one handle menu. A holder lets go; anyone else claims a
  * free workspace, the item disabled with why when their role or the holders refuse (`whyHandle`). `requestItems`:
- * further menu items, from index 1. `role` undefined: the directory sends none, and the server alone decides.
+ * further menu items, from index 1; `manageItems`: items acting for others (take over, assign, release), after a
+ * separator. `role` undefined: the directory sends none, and the server alone decides.
  */
-export function HandleMenu({ projectName, workspaceId, workspaceName, holders, role, requestItems }: {
-  projectName: string; workspaceId: string; workspaceName: string; holders: readonly string[]; role: ProjectRole | undefined; requestItems?: ReactNode;
+export function HandleMenu({ projectName, workspaceId, workspaceName, holders, role, requestItems, manageItems }: {
+  projectName: string; workspaceId: string; workspaceName: string; holders: readonly string[]; role: ProjectRole | undefined; requestItems?: ReactNode; manageItems?: ReactNode;
 }) {
   const handle = useHandle();
   const toast = useStackToast();
@@ -118,6 +119,7 @@ export function HandleMenu({ projectName, workspaceId, workspaceName, holders, r
         {mine ? <MenuItem index={0} label="Let go of the handle" onSelect={() => run('release')} />
           : <><MenuItem index={0} label="Claim the handle" disabled={refusal !== null} onSelect={() => run('claim')} />{refusal ? <Refusal why={refusal} /> : null}</>}
         {requestItems}
+        {manageItems ? <><DropdownSeparator />{manageItems}</> : null}
       </DropdownContent>
     </DropdownMenu>
   </span>;
@@ -132,8 +134,8 @@ export function useViewerProjectRole(projectId: string): ProjectRole | undefined
 }
 
 /** `HandleMenu` with the workspace's holders from its status row and the viewer's role from the directory. */
-export function LiveHandleMenu({ projectId, projectName, workspaceId, workspaceName, requestItems }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string; requestItems?: ReactNode }) {
+export function LiveHandleMenu({ projectId, projectName, workspaceId, workspaceName, requestItems, manageItems }: { projectId: string; projectName: string; workspaceId: string; workspaceName: string; requestItems?: ReactNode; manageItems?: ReactNode }) {
   const holders = useHandleHolders(workspaceId);
   const role = useViewerProjectRole(projectId);
-  return <HandleMenu projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} holders={holders} role={role} requestItems={requestItems} />;
+  return <HandleMenu projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} holders={holders} role={role} requestItems={requestItems} manageItems={manageItems} />;
 }
