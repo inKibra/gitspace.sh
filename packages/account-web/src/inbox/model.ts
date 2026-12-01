@@ -1,11 +1,10 @@
 // The Inbox's rows from what the browser already holds (docs/INBOX-DESIGN.md §3, §6): each workspace's status row with
 // its open items, the directory's machines and placements, the storage incidents and each project's open Chatter issue
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
-import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
-import { botQuestionAudience } from '@gitspace/protocol/bots';
-import { DEFAULT_PROJECT_ROLES, type ProjectAction } from '@gitspace/protocol/teams';
+import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
 /** A row waiting longer than this leaves the count; it stays listed. */
@@ -95,22 +94,11 @@ export function roleAllows(sources: InboxSources, projectId: string, action: Pro
   return !role || role.allowed.includes(action);
 }
 
-/** Whether an open item is addressed to the viewer (TEAMS-DESIGN §6, §10, Q-H11, Q-H13, Q12, Q-B5): an approval to
- * every viewer here (`approvalGroups` addresses it by role); a plan only to those whose role may move it to code; any
- * other item to its workspace's holders, and on a free workspace to the roles that may assign holders. In a workspace
- * only bots hold, a plan goes to every member whose role may move it to code, and any other item goes to the bots'
- * sponsors at once and to the project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too).
- * Addressing reads the live holders, so a new holder inherits the open items. */
+/** Whether an open item is addressed to the viewer (`waitingItemAddressed`); before the viewer is known, every item is. */
 function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem, now: number): boolean {
-  if (item.kind === 'lifecycle-approval' || sources.viewer === null) return true;
-  if (item.kind === 'plan' && !roleAllows(sources, row.projectId, 'phase.code')) return false;
-  if (!row.holders) return roleAllows(sources, row.projectId, 'workspace.assign');
-  if (row.holders.includes(sources.viewer)) return true;
-  if (row.holders.length === 0 || !row.holders.every(holder => sources.sponsors.has(holder))) return false;
-  if (item.kind === 'plan') return true;
-  if (row.holders.some(holder => sources.sponsors.get(holder) === sources.viewer)) return true;
-  const leads = botQuestionAudience(item.since === null ? now : Date.parse(item.since), now).includes('leads');
-  return leads && sources.directory?.projects.find(project => project.id === row.projectId)?.viewerRole?.id === DEFAULT_PROJECT_ROLES.lead.id;
+  if (sources.viewer === null) return true;
+  const role = sources.directory?.projects.find(project => project.id === row.projectId)?.viewerRole;
+  return waitingItemAddressed({ principalId: sources.viewer, role, sponsors: sources.sponsors }, row, item, now);
 }
 
 /** Every open item addressed to the viewer at `now` of every live workspace in the scope, oldest first per workspace. */

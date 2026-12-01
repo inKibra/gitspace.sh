@@ -1,12 +1,15 @@
-// The team's Slack bot (Teams step 13, K0 and K1): its manifest, its credentials sealed in the vault, the one-time
-// install state, the bot token the OAuth callback stores and disconnect revokes, and the fixed posts channels receive.
-// Slack's Web API is faked at the fetch boundary.
+// The team's Slack bot (Teams step 13, K0, K1 and K2): its manifest, its credentials sealed in the vault, the one-time
+// install state, the bot token the OAuth callback stores and disconnect revokes, the fixed posts channels receive, and
+// its answers to a mention: who is asking, by email or by a link they confirmed, and only what they can see.
+// Slack's Web API and the team's model are faked at the fetch boundary.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
+import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
+import { SLACK_TABLES } from '../src/slack-app.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -16,12 +19,18 @@ const CALLBACK = `${env.ACCOUNT_URL}/slack/oauth/callback`;
 
 const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 
-interface SlackSeen { exchanges: string[]; posts: Array<{ channel: string; text: string }>; attempts: number; revoked: string[] }
+interface SlackSeen {
+  exchanges: string[]; posts: Array<{ channel: string; text: string }>; attempts: number; revoked: string[];
+  /** Answers only their asker sees (`chat.postEphemeral`), and the users the bot looked up. */
+  replies: Array<{ channel: string; user: string; text: string }>; lookups: string[];
+}
+/** A Slack user as `users.info` describes them. */
+interface SlackPerson { name: string; email: string; confirmed: boolean }
 
 /** Slack's side: the code exchange answers only the app's Basic credentials, and the bot sees #kitchen-dev,
- * #ledger-dev and #kitchen-merges as a member and #lobby without being in it. */
-function slackApi(postStatus = 200): SlackSeen {
-  const seen: SlackSeen = { exchanges: [], posts: [], attempts: 0, revoked: [] };
+ * #ledger-dev and #kitchen-merges as a member and #lobby without being in it. `people`: the users `users.info` knows. */
+function slackApi(postStatus = 200, people: Readonly<Record<string, SlackPerson>> = {}): SlackSeen {
+  const seen: SlackSeen = { exchanges: [], posts: [], attempts: 0, revoked: [], replies: [], lookups: [] };
   const bearer = `Bearer ${BOT_TOKEN}`;
   network.use(
     http.post(`${API}/oauth.v2.access`, async ({ request }) => {
@@ -51,6 +60,20 @@ function slackApi(postStatus = 200): SlackSeen {
     http.post(`${API}/auth.revoke`, ({ request }) => {
       seen.revoked.push(request.headers.get('authorization') ?? '');
       return HttpResponse.json({ ok: true, revoked: true });
+    }),
+    http.post(`${API}/chat.postEphemeral`, async ({ request }) => {
+      if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
+      const form = await request.formData();
+      seen.replies.push({ channel: String(form.get('channel')), user: String(form.get('user')), text: String(form.get('text')) });
+      return HttpResponse.json({ ok: true, message_ts: '1.2' });
+    }),
+    http.post(`${API}/users.info`, async ({ request }) => {
+      if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
+      const id = String((await request.formData()).get('user'));
+      seen.lookups.push(id);
+      const person = people[id];
+      if (!person) return HttpResponse.json({ ok: false, error: 'user_not_found' });
+      return HttpResponse.json({ ok: true, user: { id, name: person.name, is_email_confirmed: person.confirmed, profile: { email: person.email, display_name: person.name } } });
     }),
   );
   return seen;
@@ -92,16 +115,18 @@ const phaseMove = (uid: string, projectId: string) => auditEntry(uid, Date.now()
 });
 
 describe('the team Slack app (K0)', () => {
-  it('generates a manifest naming this account’s OAuth callback and the bot’s scopes', async () => {
+  it('generates a manifest naming this account’s OAuth callback, its events URL and the bot’s scopes', async () => {
     const link = new URL((await vault().slackState()).manifestUrl);
     expect(link.origin + link.pathname).toBe('https://api.slack.com/apps');
     expect(link.searchParams.get('new_app')).toBe('1');
     const manifest = z.object({
       features: z.object({ bot_user: z.object({ display_name: z.string() }) }),
       oauth_config: z.object({ redirect_urls: z.array(z.string()), scopes: z.object({ bot: z.array(z.string()) }) }),
+      settings: z.object({ event_subscriptions: z.object({ request_url: z.string(), bot_events: z.array(z.string()) }) }),
     }).parse(JSON.parse(link.searchParams.get('manifest_json') ?? ''));
     expect(manifest.oauth_config.redirect_urls).toEqual([CALLBACK]);
-    expect(manifest.oauth_config.scopes.bot).toEqual(['chat:write', 'channels:read', 'groups:read']);
+    expect(manifest.oauth_config.scopes.bot).toEqual(['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email']);
+    expect(manifest.settings.event_subscriptions).toEqual({ request_url: `${env.ACCOUNT_URL}/slack/events`, bot_events: ['app_mention'] });
     expect(manifest.features.bot_user.display_name).toBe('GitSpace');
   });
 
@@ -208,5 +233,244 @@ describe('Slack channels and posts (K1)', () => {
     await vi.waitFor(() => expect(seen.attempts).toBe(1));
     const page = await log.list({ filter: { projectId: ids.crumb }, scope: { kind: 'all' }, cursor: null, limit: 10 });
     expect(page.rows.map((row) => [row.uid, row.action])).toEqual([['move-down', 'phase.move']]);
+  });
+});
+
+const encoder = new TextEncoder();
+const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** A delivery to `/slack/events` signed as Slack signs it, with `secret` at `at` (seconds); `retry` marks Slack's retry. */
+async function deliver(payload: unknown, options: { at?: number; secret?: string; retry?: boolean } = {}): Promise<Response> {
+  const body = JSON.stringify(payload);
+  const timestamp = String(options.at ?? Math.floor(Date.now() / 1000));
+  const key = await crypto.subtle.importKey('raw', encoder.encode(options.secret ?? CREDENTIALS.signingSecret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = `v0=${hex(await crypto.subtle.sign('HMAC', key, encoder.encode(`v0:${timestamp}:${body}`)))}`;
+  return SELF.fetch(`${env.ACCOUNT_URL}/slack/events`, { method: 'POST', body, headers: {
+    'content-type': 'application/json', 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature, ...(options.retry ? { 'x-slack-retry-num': '1' } : {}),
+  } });
+}
+/** `user` mentions @GitSpace in #kitchen-dev. */
+const mention = (user: string, text: string, options: { at?: number; secret?: string; retry?: boolean } = {}) =>
+  deliver({ type: 'event_callback', team_id: 'T0CRUMB', event: { type: 'app_mention', user, channel: 'C0KITCHEN', text: `<@U0GITSPACE> ${text}`, ts: '1764590000.000100' } }, options);
+
+const DecisionSchema = z.object({ questions: z.record(z.string(), z.object({ criteria: z.record(z.string(), z.unknown()) })) });
+/** The decision a model request carries, wherever its text sits in the request. */
+function decisionIn(value: unknown): z.infer<typeof DecisionSchema> | null {
+  if (typeof value === 'string') {
+    if (!value.includes('"questions"')) return null;
+    try {
+      const parsed = DecisionSchema.safeParse(JSON.parse(value));
+      return parsed.success ? parsed.data : null;
+    } catch { return null; }
+  }
+  const values = Array.isArray(value) ? value : value !== null && typeof value === 'object' ? Object.values(value) : [];
+  for (const item of values) {
+    const found = decisionIn(item);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The team's model (the Default profile's OpenAI key; the Decisions service falls back to its fast role): every
+ * decision answers `intent` with `choice` and every other question with none. Every request body is kept. */
+async function teamModel(choice: string): Promise<string[]> {
+  const bodies: string[] = [];
+  network.use(
+    http.get('https://pi.dev/*', () => new HttpResponse(null, { status: 404 })),
+    http.get('https://api.openai.com/*', () => HttpResponse.json({ data: [] })),
+    http.post('https://api.openai.com/*', async ({ request }) => {
+      const body = await request.text();
+      bodies.push(body);
+      const asked = decisionIn(JSON.parse(body));
+      if (!asked) return HttpResponse.json({ error: { message: 'No decision in the request' } }, { status: 400 });
+      const text = JSON.stringify(Object.fromEntries(Object.entries(asked.questions).map(([id, question]) => {
+        const pick = id === 'intent' ? choice : 'none';
+        return [id, { choice: pick, probabilities: Object.fromEntries(Object.keys(question.criteria).map((label) => [label, label === pick ? 1 : 0])), confidence: 0.9 }];
+      })));
+      const events = [
+        { type: 'response.created', response: { id: 'resp', status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg', role: 'assistant', status: 'in_progress', content: [] } },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: 'msg', delta: text },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] } },
+        { type: 'response.completed', response: { id: 'resp', status: 'completed', output: [], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } } },
+      ];
+      return new HttpResponse(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }),
+  );
+  await vault().ensureInference();
+  await vault().putBrowserApiKey('default', 'openai', ['sk', 'team', crypto.randomUUID()].join('-'));
+  return bodies;
+}
+
+/** Maya, a Member who leads Crumb and is not in Ledger, with her email; each project has one workspace with a question
+ * waiting in it. */
+async function crumbAndLedger(): Promise<{ maya: string; email: string; ids: { crumb: string; ledger: string } }> {
+  const ids = await projects();
+  const maya = `p-maya-${crypto.randomUUID()}`;
+  const email = `maya-${crypto.randomUUID()}@crumb.example`;
+  await runInDurableObject(vault(), (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, email) VALUES (?, 'person', 'Maya', ?, 'member', 'active', ?)", maya, Date.now(), email);
+  });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.putProjectMember({ projectId: ids.crumb, principalId: maya, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  const working = { primaryColor: 'green' as const, agents: { green: 1, blue: 0, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
+  for (const [projectId, name, title] of [[ids.crumb, 'slot-holds', 'Hold slots for a day?'], [ids.ledger, 'ledger-close', 'Close the books early?']] as const) {
+    const publication = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).directoryPublication();
+    if (!publication) throw new Error('The project published no directory entry');
+    const at = new Date().toISOString();
+    const workspace = cloudWorkspaceDefinitionSchema.parse({
+      id: `w-${name}-${crypto.randomUUID()}`, projectId, kind: 'worktree', name, branch: name, phase: 'code', sourceKind: 'base', sourceRef: 'main', lifecycle: 'active',
+      goalId: null, revision: 1, archivedAt: null, createdAt: at, updatedAt: at,
+    });
+    await index.publishDirectory({ ...publication, cursor: publication.cursor + 1, workspaces: [workspace] });
+    await index.setWorkspaceStatus({ projectId, workspaceId: workspace.id, status: working, lastReply: null, cursor: 1, waiting: { items: [
+      { kind: 'ask', key: `q-${name}`, since: new Date().toISOString(), title, characters: title.length, conversation: { id: '1', agent: null }, choices: [] },
+    ], more: 0 } });
+  }
+  return { maya, email, ids };
+}
+
+/** The one-time link token an answer to an unknown Slack user carries. */
+function linkToken(text: string): string {
+  const url = /<([^|>]+)\|Link your Slack account>/u.exec(text)?.[1];
+  if (url === undefined) throw new Error(`No link in ${text}`);
+  return new URL(url.replaceAll('&amp;', '&')).searchParams.get('slack-link') ?? '';
+}
+const STRANGER: SlackPerson = { name: 'sam', email: 'sam@elsewhere.example', confirmed: true };
+
+describe('@GitSpace answers (K2)', () => {
+  it('answers Slack’s URL check and refuses a delivery with a bad signature', async () => {
+    const seen = slackApi();
+    await install();
+    const check = await deliver({ type: 'url_verification', challenge: 'challenge-from-slack' });
+    expect(check.status).toBe(200);
+    expect(await check.json()).toEqual({ challenge: 'challenge-from-slack' });
+    const forged = await mention('U0SAM', 'what is waiting on me?', { secret: 'c3'.repeat(16) });
+    expect(forged.status).toBe(401);
+    expect(await forged.text()).toBe('Slack delivery signature rejected');
+    expect(seen.lookups).toEqual([]);
+    expect(seen.replies).toEqual([]);
+  });
+
+  it('refuses a signed delivery replayed more than 5 minutes later', async () => {
+    const seen = slackApi(200, { U0SAM: STRANGER });
+    await install();
+    const replayed = await mention('U0SAM', 'what is waiting on me?', { at: Math.floor(Date.now() / 1000) - 301 });
+    expect(replayed.status).toBe(401);
+    expect(await replayed.text()).toBe('Slack delivery is more than 5 minutes old');
+    // The same mention sent now is answered.
+    expect((await mention('U0SAM', 'what is waiting on me?')).status).toBe(200);
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+  });
+
+  it('tells a Slack user it cannot match to link or use GitSpace, in a reply only they see', async () => {
+    const seen = slackApi(200, { U0SAM: STRANGER });
+    await install();
+    expect((await mention('U0SAM', 'what is waiting on me?')).status).toBe(200);
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    const [reply] = seen.replies;
+    expect(reply).toMatchObject({ channel: 'C0KITCHEN', user: 'U0SAM' });
+    expect(reply?.text).toContain('GitSpace doesn\'t know who you are: no one on this team has the email sam@elsewhere.example.');
+    expect(reply?.text).toContain(`or use GitSpace at <${env.ACCOUNT_URL}|`);
+    expect(linkToken(reply?.text ?? '')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    // Slack's retry of the same event is acknowledged and not answered again.
+    expect((await mention('U0SAM', 'what is waiting on me?', { retry: true })).status).toBe(200);
+    expect((await mention('U0SAM', 'still there?')).status).toBe(200);
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+  });
+
+  it('answers Maya, matched by her confirmed email, with her projects only', async () => {
+    const { email } = await crumbAndLedger();
+    const seen = slackApi(200, { U0MAYA: { name: 'maya', email: email.toUpperCase(), confirmed: true }, U0MAYA2: { name: 'maya2', email, confirmed: false } });
+    await install();
+    const bodies = await teamModel('overview');
+    await mention('U0MAYA', 'what am I working on?');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    // The team's model read the question and Crumb's names, never Ledger's.
+    expect(bodies.join('\n')).toContain('what am I working on?');
+    expect(bodies.join('\n')).toContain('slot-holds');
+    expect(bodies.join('\n')).not.toContain('Ledger');
+    expect(bodies.join('\n')).not.toContain('ledger-close');
+
+    await teamModel('waiting');
+    await mention('U0MAYA', 'what is waiting on me?');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[1]?.text).toBe('Waiting on you:\n• *Crumb* · slot-holds: question “Hold slots for a day?”');
+    // An email Slack has not confirmed matches no one.
+    await mention('U0MAYA2', 'what is waiting on me?');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(3));
+    expect(seen.replies[2]?.text).toContain('Slack shares no confirmed email of yours');
+  });
+
+  it('links a Slack user only when the person confirms, once, within 10 minutes, and the link answers with their view', async () => {
+    const { maya } = await crumbAndLedger();
+    const seen = slackApi(200, { U0SAM: STRANGER });
+    await install();
+    await mention('U0SAM', 'hello');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    const token = linkToken(seen.replies[0]?.text ?? '');
+    // Opening the link shows who it names and links nothing.
+    expect(await vault().slackLinkOffer(token)).toMatchObject({ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' });
+    expect(await vault().slackLinks(maya)).toEqual({ links: [] });
+    await mention('U0SAM', 'hello again');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+    expect(seen.replies[1]?.text).toContain('GitSpace doesn\'t know who you are');
+
+    expect((await vault().confirmSlackLink(maya, token)).links).toMatchObject([{ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' }]);
+    await runInDurableObject(vault(), async (instance) => {
+      expect(() => instance.confirmSlackLink(maya, token)).toThrow('expired or was already used');
+    });
+    const audit = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ kind: string; detail_json: string }>("SELECT kind, detail_json FROM account_audit WHERE kind LIKE 'slack.%'").toArray());
+    expect(audit.map((row) => [row.kind, JSON.parse(row.detail_json)])).toEqual([['slack.link', { slackUserId: 'U0SAM', name: 'sam', team: 'Crumb & Co' }]]);
+
+    const bodies = await teamModel('overview');
+    await mention('U0SAM', 'how is everything going?');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.replies[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    expect(bodies.join('\n')).not.toContain('Ledger');
+  });
+
+  it('refuses an expired link and a Slack user linked to someone else, and stops answering once unlinked', async () => {
+    const { maya } = await crumbAndLedger();
+    const seen = slackApi(200, { U0SAM: STRANGER });
+    await install();
+    await mention('U0SAM', 'hello');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    const stale = linkToken(seen.replies[0]?.text ?? '');
+    await runInDurableObject(vault(), async (instance, state) => {
+      state.storage.sql.exec('UPDATE slack_link_offers SET expires_at = ? WHERE token = ?', Date.now() - 1, stale);
+      expect(() => instance.slackLinkOffer(stale)).toThrow('expired or was already used');
+      expect(() => instance.confirmSlackLink(maya, stale)).toThrow('expired or was already used');
+    });
+    expect(await vault().slackLinks(maya)).toEqual({ links: [] });
+
+    await mention('U0SAM', 'hello');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+    await vault().confirmSlackLink(maya, linkToken(seen.replies[1]?.text ?? ''));
+    // Someone else cannot take the linked Slack user from Maya with a link of their own.
+    const other = `p-theo-${crypto.randomUUID()}`;
+    await runInDurableObject(vault(), (instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, email) VALUES (?, 'person', 'Theo', ?, 'member', 'active', NULL)", other, Date.now());
+      state.storage.sql.exec("INSERT INTO slack_link_offers(token, team_id, slack_user_id, name, expires_at) VALUES ('theo-token', 'T0CRUMB', 'U0SAM', 'sam', ?)", Date.now() + 60_000);
+      expect(() => instance.confirmSlackLink(other, 'theo-token')).toThrow('Slack user @sam is linked to someone else on this team; they must unlink it in GitSpace first');
+    });
+
+    expect(await vault().unlinkSlack(maya, 'U0SAM')).toEqual({ links: [] });
+    await mention('U0SAM', 'what is waiting on me?');
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(3));
+    expect(seen.replies[2]?.text).toContain('GitSpace doesn\'t know who you are');
+    const audit = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ kind: string }>("SELECT kind FROM account_audit WHERE kind LIKE 'slack.%' ORDER BY rowid").toArray());
+    expect(audit.map((row) => row.kind)).toEqual(['slack.link', 'slack.unlink']);
+  });
+
+  it('adds its tables beside a vault that holds only the K0 Slack tables', async () => {
+    await bootstrapVault();
+    await runInDurableObject(vault(), (_instance, state) => {
+      for (const table of ['slack_users', 'slack_links', 'slack_link_offers']) state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+      state.storage.sql.exec(SLACK_TABLES);
+      const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'slack_%' ORDER BY name").toArray().map((row) => row.name);
+      expect(tables).toEqual(['slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_states', 'slack_users']);
+    });
   });
 });

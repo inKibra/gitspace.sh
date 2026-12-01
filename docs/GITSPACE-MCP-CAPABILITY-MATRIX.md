@@ -254,6 +254,9 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `slack.disconnect` | `rpc.write` | F | T | T | T | Tool | Revokes the bot token with Slack's `auth.revoke` and forgets the app and its channels (requires `account.admin`). |
 | `slack.channels.set` | `rpc.write` | F | F | T | T | Tool | Adds or replaces a channel's projects and kinds of posts; refused unless the bot is a member (requires `account.admin`). |
 | `slack.channels.remove` | `rpc.write` | F | T | T | F | Tool | Stops posting to a channel (requires `account.admin`). |
+| `slack.links.get` | `rpc.read` | T | - | - | F | Tool | The caller's own Slack links: each Slack user, its workspace and when it was linked. |
+| `slack.link.preview`<br>`slack.link.confirm` | `rpc.read` / `rpc.write` | T/F | -/F | -/F | F | Excluded | The one-time link an @GitSpace reply sends a Slack user it does not know (10 minutes, one use) is confirmed in a signed-in browser on Settings › Profile: preview names the Slack user and workspace and binds nothing; confirm, from a browser only, binds that Slack user to the caller, refused while it is linked to another active person. Audited `slack.link`. |
+| `slack.link.remove` | `rpc.write` | F | T | T | F | Tool | Unlinks one of the caller's own Slack users; @GitSpace stops answering it as them at once. Audited `slack.unlink`. |
 
 ### devices
 

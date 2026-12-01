@@ -20,6 +20,7 @@ import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } f
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { MySecretsSettings } from './my-secrets.js';
+import { SlackLinkSettings } from './slack-link.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
 
@@ -54,7 +55,7 @@ function RuntimeAdvanced(props: SettingsPageProps) {
 }
 
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
-  profile: { group: 'you', icon: glyph(User01), description: 'Your name, GitSpace handle and appearance, shared by every machine.', Page: ProfileSettings, Actions: SaveChanges },
+  profile: { group: 'you', icon: glyph(User01), description: 'Your name, GitSpace handle and appearance, shared by every machine, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
   git: { group: 'you', icon: glyph(GitBranch01), description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.', Page: GitSettings, Actions: SaveChanges },
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys, connected browsers and API clients; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },

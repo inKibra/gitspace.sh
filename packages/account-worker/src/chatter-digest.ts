@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { CHATTER_MAX_PICKS, CHATTER_PROJECT_STRIP, defaultChatterLevel, type ChatterAuthor, type ChatterHeard, type ChatterKind, type ChatterLeft, type ChatterLevel } from '@gitspace/protocol/chatter-contract';
 import type { RuntimeDecideArgumentsSchema } from '@gitspace/protocol-runtime';
+import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { z } from 'zod';
 
 // The hybrid digest (docs/CHATTER-DESIGN.md §3): for one listening agent, the posts since it last heard, excluding its
@@ -250,19 +251,24 @@ export function samenessSuggestions(asked: readonly { key: string; candidates: r
   });
 }
 
-/** Answers a build's decisions with the project's inference profile: its Decisions service, falling back to the fast
- * role. Loaded on the first build, never at the worker's startup. */
+/** Answers decisions with an inference profile: its Decisions service, falling back to the fast role. Loaded on first
+ * use, never at the worker's startup. */
 export type DigestDecide = (args: DecideArgs) => Promise<{ answers: unknown; model: string }>;
+/** A build's decider: the project's inference profile. */
 export async function projectDecider(env: Env, projectId: string): Promise<DigestDecide> {
+  const { profile } = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).resolveCloudInference(projectId);
+  return profileDecider(env, profile, projectId);
+}
+/** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate. */
+export async function profileDecider(env: Env, profile: InferenceProfile, workspaceId: string): Promise<DigestDecide> {
   const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }] = await Promise.all([
     import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'),
   ]);
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const { profile } = await vault.resolveCloudInference(projectId);
   const held = new Map<string, { credentialId: string }>();
   const pins = { read: async (provider: string) => held.get(provider) ?? null, write: async (provider: string, pin: { credentialId: string }) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
-    profileId: profile.id, workspaceId: projectId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins,
+    profileId: profile.id, workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins,
     vault: {
       list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
       resolve: request => vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }),

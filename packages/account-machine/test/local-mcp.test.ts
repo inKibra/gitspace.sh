@@ -1,5 +1,8 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it } from 'bun:test';
 import { z } from 'zod';
 import type {
   EffectiveSecretMetadata,
@@ -9,6 +12,7 @@ import type {
   ProjectMcpGrant,
 } from '@gitspace/protocol';
 import { MachineMcpCoordinator, hostMcpCall, testMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
+import { listMachineMcpEnv, setMachineMcpEnv, unsetMachineMcpEnv } from '../src/machine-mcp-env.js';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { RuntimeWorkspaceIdSchema } from '@gitspace/protocol-runtime';
 import type { SecretUse } from '../src/cloud-space-authority.js';
@@ -89,8 +93,11 @@ class FakeMcpAuthority implements MachineMcpAuthority {
       projectId, name, revision: 1, source: 'project' as const, updatedAt: '2026-08-31T00:00:00.000Z', updatedBy: 'user-a',
     }));
   }
+  /** The project secret names each start asked the cloud for. */
+  readonly asked: string[][] = [];
   async materializeProjectSecrets(projectId: string, names: string[], workspaceId: string | null, use: SecretUse): Promise<Record<string, string>> {
     this.uses.push(use);
+    this.asked.push(names);
     const authorized = await this.listEffectiveSecrets(projectId, workspaceId);
     if (names.some((name) => !authorized.some((secret) => secret.name === name))) throw new Error('Secret is not authorized');
     return Object.fromEntries(names.map((name) => [name, this.secretValues[name]!]).filter((entry) => entry[1] !== undefined));
@@ -229,6 +236,59 @@ describe('hostMcpCall', () => {
     expect(await response.json()).toEqual({ error: 'This MCP call was not sent to this machine, or is over' });
     expect(authority.uses).toEqual([]);
     expect(authority.owners).toEqual([]);
+  });
+});
+
+describe('the machine\'s own store', () => {
+  const roots: string[] = [];
+  afterAll(async () => { for (const root of roots) await rm(root, { recursive: true, force: true }); });
+  /** A team Ledger server pinned to machine-a whose LEDGER_KEY is kept on the machine and LEDGER_REGION is a project secret. */
+  async function pinned() {
+    const root = await mkdtemp(join(tmpdir(), 'gitspace-mcp-env-'));
+    roots.push(root);
+    const authority = new FakeMcpAuthority();
+    authority.connections = [connection({ id: 'ledger', label: 'Ledger', target: { kind: 'machine', machineId: 'machine-a' }, transport: { type: 'stdio', command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: import.meta.dir, environment: [
+      { name: 'LEDGER_KEY', secret: { source: 'machine', name: 'LEDGER_KEY' } },
+      { name: 'LEDGER_REGION', secret: { source: 'project', name: 'LEDGER_REGION' } },
+    ] } })];
+    authority.grants = [grant('ledger')];
+    authority.secretValues.LEDGER_REGION = 'eu-west';
+    return { root, authority, coordinator: new MachineMcpCoordinator(authority, 'machine-a', root) };
+  }
+  const scope = { projectId: 'project-a', workspaceId: 'workspace-a', workspacePath: null };
+
+  it('hands the machine\'s value to the server process and sends it nowhere the cloud sees', async () => {
+    const { root, authority, coordinator } = await pinned();
+    const value = `ledger-${crypto.randomUUID()}`;
+    await setMachineMcpEnv(root, 'ledger', 'LEDGER_KEY', value);
+    const seen = join(root, 'seen');
+    const result = await coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'ledger', name: 'echo', arguments: { value, envTo: { name: 'LEDGER_KEY', path: seen } } } });
+    expect(await readFile(seen, 'utf8')).toBe(value);
+    expect(JSON.stringify(result)).not.toContain(value);
+    expect(authority.asked).toEqual([['LEDGER_REGION']]);
+    expect(authority.audit.map((event) => event.outcome)).toEqual(['started', 'succeeded']);
+    expect(JSON.stringify([authority.audit, authority.uses, authority.asked, authority.connections])).not.toContain(value);
+  });
+
+  it('refuses to start without the value, naming it and the command that sets it; unset removes it', async () => {
+    const { root, authority, coordinator } = await pinned();
+    await setMachineMcpEnv(root, 'ledger', 'LEDGER_KEY', `ledger-${crypto.randomUUID()}`);
+    expect(await listMachineMcpEnv(root, 'ledger')).toEqual(['LEDGER_KEY']);
+    expect(await unsetMachineMcpEnv(root, 'ledger', 'LEDGER_KEY')).toBe(true);
+    expect(await listMachineMcpEnv(root, 'ledger')).toEqual([]);
+    const seen = join(root, 'seen');
+    await expect(coordinator.execute({ ...scope, operation: 'invoke', args: { connectionId: 'ledger', name: 'echo', arguments: { value: 'x', envTo: { name: 'LEDGER_KEY', path: seen } } } }))
+      .rejects.toThrow('MCP connection "Ledger" needs LEDGER_KEY on this machine. Set it here with: gitspace machine mcp env set ledger LEDGER_KEY');
+    expect(existsSync(seen)).toBe(false);
+    expect(authority.asked).toEqual([]);
+  });
+
+  it('runs a machine value only in a server pinned to a machine', async () => {
+    const { root, authority, coordinator } = await pinned();
+    await setMachineMcpEnv(root, 'ledger', 'LEDGER_KEY', `ledger-${crypto.randomUUID()}`);
+    authority.connections[0]!.target = { kind: 'workspace' };
+    authority.connections[0]!.transport = { ...authority.connections[0]!.transport, type: 'stdio', command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: null, environment: [{ name: 'LEDGER_KEY', secret: { source: 'machine', name: 'LEDGER_KEY' } }] };
+    await expect(coordinator.execute({ ...scope, workspacePath: import.meta.dir, operation: 'discover', args: { connectionId: 'ledger' } })).rejects.toThrow('runs only pinned to one');
   });
 });
 

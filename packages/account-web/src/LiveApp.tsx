@@ -1585,6 +1585,8 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
   const connectionRead = useRetainedRead(connections, 'connections');
   const catalogRead = useRetainedRead(catalog, 'composio-catalog');
   const machineValues = useRetainedQueryValue(machines, 'machines');
+  // Which machines' releases keep values on the machine (`mcp-machine-env`), for the Add-server wizard.
+  const machineFeatures = useRetainedQueryValue(useResultQuery(rpcClient.deployment.status, {}), 'deployment')?.machineFeatures ?? {};
   const [grants, setGrants] = useState<ProjectMcpGrantRpcView[]>([]);
   const [grantError, setGrantError] = useState<string | null>(null);
   const [grantsLoading, setGrantsLoading] = useState(true);
@@ -1612,7 +1614,7 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     connections={connectionRead.value ?? []}
     teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
     grants={grants.filter((grant) => projects.some((project) => project.id === grant.projectId))}
-    machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline', owner: machine.owner ?? null }))}
+    machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline', owner: machine.owner ?? null, features: machineFeatures[machine.id] ?? [] }))}
     viewerId={viewer?.principalId ?? null}
     onTest={async (scope, connection) => (await configurationResult(rpcClient.mcp.connections.test({ scope, connection }))).tools}
     composioCatalog={catalogRead.value ?? { configured: false, toolkits: [] }}

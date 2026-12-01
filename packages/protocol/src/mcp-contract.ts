@@ -8,11 +8,16 @@ const environmentNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u
 const headerNameSchema = z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/u, 'Header names must be exact HTTP field names');
 const absoluteCommandSchema = z.string().refine((value) => value.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(value), 'Executable path must be absolute');
 const exactPackageSchema = /^(?:@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*)@(?:v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{7,40})$/u;
+/** A connection id that names its file in the machine's store, `~/.gitspace/mcp/<connectionId>.env`. */
+export const MACHINE_STORE_CONNECTION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u;
 
-export const mcpSecretReferenceSchema = z.object({
-  source: z.literal('project'),
-  name: secretNameSchema,
-});
+/** Where a binding's value comes from: a GitSpace secret the project gives the connection (`project`), or the hosting
+ * machine's own store (`machine`): `~/.gitspace/mcp/<connectionId>.env` on that machine, which the cloud never sees.
+ * A `machine` value is only for a server pinned to a machine. */
+export const mcpSecretReferenceSchema = z.discriminatedUnion('source', [
+  z.object({ source: z.literal('project'), name: secretNameSchema }),
+  z.object({ source: z.literal('machine'), name: secretNameSchema }),
+]);
 export type McpSecretReference = z.infer<typeof mcpSecretReferenceSchema>;
 
 export const mcpEnvironmentBindingSchema = z.object({
@@ -151,6 +156,11 @@ export const mcpConnectionDraftSchema = z.object({
       }
     }
   }
+  const bindings = draft.transport.type === 'stdio' ? draft.transport.environment : draft.transport.headers;
+  if (bindings.some((binding) => binding.secret.source === 'machine')) {
+    if (draft.target.kind !== 'machine') context.addIssue({ code: 'custom', path: ['transport'], message: 'A value kept on a machine is only for a server pinned to that machine' });
+    if (!MACHINE_STORE_CONNECTION_ID.test(draft.id)) context.addIssue({ code: 'custom', path: ['id'], message: 'A connection that takes values kept on its machine needs an id of letters, digits, dots, dashes and underscores' });
+  }
   const names = draft.transport.type === 'stdio'
     ? draft.transport.environment.map((entry) => entry.name)
     : draft.transport.headers.map((entry) => entry.name.toLowerCase());
@@ -280,7 +290,10 @@ export const mcpAuditEventSchema = z.object({
 });
 export type McpAuditEvent = z.infer<typeof mcpAuditEventSchema>;
 
-const SecretReferenceCodec = wire.object({ source: wire.literal('project'), name: wire.string });
+const SecretReferenceCodec = wire.union([
+  wire.object({ source: wire.literal('project'), name: wire.string }),
+  wire.object({ source: wire.literal('machine'), name: wire.string }),
+]);
 const EnvironmentBindingCodec = wire.object({ name: wire.string, secret: SecretReferenceCodec });
 const HeaderBindingCodec = wire.object({ name: wire.string, secret: SecretReferenceCodec });
 const McpSignInCodec = wire.union([

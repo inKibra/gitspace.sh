@@ -309,7 +309,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   // The wire view omits each release's worker upload metadata. Each machine's reason it failed a release and when the
   // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
-    desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, launch: status.launch, canonical: status.canonical,
+    desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, machineFeatures: status.machineFeatures, launch: status.launch, canonical: status.canonical,
     releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
@@ -513,7 +513,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env, principalId),
-    slack: slackCloudProcedures(env, principalId),
+    slack: slackCloudProcedures(env, principalId, currentDevice),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },

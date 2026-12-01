@@ -81,7 +81,7 @@ import { signComposioState } from './application.js';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
 import { RuntimeToolResultSchema, RuntimeJsonSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { RuntimeMcpHostResultSchema } from '@gitspace/protocol-runtime/machine-controls';
-import { MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
+import { MCP_MACHINE_ENV_FEATURE, MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
 import { dispatchRuntimeMcpTest } from './account-runtime-host.js';
 import { z } from 'zod';
 
@@ -91,10 +91,11 @@ function mcpConnectionView(connection: McpConnection) {
 function projectMcpGrantView(grant: ProjectMcpGrant) {
   return { ...grant, createdAt: new Date(grant.createdAt), updatedAt: new Date(grant.updatedAt) };
 }
-/** The secret names a connection's environment or header bindings use; a Composio plugin binds none. */
+/** The project secret names a connection's environment or header bindings use; a value kept on the machine and a
+ * Composio plugin bind none. */
 function boundSecrets(transport: McpTransport): string[] {
   if (transport.type === 'composio') return [];
-  return (transport.type === 'stdio' ? transport.environment : transport.headers).map((binding) => binding.secret.name);
+  return (transport.type === 'stdio' ? transport.environment : transport.headers).flatMap((binding) => binding.secret.source === 'project' ? [binding.secret.name] : []);
 }
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
@@ -168,6 +169,16 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     const names = boundSecrets(transport);
     const held = names.length === 0 ? [] : await acrossRelease(() => secrets.holdingOnly(names));
     if (held[0] !== undefined) throw new McpConnectionValidationError('transport', `${held[0]}’s rule allows it only while holding the workspace, and ${TEAM_SERVER_HOLDER}`);
+  };
+  /** A value kept on the machine is read by the machine that runs the server, so that machine must report
+   * `MCP_MACHINE_ENV_FEATURE`. The contract already pins such a draft to a machine. */
+  const checkMachineValues = async (draft: McpConnectionDraft): Promise<void> => {
+    const bindings = draft.transport.type === 'stdio' ? draft.transport.environment : draft.transport.headers;
+    if (draft.target.kind !== 'machine' || !bindings.some((binding) => binding.secret.source === 'machine')) return;
+    const { machineId } = draft.target;
+    const [machine, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, userId).getMachine(machineId), accountObject(env.TENANT_RELEASES, userId).machineReports()]);
+    if (reports[machineId]?.features.includes(MCP_MACHINE_ENV_FEATURE)) return;
+    throw new McpConnectionValidationError('transport', `${machine?.label ?? machineId} runs a GitSpace release that can’t keep values on the machine: update it, then save again`);
   };
   const listSecrets = server.implement(listProjectSecretsContract).handler(async ({ input, errors }) => {
     try {
@@ -409,6 +420,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const draft = input.connection as McpConnectionDraft;
       checkClientSecret(draft.transport, input.clientSecret, false);
       if (input.scope === 'team') await checkTeamBindings(draft.transport);
+      await checkMachineValues(draft);
       const { owner, store } = owned(input.scope);
       const saved = await store.create(owner, input.scope, draft);
       if (saved.transport.type === 'http' || saved.transport.type === 'sse') await resetMcpSignIn(env, saved.id, saved.transport.signIn, input.clientSecret ?? null);
@@ -425,6 +437,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const sameTarget = signInTarget(before.transport) === signInTarget(draft.transport);
       checkClientSecret(draft.transport, input.clientSecret, sameTarget);
       if (input.scope === 'team') await checkTeamBindings(draft.transport);
+      await checkMachineValues(draft);
       const saved = await owned(input.scope).store.update(before.principalId, input.connectionId, input.expectedRevision, draft);
       // A grant or client belongs to the server and client it was issued for; neither is reused once they change.
       if (!sameTarget || input.clientSecret !== undefined) {

@@ -36,6 +36,9 @@ async function respond(message: Record<string, unknown>): Promise<void> {
     const params = message.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
     if (params?.name === 'wait') await Bun.sleep(60_000);
     const value = String(params?.arguments?.value ?? '');
+    // `envTo: {name, path}`: writes the named environment variable to the file, so a test sees what the process got.
+    const envTo = params?.arguments?.envTo;
+    if (envTo && typeof envTo === 'object' && 'name' in envTo && 'path' in envTo) await Bun.write(String(envTo.path), process.env[String(envTo.name)] ?? '');
     result = {
       content: [{ type: 'text', text: value }],
       structuredContent: { echoed: value },

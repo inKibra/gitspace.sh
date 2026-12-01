@@ -9,7 +9,8 @@ import type { SettingsPageProps } from '../SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
 
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn() }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList } }, botRpcClient: rpc.botRpcClient }));
+// The Profile page lists the viewer's Slack links.
+vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };

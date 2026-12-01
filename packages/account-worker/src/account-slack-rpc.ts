@@ -1,7 +1,9 @@
 import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import type { VerifiedDevice } from '@gitspace/protocol/device-grant';
 import {
   slackChannelsRemoveContract, slackChannelsSetContract, slackCredentialsSetContract, slackDisconnectContract, slackGetContract, slackInstallContract,
+  slackLinkConfirmContract, slackLinkPreviewContract, slackLinkRemoveContract, slackLinksGetContract,
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
@@ -11,8 +13,9 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 /** The team's Slack app (`slack-app.ts`), kept in the credential vault. Changing it is `account.connections`, which the
  * account RPC checks before dispatch; `principalId` is who saved the credentials, started the install or added a
- * channel. */
-export function slackCloudProcedures(env: Env, principalId: string) {
+ * channel. A person's own Slack links are theirs: `principalId` links and unlinks for themselves, and confirming a
+ * link (which gives that Slack user what `principalId` sees) is done only from a browser (`currentDevice`). */
+export function slackCloudProcedures(env: Env, principalId: string, currentDevice: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const get = server.implement(slackGetContract).handler(async ({ errors }) => {
@@ -39,5 +42,26 @@ export function slackCloudProcedures(env: Env, principalId: string) {
     try { return ok(await acrossRelease(() => vault().removeSlackChannel(input.channelId))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'remove the Slack channel', message: message(error) })); }
   });
-  return { get, credentials: { set: setCredentials }, install, disconnect, channels: { set: setChannel, remove: removeChannel } };
+  const links = server.implement(slackLinksGetContract).handler(async ({ errors }) => {
+    try { return ok(await acrossRelease(() => vault().slackLinks(principalId))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read your Slack links', message: message(error) })); }
+  });
+  const preview = server.implement(slackLinkPreviewContract).handler(async ({ input, errors }) => {
+    try { return ok(await acrossRelease(() => vault().slackLinkOffer(input.token))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read the Slack link', message: message(error) })); }
+  });
+  const confirm = server.implement(slackLinkConfirmContract).handler(async ({ input, errors }) => {
+    try {
+      if ((await currentDevice()).kind !== 'browser') throw new Error('A Slack link is confirmed in a signed-in GitSpace browser');
+      return ok(await acrossRelease(() => vault().confirmSlackLink(principalId, input.token)));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'link your Slack account', message: message(error) })); }
+  });
+  const unlink = server.implement(slackLinkRemoveContract).handler(async ({ input, errors }) => {
+    try { return ok(await acrossRelease(() => vault().unlinkSlack(principalId, input.slackUserId))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'unlink the Slack account', message: message(error) })); }
+  });
+  return {
+    get, credentials: { set: setCredentials }, install, disconnect, channels: { set: setChannel, remove: removeChannel },
+    links: { get: links }, link: { preview, confirm, remove: unlink },
+  };
 }

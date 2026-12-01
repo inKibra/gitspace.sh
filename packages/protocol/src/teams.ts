@@ -568,6 +568,11 @@ export const PROCEDURE_POLICY = {
   'slack.disconnect': { account: 'account.connections' },
   'slack.channels.set': { account: 'account.connections' },
   'slack.channels.remove': { account: 'account.connections' },
+  // A person's own Slack links: anyone's, each to themselves.
+  'slack.links.get': personal,
+  'slack.link.preview': personal,
+  'slack.link.confirm': personal,
+  'slack.link.remove': personal,
   'mcp.grants.list': visible,
   'mcp.grants.put': { project: 'connections.edit' },
   'mcp.grants.delete': { project: 'connections.edit' },

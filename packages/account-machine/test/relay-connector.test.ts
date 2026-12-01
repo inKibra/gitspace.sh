@@ -116,6 +116,10 @@ function request(socket: Socket, requestId: string): void {
 }
 
 describe('MachineRelayConnector transport recovery', () => {
+  it('advertises that it starts MCP servers with values from its own store', () => {
+    connector.start();
+    expect(Socket.instances[0]!.url.searchParams.get('machineFeatures')?.split(',')).toContain('mcp-machine-env');
+  });
   it('pings for liveness, recovers a silent open socket, and ignores late events from the old connection', () => {
     connector.start();
     const stale = Socket.instances[0]!;

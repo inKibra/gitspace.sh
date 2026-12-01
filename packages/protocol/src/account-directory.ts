@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { InputOf } from 'result-rpc';
 import { streamCursorSchema, streamEventSchema } from '@gitspace/protocol-sync';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
-import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema } from '@gitspace/protocol-workspace';
+import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema, type WaitingItem } from '@gitspace/protocol-workspace';
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
-import { isProjectAction } from './teams.js';
+import { DEFAULT_PROJECT_ROLES, isProjectAction, type ProjectAction } from './teams.js';
+import { botQuestionAudience } from './bots.js';
 
 export type FleetMachineDefinition = InputOf<typeof FleetMachineViewCodec>;
 /** A project an Admin is not in, as the Admin sees it (TEAMS-DESIGN Q15): its name and its member count, nothing more. */
@@ -96,3 +97,31 @@ export const workspaceStatusMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('statuses'), rows: z.array(workspaceStatusRowSchema) }),
   workspaceStatusRowSchema.extend({ type: z.literal('status') }),
 ]);
+
+/** Who reads an open item: the principal, their role in the item's project (`viewerRole`; undefined from a worker
+ * before roles on the directory, which allows every action and leaves the server to decide), and each bot on the
+ * account to its sponsor, null while it is blocked. */
+export interface WaitingReader {
+  readonly principalId: string;
+  readonly role: { readonly id: string; readonly allowed: readonly ProjectAction[] } | undefined;
+  readonly sponsors: ReadonlyMap<string, string | null>;
+}
+
+/** Whether an open item is addressed to `reader` at `now` (TEAMS-DESIGN §6, §10, Q-H11, Q-H13, Q12, Q-B5): an approval
+ * to every reader (its own rows address it by role); a plan only to those whose role may move it to code; any other
+ * item to its workspace's holders, and on a free workspace to the roles that may assign holders. In a workspace only
+ * bots hold, a plan goes to every member whose role may move it to code, and any other item goes to the bots' sponsors
+ * at once and to the project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too). Addressing
+ * reads the live holders, so a new holder inherits the open items. */
+export function waitingItemAddressed(reader: WaitingReader, row: Pick<WorkspaceStatusRow, 'holders'>, item: WaitingItem, now: number): boolean {
+  const allows = (action: ProjectAction) => !reader.role || reader.role.allowed.includes(action);
+  if (item.kind === 'lifecycle-approval') return true;
+  if (item.kind === 'plan' && !allows('phase.code')) return false;
+  if (!row.holders) return allows('workspace.assign');
+  if (row.holders.includes(reader.principalId)) return true;
+  if (row.holders.length === 0 || !row.holders.every(holder => reader.sponsors.has(holder))) return false;
+  if (item.kind === 'plan') return true;
+  if (row.holders.some(holder => reader.sponsors.get(holder) === reader.principalId)) return true;
+  const leads = botQuestionAudience(item.since === null ? now : Date.parse(item.since), now).includes('leads');
+  return leads && reader.role?.id === DEFAULT_PROJECT_ROLES.lead.id;
+}

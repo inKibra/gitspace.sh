@@ -42,9 +42,9 @@ async function type(label: string, value: string) {
 }
 
 const MACHINES = [
-  { id: 'ledger-cloud-2', label: 'ledger-cloud-2', state: 'online', owner: null },
-  { id: 'rinas-mac', label: 'Rina’s Mac', state: 'online', owner: 'p-rina' },
-  { id: 'theos-mac', label: 'Theo’s Mac', state: 'online', owner: 'p-theo' },
+  { id: 'ledger-cloud-2', label: 'ledger-cloud-2', state: 'online', owner: null, features: [] },
+  { id: 'rinas-mac', label: 'Rina’s Mac', state: 'online', owner: 'p-rina', features: ['mcp-machine-env'] },
+  { id: 'theos-mac', label: 'Theo’s Mac', state: 'online', owner: 'p-theo', features: [] },
 ] as const;
 const TOOLS = [{ name: 'print_label', description: 'Print a product label' }, { name: 'printer_status', description: null }];
 async function render(overrides: Partial<AddMachineServerProps>) {
@@ -102,4 +102,48 @@ it('keeps a Member to their own machines, and holds the next step until a test l
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Unavailable: Rina’s Mac is offline');
   expect(button('Continue')?.disabled).toBe(true);
   expect(props.onCreate).not.toHaveBeenCalled();
+});
+
+async function typeArea(label: string, value: string) {
+  const area = document.body.querySelector(`textarea[aria-label="${label}"]`);
+  if (!(area instanceof HTMLTextAreaElement)) throw new Error(`Missing textarea ${label}`);
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('offers values kept on the machine beside GitSpace secrets, and says how to set them there once added', async () => {
+  const props = await render({});
+  await click(choice('rinas-mac'));
+  await click(button('Continue'));
+  await type('Name', 'Ledger');
+  await type('Command', '/usr/local/bin/ledger-mcp');
+  await typeArea('Environment', 'LEDGER_REGION=LEDGER_REGION');
+  await typeArea('On this machine', 'LEDGER_KEY\nLEDGER_REGION');
+  await click(button('Continue'));
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toBe('LEDGER_REGION is set twice: give each variable one source');
+  await typeArea('On this machine', 'LEDGER_KEY');
+  await click(button('Continue'));
+  await click(button('Start it and list its tools'));
+  await click(button('Continue'));
+  await click(button('Add server'));
+  expect(props.onCreate).toHaveBeenCalledWith('personal', expect.objectContaining({ id: 'ledger', transport: expect.objectContaining({ environment: [
+    { name: 'LEDGER_REGION', secret: { source: 'project', name: 'LEDGER_REGION' } },
+    { name: 'LEDGER_KEY', secret: { source: 'machine', name: 'LEDGER_KEY' } },
+  ] }) }), undefined);
+  expect(document.body.textContent).toContain('It doesn’t start until Rina’s Mac has LEDGER_KEY. On Rina’s Mac, run:');
+  expect(document.body.querySelector('pre')?.textContent).toBe('gitspace machine mcp env set ledger LEDGER_KEY');
+});
+
+it('offers values kept on the machine only where its release keeps them, else says to update it', async () => {
+  await render({});
+  await click(button('Continue'));
+  expect(document.body.querySelector('textarea[aria-label="On this machine"]')).toBeNull();
+  expect(document.body.textContent).toContain('To keep values on ledger-cloud-2 itself, update it to the latest GitSpace release.');
+  await click(button('Back'));
+  await click(choice('rinas-mac'));
+  await click(button('Continue'));
+  expect(document.body.querySelector('textarea[aria-label="On this machine"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain('update it to the latest GitSpace release');
 });

@@ -1,10 +1,12 @@
 import type { McpConnectionDraftInput, McpConnectionScope } from '@gitspace/protocol/mcp-contract';
+import { MCP_MACHINE_ENV_FEATURE } from '@gitspace/protocol/deployment';
 import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { useState, type ReactElement } from 'react';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 
-/** A machine a server can run on: the team's (`owner` null) or a person's own. `state` is `online` when it can start one. */
-export interface ServerMachine { id: string; label: string; state: string; owner: string | null }
+/** A machine a server can run on: the team's (`owner` null) or a person's own. `state` is `online` when it can start one.
+ * `features`: what its release last reported (`MACHINE_FEATURES`). */
+export interface ServerMachine { id: string; label: string; state: string; owner: string | null; features: readonly string[] }
 export interface TestedTool { name: string; description: string | null }
 
 export interface AddMachineServerProps {
@@ -24,13 +26,25 @@ const STEPS = ['Where it runs', 'How it starts', 'Test', 'Who can use it'] as co
 const LOCAL_URL = /^http:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}(\/\S*)?$/u;
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/u;
 
+type Binding = { name: string; secret: { source: 'project' | 'machine'; name: string } };
+
 /** "NAME=SECRET" lines as environment bindings to GitSpace secrets; a malformed line is reported, not dropped. */
-function environment(source: string): { bindings: { name: string; secret: { source: 'project'; name: string } }[]; error: string | null } {
-  const bindings = [];
+function projectEnvironment(source: string): { bindings: Binding[]; error: string | null } {
+  const bindings: Binding[] = [];
   for (const line of source.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
     const [name = '', secret = ''] = line.split('=').map((part) => part.trim());
     if (!ENV_NAME.test(name) || !ENV_NAME.test(secret)) return { bindings: [], error: `${line}: write VARIABLE=SECRET_NAME, each in capitals, digits and underscores` };
-    bindings.push({ name, secret: { source: 'project' as const, name: secret } });
+    bindings.push({ name, secret: { source: 'project', name: secret } });
+  }
+  return { bindings, error: null };
+}
+
+/** "NAME" lines as environment bindings to values kept on the machine under the same name. */
+function machineEnvironment(source: string): { bindings: Binding[]; error: string | null } {
+  const bindings: Binding[] = [];
+  for (const name of source.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
+    if (!ENV_NAME.test(name)) return { bindings: [], error: `${name}: write one VARIABLE per line, in capitals, digits and underscores` };
+    bindings.push({ name, secret: { source: 'machine', name } });
   }
   return { bindings, error: null };
 }
@@ -49,6 +63,7 @@ export function AddMachineServer(props: AddMachineServerProps): ReactElement {
   const [args, setArgs] = useState('');
   const [url, setUrl] = useState('http://127.0.0.1:8931/mcp');
   const [env, setEnv] = useState('');
+  const [machineEnv, setMachineEnv] = useState('');
   const [tried, setTried] = useState(false);
   const [testing, setTesting] = useState(false);
   const [tools, setTools] = useState<readonly TestedTool[] | null>(null);
@@ -61,19 +76,27 @@ export function AddMachineServer(props: AddMachineServerProps): ReactElement {
   const machine = choices.find((entry) => entry.id === machineId);
   const scope: McpConnectionScope = machine?.owner === null ? 'team' : 'personal';
   const where = machine?.label ?? 'the machine';
-  const bound = environment(env);
+  const fromProject = projectEnvironment(env);
+  const fromMachine = machineEnvironment(machineEnv);
+  // Values kept on the machine only where its release reads them.
+  const keepsValues = machine?.features.includes(MCP_MACHINE_ENV_FEATURE) ?? false;
+  const bindings = kind === 'command' ? [...fromProject.bindings, ...(keepsValues ? fromMachine.bindings : [])] : [];
+  const duplicate = bindings.find((binding, index) => bindings.findIndex((other) => other.name === binding.name) !== index);
   const errors = {
     label: label.trim() ? null : 'Name it: people pick it by this name in project settings and the tool list',
     command: kind === 'command' && !command.trim() ? 'Enter the program to run: an absolute path, or a pinned npx or bunx package' : null,
     url: kind === 'url' && !LOCAL_URL.test(url.trim()) ? `A local URL on ${where}, like http://127.0.0.1:8931/mcp: GitSpace connects from inside the machine` : null,
-    env: bound.error,
+    env: kind !== 'command' ? null : fromProject.error ?? (keepsValues ? fromMachine.error : null) ?? (duplicate ? `${duplicate.name} is set twice: give each variable one source` : null),
   };
   const formOk = Object.values(errors).every((error) => error === null);
+  // Its id: the name's lowercase words joined by dashes.
+  const connectionId = label.trim().toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 64);
+  const machineNames = bindings.flatMap((binding) => binding.secret.source === 'machine' ? [binding.secret.name] : []);
   const draft = (): McpConnectionDraftInput => ({
-    // Its id: the name's lowercase words joined by dashes.
-    id: label.trim().toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 64), label: label.trim(), enabled: true, target: { kind: 'machine', machineId }, timeoutMs: 30_000,
+    // The id names its file in the machine's store, `~/.gitspace/mcp/<id>.env`.
+    id: connectionId, label: label.trim(), enabled: true, target: { kind: 'machine', machineId }, timeoutMs: 30_000,
     transport: kind === 'command'
-      ? { type: 'stdio', command: command.trim(), args: args.trim() ? args.trim().split(/\s+/u) : [], cwd: null, environment: bound.bindings }
+      ? { type: 'stdio', command: command.trim(), args: args.trim() ? args.trim().split(/\s+/u) : [], cwd: null, environment: bindings }
       : { type: 'http', url: url.trim(), headers: [] },
   });
   const changed = (apply: () => void) => { apply(); setTools(null); setTestError(null); };
@@ -106,9 +129,12 @@ export function AddMachineServer(props: AddMachineServerProps): ReactElement {
         <DialogTitle>{done ? `${label.trim()} runs on ${where}` : 'Add an MCP server on a machine'}</DialogTitle>
         <DialogDescription>{done ? undefined : 'The server runs on one of the machines; workspaces on any machine call it through the relay.'}</DialogDescription>
       </DialogHeader>
-      {done ? <p role="status" className="text-body text-foreground">{scope === 'team'
+      {done ? <div role="status" className="flex flex-col gap-2 text-body text-foreground"><p>{scope === 'team'
         ? projects.size ? `On in ${names(projects)}: workspaces there get its ${tools?.length ?? 0} tools at their next turn, each person within their role.` : 'On in no project yet: Leads turn it on in their project’s settings › Plugins.'
-        : 'Only your workspaces and your agents’ turns there use it.'}</p> : <>
+        : 'Only your workspaces and your agents’ turns there use it.'}</p>
+        {machineNames.length ? <><p className="text-caption text-muted-foreground">It doesn’t start until {where} has {machineNames.join(', ')}. On {where}, run:</p>
+          <pre className="rounded-xl bg-surface-2 p-2 font-mono text-caption text-foreground">{machineNames.map((name) => `gitspace machine mcp env set ${connectionId} ${name}`).join('\n')}</pre></> : null}
+      </div> : <>
         <ol aria-label="Steps" className="flex flex-wrap gap-2 text-caption">{STEPS.map((name, index) => <li key={name} aria-current={index === step ? 'step' : undefined} className={index === step ? 'font-medium text-foreground' : 'text-muted-foreground'}>{index + 1}. {name}</li>)}</ol>
         {step === 0 ? <div className="flex flex-col gap-2" role="radiogroup" aria-label="Machine">
           {choices.length === 0 ? <p className="text-body text-muted-foreground">No machine can host a server for you: add one of your own in Settings › Machines.</p> : null}
@@ -130,14 +156,19 @@ export function AddMachineServer(props: AddMachineServerProps): ReactElement {
             <InputField index={1} label="Command" value={command} placeholder="/usr/local/bin/ledger-mcp" onChange={(value) => changed(() => setCommand(value))} error={tried ? errors.command ?? undefined : undefined} />
             <InputField index={2} label="Arguments" value={args} placeholder="--stdio" onChange={(value) => changed(() => setArgs(value))} />
           </InputGroup> : <InputGroup><InputField index={1} label="Local URL" value={url} onChange={(value) => changed(() => setUrl(value))} error={tried ? errors.url ?? undefined : undefined} /></InputGroup>}
-          {kind === 'command' ? <label className="flex flex-col gap-1 text-caption text-muted-foreground">Environment from GitSpace secrets, one VARIABLE=SECRET_NAME per line
-            <textarea aria-label="Environment" rows={3} spellCheck={false} value={env} onChange={(event) => { const value = event.currentTarget.value; changed(() => setEnv(value)); }} className="rounded-xl border border-border bg-surface-2 p-2 font-mono text-body text-foreground" />
-          </label> : null}
+          {kind === 'command' ? <div className="flex flex-col gap-2" role="group" aria-label="Environment values">
+            <label className="flex flex-col gap-1 text-caption text-muted-foreground">From GitSpace secrets, one VARIABLE=SECRET_NAME per line
+              <textarea aria-label="Environment" rows={3} spellCheck={false} value={env} onChange={(event) => { const value = event.currentTarget.value; changed(() => setEnv(value)); }} className="rounded-xl border border-border bg-surface-2 p-2 font-mono text-body text-foreground" />
+            </label>
+            {keepsValues ? <label className="flex flex-col gap-1 text-caption text-muted-foreground">On this machine, one VARIABLE per line: the value stays on {where} and is never sent to GitSpace
+              <textarea aria-label="On this machine" rows={2} spellCheck={false} value={machineEnv} onChange={(event) => { const value = event.currentTarget.value; changed(() => setMachineEnv(value)); }} className="rounded-xl border border-border bg-surface-2 p-2 font-mono text-body text-foreground" />
+            </label> : <p className="text-caption text-muted-foreground">To keep values on {where} itself, update it to the latest GitSpace release.</p>}
+          </div> : null}
           {tried && errors.env ? <p role="alert" className="text-caption text-destructive">{errors.env}</p> : null}
           <p className="text-caption text-muted-foreground">{scope === 'team' ? 'A team server takes no secret given only while holding: it has no holder.' : 'GitSpace hands each secret to the process under its rule, in workspaces you hold.'}</p>
         </div> : null}
         {step === 2 ? <div className="flex flex-col gap-2">
-          <p className="text-caption text-muted-foreground">The test starts it on {where} without its GitSpace secrets, which reach it only in a project’s workspaces, and lists its tools.</p>
+          <p className="text-caption text-muted-foreground">The test starts it on {where} without its GitSpace secrets or the values kept there, which reach it only in a project’s workspaces, and lists its tools.</p>
           <div><Button variant="secondary" loading={testing} disabled={testing} onClick={() => void test()}>{tools || testError ? 'Test again' : 'Start it and list its tools'}</Button></div>
           {testError ? <p role="alert" className="text-caption text-destructive">{testError}</p> : null}
           {tools ? <div className="flex flex-col gap-1"><p role="status" className="text-caption text-foreground">Started on {where} · {tools.length} {tools.length === 1 ? 'tool' : 'tools'}</p>

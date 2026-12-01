@@ -49,7 +49,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
   return <Section title="Slack app" scope="Team" readOnly={refusal}
-    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote.">
+    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned, it answers the person alone with what they can see in GitSpace, and changes nothing.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
@@ -111,7 +111,7 @@ function SlackSetupFlow({ state, done, onChanged, onClose }: { state: SlackState
     {done ? <FlowSuccess title={installation ? `GitSpace is in ${installation.teamName}` : 'GitSpace is installed'}>Run /invite @GitSpace in a channel, then add it under Slack app.</FlowSuccess>
       : step === 0 ? <>
         <Facts title="Slack creates the app from GitSpace’s manifest" items={[
-          'A bot named GitSpace that can post and see the channels it is in',
+          'A bot named GitSpace that can post, see the channels it is in, hear when it is mentioned, and read the name and email of whoever mentions it',
           'Its OAuth redirect comes back to this account',
           'It belongs to your Slack workspace; GitSpace keeps no shared Slack app',
         ]} />

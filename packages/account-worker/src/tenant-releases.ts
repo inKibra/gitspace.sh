@@ -579,10 +579,12 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       .map((row) => this.parseRecord(row.record_json, desired.worker));
     const machineExecution: NonNullable<DeploymentStatus['machineExecution']> = {};
     for (const machineId of currentIds) machineExecution[machineId] = await this.machineExecutionAdmission(machineId);
+    const machineFeatures: NonNullable<DeploymentStatus['machineFeatures']> = {};
+    for (const [machineId, report] of Object.entries(await this.machineReports())) if (currentIds.has(machineId) && report.features.length) machineFeatures[machineId] = report.features;
     const version = WORKER_VERSION ?? null;
     const worker = { sha: version === 'channel' || version?.startsWith('channel:') ? null : version, version };
     return deploymentStatusSchema.parse({
-      desired, defaultRelease: this.defaultRelease(), current: { worker, machines, ...(platformWorker.version !== version ? { platformWorker } : {}) }, releases, machineExecution, launch: this.latestLaunch(), canonical: this.canonicalHead(),
+      desired, defaultRelease: this.defaultRelease(), current: { worker, machines, ...(platformWorker.version !== version ? { platformWorker } : {}) }, releases, machineExecution, machineFeatures, launch: this.latestLaunch(), canonical: this.canonicalHead(),
     });
   }
 

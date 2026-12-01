@@ -131,7 +131,7 @@ async function turnOnLedger(state: string, onSetGrant: SetGrant) {
       target: { kind: 'machine', machineId: 'machine-b' }, transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 30_000,
       status: 'ready', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
     }]}
-    machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state, owner: null }]}
+    machines={[{ id: 'machine-b', label: 'ledger-cloud-2', state, owner: null, features: [] }]}
     viewerId="principal-a" onTest={async () => []}
     onDiscover={async () => []} onRevokeGrant={noop} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={onSetGrant} onRefresh={noop}
   /></Toasts>));

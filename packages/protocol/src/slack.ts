@@ -1,6 +1,8 @@
 // The team's Slack bot (TEAMS-DESIGN §7, step 13): one Slack app per account. An Admin creates it in Slack from the
 // manifest GitSpace generates, pastes back its client id, client secret and signing secret, then installs it. Channels
 // added to it receive a fixed list of events, each a sentence GitSpace writes; no text an agent wrote is posted.
+// Mentioned, it answers the asker alone with what they can see in GitSpace: a Slack user is that person by the
+// verified email both share, or by a link the person confirmed from the reply's one-time link.
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 
@@ -55,3 +57,23 @@ export type SlackState = z.infer<typeof SlackStateSchema>;
 export const SlackStateCodec = wire.serializable((value): value is SlackState => SlackStateSchema.safeParse(value).success, { id: 'gitspace/slack-state/v1', jsonSchema: SlackStateSchema });
 export const SlackCredentialsCodec = wire.serializable((value): value is SlackCredentials => SlackCredentialsSchema.safeParse(value).success, { id: 'gitspace/slack-credentials/v1', jsonSchema: SlackCredentialsSchema });
 export const SlackChannelSetCodec = wire.serializable((value): value is SlackChannelSet => SlackChannelSetSchema.safeParse(value).success, { id: 'gitspace/slack-channel-set/v1', jsonSchema: SlackChannelSetSchema });
+
+/** The settings URL parameter carrying the one-time token of a link an @GitSpace reply offers. */
+export const SLACK_LINK_PARAM = 'slack-link';
+/** How long a link an @GitSpace reply offers works; it works once. */
+export const SLACK_LINK_TTL_MS = 10 * 60_000;
+/** A Slack user a person linked to themselves: @GitSpace answers that Slack user with what the person sees. */
+export const SlackLinkSchema = z.object({ slackUserId: z.string().min(1), slackName: z.string(), teamName: z.string(), linkedAt: z.string() });
+export type SlackLink = z.infer<typeof SlackLinkSchema>;
+/** The caller's own Slack links. */
+export const SlackLinksSchema = z.object({ links: z.array(SlackLinkSchema) });
+export type SlackLinks = z.infer<typeof SlackLinksSchema>;
+/** A link an @GitSpace reply offered, as the page that confirms it shows it; reading it binds nothing. */
+export const SlackLinkOfferSchema = z.object({ slackUserId: z.string().min(1), slackName: z.string(), teamName: z.string(), expiresAt: z.string() });
+export type SlackLinkOffer = z.infer<typeof SlackLinkOfferSchema>;
+/** What confirming a link does, as the confirm step says it. */
+export function slackLinkConsequence(offer: Pick<SlackLinkOffer, 'slackName' | 'teamName'>): string {
+  return `Slack user @${offer.slackName} in ${offer.teamName} will see what you can see in GitSpace.`;
+}
+export const SlackLinksCodec = wire.serializable((value): value is SlackLinks => SlackLinksSchema.safeParse(value).success, { id: 'gitspace/slack-links/v1', jsonSchema: SlackLinksSchema });
+export const SlackLinkOfferCodec = wire.serializable((value): value is SlackLinkOffer => SlackLinkOfferSchema.safeParse(value).success, { id: 'gitspace/slack-link-offer/v1', jsonSchema: SlackLinkOfferSchema });

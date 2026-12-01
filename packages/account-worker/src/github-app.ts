@@ -194,8 +194,8 @@ async function installationRepositories(token: string): Promise<string[]> {
   throw new Error(`This installation covers more than ${REPOSITORY_PAGE_SIZE * REPOSITORY_PAGES} repositories; select fewer on GitHub`);
 }
 
-/** The raw body up to GitHub's payload cap; null beyond it. */
-async function readWebhookBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+/** The raw body of a webhook delivery up to GitHub's payload cap (Slack's events are far smaller); null beyond it. */
+export async function readWebhookBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
   const declared = Number(request.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > WEBHOOK_MAX_BYTES) return null;
   const chunks: Uint8Array[] = [];

@@ -38,12 +38,12 @@ const resourceReaders: Record<string, { path: string; description: string }> = {
 // Only what a browser alone can carry out: sign-in redirects and device codes, the GitHub App's manifest and install
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
-// pairing a Chrome, and protected terminal bytes. Decisions the person makes are tools for a connection granted
-// `operator.decide` (`requiresOperatorDecision`).
+// confirming a Slack link from an @GitSpace reply, pairing a Chrome, and protected terminal bytes. Decisions the
+// person makes are tools for a connection granted `operator.decide` (`requiresOperatorDecision`).
 const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install',
+  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {

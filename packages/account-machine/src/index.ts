@@ -8,6 +8,7 @@ export * from './default-skills.js';
 export * from './deployment-launcher.js';
 export * from './git-checkpoint.js';
 export * from './local-mcp.js';
+export * from './machine-mcp-env.js';
 export * from './replacement-environment.js';
 export * from './rpc-http-server.js';
 export * from './rpc-router.js';

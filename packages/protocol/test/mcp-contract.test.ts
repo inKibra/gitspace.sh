@@ -125,4 +125,13 @@ describe('MCP protocol records', () => {
     expect(mcpConnectionDraftSchema.parse({ ...draft, transport: { type: 'sse', url: 'https://mcp.slack.test/sse', headers: [], signIn: { method: 'metadata-document' } } }).transport).toMatchObject({ signIn: { method: 'metadata-document' } });
     expect(mcpConnectionDraftSchema.parse({ ...draft, transport: { type: 'http', url: 'https://mcp.slack.test/mcp', headers: [] } }).transport).not.toHaveProperty('signIn');
   });
+
+  it('takes a value kept on the machine only for a server pinned to one, whose id names its file', () => {
+    const draft = { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'machine', machineId: 'machine-a' }, timeoutMs: 30_000,
+      transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: [{ name: 'LEDGER_KEY', secret: { source: 'machine', name: 'LEDGER_KEY' } }] } };
+    expect(mcpConnectionDraftSchema.parse(draft).transport).toMatchObject({ environment: [{ secret: { source: 'machine', name: 'LEDGER_KEY' } }] });
+    expect(mcpConnectionDraftSchema.safeParse({ ...draft, target: { kind: 'workspace' } }).error?.issues.map((issue) => issue.message)).toEqual(['A value kept on a machine is only for a server pinned to that machine']);
+    expect(mcpConnectionDraftSchema.safeParse({ ...draft, id: '../ledger' }).error?.issues.map((issue) => issue.message)).toEqual(['A connection that takes values kept on its machine needs an id of letters, digits, dots, dashes and underscores']);
+    expect(mcpConnectionDraftSchema.safeParse({ ...draft, id: '../ledger', transport: { ...draft.transport, environment: [{ name: 'LEDGER_KEY', secret: { source: 'project', name: 'LEDGER_KEY' } }] } }).success).toBe(true);
+  });
 });

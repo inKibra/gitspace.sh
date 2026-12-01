@@ -310,9 +310,13 @@ export const MCP_TEST_FEATURE = 'mcp-test';
  * `.gitspace/bundle.json` only for a project with no saved revision. A machine without it reads the file always, so a
  * repository keeps `.gitspace/` until its machines report it. */
 export const PROJECT_ENVIRONMENT_FEATURE = 'project-environment';
+/** The feature of a machine that starts a pinned MCP server with the values its draft binds `{source:'machine'}`, read
+ * from its own store (`~/.gitspace/mcp/<connectionId>.env`, set with `gitspace machine mcp env set`). The account saves
+ * such a draft only for a machine that reports it, and the Add-server wizard offers "On this machine" only there. */
+export const MCP_MACHINE_ENV_FEATURE = 'mcp-machine-env';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),
@@ -361,6 +365,8 @@ export const deploymentStatusSchema = z.object({
   }),
   releases: z.array(releaseRecordSchema),
   machineExecution: z.record(idSchema, machineExecutionAdmissionSchema).optional(),
+  /** The features each current machine last reported (`MACHINE_FEATURES` of its build); a machine that reported none is absent. */
+  machineFeatures: z.record(idSchema, z.array(z.string())).optional(),
   launch: launchProgressSchema.nullable(),
   canonical: canonicalHeadSchema.nullable(),
 });

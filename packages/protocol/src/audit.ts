@@ -98,6 +98,9 @@ const DIRECT_ACTIONS = {
   /** A sponsor's answer to their bot's request to use its own secret in one run. */
   'secret.sponsor.approve': 'bot',
   'secret.sponsor.deny': 'bot',
+  /** A person linked a Slack user to themselves, or unlinked one: `slackUserId`, its `name` and the Slack `team`. */
+  'slack.link': 'resource',
+  'slack.unlink': 'resource',
 } as const satisfies Readonly<Record<string, AuditGroup>>;
 export type DirectAuditAction = keyof typeof DIRECT_ACTIONS;
 
@@ -324,6 +327,10 @@ export const PROCEDURE_AUDIT = {
   'slack.disconnect': resource,
   'slack.channels.set': resource,
   'slack.channels.remove': resource,
+  'slack.links.get': null,
+  'slack.link.preview': null,
+  'slack.link.confirm': handler('resource'),
+  'slack.link.remove': handler('resource'),
   'mcp.grants.list': null,
   'mcp.grants.put': setting,
   'mcp.grants.delete': setting,
@@ -663,6 +670,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'bot.signin.revoke': said = `Revoked ${possessive(subject)} sign-in ${text(detail, 'label')}`; break;
     case 'secret.sponsor.approve': said = `Approved ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'slack.link': said = `Linked Slack user @${text(detail, 'name')} in ${text(detail, 'team')} to themselves`; break;
+    case 'slack.unlink': said = `Unlinked Slack user @${text(detail, 'name')} in ${text(detail, 'team')}`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
     case 'handle.release': said = `Let go of ${possessive(subject)} handle of ${text(detail, 'workspace') || 'a workspace'}: removed from ${text(detail, 'removedFrom') === 'account' ? 'the team' : 'its project'}`; break;

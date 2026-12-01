@@ -1240,6 +1240,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return this.directory.snapshot(this.list());
   }
 
+  /** The directory and status rows `viewer`'s directory sockets would receive: their projects, each with their role. */
+  async viewerDirectory(viewer: ProjectViewer): Promise<{ directory: AccountDirectorySnapshot; rows: WorkspaceStatusRow[] }> {
+    const view = this.directoryView(viewer);
+    return { directory: visibleDirectory(await this.directorySnapshot(), view), rows: this.visibleStatusRows(view) };
+  }
+
   private async hydrateDirectory(): Promise<void> {
     if (this.directory.hydrated()) return;
     if (!this.hydration) {

@@ -9,7 +9,7 @@ import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, de
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
-import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority } from '@gitspace/account-machine';
+import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, unsetMachineMcpEnv } from '@gitspace/account-machine';
 import { SERVICE_TOKEN_MAX_TTL_S, SERVICE_TOKEN_MIN_TTL_S, ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
 import { installRuntime } from './bootstrap.js';
 
@@ -385,6 +385,26 @@ machine.command('remove').description('Stop and revoke this computer; retain its
   await rm(CONFIG_PATH);
   console.log('Machine revoked. Local workspace files and runtime installation were retained.');
 });
+const machineMcpEnv = machine.command('mcp').description('MCP servers this computer runs').command('env')
+  .description(`Values an MCP server pinned to this computer takes from it, kept in ${join('~', '.gitspace', 'mcp')}; never sent to your account`);
+machineMcpEnv.command('set').description('Set a value: pipe it in or type it, then Ctrl-D')
+  .argument('<connection>', 'The connection id, as the start error names it').argument('<name>', 'The value name the connection binds')
+  .action(async (connectionId: string, name: string) => {
+    if (process.stdin.isTTY) console.error(`Type ${name}'s value, then Ctrl-D:`);
+    await setMachineMcpEnv(machineMcpEnvRoot(), connectionId, name, (await Bun.stdin.text()).replace(/\r?\n$/u, ''));
+    console.log(`Set ${name} for ${connectionId}. The server gets it at its next start.`);
+  });
+machineMcpEnv.command('list').description('List the value names set for a connection; values never show')
+  .argument('<connection>', 'The connection id')
+  .action(async (connectionId: string) => {
+    const names = await listMachineMcpEnv(machineMcpEnvRoot(), connectionId);
+    console.log(names.length ? names.join('\n') : `No values are set for ${connectionId} on this computer`);
+  });
+machineMcpEnv.command('unset').description('Remove a value')
+  .argument('<connection>', 'The connection id').argument('<name>', 'The value name')
+  .action(async (connectionId: string, name: string) => {
+    console.log(await unsetMachineMcpEnv(machineMcpEnvRoot(), connectionId, name) ? `Removed ${name} for ${connectionId}` : `${name} was not set for ${connectionId}`);
+  });
 program.command('open').description('Open your account in the browser').option('--print', 'Print the account URL').action(async (options: { print?: boolean }) => {
   const config = await requireConfig();
   if (!options.print) await openBrowser(config.accountUrl);

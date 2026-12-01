@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
-import { MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
+import { MCP_MACHINE_ENV_FEATURE, MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
 import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
@@ -2208,6 +2208,29 @@ describe('the account policy by account role', () => {
     // Passing every check, the test goes to the relay, which has no tunnel to rinas-mac here; it is held only meanwhile.
     expect(await test(lead, 'personal', leads)).toMatchObject({ status: 'error', error: { data: { operation: 'testConnection' } } });
     expect(await runInDurableObject(env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql.exec<{ held: number }>('SELECT COUNT(*) AS held FROM mcp_connection_tests').one().held)).toBe(0);
+  });
+
+  it('saves a server that takes values kept on its machine only when that machine’s release keeps them, on create and on update', async () => {
+    const owner = await account();
+    const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    const machine = async (label: string, features: string[]) => {
+      const id = `${label}-${crypto.randomUUID().slice(0, 8)}`;
+      await catalog.putMachine({ id, label, kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null });
+      await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machineProtocol(id, { version: null, platform: 'linux-x64', features });
+      return id;
+    };
+    const [current, old] = await Promise.all([machine('ledger-cloud-2', [MCP_MACHINE_ENV_FEATURE]), machine('ledger-old', [MCP_TEST_FEATURE])]);
+    const draft = (id: string, machineId: string, source: 'machine' | 'project') => ({ id, label: 'Ledger', enabled: true, target: { kind: 'machine', machineId }, timeoutMs: 5_000,
+      transport: { type: 'stdio', command: '/usr/local/bin/ledger-mcp', args: [], cwd: null, environment: source === 'machine' ? [{ name: 'LEDGER_KEY', secret: { source, name: 'LEDGER_KEY' } }] : [] } });
+    const answer = async (path: string, input: unknown) => parse((await call(owner, path, input)).text);
+    const refused = { status: 'error', error: { data: { message: 'ledger-old runs a GitSpace release that can’t keep values on the machine: update it, then save again' } } };
+
+    expect(await answer('mcp.connections.create', { scope: 'team', connection: draft('ledger-a', old, 'machine') })).toMatchObject(refused);
+    expect(await answer('mcp.connections.create', { scope: 'team', connection: draft('ledger-b', current, 'machine') })).toMatchObject({ status: 'ok', value: { id: 'ledger-b' } });
+    expect(await answer('mcp.connections.create', { scope: 'team', connection: draft('ledger-c', old, 'project') })).toMatchObject({ status: 'ok', value: { id: 'ledger-c' } });
+    expect(await answer('mcp.connections.update', { scope: 'team', connectionId: 'ledger-c', expectedRevision: 1, connection: draft('ledger-c', old, 'machine') })).toMatchObject(refused);
+    // The wizard learns which machines keep values from the deployment status.
+    expect(await answer('deployment.status', {})).toMatchObject({ status: 'ok', value: { machineFeatures: { [current]: [MCP_MACHINE_ENV_FEATURE], [old]: [MCP_TEST_FEATURE] } } });
   });
 });
 

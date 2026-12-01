@@ -192,7 +192,11 @@ resources a turn uses.
   client metadata document, a client id and secret registered in advance (Slack's MCP server needs this), or static
   headers and API tokens. When both levels connect the same service, the person's connection wins while they hold.
 - **The team's Slack bot** is a team resource: installed once by an Admin from a generated app manifest, it posts
-  updates to project channels and answers `@GitSpace`. People's own Slack connections are separate.
+  updates to project channels and answers `@GitSpace`. An answer goes to the asker alone, read-only, with what they
+  can see in GitSpace (the open items addressed to them, their Needs-you rows and their projects' workspaces), and the
+  team's Decisions service, paid by the team, reads only what was asked. The asker is the person who linked that Slack
+  user from a one-time link a reply sent them, else the person whose email equals the email Slack confirmed; anyone
+  else is sent that link or told to use GitSpace. People's own Slack connections are separate.
 - **Personal machines** use the member's own SSH key and GitHub setup, never the team key.
 
 ## 8. GitSpace's MCP server, per person

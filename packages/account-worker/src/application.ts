@@ -694,6 +694,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       seal: (value, context) => sealVaultText(value, vaultKey(), context),
       open: (sealed, context) => openVaultText(sealed, vaultKey(), context),
       personName: (principalId) => ctx.storage.sql.exec<{ name: string }>('SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ?', principalId).toArray()[0]?.name ?? principalId,
+      audit: (change) => this.audit(change),
     });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -3183,6 +3184,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
+  /** Whether a delivery to `/slack/events` carries the app's signature, sent within five minutes. */
+  verifySlackEvent(body: Uint8Array<ArrayBuffer>, timestamp: string, signature: string) { return this.slack.verifyEvent(body, timestamp, signature); }
+  /** Who a Slack user who mentioned the bot is in GitSpace, or the one-time link to offer them. */
+  slackAsker(teamId: string, slackUserId: string) { return this.slack.asker(teamId, slackUserId); }
+  slackReply(input: { channel: string; user: string; threadTs: string | null; text: string }) { return this.slack.reply(input); }
+  slackLinkOffer(token: string) { return this.slack.linkOffer(token); }
+  confirmSlackLink(principalId: string, token: string) { return this.slack.confirmLink(principalId, token); }
+  slackLinks(principalId: string) { return this.slack.links(principalId); }
+  unlinkSlack(principalId: string, slackUserId: string) { return this.slack.unlink(principalId, slackUserId); }
 
   /** The App's secrets from its manifest conversion, sealed; the private key never leaves the vault. */
   async putGitHubApp(input: GitHubAppSecrets): Promise<void> {
@@ -5916,7 +5926,7 @@ const worker = {
       const github = await githubRoute(request, env, url);
       if (github) return github;
     }
-    // Slack's install callback carries the one-time state the install started with.
+    // Slack's install callback carries the one-time state the install started with; its events, the app's signature.
     if (url.pathname.startsWith('/slack/')) {
       const slack = await slackRoute(request, env, url);
       if (slack) return slack;

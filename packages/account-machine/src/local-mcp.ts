@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { machineMcpEnvRoot, readMachineMcpEnv } from './machine-mcp-env.js';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { executeMcpNetwork, executeMcpStdio, type McpStdioResult } from '@gitspace/supervisor';
@@ -29,13 +30,15 @@ const requestSchema = z.object({ connectionId: z.string().min(1), name: z.string
 export class MachineMcpCoordinator {
   private readonly statusRevision = new Map<string, number>();
   private readonly statusQueue = new Map<string, Promise<void>>();
-  constructor(readonly authority: MachineMcpAuthority, readonly machineId: string) {}
+  /** `envRoot`: the machine's own store (`machineMcpEnvRoot`). */
+  constructor(readonly authority: MachineMcpAuthority, readonly machineId: string, readonly envRoot = machineMcpEnvRoot()) {}
 
   /** Runs one discovery or invocation, a process per call for a stdio server. Without `hosted`, for a workspace with a
    * checkout here (`workspacePath`): its stdio servers, a pinned one only if pinned to this machine. With `hosted`, a
    * call this machine hosts for a workspace on any machine (`hostMcpCall`): only a server pinned to this machine, stdio
    * or network (a loopback URL is this machine's), from `owner`'s store; a personal one only while its owner is among the
-   * workspace's handle `holders`. Its secrets are materialized here and redacted from what it answers. */
+   * workspace's handle `holders`. Its project secrets are materialized here and its machine values read from this
+   * machine's store; both are redacted from what it answers. */
   async execute(input: { projectId: string; workspaceId: string | null; workspacePath: string | null; hosted?: { owner: string; holders: readonly string[] }; operation: 'discover' | 'invoke'; args: unknown; signal?: AbortSignal }): Promise<unknown> {
     const args = requestSchema.parse(input.args);
     const hosted = input.hosted;
@@ -53,15 +56,23 @@ export class MachineMcpCoordinator {
     const transport = connection.transport;
     if (transport.type === 'composio') throw new Error('Composio plugins run in the cloud');
     const bindings = transport.type === 'stdio' ? transport.environment : transport.headers;
-    // A binding is used as the person who made the connection, through the connection channel; a team connection's
-    // never takes a secret given only while holding.
-    const values = await this.authority.materializeProjectSecrets(input.projectId, bindings.map(binding => binding.secret.name), input.workspaceId, { principalId: connection.principalId, channel: 'connection', team: connection.scope === 'team', purpose: connection.label });
+    // A machine value is read here and never leaves: a missing one refuses the start by name, before any process.
+    const machineNames = bindings.flatMap(binding => binding.secret.source === 'machine' ? [binding.secret.name] : []);
+    const machineValues = machineNames.length === 0 ? {} : connection.target.kind === 'machine' ? await readMachineMcpEnv(this.envRoot, connection.id) : null;
+    if (machineValues === null) throw new Error(`MCP connection "${connection.label}" takes values kept on a machine, so it runs only pinned to one`);
+    const missing = machineNames.find(name => machineValues[name] === undefined);
+    if (missing !== undefined) throw new Error(`MCP connection "${connection.label}" needs ${missing} on this machine. Set it here with: gitspace machine mcp env set ${connection.id} ${missing}`);
+    // A project binding is used as the person who made the connection, through the connection channel; a team
+    // connection's never takes a secret given only while holding.
+    const projectNames = bindings.flatMap(binding => binding.secret.source === 'project' ? [binding.secret.name] : []);
+    const values = await this.authority.materializeProjectSecrets(input.projectId, projectNames, input.workspaceId, { principalId: connection.principalId, channel: 'connection', team: connection.scope === 'team', purpose: connection.label });
     const bound = Object.fromEntries(bindings.map(binding => {
-      const value = values[binding.secret.name];
+      const value = binding.secret.source === 'machine' ? machineValues[binding.secret.name] : values[binding.secret.name];
       if (value === undefined) throw new Error('MCP project secret is unavailable');
       return [binding.name, value];
     }));
-    const redact = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, Object.values(values)) : child));
+    const known = [...Object.values(values), ...Object.values(machineValues)];
+    const redact = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, known) : child));
     const event = { projectId: input.projectId, connectionId: connection.id, owner: connection.principalId, type: 'tool-invocation' as const, toolName: args.name ?? null, message: null };
     const operation = {
       timeoutMs: connection.timeoutMs, operation: input.operation, name: args.name, arguments: args.arguments, signal: input.signal,

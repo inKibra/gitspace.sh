@@ -96,7 +96,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { SlackChannelSetCodec, SlackCredentialsCodec, SlackStateCodec } from './slack.js';
+import { SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1660,6 +1660,39 @@ export const slackChannelsRemoveContract = gitspaceRpc
   .procedure()
   .input(wire.object({ channelId: wire.string }))
   .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** The caller's own Slack links: the Slack users @GitSpace answers with what the caller sees. */
+export const slackLinksGetContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(SlackLinksCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** The Slack user and workspace a reply's one-time link names, for the confirm step; it binds nothing. */
+export const slackLinkPreviewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ token: wire.string }))
+  .output(SlackLinkOfferCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Links the Slack user a reply's one-time link names to the caller, from a browser; the link is spent. Refused when
+ * that Slack user is linked to someone else on the team. */
+export const slackLinkConfirmContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ token: wire.string }))
+  .output(SlackLinksCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Unlinks one of the caller's own Slack users. */
+export const slackLinkRemoveContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ slackUserId: wire.string }))
+  .output(SlackLinksCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -3624,6 +3657,7 @@ export const DeploymentStatusWireCodec = wire.object({
     state: wire.enum(['ready', 'updating', 'blocked']),
     releaseSha: wire.nullable(wire.string), error: wire.nullable(wire.string),
   }))),
+  machineFeatures: wire.optional(wire.record(wire.array(wire.string))),
   launch: wire.nullable(LaunchProgressWireCodec),
   canonical: wire.nullable(CanonicalHeadWireCodec),
 });
@@ -3856,6 +3890,8 @@ export const gitspaceContract = gitspaceRpc.contract({
     install: slackInstallContract,
     disconnect: slackDisconnectContract,
     channels: { set: slackChannelsSetContract, remove: slackChannelsRemoveContract },
+    links: { get: slackLinksGetContract },
+    link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
   mcp: {
     connections: {

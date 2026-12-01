@@ -5,7 +5,7 @@
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
@@ -13,12 +13,12 @@ import type { ProjectViewer } from './project-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
-  const server = serverRpc.context<GitSpaceRpcContext>();
+/** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`) and their
+ * notices not yet cleared. */
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[] }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
-
-  /** Whether the viewer leads a project (Owners lead every project), read once per project per call. */
+  /** Whether the viewer leads a project (Owners lead every project), read once per project. */
   const leads = new Map<string, Promise<boolean>>();
   const isLead = (projectId: string): Promise<boolean> => {
     const known = leads.get(projectId);
@@ -27,25 +27,28 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
     leads.set(projectId, read);
     return read;
   };
+  const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
+  const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+  const shown = await Promise.all(rows.map(async (row) => (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
+    || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : []));
+  const items = shown.flat().map((row): NeedsYouItem => {
+    const { id, since, updatedAt, count } = row;
+    if (row.kind === 'bot') {
+      const { blockedAt, formerSponsor, ...bot } = row.bot;
+      return { id, kind: 'bot', since, updatedAt, count, bot: { ...bot, formerSponsor: { principalId: formerSponsor, name: names.get(formerSponsor) ?? formerSponsor }, blockedAt: new Date(blockedAt).toISOString(), expiresAt: new Date(blockedAt + BLOCKED_SIGNIN_TTL_MS).toISOString() } };
+    }
+    const { enabledBy, ...automation } = row.automation;
+    return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
+  });
+  return { items, notices };
+}
 
-  /** The open rows for the viewer: an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`. */
+export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const vault = accountObject(env.CREDENTIALS, userId);
   const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
-    try {
-      const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
-      const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
-      const shown = await Promise.all(rows.map(async (row) => (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
-        || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : []));
-      const items = shown.flat().map((row): NeedsYouItem => {
-        const { id, since, updatedAt, count } = row;
-        if (row.kind === 'bot') {
-          const { blockedAt, formerSponsor, ...bot } = row.bot;
-          return { id, kind: 'bot', since, updatedAt, count, bot: { ...bot, formerSponsor: { principalId: formerSponsor, name: names.get(formerSponsor) ?? formerSponsor }, blockedAt: new Date(blockedAt).toISOString(), expiresAt: new Date(blockedAt + BLOCKED_SIGNIN_TTL_MS).toISOString() } };
-        }
-        const { enabledBy, ...automation } = row.automation;
-        return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
-      });
-      return ok({ items, notices });
-    } catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
+    try { return ok(await needsYouFor(env, userId, viewer)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
   });
   const clear = server.implement(clearNeedsYouNoticesContract).handler(async ({ input, errors }) => {
     try { return ok({ cleared: await vault.clearNotices(viewer.principalId, input.noticeIds) }); }
