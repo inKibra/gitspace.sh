@@ -6,7 +6,7 @@ export const RuntimeMachineNeedsSchema = z.array(z.string().min(1)).describe('Ca
 /** Resource selection is available only at task/process dispatch, never ordinary file tools. */
 export const RuntimeMachineSelectorSchema = z.union([
   z.string().min(1),
-  z.object({ needs: RuntimeMachineNeedsSchema.optional(), profile: z.string().min(1).optional().describe('Environment profile the machine must be set up with.'), prefer: z.literal('idle').optional().describe('idle: of the matching machines, the least busy.') }).strict(),
+  z.object({ needs: RuntimeMachineNeedsSchema.optional(), profile: z.string().min(1).optional().describe('Machine profile the machine must be ready for: a library profile id (its current version\'s checks passed there), else an environment profile of .gitspace/bundle.json the machine was set up with.'), prefer: z.literal('idle').optional().describe('idle: of the matching machines, the least busy.') }).strict(),
 ]).describe('Attached machine to run on: its id or label, or what it must offer; the one ready machine when omitted.');
 export const RuntimeDispatchSelectionSchema = z.object({ on: RuntimeMachineSelectorSchema.optional() });
 /** `materializedCommit`: the version of the workspace's first repository the machine's checkout is on;

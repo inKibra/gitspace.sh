@@ -10,7 +10,7 @@ import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputS
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema, RuntimeServiceResultSchema } from '@gitspace/protocol-runtime/services';
 import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema } from '@gitspace/protocol-runtime/tool-arguments';
-import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
+import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, MachineProfilesViewSchema, MachineProfileWriteSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
 import {
   AgentHealthStateSchema, AgentLifecycleStateSchema, AgentSessionRenderStateSchema, SessionActivitySchema,
   type AgentHealthState, type AgentLifecycleState, type AgentSessionRenderState, type SessionActivity,
@@ -1096,6 +1096,17 @@ export const setMachineOwnerContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+const MachineProfilesViewCodec = runtimeWire(MachineProfilesViewSchema, 'gitspace/machine-profiles/v1');
+/** The team's machine profile library, each profile's versions newest first, and each machine's readiness. */
+export const listMachineProfilesContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Creates a profile (no `id`) or saves a new version of one; answers with the library. */
+export const saveMachineProfileContract = gitspaceRpc.procedure().input(runtimeWire(MachineProfileWriteSchema, 'gitspace/machine-profile-write/v1'))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Removes a profile, its versions and its readiness; a revision naming it no longer finds it. */
+export const removeMachineProfileContract = gitspaceRpc.procedure().input(wire.object({ id: wire.string }))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
 export const getGitIdentityContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1320,6 +1331,13 @@ export const approveEnvironmentRevisionContract = gitspaceRpc.procedure()
   .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const declineEnvironmentRevisionContract = gitspaceRpc.procedure()
   .input(wire.object({ projectId: wire.string, n: wire.number, reason: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The project's one automatic import: while its import is pending, reads `AGENTS.md`, `CLAUDE.md` and `.gitspace/` at
+ * the base branch of its first repository and proposes what it found. Afterwards it reads nothing. */
+export const importEnvironmentContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
+  .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The same read and proposal at any time, unless an import's proposal is still open. */
+export const reimportEnvironmentContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
   .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 /** The caller's own connections and the team's, each with its `scope`. Every connection procedure below names the
@@ -3736,6 +3754,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     remove: removeMachineContract,
     setOwner: setMachineOwnerContract,
     image: { list: listCloudImagesContract, set: setCloudImageContract, retry: retryCloudImageContract, cancel: cancelCloudImageContract, recover: recoverCloudImageContract, defaults: { get: getCloudImageDefaultContract, set: setCloudImageDefaultContract } },
+    profiles: { list: listMachineProfilesContract, save: saveMachineProfileContract, remove: removeMachineProfileContract },
   },
   settings: {
     get: getUserSettingsContract,
@@ -3811,6 +3830,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     revisions: {
       list: listEnvironmentRevisionsContract, get: getEnvironmentRevisionContract, save: saveEnvironmentRevisionContract, rollBack: rollBackEnvironmentRevisionContract,
       propose: proposeEnvironmentRevisionContract, approve: approveEnvironmentRevisionContract, decline: declineEnvironmentRevisionContract,
+      import: importEnvironmentContract, reimport: reimportEnvironmentContract,
     },
   },
   storageIncidents: { list: storageIncidentsListContract, resume: storageIncidentsResumeContract, pause: storageIncidentsPauseContract, inspect: storageIncidentsInspectContract },

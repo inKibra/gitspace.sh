@@ -52,7 +52,8 @@ export const EnvironmentProfileSchema = z.object({
 }).strict();
 
 const secretLikeName = /secret|password|token|credential|private.?key|api.?key/iu;
-const credentialMaterial = /-----BEGIN .*PRIVATE KEY-----|:\/\/[^/\s:@]+:[^/\s@]+@|[?&](?:token|password|secret|api[_-]?key)=|\b(?:Bearer\s+\S+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16})/iu;
+/** Text that is itself a credential: private keys, URL passwords, `token=`-style query values and well-known token formats. */
+export const credentialMaterial = /-----BEGIN .*PRIVATE KEY-----|:\/\/[^/\s:@]+:[^/\s@]+@|[?&](?:token|password|secret|api[_-]?key)=|\b(?:Bearer\s+\S+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16})/iu;
 
 /** Checkout-relative (`node_modules/.bin`) or home-relative (`~/.cargo/bin`) directory; never absolute or escaping. */
 export const BundleTerminalPathSchema = z.string().min(1).max(1_024).refine((entry) => {

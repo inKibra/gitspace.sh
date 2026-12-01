@@ -108,10 +108,13 @@ from a secret are not covered.
 
 ## 8. Importing `.gitspace/`
 
-A repository's existing `.gitspace/`, `AGENTS.md` or `CLAUDE.md` is **imported once, as a proposal**, when the project
-migrates (section 9), never replacing the current revision directly. The proposal goes to the project's Leads like any
-other (section 2). GitSpace does not read `.gitspace/` again afterwards: later changes to the repository's copy are not
-offered, and the Environment section is the only source.
+A repository's existing `.gitspace/`, `AGENTS.md` or `CLAUDE.md` is **imported once, as a proposal**, the first time
+someone with a role in the project opens Project settings › Environment, never replacing the current revision directly.
+The proposal carries the Instructions text, browser origins and command environment; checks, setup scripts, values and
+secret names are listed with it as suggestions, and nothing is made from them. It is read at the base branch of the
+project's first repository; with several repositories the proposal names the others as not read. A Lead approves or
+declines it in the Environment section like any other proposal (section 2). GitSpace does not read the repository again
+on its own; a Lead may run "Import from AGENTS.md or CLAUDE.md" at any time for a new proposal.
 
 ## 9. Migration from today's lifecycle
 

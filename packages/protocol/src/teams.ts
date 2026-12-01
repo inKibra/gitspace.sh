@@ -422,6 +422,9 @@ export const PROCEDURE_POLICY = {
   'machine.image.recover': resources,
   'machine.image.defaults.get': view,
   'machine.image.defaults.set': resources,
+  'machine.profiles.list': view,
+  'machine.profiles.save': resources,
+  'machine.profiles.remove': resources,
   'settings.get': personal,
   'settings.git.get': personal,
   'settings.update': personal,
@@ -515,6 +518,8 @@ export const PROCEDURE_POLICY = {
   'environment.revisions.propose': visible,
   'environment.revisions.approve': settings,
   'environment.revisions.decline': settings,
+  'environment.revisions.import': visible,
+  'environment.revisions.reimport': settings,
   // The caller's own connections, or the team's by the input's `scope` (`procedurePolicyFor`, `TEAM_CONNECTION_PROCEDURES`).
   'mcp.connections.list': personal,
   'mcp.connections.create': personal,

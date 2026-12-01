@@ -57,6 +57,8 @@ export const controlOperationSchema = z.enum([
   'project.environment.runLog',
   /** The project's current saved Environment revision's command environment; null while it has none. */
   'project.environment.revision',
+  /** The current versions of the machine profiles the project's current saved revision names; null while it has none. */
+  'project.environment.profiles',
   'project.workspaces.list',
   'project.mcp.grants.list',
   'project.routes.list',

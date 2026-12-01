@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { watch, type FSWatcher } from 'node:fs';
 import {
   executionHash, loadEnvironmentBundle, parseEnvironmentBundleJson, parseLifecycleBindingsJson, resolveEnvironmentProfile,
-  resolveExecutionApproval, deriveLifecycleExecutions, isInteractiveLifecycleScript, skippedInteractiveScriptLine,
+  resolveExecutionApproval, deriveLifecycleExecutions, applyMachineProfiles, PROFILE_EXECUTION_PREFIX, isInteractiveLifecycleScript, skippedInteractiveScriptLine,
   effectiveEnvironmentValues, assertEnvironmentExecutionReady, environmentPreparationPhases,
   EnvironmentError, environmentFailure, isLifecycleRunActive, lifecycleStopReason, sanitizeLifecycleOutput, assertLifecycleRequestIdentity, parseLifecycleRunRequest, LifecycleLogReader,
   parseIngressFile, parseServiceIngressContent, serviceIngressContent, SERVICE_INGRESS_EXECUTION_ID,
@@ -71,7 +71,7 @@ export class WorkspaceEnvironmentManager {
     private readonly checkouts: WorkspaceCheckouts,
     private readonly secrets: EnvironmentSecretMaterializer | undefined,
     private readonly runner: EnvironmentLifecycleRunner | undefined,
-    private readonly authority: EnvironmentLifecycleAuthority & Pick<CloudSpaceCheckpointAuthority, 'listProjectWorkspaces' | 'registerHostedIngress'>,
+    private readonly authority: EnvironmentLifecycleAuthority & Pick<CloudSpaceCheckpointAuthority, 'listProjectWorkspaces' | 'registerHostedIngress' | 'machineProfiles'>,
     private readonly options: { machineId: string; stateRoot: string; services: Pick<WorkspaceServiceManager, 'workspaceUrls'> },
   ) {}
 
@@ -114,8 +114,9 @@ export class WorkspaceEnvironmentManager {
     const projectApprovals = new Set(lifecycle.approvals.filter((item) => item.scope === 'project').map((item) => item.executionHash));
     const workspaceApprovals = new Set(lifecycle.approvals.filter((item) => item.scope === 'workspace').map((item) => item.executionHash));
     const approval = (hash: string) => resolveExecutionApproval({ executionHash: hash, projectApprovals, workspaceApprovals });
-    // The same derivation the cloud applies to a cloud workspace's checkpoint: equal content, equal approval hash.
-    const derived = available ? await deriveLifecycleExecutions({
+    // The same derivation the cloud applies to a cloud workspace's checkpoint: equal content, equal approval hash. The
+    // project's machine profiles replace the repository's checks and `machine/prepare` scripts once it has a revision.
+    const derived = available ? await applyMachineProfiles(await deriveLifecycleExecutions({
       bundle, selectedProfile,
       list: (phase) => readdir(join(space.rootFiles, '.gitspace', 'lifecycle', phase)).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? [] : Promise.reject(error)),
       read: async (phase, fileName) => {
@@ -123,7 +124,7 @@ export class WorkspaceEnvironmentManager {
         return { command, content: await readFile(command, 'utf8') };
       },
       services: () => readServicesJson(space.rootFiles),
-    }) : null;
+    }), await this.authority.machineProfiles(space.projectId)) : null;
     const executions: EnvironmentExecutionView[] = (derived ?? lifecycle.executions).map((execution) => ({
       ...execution, phase: execution.phase ?? undefined, fileName: execution.fileName ?? undefined, approval: approval(execution.hash), ...(execution.kind === 'script' ? { interactive: isInteractiveLifecycleScript(execution.content) } : {}),
     }));
@@ -282,9 +283,11 @@ export class WorkspaceEnvironmentManager {
     const serviceUrls = serviceUrlEnvironment(this.options.services.workspaceUrls(spaceId, parseServiceDefinitions(await readServicesJson(checkout))));
     const secretNames = planned.length > 0 ? [...current.effective.secrets] : [];
     const steps = await Promise.all(planned.map(async (execution): Promise<WorkspaceLifecyclePlanStep> => {
-      const content = workingDirectory ? execution.content : execution.kind === 'script' ? await readFile(execution.command, 'utf8') : execution.command;
+      // A profile's checks and setup come from the cloud with their content; the repository's scripts are files.
+      const fromProfile = execution.id.startsWith(PROFILE_EXECUTION_PREFIX);
+      const content = workingDirectory || fromProfile ? execution.content : execution.kind === 'script' ? await readFile(execution.command, 'utf8') : execution.command;
       if (await executionHash({ kind: execution.kind, command: content }) !== execution.hash) throw new EnvironmentError('ContentChanged', `Execution content changed before claim: ${execution.label}`, { executionId: execution.id });
-      const command = workingDirectory && execution.kind === 'script'
+      const command = workingDirectory && execution.kind === 'script' && !fromProfile
         ? join(workingDirectory, '.gitspace', 'lifecycle', execution.phase!, execution.fileName!)
         : execution.command;
       return { id: execution.id, kind: execution.kind, command, ...(execution.kind === 'script' ? { content } : {}) };

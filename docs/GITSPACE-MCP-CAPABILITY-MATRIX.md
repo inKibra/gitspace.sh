@@ -187,6 +187,9 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `machine.image.recover` | `deployment.control` | F | T | T | T | Tool | Recovery may discard an uncheckpointed candidate. The recorded approving identity is the authenticated device; it is not proof of a human browser. |
 | `machine.image.retry` | `deployment.control` | F | F | F | T | Tool | Resumes a stalled image operation under its existing machine and operation IDs; a finished operation stays finished. Follow image events. |
 | `machine.image.defaults.set` | `deployment.control` | F | F | F | F | Tool | Replaces the account default for future provisioning, not existing machine images. |
+| `machine.profiles.list` | `rpc.read` | T | - | - | F | Tool | The team's machine profile library (versions newest first, each with checks, setup, teardown and a content hash) and each machine's readiness for a profile's current version, from checks runs in workspaces of projects whose revision names it. Anyone in the account. |
+| `machine.profiles.save` | `fleet.control` | F | F | T | F | Tool | Creates a profile or saves a new version (`expected`: the current version n). New content gets a new hash and clears the profile's readiness; equal content only renames. No secret values. Setup runs only as a hash-approved `machine/prepare` execution, as today. Owners and Admins only. |
+| `machine.profiles.remove` | `fleet.control` | F | T | F | F | Tool | Removes a profile, its versions and readiness; a revision naming it keeps the id and its workspaces stop running its checks and setup. Owners and Admins only. |
 
 ### settings
 
@@ -337,11 +340,13 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `environment.mintServiceToken` | `rpc.write` | F | F | F | F | Tool | Signs an app token (and a refresh token when asked) for a service whose approved routes set `tokens: true`; the token appears only in this answer. Each call issues a new token. |
 | `environment.rotateServiceTokenKey` | `rpc.write` | F | T | F | F | Tool | A new key signs from now; every earlier key stops verifying at once, ending the tokens it signed. |
 | `environment.revokeServiceToken` | `rpc.write` | F | T | T | F | Tool | Ends one issued token and, when it came with a refresh token, its refresh chain. |
-| `environment.revisions.list`<br>`environment.revisions.get` | `rpc.read` | T | - | - | F | Tool | A project's Environment revisions (whole snapshots: Instructions, machine profile ids, browser origins, terminal) and its current saved one, for anyone with a role in the project. No workspace or agent reads revisions yet. |
+| `environment.revisions.list`<br>`environment.revisions.get` | `rpc.read` | T | - | - | F | Tool | A project's Environment revisions (whole snapshots: Instructions, machine profile ids, browser origins, terminal) and its current saved one, for anyone with a role in the project. Agents read the current saved revision's Instructions; workspaces take its browser origins, terminal and machine profiles (their checks and setup replace the repository's). A project with no saved revision keeps reading its repository's files. |
 | `environment.revisions.save`<br>`environment.revisions.rollBack` | `rpc.write` | F | T | F | F | Tool | Edit project settings. Makes the next numbered revision current; `expected` (the current `n`, or null) refuses a stale write. A roll back copies an earlier saved snapshot; history is kept. Each call makes a revision. |
 | `environment.revisions.propose` | `rpc.write` | F | F | F | F | Tool | Anyone with a role in the project. Records a proposal against the current revision; changes nothing current. Each call makes a proposal. |
 | `environment.revisions.approve` | `rpc.write` | F | T | F | F | Tool | Edit project settings. Re-applies the proposal's own changes to the current revision when a newer one was saved; refuses when the lines it edits changed. No Needs-you item or notification. |
 | `environment.revisions.decline` | `rpc.write` | F | T | T | F | Tool | Edit project settings. Ends the proposal with a required reason. |
+| `environment.revisions.import` | `rpc.write` | F | F | T | F | Tool | Anyone with a role in the project. While the project's import is pending, reads `AGENTS.md`, `CLAUDE.md` and `.gitspace/` at its first repository's base branch in GitSpace and records one proposal (or that nothing was found); afterwards it reads and records nothing. Checks, scripts, values and secret names are listed with the proposal, inert. |
+| `environment.revisions.reimport` | `rpc.write` | F | F | F | F | Tool | Edit project settings. The same read at any time; each call records a proposal unless an import's proposal is open, which refuses it. |
 
 ### mcp
 

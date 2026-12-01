@@ -2066,6 +2066,23 @@ describe('the account policy by account role', () => {
     }
   });
 
+  it('lets Owners and Admins manage the machine profile library, and a Member (a project Lead included) only read it', async () => {
+    const owner = await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const name = `Web ${crypto.randomUUID().slice(0, 8)}`;
+    const profile = { name, summary: 'bun', image: null, note: '', checks: [{ label: 'bun', command: 'bun --version', install: 'curl -fsSL https://bun.sh/install | bash' }], setup: '', teardown: '' };
+    expect(await call(member, 'machine.profiles.save', profile)).toEqual(refusal('Your account role (Member) can\'t manage team machines and browsers'));
+    const saved = parse((await call(admin, 'machine.profiles.save', profile)).text);
+    expect(saved).toMatchObject({ status: 'ok' });
+    const created = z.object({ value: z.object({ profiles: z.array(z.object({ id: z.string(), name: z.string() })) }) }).parse(saved).value.profiles.find((entry) => entry.name === name);
+    if (!created) throw new Error('The Admin\'s profile was not saved');
+    expect(parse((await call(member, 'machine.profiles.list')).text)).toMatchObject({ status: 'ok', value: { profiles: expect.arrayContaining([expect.objectContaining({ id: created.id, name })]) } });
+    expect(await call(member, 'machine.profiles.remove', { id: created.id })).toEqual(refusal('Your account role (Member) can\'t manage team machines and browsers'));
+    expect(parse((await call(owner, 'machine.profiles.remove', { id: created.id })).text)).toMatchObject({ status: 'ok' });
+    expect(parse((await call(member, 'machine.profiles.list')).text).value.profiles).not.toContainEqual(expect.objectContaining({ id: created.id }));
+  });
+
   it('keeps a Member\'s skills their own: a change of theirs leaves the Owner\'s as they were', async () => {
     const owner = await account();
     const member = await person('member');

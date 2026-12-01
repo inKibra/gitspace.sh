@@ -6,3 +6,4 @@ export * from './lifecycle.js';
 export * from './lifecycle-log.js';
 export * from './service-ingress.js';
 export * from './domains.js';
+export * from './machine-profiles.js';

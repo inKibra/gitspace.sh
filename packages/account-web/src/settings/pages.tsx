@@ -3,7 +3,7 @@
 // manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own pages in place of yours
 // (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -15,6 +15,7 @@ import {
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AuditLogPage } from './audit.js';
+import { MachineProfilesPage } from './machine-profiles.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
@@ -67,6 +68,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   skills: { group: 'account', icon: glyph(BookOpen01), surface: 'skills' },
   secrets: { group: 'account', icon: glyph(Lock01), surface: 'secrets' },
   machines: { group: 'account', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: SaveChanges },
+  'machine-profiles': { group: 'account', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
   runtime: { group: 'account', icon: glyph(Settings02), description: 'Shared runtime configuration for every inference profile. Models, agents and providers are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },
   domains: { group: 'account', icon: glyph(Globe02), description: 'Your globally reserved GitSpace namespace.', Page: HostnameSettings, Actions: SaveState },
   source: { group: 'account', icon: glyph(Rocket02), description: 'The account-owned worker, machine runtime, and frontend. Launch any target independently from the GitSpace project; return to stable here.', Page: SourceSettings, Actions: SaveState },

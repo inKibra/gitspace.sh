@@ -124,6 +124,9 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": false
   },
+  "machine.profiles.list": { "readOnlyHint": true, "openWorldHint": false },
+  "machine.profiles.save": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "machine.profiles.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "devices.list": {
     "readOnlyHint": true,
     "openWorldHint": false
@@ -584,6 +587,18 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "environment.revisions.import": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "environment.revisions.reimport": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
     "openWorldHint": false
   },
   "mcp.connections.list": {

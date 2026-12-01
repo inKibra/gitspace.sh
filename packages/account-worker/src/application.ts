@@ -6282,6 +6282,11 @@ const worker = {
               value = current && { n: current.n, terminal: current.snapshot.terminal ?? null };
               break;
             }
+            case 'project.environment.profiles': {
+              const current = await acrossRelease(() => authority.currentEnvironment());
+              value = current && await accountObject(env.FLEET_CATALOG, body.userId).projectMachineProfiles(current.snapshot.profiles);
+              break;
+            }
             case 'project.workspaces.list':
               value = await authority.listWorkspaces();
               break;

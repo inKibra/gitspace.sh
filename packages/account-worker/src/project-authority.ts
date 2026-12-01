@@ -51,7 +51,8 @@ import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspac
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
-import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
+import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
+import type { EnvironmentImportRead } from './environment-import.js';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
 const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512), head: remoteBranchStateSchema.shape.head })).max(1_000);
@@ -473,13 +474,14 @@ function projectMcpGrant(row: ProjectMcpGrantRow): ProjectMcpGrant {
 
 interface EnvironmentRevisionRow extends Record<string, SqlStorageValue> {
   n: number; state: string; base_n: number | null; snapshot_json: string; summary: string; by_principal: string; via: string | null; at: number;
-  source: string; decided_by: string | null; decided_at: number | null; decline_reason: string | null;
+  source: string; decided_by: string | null; decided_at: number | null; decline_reason: string | null; import_json: string | null;
 }
 
 function environmentRevisionOf(row: EnvironmentRevisionRow): EnvironmentRevision {
   return EnvironmentRevisionSchema.parse({
     n: row.n, state: row.state, baseN: row.base_n, snapshot: JSON.parse(row.snapshot_json), summary: row.summary, by: row.by_principal, via: row.via, at: row.at,
     source: row.source, decidedBy: row.decided_by, decidedAt: row.decided_at, declineReason: row.decline_reason,
+    imported: row.import_json === null ? null : EnvironmentImportSchema.parse(JSON.parse(row.import_json)),
   });
 }
 
@@ -1874,7 +1876,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           source TEXT NOT NULL CHECK(source IN ('lead','member','agent','import','rollback')),
           decided_by TEXT,
           decided_at INTEGER,
-          decline_reason TEXT
+          decline_reason TEXT,
+          import_json TEXT
         );
         CREATE TABLE IF NOT EXISTS ${ENVIRONMENT_REVISION_STATE}(
           id INTEGER PRIMARY KEY CHECK(id=1),
@@ -1885,6 +1888,9 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         );
         INSERT OR IGNORE INTO ${ENVIRONMENT_REVISION_STATE}(id,import_state) VALUES(1,'pending');
       `);
+      // An import's proposal keeps what the import read and suggests (`EnvironmentImport`); objects made before hold the
+      // table without it.
+      try { this.ctx.storage.sql.exec('ALTER TABLE environment_revisions ADD COLUMN import_json TEXT'); } catch {}
       this.ctx.storage.sql.exec('DROP TABLE IF EXISTS lfs_origin_confirmations');
       // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the QA items this log kept are dropped (exported once
       // for analysis on 2026-11-21, not backfilled).
@@ -3292,6 +3298,34 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       if (proposal.source === 'import') this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='done' WHERE id=1`);
       return this.environmentRevision(n)!;
     }) };
+  }
+
+  /** Proposes what an import read. `once`, the automatic import, proposes only while the import is pending. No import
+   * runs while an import's proposal is open. Reading nothing records `nothing-found` and proposes nothing (`proposed:
+   * null`, as does `once` after the first); a proposal records `proposed`, and deciding it records `done`. */
+  proposeEnvironmentImport(input: { read: EnvironmentImportRead; once: boolean; by: string; via: string | null }): EnvironmentRevisionChange | { proposed: null } {
+    const { read } = input;
+    return this.ctx.storage.transactionSync(() => {
+      const { import_state: state } = this.ctx.storage.sql.exec<{ import_state: string }>(`SELECT import_state FROM ${ENVIRONMENT_REVISION_STATE} WHERE id=1`).one();
+      if (input.once && state !== 'pending') return { proposed: null };
+      const open = this.ctx.storage.sql.exec<{ n: number }>("SELECT n FROM environment_revisions WHERE state='proposed' AND source='import'").toArray()[0];
+      if (open) return { refused: `Approve or decline the import’s proposal, revision ${open.n}, first` };
+      const at = Date.now();
+      if (read.kind === 'nothing') {
+        this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='nothing-found',imported_commit=?,imported_at=? WHERE id=1`, read.commit, at);
+        return { proposed: null };
+      }
+      const { current } = this.environmentRevisions();
+      const checked = checkedSnapshot(read.snapshot, current);
+      if ('refused' in checked) return checked;
+      const n = this.nextEnvironmentRevision();
+      this.ctx.storage.sql.exec(
+        "INSERT INTO environment_revisions(n,state,base_n,snapshot_json,summary,by_principal,via,at,source,import_json) VALUES(?,'proposed',?,?,?,?,?,?,'import',?)",
+        n, current?.n ?? null, JSON.stringify(checked.snapshot), read.summary, input.by, input.via, at, JSON.stringify(read.imported),
+      );
+      this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='proposed',imported_commit=?,imported_at=? WHERE id=1`, read.imported.commit, at);
+      return { revision: this.environmentRevision(n)! };
+    });
   }
 
   private nextEnvironmentRevision(): number {

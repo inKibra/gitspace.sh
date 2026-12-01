@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { readEnvironmentImport } from './environment-import.js';
 import type { EnvironmentRevisionChange, ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
@@ -7,7 +8,8 @@ import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
 } from '@gitspace/protocol-environment';
-import { deviceCanAdminister, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
+import { deviceCanAdminister, projectRepositories, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
+import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import {
   getWorkspaceEnvironmentContract, approveWorkspaceEnvironmentExecutionContract,
   revokeWorkspaceEnvironmentApprovalContract,
@@ -18,6 +20,7 @@ import {
   getWorkspaceServiceTokensContract, mintWorkspaceServiceTokenContract, rotateWorkspaceServiceTokenKeyContract, revokeWorkspaceServiceTokenContract,
   listEnvironmentRevisionsContract, getEnvironmentRevisionContract, saveEnvironmentRevisionContract, rollBackEnvironmentRevisionContract,
   proposeEnvironmentRevisionContract, approveEnvironmentRevisionContract, declineEnvironmentRevisionContract,
+  importEnvironmentContract, reimportEnvironmentContract,
 } from '@gitspace/protocol/rpc-contract';
 import type { DirectAuditAction } from '@gitspace/protocol/audit';
 import { err, ok } from 'result-rpc';
@@ -324,9 +327,34 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       return ok(await recorded(input.projectId, from, { action: 'environment.revision.decline', detail: { n: String(declined.n), reason: declined.declineReason ?? '' } }));
     } catch (error) { return err(errors.OperationFailed(failed('decline environment revision', error))); }
   });
+  /** Reads the project's first repository and proposes what it found (`proposeEnvironmentImport`); `once` is the
+   * automatic import, which reads nothing after the first. */
+  const imported = async (projectId: string, once: boolean) => {
+    const store = await revisionStore(projectId);
+    if (once && (await store.environmentRevisions()).importState !== 'pending') return store.environmentRevisions();
+    const project = await store.getProject();
+    if (project === null) throw new Error('Project does not belong to this account');
+    const read = await readEnvironmentImport({ code: new ArtifactsCodeStore(env.ARTIFACTS), projectId, projectName: project.name, repositories: projectRepositories(project) });
+    const from = await through();
+    const change = await store.proposeEnvironmentImport({ read, once, by: principalId, via: from.via });
+    if ('proposed' in change) return store.environmentRevisions();
+    const proposal = written(change);
+    return recorded(projectId, from, { action: 'environment.revision.import', detail: { n: String(proposal.n), commit: proposal.imported?.commit ?? '' } });
+  };
+  const importOnce = server.implement(importEnvironmentContract).handler(async ({ input, errors }) => {
+    try { return ok(await imported(input.projectId, true)); }
+    catch (error) { return err(errors.OperationFailed(failed('import the environment', error))); }
+  });
+  const reimport = server.implement(reimportEnvironmentContract).handler(async ({ input, errors }) => {
+    try { return ok(await imported(input.projectId, false)); }
+    catch (error) { return err(errors.OperationFailed(failed('import the environment', error))); }
+  });
   return {
     get, putBundle, setProfile, putValue, deleteValue, approve: approveExecution, revokeApproval, cancelRun, runLog, runChecks, runPhase,
     serviceTokens, mintServiceToken: mintToken, rotateServiceTokenKey: rotateKey, revokeServiceToken: revokeToken,
-    revisions: { list: listRevisions, get: getRevision, save: saveRevision, rollBack: rollBackRevision, propose: proposeRevision, approve: approveRevision, decline: declineRevision },
+    revisions: {
+      list: listRevisions, get: getRevision, save: saveRevision, rollBack: rollBackRevision, propose: proposeRevision, approve: approveRevision, decline: declineRevision,
+      import: importOnce, reimport,
+    },
   };
 }

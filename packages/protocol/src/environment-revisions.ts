@@ -25,6 +25,24 @@ export type EnvironmentRevisionTerminal = z.infer<typeof EnvironmentRevisionTerm
 
 export const EnvironmentImportStateSchema = z.enum(['pending', 'proposed', 'done', 'nothing-found']);
 
+/** What an import read and found besides the snapshot: inert suggestions it makes nothing from (a Lead turns them into
+ * machine profiles and secret asks), and what it did not read. */
+export const EnvironmentImportSchema = z.object({
+  /** The repository read, the project's first, and the commit of its base branch. */
+  repository: z.string(),
+  branch: z.string(),
+  commit: z.string(),
+  /** The files that held something, repository-relative. */
+  files: z.array(z.string()),
+  checks: z.array(z.object({ id: z.string(), label: z.string(), command: z.string() }).strict()),
+  /** Lifecycle scripts, as read-only text. */
+  scripts: z.array(z.object({ phase: z.string(), fileName: z.string(), content: z.string() }).strict()),
+  values: z.array(z.object({ name: z.string(), description: z.string().nullable(), required: z.boolean() }).strict()),
+  secrets: z.array(z.string()),
+  skipped: z.array(z.object({ what: z.string(), why: z.string() }).strict()),
+}).strict();
+export type EnvironmentImport = z.infer<typeof EnvironmentImportSchema>;
+
 export const EnvironmentRevisionSchema = z.object({
   n: z.number().int().positive(),
   state: z.enum(['saved', 'proposed', 'declined']),
@@ -40,6 +58,8 @@ export const EnvironmentRevisionSchema = z.object({
   decidedBy: z.string().nullable(),
   decidedAt: z.number().int().nullable(),
   declineReason: z.string().nullable(),
+  /** An import's proposal: what it read and suggests; null otherwise, and from servers before the import. */
+  imported: EnvironmentImportSchema.nullable().default(null),
 }).strict();
 export type EnvironmentRevision = z.infer<typeof EnvironmentRevisionSchema>;
 

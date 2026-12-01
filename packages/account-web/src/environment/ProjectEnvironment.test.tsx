@@ -6,23 +6,25 @@ import type { EnvironmentRevision, EnvironmentRevisionsView, EnvironmentSnapshot
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
-const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), members: vi.fn() }));
+const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), machines: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
-    environment: { revisions: { list: rpc.list, save: rpc.save, rollBack: rpc.rollBack, propose: rpc.propose, approve: rpc.approve, decline: rpc.decline } },
+    environment: { revisions: { list: rpc.list, save: rpc.save, rollBack: rpc.rollBack, propose: rpc.propose, approve: rpc.approve, decline: rpc.decline, import: rpc.import, reimport: rpc.reimport }, runPhase: rpc.runPhase, runChecks: rpc.runChecks },
     projects: { members: { list: rpc.members } },
+    machine: { profiles: { list: rpc.profiles } },
+    machines: rpc.machines,
   },
 }));
 
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 const snapshot = (instructions: string, origins: string[] = []): EnvironmentSnapshot => ({ instructions, profiles: [], browser: { origins } });
 const revision = (n: number, state: EnvironmentRevision['state'], snap: EnvironmentSnapshot, extra: Partial<EnvironmentRevision> = {}): EnvironmentRevision => ({
-  n, state, baseN: null, snapshot: snap, summary: `Change ${n}`, by: 'maya', via: null, at: Date.UTC(2026, 10, n), source: 'lead', decidedBy: null, decidedAt: null, declineReason: null, ...extra,
+  n, state, baseN: null, snapshot: snap, summary: `Change ${n}`, by: 'maya', via: null, at: Date.UTC(2026, 10, n), source: 'lead', decidedBy: null, decidedAt: null, declineReason: null, imported: null, ...extra,
 });
 const ONE = snapshot('# How to work on Crumb\n- Run `bun test`\n- Fixtures live in fixtures/', ['app.crumb.test']);
 const TWO = snapshot('# How to work on Crumb\n- Run `bun run test`\n- Fixtures live in fixtures/', ['app.crumb.test']);
-const viewOf = (revisions: EnvironmentRevision[]): EnvironmentRevisionsView => ({
-  current: revisions.find((entry) => entry.state === 'saved') ?? null, revisions, importState: 'pending', lifecycleRetiredAt: null,
+const viewOf = (revisions: EnvironmentRevision[], importState: EnvironmentRevisionsView['importState'] = 'done'): EnvironmentRevisionsView => ({
+  current: revisions.find((entry) => entry.state === 'saved') ?? null, revisions, importState, lifecycleRetiredAt: null,
 });
 const history = viewOf([revision(2, 'saved', TWO), revision(1, 'saved', ONE)]);
 
@@ -36,6 +38,8 @@ beforeEach(() => {
   root = createRoot(container);
   for (const mock of Object.values(rpc)) mock.mockReset();
   rpc.members.mockResolvedValue(ok([{ principalId: 'maya', displayName: 'Maya Chen' }, { principalId: 'theo', displayName: 'Theo Park' }]));
+  rpc.profiles.mockResolvedValue(ok({ profiles: [], readiness: [] }));
+  rpc.machines.mockResolvedValue(ok([]));
 });
 afterEach(async () => {
   await act(() => root.unmount());
@@ -189,4 +193,125 @@ it('keeps Workspace setup when the revisions can’t be read', async () => {
   expect(alert()).toBeTruthy();
   expect(document.querySelector('[data-setup]')).not.toBeNull();
   expect(buttons('Retry')).toHaveLength(1);
+});
+
+const IMPORTED = {
+  repository: 'https://github.com/acme/riverbend', branch: 'main', commit: 'a'.repeat(40), files: ['AGENTS.md', '.gitspace/bundle.json', '.gitspace/lifecycle'],
+  checks: [{ id: 'bun', label: 'Bun runtime', command: 'bun --version' }], scripts: [{ phase: 'machine/prepare', fileName: '10-install.sh', content: 'bun install\n' }],
+  values: [{ name: 'REGION', description: 'Where Ledger runs', required: true }], secrets: ['LEDGER_TOKEN'],
+  skipped: [{ what: 'https://github.com/acme/northwind', why: 'Only the first repository is imported' }],
+};
+const importProposal = revision(3, 'proposed', TWO, { baseN: 2, source: 'import', summary: 'Imported from https://github.com/acme/riverbend', imported: IMPORTED });
+
+it('runs a pending import once on opening, for anyone with a role, and shows its suggestions with the proposal', async () => {
+  rpc.import.mockResolvedValue(ok(viewOf([importProposal, ...history.revisions], 'proposed')));
+  await render('propose', viewOf(history.revisions, 'pending'));
+  expect(rpc.import).toHaveBeenCalledTimes(1);
+  expect(rpc.import).toHaveBeenCalledWith({ projectId: 'crumb' });
+  expect(document.querySelector('[data-proposal="3"]')?.textContent).toBe('Revision 3: Imported from https://github.com/acme/riverbend');
+  await click('View diff');
+  const notes = document.querySelector('[data-import-notes]')?.textContent ?? '';
+  for (const shown of ['Read from https://github.com/acme/riverbend at main (aaaaaaa)', 'Check: Bun runtime', 'bun --version', 'Value: REGION', 'Required · Where Ledger runs', 'LEDGER_TOKEN', 'Setup script machine/prepare/10-install.sh', 'bun install', 'Only the first repository is imported']) {
+    expect(notes).toContain(shown);
+  }
+
+  for (const [access, state] of [['save', 'done'], ['read', 'pending']] as const) {
+    await act(() => root.unmount());
+    root = createRoot(container);
+    rpc.import.mockReset();
+    await render(access, viewOf(history.revisions, state));
+    expect(rpc.import).not.toHaveBeenCalled();
+  }
+});
+
+it('says why a pending import did not run', async () => {
+  rpc.import.mockResolvedValue({ status: 'error', error: rpcErrors.operationFailed({ operation: 'import the environment', message: 'Line 3 looks like a secret value' }) });
+  await render('save', viewOf(history.revisions, 'pending'));
+  expect(alert()).toContain('Line 3 looks like a secret value');
+});
+
+it('lets a Lead import from AGENTS.md or CLAUDE.md again, unless an import’s proposal is open', async () => {
+  await render('propose');
+  expect(buttons('Import from AGENTS.md or CLAUDE.md')).toHaveLength(0);
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  rpc.reimport.mockResolvedValue(ok(viewOf([importProposal, ...history.revisions], 'proposed')));
+  await render('save');
+  await click('Import from AGENTS.md or CLAUDE.md');
+  await click('Import');
+  expect(rpc.reimport).toHaveBeenCalledWith({ projectId: 'crumb' });
+  expect(document.body.textContent).toContain('Proposed revision 3');
+  await click('Done');
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  rpc.reimport.mockReset();
+  await render('save', viewOf([importProposal, ...history.revisions], 'proposed'));
+  await click('Import from AGENTS.md or CLAUDE.md');
+  expect(alert()).toBe('Approve or decline the import’s proposal, revision 3, first.');
+  expect(buttons('Import')[0]?.disabled).toBe(true);
+});
+
+const WEB_V2 = `sha256:${'b'.repeat(64)}`;
+const LIBRARY = {
+  profiles: [
+    { id: 'web', name: 'Web', summary: 'bun, gh', image: null, createdBy: 'maya', versions: [
+      { n: 2, hash: WEB_V2, checks: [{ label: 'bun', command: 'bun --version', install: '' }], setup: 'curl -fsSL https://bun.sh/install | bash', teardown: '', by: 'maya', at: 2, note: 'bun 1.3' },
+      { n: 1, hash: `sha256:${'a'.repeat(64)}`, checks: [{ label: 'bun', command: 'bun --version', install: '' }], setup: '', teardown: '', by: 'maya', at: 1, note: 'First version' },
+    ] },
+    { id: 'ios', name: 'iOS', summary: 'Xcode 16', image: null, createdBy: 'maya', versions: [{ n: 1, hash: `sha256:${'c'.repeat(64)}`, checks: [{ label: 'Xcode', command: 'xcodebuild -version', install: '' }], setup: '', teardown: '', by: 'maya', at: 1, note: 'First version' }] },
+  ],
+  readiness: [
+    { machineId: 'mini', profileId: 'web', versionHash: WEB_V2, state: 'ready', missing: [], checkedAt: 3 },
+    { machineId: 'box', profileId: 'web', versionHash: WEB_V2, state: 'missing', missing: ['bun'], checkedAt: 3 },
+    // Readiness of the old version counts for nothing.
+    { machineId: 'laptop', profileId: 'web', versionHash: `sha256:${'a'.repeat(64)}`, state: 'ready', missing: [], checkedAt: 1 },
+  ],
+};
+const withWeb = viewOf([revision(2, 'saved', { ...TWO, profiles: ['web'] }), revision(1, 'saved', ONE)]);
+
+it('lists the revision\'s machine profiles with each machine\'s readiness for the current version, and runs setup on a machine missing it', async () => {
+  rpc.profiles.mockResolvedValue(ok(LIBRARY));
+  rpc.machines.mockResolvedValue(ok([{ id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'box', label: 'Linux box', state: 'online' }, { id: 'laptop', label: 'Laptop', state: 'online' }]));
+  rpc.runPhase.mockResolvedValue(ok({}));
+  await render('save', withWeb);
+  expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Version 2');
+  expect(document.body.textContent).toContain('bun, gh · Ready on Mac mini');
+  expect(document.querySelector('[data-machine="box"]')?.textContent).toContain('Missing bun');
+  expect(document.querySelector('[data-machine="laptop"]')?.textContent).toContain('Not checked');
+  expect(document.querySelector('[data-machine="mini"]')?.textContent).not.toContain('Run setup');
+  const setup = document.querySelector('[data-machine="box"]')?.querySelector('button');
+  if (!setup) throw new Error('No Run setup on the machine missing bun');
+  await act(async () => setup.click());
+  await settle();
+  expect(rpc.runPhase).toHaveBeenCalledWith(expect.objectContaining({ spaceId: 'crumb', machineId: 'box', phase: 'machine/prepare' }));
+  expect(document.body.textContent).toContain('Setup is running on Linux box');
+});
+
+it('lets a Lead save a revision naming another library profile, keeping the rest of the snapshot', async () => {
+  rpc.profiles.mockResolvedValue(ok(LIBRARY));
+  rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', { ...TWO, profiles: ['web', 'ios'] }), ...withWeb.revisions])));
+  await render('save', withWeb);
+  await click('Edit profiles');
+  await click('iOS');
+  await click('Save');
+  expect(alert()).toBe('Say what changed, in a line: it heads the revision in the history.');
+  await type('What changed', 'Needs the iOS profile');
+  await click('Save');
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, snapshot: { ...TWO, profiles: ['web', 'ios'] }, summary: 'Needs the iOS profile' });
+  expect(document.body.textContent).toContain('Revision 3 is current');
+});
+
+it('has a member propose profiles instead of saving them', async () => {
+  rpc.profiles.mockResolvedValue(ok(LIBRARY));
+  rpc.propose.mockResolvedValue(ok(viewOf([revision(3, 'proposed', { ...TWO, profiles: [] }, { baseN: 2, source: 'member' }), ...withWeb.revisions])));
+  await render('propose', withWeb);
+  expect(buttons('Edit profiles')).toHaveLength(0);
+  await click('Propose profiles');
+  await click('Web');
+  await type('What changed', 'No machine profile');
+  await click('Propose');
+  expect(rpc.propose).toHaveBeenCalledWith({ projectId: 'crumb', snapshot: { ...TWO, profiles: [] }, summary: 'No machine profile' });
+  expect(rpc.save).not.toHaveBeenCalled();
 });

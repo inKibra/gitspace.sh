@@ -33,7 +33,7 @@ import { parseResourceUri, resourceMediaType, selectResourceText } from '@gitspa
 import { searchHistory, type RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { readRuntimeHistory } from './runtime-transcript-reader.js';
 import type { RuntimeInstructionLoader } from './runtime-instruction-loader.js';
-import { createDispatchSelector } from './runtime-dispatch-selection.js';
+import { createDispatchSelector, placementOrder } from './runtime-dispatch-selection.js';
 import { invokeRuntimeSpaceTool, runtimeSpaceToolNames } from './runtime-space-tools.js';
 import { cloudBlock } from './runtime-block-builders.js';
 import { createRuntimeBrowserAuthority, type RuntimeBrowserAuthority } from './runtime-browser.js';
@@ -393,11 +393,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
-      // The default machine of the actor, then of the other holders, oldest hold first, then the team's (the account id's).
+      // Machines ready for the project's machine profiles first (a soft preference: with none ready, as before); then
+      // the default machine of the actor, then of the other holders, oldest hold first, then the team's (the account id's).
       const people = [...new Set([...await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId)), env.ACCOUNT_ID])];
       const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
-      const online = fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)).sort((left, right) => preference(left.id) - preference(right.id));
+      const profiles = (await acrossRelease(() => authority().currentEnvironment()))?.snapshot.profiles ?? [];
+      const ready = profiles.length ? await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).readyMachines(profiles) : {};
+      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready);
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
         if (needs.length && fleet.some(machine => machine.state === 'online')) {

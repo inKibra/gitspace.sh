@@ -8,11 +8,12 @@ import { Button } from '@gitspace/ui';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import {
   EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentSnapshotSchema, proposalStale, rebase, revisionDiff, snapshotError,
-  type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot,
+  type EnvironmentImport, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot,
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
+import { ProjectProfiles } from './ProjectProfiles.js';
 
 /** What the viewer may do: `save` (Project settings), `propose` (another role in the project), or read only. */
 export type EnvironmentAccess = 'save' | 'propose' | 'read';
@@ -21,7 +22,8 @@ type Dialog =
   | { kind: 'edit' }
   | { kind: 'revision'; n: number }
   | { kind: 'rollBack'; n: number }
-  | { kind: 'decide'; n: number; decision: 'approve' | 'decline' };
+  | { kind: 'decide'; n: number; decision: 'approve' | 'decline' }
+  | { kind: 'import' };
 
 const SOURCE_LABEL: Readonly<Record<EnvironmentRevision['source'], string>> = { lead: 'Saved', member: 'Proposed', agent: 'Agent', import: 'Imported', rollback: 'Roll back' };
 
@@ -52,6 +54,25 @@ function DiffBlock({ lines, label }: { lines: readonly string[]; label: string }
     {lines.length ? lines.map((line, index) => <div key={`${index}:${line}`} data-line={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'same'}
       className={line.startsWith('+') ? 'text-[#067647]' : line.startsWith('-') ? 'text-destructive' : 'text-muted-foreground'}>{line}</div>) : <div className="text-muted-foreground">No differences.</div>}
   </pre>;
+}
+
+/** What an import read besides its snapshot: suggestions nothing is made from, and what it did not read. */
+function ImportNotes({ imported }: { imported: EnvironmentImport }) {
+  const { checks, scripts, values, secrets, skipped } = imported;
+  return <div data-import-notes="" className="flex flex-col gap-3">
+    <Hint>Read from {imported.repository} at {imported.branch} ({imported.commit.slice(0, 7)}): {imported.files.join(', ')}.</Hint>
+    {checks.length || scripts.length || values.length || secrets.length ? <Labelled label="Suggestions (nothing is made from these)">
+      <Hint>Add machine profiles for the checks and setup scripts, and ask for the values and secrets, yourself.</Hint>
+      {checks.length ? <Summary rows={checks.map((check): [string, string] => [`Check: ${check.label}`, check.command])} /> : null}
+      {values.length ? <Summary rows={values.map((value): [string, string] => [`Value: ${value.name}`, `${value.required ? 'Required' : 'Optional'}${value.description ? ` · ${value.description}` : ''}`])} /> : null}
+      {secrets.length ? <Summary rows={[['Secret names', secrets.join(', ')]]} /> : null}
+      {scripts.map((script) => <div key={`${script.phase}/${script.fileName}`} className="flex flex-col gap-1">
+        <span className="text-caption text-muted-foreground">Setup script {script.phase}/{script.fileName}</span>
+        <pre aria-label={`Script ${script.phase}/${script.fileName}`} className="max-h-40 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-caption">{script.content}</pre>
+      </div>)}
+    </Labelled> : null}
+    {skipped.length ? <Labelled label="Not imported"><Summary rows={skipped.map((entry): [string, string] => [entry.what, entry.why])} /></Labelled> : null}
+  </div>;
 }
 
 function Labelled({ label, children }: { label: string; children: ReactNode }) {
@@ -91,11 +112,18 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
   const [error, setError] = useState<string | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  /** Reads the revisions; a project whose import is pending runs it, once, for a viewer with a role in it. */
   const load = async (): Promise<void> => {
     const result = await rpcClient.environment.revisions.list({ projectId });
     if (result.status === 'error') { setError(refusalOf(result.error, 'Read the environment revisions')); return; }
     setView(result.value);
     setError(null);
+    if (result.value.importState !== 'pending' || access === 'read') return;
+    const imported = await rpcClient.environment.revisions.import({ projectId });
+    if (imported.status === 'error') { setImportError(refusalOf(imported.error, 'Import from the repository')); return; }
+    setView(imported.value);
+    setImportError(null);
   };
   useEffect(() => {
     setView(null);
@@ -110,7 +138,10 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
   const history = (view?.revisions ?? []).filter((revision) => revision.state !== 'proposed');
   const changeLabel = access === 'save' ? current ? 'Edit' : 'Write the first revision' : 'Propose a change';
   const readOnly = access === 'read' ? `Only members of ${projectName} propose changes; its Leads save them.` : null;
-  const change = access === 'read' ? null : <Button variant="primary" onClick={() => setDialog({ kind: 'edit' })}>{changeLabel}</Button>;
+  const change = access === 'read' ? null : <>
+    {access === 'save' ? <Button variant="secondary" onClick={() => setDialog({ kind: 'import' })}>Import from AGENTS.md or CLAUDE.md</Button> : null}
+    <Button variant="primary" onClick={() => setDialog({ kind: 'edit' })}>{changeLabel}</Button>
+  </>;
   const closed = (): void => { setDialog(null); void load(); };
   return <PageCanvas>
     <PageHeader kicker={`${projectName} · Project settings`} title="Environment"
@@ -118,7 +149,8 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
     <div className="flex flex-col gap-8">
       {error ? <div className="flex flex-col items-start gap-2"><FlowError>{error}</FlowError><Button variant="ghost" size="compact" onClick={() => void load()}>Retry</Button></div> : null}
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>
-        <Note>Revisions are kept here. Workspaces still take their setup scripts, browser sites and command environment from the repository, as Workspace setup below shows.</Note>
+        <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment and machine profiles; until then they read those from the repository, as Workspace setup below shows.</Note>
+        {importError ? <FlowError>The import from the repository did not run: {importError}</FlowError> : null}
         {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : `A Lead approves it in Environment.`}`}>
           <Rows label="Proposals">{proposals.map((proposal, index) => <Row key={proposal.n} index={index} title={<span data-proposal={proposal.n}>Revision {proposal.n}: {proposal.summary}</span>}
             description={`Proposed by ${nameOf(proposal.by)} · ${new Date(proposal.at).toLocaleString()} · against ${proposal.baseN === null ? 'no saved revision' : `revision ${proposal.baseN}`}${proposalStale(proposal, current?.n ?? null) ? ` · revision ${current?.n} was saved since` : ''}`}>
@@ -142,6 +174,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
           <Section title="Command environment" description="PATH entries (checkout-relative or ~/) and plain environment variables this revision declares for commands.">
             {current.snapshot.terminal ? <Summary rows={[['PATH entries', current.snapshot.terminal.path?.join(', ') || 'None'], ['Variables', Object.entries(current.snapshot.terminal.env ?? {}).map(([name, value]) => `${name}=${value}`).join(', ') || 'None']]} /> : <Hint>None declared.</Hint>}
           </Section>
+          <ProjectProfiles projectId={projectId} projectName={projectName} current={current} access={access} onSaved={setView} />
         </> : null}
         {history.length ? <Section title="History" description="Every saved revision, newest first, with declined proposals. Nothing is deleted.">
           <Rows label="Revisions">{history.map((revision, index) => <Row key={revision.n} index={index}
@@ -158,6 +191,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
     {view && dialog?.kind === 'revision' ? <RevisionDialog view={view} n={dialog.n} nameOf={nameOf} onRollBack={access === 'save' ? () => setDialog({ kind: 'rollBack', n: dialog.n }) : null} onClose={() => setDialog(null)} /> : null}
     {view && current && dialog?.kind === 'rollBack' ? <RollBackDialog projectId={projectId} view={view} current={current} n={dialog.n} onSaved={setView} onClose={closed} /> : null}
     {view && dialog?.kind === 'decide' ? <DecideDialog projectId={projectId} view={view} n={dialog.n} decision={dialog.decision} nameOf={nameOf} onSaved={setView} onClose={closed} /> : null}
+    {view && dialog?.kind === 'import' && access === 'save' ? <ImportDialog projectId={projectId} view={view} onSaved={(next) => { setView(next); setImportError(null); }} onClose={closed} /> : null}
   </PageCanvas>;
 }
 
@@ -237,6 +271,7 @@ function RevisionDialog({ view, n, nameOf, onRollBack, onClose }: { view: Enviro
     footer={<>{onRollBack && revision.state === 'saved' && !isCurrent ? <Button variant="secondary" onClick={onRollBack}>Roll back to revision {n}</Button> : null}<Button variant="primary" onClick={onClose}>Close</Button></>}>
     <Hint>{previous ? `Compared with revision ${previous.n} (${previous.summary}).` : 'The first revision: everything it wrote.'}</Hint>
     <DiffBlock lines={revisionDiff(previous?.snapshot, revision.snapshot)} label={`Revision ${n} diff`} />
+    {revision.imported ? <ImportNotes imported={revision.imported} /> : null}
   </FlowDialog>;
 }
 
@@ -301,8 +336,36 @@ function DecideDialog({ projectId, view, n, decision, nameOf, onSaved, onClose }
         {result ? <Labelled label={`Re-diffed against revision ${current.n} (current)`}><DiffBlock lines={revisionDiff(current.snapshot, result)} label={`Proposed revision ${n} re-diffed`} /></Labelled>
           : <FlowError>Revision {current.n} changed the lines this proposal edits, so it no longer applies. Decline it and ask {nameOf(proposal.by)} to propose again against revision {current.n}.</FlowError>}
       </> : <Labelled label={current ? `Against revision ${current.n} (current)` : 'Everything it writes'}><DiffBlock lines={revisionDiff(current?.snapshot, proposal.snapshot)} label={`Proposed revision ${n} diff`} /></Labelled>}
+      {proposal.imported ? <ImportNotes imported={proposal.imported} /> : null}
       {approve ? result ? <Hint>{current ? `Approving makes it current; revision ${current.n} stays in the history and Roll back can return to it.` : 'Approving makes it the first saved revision.'}</Hint> : null
         : <TextArea label="Why (recorded with the proposal)" value={reason} onChange={(value) => { setReason(value); setError(null); }} rows={3} />}
+      {error ? <FlowError>{error}</FlowError> : null}
+    </>}
+  </FlowDialog>;
+}
+
+/** "Import from AGENTS.md or CLAUDE.md": the import again, as a proposal a Lead then approves or declines. */
+function ImportDialog({ projectId, view, onSaved, onClose }: { projectId: string; view: EnvironmentRevisionsView; onSaved(view: EnvironmentRevisionsView): void; onClose(): void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [made, setMade] = useState<EnvironmentRevisionsView | null>(null);
+  const open = view.revisions.find((revision) => revision.state === 'proposed' && revision.source === 'import');
+  const proposed = made?.revisions.find((revision) => revision.state === 'proposed' && revision.source === 'import');
+  const confirm = async (): Promise<void> => {
+    setBusy(true);
+    const result = await rpcClient.environment.revisions.reimport({ projectId });
+    setBusy(false);
+    if (result.status === 'error') { setError(refusalOf(result.error, 'Import from the repository')); return; }
+    onSaved(result.value);
+    setMade(result.value);
+  };
+  return <FlowDialog id="import-environment" wide title="Import from AGENTS.md or CLAUDE.md" description="Reads the project’s first repository again and proposes what it holds." done={made !== null} onClose={onClose}
+    footer={made !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" loading={busy} disabled={busy || open !== undefined} onClick={() => void confirm()}>Import</Button></>}>
+    {made !== null ? proposed ? <FlowSuccess title={`Proposed revision ${proposed.n}`}>Approve or decline it under Proposals. Nothing changes until then.</FlowSuccess>
+      : <FlowSuccess title="Nothing to import">The first repository has no AGENTS.md, CLAUDE.md or .gitspace/ at its base branch.</FlowSuccess> : <>
+      <Hint>Reads AGENTS.md, CLAUDE.md and .gitspace/ at the base branch of the project’s first repository in GitSpace. The proposal carries their Instructions text, browser origins and command environment. Checks, setup scripts, values and secret names are listed with it, and nothing is made from them. With several repositories, only the first is read.</Hint>
+      {open ? <FlowError>Approve or decline the import’s proposal, revision {open.n}, first.</FlowError> : null}
       {error ? <FlowError>{error}</FlowError> : null}
     </>}
   </FlowDialog>;

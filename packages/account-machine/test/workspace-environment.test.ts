@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { cloudWorkspaceDefinitionSchema, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { executionHash, serviceIngressContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord } from '@gitspace/protocol-environment';
+import { applyMachineProfiles, executionHash, machineProfileHash, profileReadinessOfRun, serviceIngressContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type ProjectMachineProfile } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { WorkspaceEnvironmentManager, type EnvironmentLifecycleRunner } from '../src/workspace-environment.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
@@ -19,6 +19,9 @@ afterEach(() => {
 class Ledger implements EnvironmentLifecycleAuthority {
   readonly workspaces: CloudWorkspaceDefinition[] = [];
   async listProjectWorkspaces() { return structuredClone(this.workspaces); }
+  /** The project's revision's machine profiles; null: the project has no revision. */
+  profiles: ProjectMachineProfile[] | null = null;
+  async machineProfiles() { return structuredClone(this.profiles); }
   /** Each signed-caller registration with its run's status when it arrived. */
   readonly registrations: Array<{ input: HostedIngressRegistration; status: string | undefined }> = [];
   async registerHostedIngress(input: HostedIngressRegistration) {
@@ -276,6 +279,33 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     expect(readFileSync(join(context.checkout, 'prepared.txt'), 'utf8')).toBe('ready');
     expect(context.ledger.state.bundleJson).toBeNull();
     expect(context.ledger.state.runs.find((run) => run.phase === 'machine/prepare')).toMatchObject({ status: 'succeeded', attachment: { attachmentId: 'cache', generation: 1 } });
+  });
+
+  it('runs a revision\'s machine profiles in place of the repository\'s checks and setup, with the hashes the cloud derives', async () => {
+    const context = fixture('printf repository > repository-setup.txt\n', 'machine/prepare');
+    const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+    const ios = { checks: [{ label: 'Simulator', command: 'exit 3', install: 'Install the simulator runtime' }], setup: '', teardown: '' };
+    context.ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }, { id: 'ios', name: 'iOS', hash: await machineProfileHash(ios), ...ios }];
+    await approveActive(context.manager, context.ledger);
+    const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project-a', workspaceId: 'workspace-a', attachmentId: 'cache', machineId: 'machine-a', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+    await context.manager.prepareAttachment({ attachment, rootPath: context.checkout, executionSecret: 'secret', prerequisitesComplete: false }, new AbortController().signal);
+    // The profile's setup ran from the content the cloud sent; the repository's machine/prepare script did not.
+    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
+    expect(existsSync(join(context.checkout, 'repository-setup.txt'))).toBe(false);
+    const cloud = await applyMachineProfiles([], context.ledger.profiles);
+    const checks = context.ledger.state.runs.find((run) => run.phase === 'checks');
+    if (!checks) throw new Error('No checks run');
+    expect(checks.executionHashes).toEqual(cloud.filter((execution) => execution.kind === 'check').map((execution) => execution.hash));
+    expect(context.ledger.state.runs.find((run) => run.phase === 'machine/prepare')?.executionHashes).toEqual(cloud.filter((execution) => execution.kind === 'script').map((execution) => execution.hash));
+    // What the cloud records from that run: ready for Web, and iOS missing its failed check.
+    expect(await profileReadinessOfRun(checks, context.ledger.profiles)).toEqual([
+      { profileId: 'web', versionHash: context.ledger.profiles[0]!.hash, state: 'ready', missing: [] },
+      { profileId: 'ios', versionHash: context.ledger.profiles[1]!.hash, state: 'missing', missing: ['Simulator'] },
+    ]);
+    // Run from the machine's own checkout too, the setup runs from the content the cloud sent: no file holds it.
+    rmSync(join(context.checkout, 'tool-installed'));
+    await context.manager.runPhase('workspace-a', 'machine/prepare', true);
+    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
   });
 
   it('registers the signed callers an approved materialize script wrote, a bearer only as its secret\'s hash, and tells scripts the workspace URLs', async () => {

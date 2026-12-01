@@ -32,7 +32,7 @@ import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type Strea
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
 import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
-import { EnvironmentError, EnvironmentFailureSchema, ServiceTokenGrantSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
+import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
 export class CloudSpaceAuthorityError extends Error {
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -470,6 +470,11 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
   /** The project's current saved Environment revision's command environment; null while the project has none. */
   async environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> {
     return EnvironmentRevisionTerminalSchema.nullable().parse(await this.call('project.environment.revision', { projectId }));
+  }
+
+  /** The current versions of the machine profiles the project's current saved revision names; null while it has none. */
+  async machineProfiles(projectId: string): Promise<ProjectMachineProfile[] | null> {
+    return ProjectMachineProfilesSchema.parse(await this.call('project.environment.profiles', { projectId }));
   }
 
   listProjectWorkspaces(projectId: string): Promise<CloudWorkspaceDefinition[]> {

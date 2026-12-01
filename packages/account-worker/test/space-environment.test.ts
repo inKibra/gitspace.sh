@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { EnvironmentError, approvedBrowserOrigins, approvedBrowserSites, browserOriginHash, type LifecycleActor, type LifecycleMutation, type LifecycleState } from '@gitspace/protocol-environment';
+import { EnvironmentError, applyMachineProfiles, approvedBrowserOrigins, approvedBrowserSites, browserOriginHash, type LifecycleActor, type LifecycleMutation, type LifecycleState } from '@gitspace/protocol-environment';
+import { accountObject } from '../src/account-objects.js';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { SpaceEnvironmentStore } from '../src/space-environment.js';
 import { LiveChanges } from '../src/live-changes.js';
@@ -222,6 +223,24 @@ describe('workspace environment', () => {
       await instance.mutateLifecycleState(identity, { op: 'finish', runId: 'waited', status: 'succeeded', exitCode: 0, results: [], output: 'done', bindings: {} }, machine);
       expect(await ended).toMatchObject({ id: 'waited', status: 'succeeded' });
     });
+  });
+
+  it('a checks run records its machine\'s readiness for the project\'s revision profiles: running once claimed, then its outcome', async () => {
+    const p = await project();
+    const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+    const name = `Web ${crypto.randomUUID().slice(0, 8)}`;
+    const saved = await catalog.saveMachineProfile({ name, summary: '', image: null, note: '', checks: [{ label: 'bun', command: `bun --version # ${name}`, install: '' }], setup: '', teardown: '' }, 'p-ada');
+    await p.authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Project', profiles: [saved.id], browser: { origins: [] } }, summary: 'Web', by: 'lead', via: null });
+    const [check] = await applyMachineProfiles([], await catalog.projectMachineProfiles([saved.id]));
+    if (!check) throw new Error('The profile has no check');
+    await p.mutate('workspace', { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions: [check] });
+    await p.mutate('workspace', { op: 'approval', scope: 'project', executionHash: check.hash, approved: true }, human);
+    const readiness = async () => (await catalog.machineProfiles()).readiness.find((entry) => entry.profileId === saved.id && entry.machineId === 'machine-a');
+    await p.mutate('workspace', { op: 'claim', runId: 'checks', phase: 'checks', profile: 'base', executionHashes: [check.hash], generation: 1, rerun: false });
+    await vi.waitFor(async () => expect(await readiness()).toMatchObject({ state: 'running', versionHash: saved.versions[0]!.hash }));
+    await p.mutate('workspace', { op: 'finish', runId: 'checks', status: 'failed', exitCode: 1, results: [{ id: check.id, exitCode: 127, output: 'bun: not found' }], output: '', bindings: {} });
+    await vi.waitFor(async () => expect(await readiness()).toMatchObject({ state: 'missing', missing: ['bun'] }));
+    expect(await catalog.readyMachines([saved.id])).toEqual({ [saved.id]: [] });
   });
 
   it('retains paged redacted logs and partial bindings, and carries permission failures explicitly', async () => {

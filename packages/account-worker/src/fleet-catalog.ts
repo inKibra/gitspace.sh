@@ -15,6 +15,8 @@ import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, ty
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import { MachineProfileStore } from './machine-profiles.js';
+import type { MachineProfile, MachineProfileReadiness, MachineProfilesView, ProjectMachineProfile } from '@gitspace/protocol-environment';
 export type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 
 /** Cloud machines one account may hold at once; provisioning and stopped ones still count. */
@@ -70,6 +72,7 @@ const pendingMachineDiscardSchema = z.object({
 export class FleetCatalogDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
   private readonly directory: DirectoryPublisher;
+  private readonly profiles: MachineProfileStore;
   private readonly imageRuns = new Map<string, { run: Promise<void>; current: boolean }>();
   private readonly provisioningRuns = new Map<string, Promise<void>>();
   private alarmLine: Promise<void> = Promise.resolve();
@@ -83,6 +86,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS fleet_alarms(owner TEXT PRIMARY KEY, timestamp INTEGER NOT NULL)');
     this.directory = new DirectoryPublisher(ctx, env);
+    this.profiles = new MachineProfileStore(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS space_definitions (
@@ -859,6 +863,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_presence WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_assignments WHERE machine_id=?', machineId);
+      this.profiles.forgetMachine(machineId);
       const removed = this.ctx.storage.sql.exec('DELETE FROM fleet_machines WHERE machine_id = ?', machineId).rowsWritten > 0;
       if (removed) {
         this.changes.mark('machines');
@@ -872,6 +877,34 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       this.changes.wake();
     }
     return removed;
+  }
+
+  /** The team's machine profile library and each machine's readiness for it. */
+  machineProfiles(): MachineProfilesView {
+    return this.profiles.view();
+  }
+
+  /** A new profile, or a new version of one (`machine-profiles.ts`). */
+  saveMachineProfile(input: unknown, by: string): Promise<MachineProfile> {
+    return this.profiles.save(input, by);
+  }
+
+  removeMachineProfile(id: string): boolean {
+    return this.profiles.remove(id);
+  }
+
+  /** The current versions of the library profiles among `ids` (a project's revision's). */
+  projectMachineProfiles(ids: readonly string[]): ProjectMachineProfile[] {
+    return this.profiles.current(ids);
+  }
+
+  recordProfileReadiness(machineId: string, entries: readonly Omit<MachineProfileReadiness, 'machineId' | 'checkedAt'>[]): void {
+    this.profiles.record(machineId, entries);
+  }
+
+  /** For each library profile among `ids`, the machines ready for its current version. */
+  readyMachines(ids: readonly string[]): Record<string, string[]> {
+    return this.profiles.readyMachines(ids);
   }
 
   wasMachineDestroyed(machineId: string): boolean {

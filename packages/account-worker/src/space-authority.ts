@@ -17,6 +17,7 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
+import { projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
@@ -1025,11 +1026,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { identity, project } = await this.environmentReady(raw);
     const stored = this.environment.get(identity.projectId, identity.workspaceId, await project.environmentShared());
     if (!await this.hasCloudRuntime()) return stored;
-    // The environment is derived from root-level files, the first repository's, and keyed by its commit.
+    // The environment is derived from root-level files, the first repository's, and the project's machine profiles,
+    // and keyed by its commit and those profiles' versions.
     const checkpoint = await this.runtimeRepositoryCheckpoint(identity);
-    const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}`;
+    const profiles = await projectMachineProfiles(this.env, identity.projectId);
+    const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}${profiles === null ? '' : `:profiles=${profiles.map(profile => profile.hash).join(',')}`}`;
     if (this.environment.derivedFrom() === source(stored)) return stored;
-    const state = await refreshCloudEnvironment({ code: new ArtifactsCodeStore(this.env.ARTIFACTS), environment: this, identity, checkpoint });
+    const state = await refreshCloudEnvironment({ code: new ArtifactsCodeStore(this.env.ARTIFACTS), environment: this, identity, checkpoint, profiles });
     this.environment.markDerived(source(state), (await (await this.getRuntime(identity)).cloudFiles.state()).version);
     return state;
   }
@@ -1077,6 +1080,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (input.op !== 'claim') for (const run of result.ended) {
         if (run.phase === 'cloud/destroy') await this.journalDestroy(identity, run, run.status === 'succeeded' && result.retiredBindings ? result.retiredBindings : recordedLifecycleBindings(state));
       }
+      // A checks run tells which machine profiles its machine is ready for: running once claimed, then its outcome.
+      const checked = [...(input.op === 'claim' && state.claim?.status === 'claimed' ? state.runs.filter(run => run.id === input.runId) : []), ...(input.op === 'claim' ? [] : result.ended)].filter(run => run.phase === 'checks');
+      if (checked.length) this.ctx.waitUntil(recordRunReadiness(this.env, identity.projectId, checked).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'machine_profile_readiness_failed', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      }));
       this.ctx.waitUntil(notifyLifecycleHolders(this.env, identity.workspaceId, state, actor.machineId));
       return { status: 'ok', state };
     } catch (error) {

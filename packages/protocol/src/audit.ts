@@ -75,12 +75,14 @@ const DIRECT_ACTIONS = {
   'secret.shell.drop': 'resource',
   'secret.autofill': 'resource',
   /** A project's Environment revisions: `n` the revision, `summary` its summary, `from` the revision rolled back to,
-   * `proposed` the proposal's number when approving renumbered it, `reason` a decline's. */
+   * `proposed` the proposal's number when approving renumbered it, `reason` a decline's, `commit` the commit an import
+   * read. */
   'environment.revision.save': 'setting',
   'environment.revision.rollback': 'setting',
   'environment.revision.propose': 'setting',
   'environment.revision.approve': 'setting',
   'environment.revision.decline': 'setting',
+  'environment.revision.import': 'setting',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -150,6 +152,9 @@ export const PROCEDURE_AUDIT = {
   'machine.image.recover': resource,
   'machine.image.defaults.get': null,
   'machine.image.defaults.set': resource,
+  'machine.profiles.list': null,
+  'machine.profiles.save': resource,
+  'machine.profiles.remove': resource,
   'settings.get': null,
   'settings.git.get': null,
   'settings.update': unrecorded('A person’s own preferences'),
@@ -271,6 +276,8 @@ export const PROCEDURE_AUDIT = {
   'environment.revisions.propose': handler('setting'),
   'environment.revisions.approve': handler('setting'),
   'environment.revisions.decline': handler('setting'),
+  'environment.revisions.import': handler('setting'),
+  'environment.revisions.reimport': handler('setting'),
   'mcp.connections.list': null,
   'mcp.connections.create': resource,
   'mcp.connections.update': resource,
@@ -636,6 +643,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'environment.revision.propose': said = `Proposed Environment revision ${text(detail, 'n')}: “${text(detail, 'summary')}”`; break;
     case 'environment.revision.approve': said = `Approved proposed Environment revision ${text(detail, 'proposed') || text(detail, 'n')}${text(detail, 'proposed') ? ` as revision ${text(detail, 'n')}` : ''}`; break;
     case 'environment.revision.decline': said = `Declined proposed Environment revision ${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
+    case 'environment.revision.import': said = `Imported the repository at ${text(detail, 'commit').slice(0, 7)} as proposed Environment revision ${text(detail, 'n')}`; break;
     case 'bot.create': {
       const projects = projectsOf(detail.projects);
       said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;
