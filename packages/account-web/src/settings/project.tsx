@@ -26,7 +26,7 @@ const PROJECT_SETTINGS_PAGES: Readonly<Record<ProjectSettingsPageId, { icon: Ico
   inference: { icon: glyph(Stars01), description: 'The inference profile every workspace in this project uses. Models, agents and credentials are under Settings › Inference.' },
   plugins: { icon: glyph(PuzzlePiece01), description: null },
   secrets: { icon: glyph(Lock01), description: null },
-  environment: { icon: glyph(Terminal), description: 'What the project\'s base space runs and opens: machines, services, scripts and browser sites.' },
+  environment: { icon: glyph(Terminal), description: null },
   automations: { icon: glyph(Zap), description: null },
 };
 

@@ -24,6 +24,7 @@ import { SettingsPage } from './settings/pages.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
+import { ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
@@ -1528,7 +1529,9 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const operations = useAccountOperations();
   const machines = useRetainedQueryValue(useAccountMachines(), 'account-machines');
   const viewer = useViewer();
-  const joinable = useAccountDirectorySnapshot().value?.joinable ?? [];
+  const directory = useAccountDirectorySnapshot().value;
+  const joinable = directory?.joinable ?? [];
+  const viewerRole = directory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
   const secretAccess = useSecretRuleAccess();
   if (!account || !actions) throw new Error('Project settings require the account directory and actions');
   const project = account.projects.find((candidate) => candidate.id === projectId);
@@ -1537,7 +1540,9 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const surfaces = {
     plugins: <AccountPlugins projects={scoped} providers={null} />,
     secrets: <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={scoped} />,
-    environment: <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />,
+    environment: <ProjectEnvironment projectId={projectId} projectName={name}
+      access={viewer?.accountRole === 'owner' || viewerRole?.allowed.includes('project.settings') ? 'save' : viewerRole ? 'propose' : 'read'}
+      setup={<LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
     automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
       onOpenWorkspace={(owner, workspaceId) => selectInspection(owner, workspaceId === owner ? null : workspaceId)} />,
