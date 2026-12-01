@@ -83,7 +83,7 @@ import {
   TENANT_OBJECT_PART_BYTES,
 } from '@gitspace/protocol';
 import {
-  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema,
+  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsOwner,
   inferenceDeleteInputSchema, inferenceAssignInputSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
@@ -145,7 +145,7 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
+import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { AuditDetailSchema, auditEntry, isAuditAction, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -815,9 +815,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
       if (!legacyColumns.some(column => column.name === 'profile_id')) this.ctx.storage.sql.exec("ALTER TABLE oauth_credentials ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default'");
       // The non-secret account a credential signs in as, so listing providers decrypts nothing; filled on write, or once on first list.
+      // `owner_principal`: the person whose own credential a `personal:<principalId>` row is; null for a profile's.
       for (const table of ['oauth_credentials', 'inference_credentials']) {
         const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
         if (tableColumns.length && !tableColumns.some(column => column.name === 'account_json')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN account_json TEXT`);
+        if (tableColumns.length && !tableColumns.some(column => column.name === 'owner_principal')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN owner_principal TEXT`);
       }
       if (this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inference_credentials'").toArray().length) {
         this.ctx.storage.sql.exec("UPDATE inference_credentials SET state = 'active' WHERE state = 'refresh-uncertain'");
@@ -1061,6 +1063,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', profileId).toArray()[0];
     if (!row) throw new Error('Inference profile is unavailable');
     return JSON.parse(row.profile_json) as InferenceProfile;
+  }
+
+  /** The profile whose settings describe a credential store's providers: the profile itself, or the default profile for
+   * a person's own credentials (`personal:<principalId>`), which are no profile. */
+  private credentialProfile(profileId: string): InferenceProfile {
+    return this.requireInferenceProfile(personalCredentialsOwner(profileId) === null ? profileId : DEFAULT_INFERENCE_PROFILE_ID);
   }
 
   private inferenceChanged(): void {
@@ -2683,13 +2691,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.transactionSync(() => {
       if (scoped !== this.inferenceCutover()) throw new Error('Credential scope migrated; retry through profile management');
       this.ctx.storage.sql.exec(`
-        INSERT INTO ${table}(rowid, id, provider, sealed_json, revision, expires_at, state, updated_at, profile_id, account_json)
-        VALUES ((SELECT MAX(row_id) + 1 FROM (SELECT MAX(rowid) AS row_id FROM ${table} UNION ALL SELECT row_id FROM retired_credential_rowid)), ?, ?, ?, ?, ?, 'active', ?, ?, ?)
+        INSERT INTO ${table}(rowid, id, provider, sealed_json, revision, expires_at, state, updated_at, profile_id, account_json, owner_principal)
+        VALUES ((SELECT MAX(row_id) + 1 FROM (SELECT MAX(rowid) AS row_id FROM ${table} UNION ALL SELECT row_id FROM retired_credential_rowid)), ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           provider = excluded.provider, sealed_json = excluded.sealed_json, revision = excluded.revision,
           expires_at = excluded.expires_at, state = 'active', updated_at = excluded.updated_at, account_json = excluded.account_json
           WHERE ${table}.profile_id = excluded.profile_id
-      `, id, credential.provider, sealed, revision, credential.type === 'api_key' ? 0 : credential.expires, new Date().toISOString(), profileId, JSON.stringify(credentialAccount(credential)));
+      `, id, credential.provider, sealed, revision, credential.type === 'api_key' ? 0 : credential.expires, new Date().toISOString(), profileId, JSON.stringify(credentialAccount(credential)), personalCredentialsOwner(profileId));
       // A new sign-in (or key) for the account ends a refusal of its old one.
       if (scoped) this.ctx.storage.sql.exec('UPDATE cloud_account_health SET signin_reason = NULL WHERE profile_id = ? AND credential_id = (SELECT CAST(rowid AS TEXT) FROM inference_credentials WHERE id = ?)', profileId, id);
       this.credentialsChanged(profileId);
@@ -2819,7 +2827,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return { id: String(row.row_id), provider: row.provider, ...account, disabled: row.state !== 'active' };
     }));
     this.assertProfileAccess(profileId);
-    const descriptors = describeCloudProviders(this.requireInferenceProfile(profileId).settings);
+    const descriptors = describeCloudProviders(this.credentialProfile(profileId).settings);
     const providers = new Set<string>([...descriptors.map(provider => provider.id), ...accounts.map(account => account.provider)]);
     return [...providers].map(provider => {
       const owned = accounts.filter(account => account.provider === provider);
@@ -2969,7 +2977,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   async cloudSetApiKey(input: { profileId: string; providerId: string; key: string }): Promise<void> {
     await this.ensureInference();
     this.assertProfileAccess(input.profileId);
-    const descriptor = describeCloudProviders(this.requireInferenceProfile(input.profileId).settings).find(provider => provider.id === input.providerId);
+    const descriptor = describeCloudProviders(this.credentialProfile(input.profileId).settings).find(provider => provider.id === input.providerId);
     if (!descriptor?.supportsApiKey) throw new Error('This provider does not accept API-key credentials');
     await this.putBrowserApiKey(input.profileId, descriptor.credentialProvider, input.key);
   }
@@ -3201,8 +3209,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   async cloudLoginStart(input: { profileId: string; providerId: string }): Promise<{ flowId: string }> {
     await this.ensureInference();
     this.assertProfileAccess(input.profileId);
-    const descriptor = describeCloudProviders(this.requireInferenceProfile(input.profileId).settings).find(provider => provider.id === input.providerId);
+    const descriptor = describeCloudProviders(this.credentialProfile(input.profileId).settings).find(provider => provider.id === input.providerId);
     if (!descriptor?.supportsOAuth) throw new Error('This provider is unavailable for OAuth sign-in');
+    if (personalCredentialsOwner(input.profileId) === null) {
+      const refusal = teamSubscriptionRefusal(this.ctx.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM principals WHERE kind = 'person' AND COALESCE(status, 'active') = 'active'").one().count);
+      if (refusal) throw new Error(refusal);
+    }
     if (isUpstreamOAuthProvider(input.providerId)) return this.startUpstreamLogin(input.profileId, input.providerId);
     const provider = gitspaceOAuthProviderSchema.parse(input.providerId);
     const transition = await beginLogin({ provider });
@@ -3329,7 +3341,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Signing out a provider disables its active accounts; none is removed. */
   async logoutBrowserCredentials(profileId: string, provider: string): Promise<void> {
     await this.ensureInference();
-    this.requireInferenceProfile(profileId);
+    this.credentialProfile(profileId);
     const rows = this.ctx.storage.sql.exec<{ row_id: number }>("SELECT rowid AS row_id FROM inference_credentials WHERE profile_id = ? AND provider = ? AND state = 'active'", profileId, provider).toArray();
     this.ctx.storage.transactionSync(() => {
       for (const row of rows) this.disableCredentialRow(profileId, row.row_id);
@@ -3348,7 +3360,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Inference stops using the account; its credential is kept for `enableProviderAccount`. */
   async disableProviderAccount(profileId: string, provider: string, credentialId: string): Promise<void> {
     await this.ensureInference();
-    this.requireInferenceProfile(profileId);
+    this.credentialProfile(profileId);
     this.ctx.storage.transactionSync(() => { this.disableCredentialRow(profileId, this.providerAccount(profileId, provider, credentialId).row_id); });
   }
 
@@ -3357,7 +3369,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * still holds until its reset. */
   async enableProviderAccount(profileId: string, provider: string, credentialId: string): Promise<void> {
     await this.ensureInference();
-    this.requireInferenceProfile(profileId);
+    this.credentialProfile(profileId);
     this.ensureCloudAccountHealth();
     this.ctx.storage.transactionSync(() => {
       const row = this.providerAccount(profileId, provider, credentialId);
@@ -3377,7 +3389,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Deletes an account's credential for good; only its owner's explicit Remove does this. */
   async removeProviderAccount(profileId: string, provider: string, credentialId: string): Promise<void> {
     await this.ensureInference();
-    this.requireInferenceProfile(profileId);
+    this.credentialProfile(profileId);
     this.ensureCloudAccountHealth();
     this.ctx.storage.transactionSync(() => {
       const { row_id: rowId } = this.providerAccount(profileId, provider, credentialId);
@@ -3392,7 +3404,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   private async uploadCredential(profileId: string, input: unknown): Promise<void> {
-      this.requireInferenceProfile(profileId);
+      this.credentialProfile(profileId);
       const parsed = credentialUploadSchema.parse(input);
       const credential = storedVaultCredentialSchema.parse({ ...parsed.credential, provider: parsed.provider });
       const config = this.config();
@@ -3420,7 +3432,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private disableCredentialRow(profileId: string, rowId: number): boolean {
     if (!Number.isSafeInteger(rowId) || rowId <= 0) return false;
     return this.ctx.storage.transactionSync(() => {
-      this.requireInferenceProfile(profileId);
+      this.credentialProfile(profileId);
       const changed = this.ctx.storage.sql.exec("UPDATE inference_credentials SET state = 'disabled', updated_at = ? WHERE profile_id = ? AND rowid = ? AND state != 'disabled'", new Date().toISOString(), profileId, rowId).rowsWritten;
       if (changed === 0) return false;
       this.credentialsChanged(profileId);
@@ -3436,7 +3448,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   private assertProfileAccess(profileId: string): void {
     if (this.legacyCredentialConflict()) throw new Error('Legacy credentials were written after inference cutover; protected forward repair is required');
-    this.requireInferenceProfile(profileId);
+    this.credentialProfile(profileId);
   }
   /** One refresh per credential at a time: a caller arriving during a refresh shares its outcome instead of starting
    * another (OAuth refresh tokens rotate). A failure is reported to the caller; the next attempt refreshes again. */

@@ -1,0 +1,123 @@
+// You › My inference: the person's own provider accounts (`personal.providers.*`), shown with the Inference page's
+// provider cards. Only they see them, Owners included. Turns do not use them yet: profiles record which kinds may pay
+// (Inference › Providers), and rotation onto a holder's own account is not built.
+import type { ProviderUsage, ProviderView } from '@gitspace/protocol';
+import { accountLiveKey } from '@gitspace/protocol/live-notice';
+import { useEffect, useRef, useState } from 'react';
+import { liveTicks } from '../live-notices.js';
+import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from '../provider-login-recovery.js';
+import { ProvidersSection, type ProviderLoginFlow } from '../ProvidersSection.js';
+import { rpcClient } from '../rpc-client.js';
+import { rpcErrorMessage } from '../rpc-error-message.js';
+
+/** This browser's saved sign-in for the person's own accounts; never sent to the server, which fixes the store. */
+const OWN = 'personal';
+
+export function MyInferenceSettings() {
+  const [providers, setProviders] = useState<readonly ProviderView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<ProviderUsage | null>(null);
+  const [usageState, setUsageState] = useState<{ status: 'idle' | 'loading' | 'ready' } | { status: 'error'; error: string }>({ status: 'idle' });
+  const [flow, setFlow] = useState<(ProviderLoginFlow & { done: boolean }) | null>(null);
+  const stream = useRef<AbortController | null>(null);
+
+  const refresh = async (): Promise<void> => {
+    const listed = await rpcClient.personal.providers.list({});
+    if (listed.status === 'error') { setError(rpcErrorMessage(listed.error, 'personal.providers.list')); return; }
+    setError(null);
+    setProviders(listed.value.providers);
+  };
+  const readUsage = async (fresh: boolean): Promise<void> => {
+    setUsageState({ status: 'loading' });
+    const read = await rpcClient.personal.providers.usage({ providerId: null, refresh: fresh });
+    if (read.status === 'error') { setUsageState({ status: 'error', error: rpcErrorMessage(read.error, 'personal.providers.usage') }); return; }
+    setUsage(read.value);
+    setUsageState({ status: 'ready' });
+  };
+  const follow = (started: RecoverableProviderLogin): void => {
+    stream.current?.abort();
+    const controller = new AbortController();
+    stream.current = controller;
+    setFlow({ ...started, events: [], done: false });
+    void (async () => {
+      try {
+        let after = 0;
+        for await (const _tick of liveTicks([accountLiveKey(`provider-login:${started.flowId}`)], controller.signal)) {
+          const page = await rpcClient.personal.providers.login.events({ flowId: started.flowId, after }, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          if (page.status === 'error') throw page.error;
+          const events = page.value.events;
+          after += events.length;
+          if (events.length > 0) setFlow((current) => current?.flowId === started.flowId ? { ...current, events: [...current.events, ...events], done: page.value.done } : current);
+          const done = events.find((event) => event.type === 'done');
+          if (done?.type === 'done') {
+            forgetProviderLogin(OWN);
+            if (done.ok) await refresh();
+            return;
+          }
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) setFlow((current) => current?.flowId === started.flowId ? { ...current, connectionError: rpcErrorMessage(cause, 'Read your sign-in') } : current);
+      }
+    })();
+  };
+  useEffect(() => {
+    void refresh();
+    try {
+      const saved = readProviderLogin(OWN);
+      if (saved) follow(saved);
+    } catch (cause) { setError(rpcErrorMessage(cause, 'Resume your sign-in')); }
+    return () => { stream.current?.abort(); };
+  }, []);
+
+  const changed = (result: { status: 'ok' } | { status: 'error'; error: unknown }): Promise<void> => {
+    if (result.status === 'error') throw result.error;
+    return refresh();
+  };
+  return <ProvidersSection
+    owner="you"
+    providers={providers ?? []}
+    loading={providers === null && error === null}
+    {...(error === null ? {} : { error })}
+    usage={usage}
+    usageStatus={usageState.status}
+    {...(usageState.status === 'error' ? { usageError: usageState.error } : {})}
+    onShow={() => { if (usageState.status === 'idle') void readUsage(false); }}
+    onRefreshUsage={async () => { await refresh(); await readUsage(true); }}
+    onSignIn={async (providerId) => {
+      if (flow && !flow.done) {
+        const cancelled = await rpcClient.personal.providers.login.cancel({ flowId: flow.flowId });
+        if (cancelled.status === 'error') throw cancelled.error;
+      }
+      const started = await rpcClient.personal.providers.login.start({ providerId });
+      if (started.status === 'error') throw started.error;
+      const own = { flowId: started.value.flowId, profileId: OWN, providerId };
+      follow(own);
+      saveProviderLogin(own);
+    }}
+    onDisableAccount={async (providerId, credentialId) => changed(await rpcClient.personal.providers.account.disable({ providerId, credentialId }))}
+    onEnableAccount={async (providerId, credentialId) => changed(await rpcClient.personal.providers.account.enable({ providerId, credentialId }))}
+    onRemoveAccount={async (providerId, credentialId) => changed(await rpcClient.personal.providers.account.remove({ providerId, credentialId }))}
+    onSetApiKey={async (providerId, key) => changed(await rpcClient.personal.providers.apiKey.set({ providerId, key }))}
+    login={{
+      flow,
+      respond: async (promptId, value) => {
+        if (!flow) throw new Error('No sign-in in progress');
+        const result = await rpcClient.personal.providers.login.respond({ flowId: flow.flowId, promptId, value });
+        if (result.status === 'error') throw result.error;
+      },
+      cancel: async () => {
+        if (!flow) return;
+        if (!flow.done) {
+          const result = await rpcClient.personal.providers.login.cancel({ flowId: flow.flowId });
+          if (result.status === 'error') throw result.error;
+        }
+        forgetProviderLogin(OWN);
+        stream.current?.abort();
+        stream.current = null;
+        setFlow(null);
+      },
+      reconnect: () => { if (flow) follow(flow); },
+    }}
+  />;
+}

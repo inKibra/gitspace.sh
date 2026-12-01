@@ -301,6 +301,38 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "personal.providers.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "personal.providers.account.disable": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "personal.providers.account.enable": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "personal.providers.account.remove": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "personal.providers.apiKey.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "personal.providers.usage": {
+    "readOnlyHint": true,
+    "openWorldHint": true
+  },
   "secrets.list": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -1749,6 +1749,69 @@ export const providerUsageContract = gitspaceRpc
   .output(ProviderUsageCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
+/** The caller's own provider accounts (`personal.providers.*`): the same views and sign-in flows as a profile's, kept
+ * under the caller's principal. No one else lists or changes them, Owners included. Turns do not use them yet. */
+export const listPersonalProvidersContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ providers: wire.array(ProviderViewCodec) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const startPersonalProviderLoginContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ providerId: wire.string }))
+  .output(wire.object({ flowId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const personalProviderLoginEventsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ flowId: wire.string, after: wire.integer({ min: 0 }) }))
+  .output(wire.object({ events: wire.array(ProviderLoginEventCodec), done: wire.boolean }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const respondPersonalProviderLoginContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ flowId: wire.string, promptId: wire.string, value: wire.string }))
+  .output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const cancelPersonalProviderLoginContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ flowId: wire.string }))
+  .output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+const PersonalProviderAccountInputCodec = wire.object({ providerId: wire.string, credentialId: wire.string });
+export const disablePersonalProviderAccountContract = gitspaceRpc
+  .procedure()
+  .input(PersonalProviderAccountInputCodec)
+  .output(wire.object({ provider: ProviderViewCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const enablePersonalProviderAccountContract = gitspaceRpc
+  .procedure()
+  .input(PersonalProviderAccountInputCodec)
+  .output(wire.object({ provider: ProviderViewCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const removePersonalProviderAccountContract = gitspaceRpc
+  .procedure()
+  .input(PersonalProviderAccountInputCodec)
+  .output(wire.object({ provider: ProviderViewCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const setPersonalProviderApiKeyContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ providerId: wire.string, key: wire.string }))
+  .output(wire.object({ provider: ProviderViewCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const personalProviderUsageContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ providerId: wire.nullable(wire.string), refresh: wire.boolean }))
+  .output(ProviderUsageCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 /** One row of what the account's Services spent (`service_usage`, docs/GHOSTS-DESIGN.md §8): a UTC day, the service
  * (`ghost` a ghost's answers, `decision` the Decisions service's), the model, the workspace whose agent spent it ('' for
  * the account's own: a person's ghost, a decision outside a workspace) and what it spent. Counts only, never text. */
@@ -3419,6 +3482,15 @@ export const gitspaceContract = gitspaceRpc.contract({
     usage: providerUsageContract,
     serviceUsage: serviceUsageContract,
     models: listAvailableModelsContract,
+  },
+  personal: {
+    providers: {
+      list: listPersonalProvidersContract,
+      login: { start: startPersonalProviderLoginContract, events: personalProviderLoginEventsContract, respond: respondPersonalProviderLoginContract, cancel: cancelPersonalProviderLoginContract },
+      account: { disable: disablePersonalProviderAccountContract, enable: enablePersonalProviderAccountContract, remove: removePersonalProviderAccountContract },
+      apiKey: { set: setPersonalProviderApiKeyContract },
+      usage: personalProviderUsageContract,
+    },
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },

@@ -62,8 +62,31 @@ export interface ProvidersSectionProps {
   /** What the profile's Services (ghosts, decisions) spent, shown under the providers. */
   serviceUsage?: ServiceUsageProps;
   login: ProviderLoginProps;
+  /** Whose accounts these are: an inference profile's (the default), or the viewer's own (`personal.providers.*`). */
+  owner?: 'profile' | 'you';
 }
 type UsageFailure = ProviderUsage['errors'][number];
+
+const OWNER_COPY = {
+  profile: {
+    loading: 'Loading this profile’s providers…',
+    empty: 'No providers in this profile',
+    vault: 'Encrypted in this inference profile’s cloud credential vault.',
+    note: 'Credentials are encrypted in this inference profile’s vault. Other profiles cannot use them. Removing credentials may interrupt active work, but does not recall requests already sent to a provider.',
+    active: 'In use',
+    counted: 'in use',
+    add: 'Sign in with a subscription, or add an API key. Each account you add joins the rotation.',
+  },
+  you: {
+    loading: 'Loading your providers…',
+    empty: 'No providers to connect',
+    vault: 'Encrypted in the cloud credential vault as your own; only you see it.',
+    note: 'Your credentials are encrypted in the cloud credential vault, apart from every profile’s. Only you see them, Owners included. Turns do not use them yet.',
+    active: 'On',
+    counted: 'on',
+    add: 'Sign in with a subscription, or add an API key. Turns do not use your own accounts yet.',
+  },
+} as const satisfies Readonly<Record<'profile' | 'you', { loading: string; empty: string; vault: string; note: string; active: string; counted: string; add: string }>>;
 
 const COMPACT_NUMBER = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const UNIT_SUFFIX: Readonly<Record<string, string>> = { tokens: ' tokens', requests: ' requests', minutes: ' min', bytes: ' bytes' };
@@ -138,31 +161,33 @@ export function UsageMeter({ limit, now }: { limit: ProviderUsageLimit; now: num
 
 /** Whether inference uses an account now: off, out until it is signed in again (its provider refused its sign-in, so it
  * has a reason and no end time), paused until a time (a limit or failure cooldown), or in use. */
-function accountState(account: ProviderAccount, now: number): { color: 'green' | 'gray' | 'amber'; label: string; paused: boolean; signIn: boolean } {
+function accountState(account: ProviderAccount, now: number, active: string): { color: 'green' | 'gray' | 'amber'; label: string; paused: boolean; signIn: boolean } {
   if (account.disabled) return { color: 'gray', label: 'Off', paused: false, signIn: false };
   if (account.outUntil === null && account.outReason !== null) return { color: 'amber', label: 'Sign in again', paused: true, signIn: true };
   const until = account.outUntil === null ? Number.NaN : Date.parse(account.outUntil);
-  if (!(until > now)) return { color: 'green', label: 'In use', paused: false, signIn: false };
+  if (!(until > now)) return { color: 'green', label: active, paused: false, signIn: false };
   const back = new Date(until);
   const sameDay = back.toDateString() === new Date(now).toDateString();
   return { color: 'amber', label: `Paused · back ${sameDay ? back.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : back.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`, paused: true, signIn: false };
 }
 
 /** An account: who it is, whether inference uses it now, its usage windows (or why there are none), and its actions. */
-function AccountRow({ provider, account, report, failure, usageStatus, now, pending, onToggle, onSignInAgain, onReplaceKey, onRemove }: {
+function AccountRow({ provider, account, report, failure, usageStatus, now, active, pending, onToggle, onSignInAgain, onReplaceKey, onRemove }: {
   provider: ProviderView;
   account: ProviderAccount;
   report: ProviderUsageReport | undefined;
   failure: UsageFailure | undefined;
   usageStatus: ProvidersUsageStatus;
   now: number;
+  /** The label of an account that is on and not out. */
+  active: string;
   pending: string | null;
   onToggle(): void;
   onSignInAgain: (() => void) | null;
   onReplaceKey(): void;
   onRemove(): void;
 }) {
-  const state = accountState(account, now);
+  const state = accountState(account, now, active);
   const actions = [
     { label: account.disabled ? 'Turn on' : 'Turn off', run: onToggle },
     ...account.type === 'api_key' ? [{ label: 'Replace key', run: onReplaceKey }] : onSignInAgain ? [{ label: 'Sign in again', run: onSignInAgain }] : [],
@@ -221,7 +246,7 @@ function AddAccount({ provider, signInMethods, connected, pending, onSignIn, onA
   </DropdownMenu>;
 }
 
-function ApiKeyDialog({ provider, onOpenChange, onSubmit }: { provider: ProviderView | null; onOpenChange(open: boolean): void; onSubmit(providerId: string, key: string): Promise<void> }) {
+function ApiKeyDialog({ provider, vault, onOpenChange, onSubmit }: { provider: ProviderView | null; vault: string; onOpenChange(open: boolean): void; onSubmit(providerId: string, key: string): Promise<void> }) {
   const [key, setKey] = useState('');
   const [accountId, setAccountId] = useState('');
   const [pending, setPending] = useState(false);
@@ -245,7 +270,7 @@ function ApiKeyDialog({ provider, onOpenChange, onSubmit }: { provider: Provider
   };
   return <Dialog open={provider !== null} onOpenChange={onOpenChange}>
     {provider ? <DialogContent>
-      <DialogHeader><DialogTitle>{provider.name} API key</DialogTitle><DialogDescription>Encrypted in this inference profile’s cloud credential vault. Machines do not receive provider credentials.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{provider.name} API key</DialogTitle><DialogDescription>{vault} Machines do not receive provider credentials.</DialogDescription></DialogHeader>
       <form id="provider-api-key-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <InputGroup className="w-full"><InputField index={0} label={workersAi ? 'API token' : 'API key'} type="password" value={key} onChange={setKey} autoComplete="off" autoFocus required /></InputGroup>
         {workersAi ? <InputGroup className="w-full"><InputField index={1} label="Cloudflare account ID" value={accountId} onChange={setAccountId} autoComplete="off" required /></InputGroup> : null}
@@ -298,7 +323,7 @@ export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: P
     status = <span className="flex items-center gap-2 text-caption text-muted-foreground"><ThinkingIndicator aria-label="Starting sign-in" />Starting sign-in…</span>;
   }
   return <>
-    <DialogHeader><DialogTitle>Sign in to {providerName}</DialogTitle><DialogDescription>Approve access on the provider’s site. Cloud sign-in continues if this browser closes. Return to this profile to resume any remaining code-entry step or view the result. Cancel explicitly stops sign-in.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>Sign in to {providerName}</DialogTitle><DialogDescription>Approve access on the provider’s site. Cloud sign-in continues if this browser closes. Return to this page to resume any remaining code-entry step or view the result. Cancel explicitly stops sign-in.</DialogDescription></DialogHeader>
     <div className="flex flex-col gap-4">
       {auth?.type === 'auth' && !done ? <>
         {auth.instructions ? <p className={deviceAuthorization ? 'font-mono text-body font-medium tabular-nums text-foreground' : 'text-caption text-muted-foreground'}>{auth.instructions}</p> : null}
@@ -322,7 +347,8 @@ export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: P
   </>;
 }
 
-export function ProvidersSection({ providers, loading = false, error, usage, usageStatus, usageError, onShow, onRefreshUsage, onSignIn, onDisableAccount, onEnableAccount, onRemoveAccount, onSetApiKey, login }: ProvidersSectionProps) {
+export function ProvidersSection({ providers, loading = false, error, usage, usageStatus, usageError, onShow, onRefreshUsage, onSignIn, onDisableAccount, onEnableAccount, onRemoveAccount, onSetApiKey, login, owner = 'profile' }: ProvidersSectionProps) {
+  const copy = OWNER_COPY[owner];
   const [pending, setPending] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [apiKeyFor, setApiKeyFor] = useState<ProviderView | null>(null);
@@ -383,13 +409,13 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
       </div>
       {error
         ? <EmptyState icon={icon(CpuChip01)} title="Providers are unavailable" description={error} action={<Button variant="ghost" type="button" onClick={() => void onRefreshUsage()}>Retry</Button>} />
-        : loading ? <EmptyState icon={<ThinkingIndicator />} title="Loading this profile’s providers…" />
-        : visible.length === 0 ? <EmptyState icon={icon(CpuChip01)} title="No providers in this profile" description="The cloud provider catalog reports no loginable or configured model providers." />
+        : loading ? <EmptyState icon={<ThinkingIndicator />} title={copy.loading} />
+        : visible.length === 0 ? <EmptyState icon={icon(CpuChip01)} title={copy.empty} description="The cloud provider catalog reports no loginable or configured model providers." />
         : connected.length === 0 ? <p className="text-caption text-muted-foreground">No provider is connected yet. Connect one below.</p>
         : connected.map(({ provider, signInMethods }, index) => {
-          const using = provider.accounts.filter((account) => accountState(account, now).color === 'green').length;
+          const using = provider.accounts.filter((account) => accountState(account, now, copy.active).color === 'green').length;
           const summary = provider.accounts.length
-            ? using === 0 ? 'No account available right now' : `${using} of ${provider.accounts.length} account${provider.accounts.length === 1 ? '' : 's'} in use`
+            ? using === 0 ? 'No account available right now' : `${using} of ${provider.accounts.length} account${provider.accounts.length === 1 ? '' : 's'} ${copy.counted}`
             : provider.source ? `Connected via ${provider.source}` : 'Connected';
           return <CardGroup key={provider.credentialProvider} orientation="inline" border="outlined" proximityHover={false}>
             <Card size="compact" index={index} className="flex-wrap" data-provider={provider.id}>
@@ -402,6 +428,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
                     {provider.accounts.map((account) => <AccountRow
                       key={account.id}
                       provider={provider}
+                      active={copy.active}
                       account={account}
                       report={reports.get(account.id)}
                       failure={failures.get(account.id)}
@@ -426,7 +453,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
       ? <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
             <h2 className="text-subtitle font-semibold text-foreground">Add a provider</h2>
-            <p className="text-caption text-muted-foreground">Sign in with a subscription, or add an API key. Each account you add joins the rotation.</p>
+            <p className="text-caption text-muted-foreground">{copy.add}</p>
           </div>
           <CardGroup orientation="inline" border="outlined" separated proximityHover={false}>
             {others.map(({ provider, signInMethods }, index) => <Card key={provider.credentialProvider} size="compact" index={index} data-provider={provider.id}>
@@ -438,8 +465,8 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
         </div>
       : null}
     {actionError ? <p role="alert" className="text-caption text-destructive">{actionError}</p> : null}
-    <p className="text-caption text-muted-foreground">Credentials are encrypted in this inference profile’s vault. Other profiles cannot use them. Removing credentials may interrupt active work, but does not recall requests already sent to a provider.</p>
-    <ApiKeyDialog provider={apiKeyFor} onOpenChange={(open) => { if (!open) setApiKeyFor(null); }} onSubmit={onSetApiKey} />
+    <p className="text-caption text-muted-foreground">{copy.note}</p>
+    <ApiKeyDialog provider={apiKeyFor} vault={copy.vault} onOpenChange={(open) => { if (!open) setApiKeyFor(null); }} onSubmit={onSetApiKey} />
     <Dialog open={login.flow !== null} onOpenChange={(open) => { if (!open) void login.cancel(); }}>
       {login.flow ? <DialogContent><SignInFlowView key={login.flow.flowId} flow={login.flow} providerName={loginProvider?.name ?? login.flow.providerId} login={login} onRetry={() => { const providerId = login.flow?.providerId; if (providerId) signIn(providerId); }} /></DialogContent> : null}
     </Dialog>

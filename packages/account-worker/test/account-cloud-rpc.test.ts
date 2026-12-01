@@ -25,6 +25,7 @@ import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
+import { personalCredentialsId } from '@gitspace/protocol/inference';
 import { z } from 'zod';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { Result } from 'better-result';
@@ -2024,6 +2025,26 @@ describe('the account policy by account role', () => {
     expect(parse((await call(member, 'skills.update', { update: { id: mine.id, expectedRevision: mine.revision, enabled: !mine.enabled, scope: 'all', exceptions: [], assignments: [] } })).text)).toMatchObject({ status: 'ok' });
     expect(await skill(member)).toEqual({ id: mine.id, enabled: !mine.enabled, revision: mine.revision + 1 });
     expect(await skill(owner)).toEqual(before);
+  });
+
+  it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and a team subscription is refused once two people are active', async () => {
+    const owner = await account();
+    const member = await person('member');
+    const admin = await person('admin');
+    const openai = (text: string) => z.object({ status: z.literal('ok'), value: z.object({ providers: z.array(z.object({ id: z.string(), hasAuth: z.boolean(), accounts: z.array(z.object({ id: z.string() })) })) }) })
+      .parse(parse(text)).value.providers.find((provider) => provider.id === 'openai')!;
+    const key = 'sk-member-own-key';
+    const saved = await call(member, 'personal.providers.apiKey.set', { providerId: 'openai', key });
+    expect(saved.text).not.toContain(key);
+    expect(parse(saved.text)).toMatchObject({ status: 'ok', value: { provider: { id: 'openai', hasAuth: true } } });
+    expect(openai((await call(member, 'personal.providers.list')).text)).toMatchObject({ hasAuth: true, accounts: [{}] });
+
+    expect(openai((await call(admin, 'personal.providers.list')).text)).toEqual({ id: 'openai', hasAuth: false, accounts: [] });
+    expect(parse((await call(admin, 'providers.list', { profileId: personalCredentialsId(member.principalId) })).text)).toMatchObject({ status: 'error' });
+    expect(openai((await call(owner, 'providers.list', { profileId: 'default' })).text)).toEqual({ id: 'openai', hasAuth: false, accounts: [] });
+
+    expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A subscription is personal once two or more people are active: connect it under Settings › My inference.' } } });
+    expect(parse((await call(member, 'personal.providers.login.start', { providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
   });
 
   it('refuses a Member\'s API client as it refuses the Member, and an account client without account.admin by its device', async () => {

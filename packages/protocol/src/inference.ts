@@ -4,6 +4,16 @@ import { runtimeConfigDocumentSchema, runtimeSettingValueSchema, type RuntimeSet
 import { RuntimeSubagentRecordSchema } from '@gitspace/protocol-runtime/session-controls';
 
 export const DEFAULT_INFERENCE_PROFILE_ID = 'default';
+/** A person's own provider accounts live in the credential vault under `personal:<principalId>`, beside the profiles'.
+ * It is not a profile: it has no settings, and no project is assigned to it. Profile ids cannot contain `:`. */
+const PERSONAL_CREDENTIALS_PREFIX = 'personal:';
+export function personalCredentialsId(principalId: string): string {
+  return `${PERSONAL_CREDENTIALS_PREFIX}${principalId}`;
+}
+/** The person whose own credentials `id` names, or null for a profile's. */
+export function personalCredentialsOwner(id: string): string | null {
+  return id.startsWith(PERSONAL_CREDENTIALS_PREFIX) && id.length > PERSONAL_CREDENTIALS_PREFIX.length ? id.slice(PERSONAL_CREDENTIALS_PREFIX.length) : null;
+}
 export const INFERENCE_PROFILE_VERSION = 1 as const;
 export type InferenceSettingSection = 'Models' | 'Providers' | 'Services';
 /** Roles every profile offers; a profile may add its own. An unset role resolves to Default. */
@@ -251,6 +261,7 @@ export const inferenceSettingMetadata: readonly RuntimeSettingSchemaItem[] = [
   { path: 'enabledModels', tab: 'Models', label: 'Enabled models', kind: 'array', value: [], defaultJson: '[]', credential: false },
   { path: 'visionFallback', tab: 'Models', label: 'Vision fallback', kind: 'string', value: '', defaultJson: '""', credential: false, description: 'Describes images for a model that cannot read them. Not offered as a role.' },
   { path: 'providers.models', tab: 'Providers', label: 'Custom provider models', kind: 'record', value: {}, defaultJson: '{}', credential: false, description: 'Non-secret provider endpoints and model definitions. Store credentials through the profile credential vault.' },
+  { path: 'providers.personal', tab: 'Providers', label: 'Holders’ own providers', kind: 'array', value: [], defaultJson: '[]', credential: false, description: 'Kinds of a holder’s own provider account this profile may pay with, as provider:subscription or provider:api_key. Empty: none. Recorded only: turns do not use holders’ own accounts yet.' },
   { path: 'search', tab: 'Services', label: 'Web search', kind: 'string', value: DEFAULT_SEARCH_SELECTOR, defaultJson: JSON.stringify(DEFAULT_SEARCH_SELECTOR), credential: false, description: `Runs the agents' web_search tool. ${SERVICE_OFF}: web_search is not offered.` },
   { path: 'dictation', tab: 'Services', label: 'Dictation', kind: 'string', value: DEFAULT_DICTATION_SELECTOR, defaultJson: JSON.stringify(DEFAULT_DICTATION_SELECTOR), credential: false, description: `Transcribes the composer's microphone. ${SERVICE_OFF}: the composer has no microphone.` },
   { path: 'images', tab: 'Services', label: 'Images', kind: 'string', value: '', defaultJson: '""', credential: false, description: `Runs the agents' generate_image tool. Unset: the profile's first image model, else ${DEFAULT_IMAGES_SELECTOR}. ${SERVICE_OFF}: generate_image is not offered.` },

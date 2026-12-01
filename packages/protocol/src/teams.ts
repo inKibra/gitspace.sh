@@ -252,6 +252,12 @@ export function handleSeed(input: { activePeople: number; seeded: boolean; promp
   return recent.reduce<{ principalId: string; at: number } | null>((latest, prompt) => latest === null || prompt.at > latest.at ? prompt : latest, null)?.principalId ?? null;
 }
 
+/** A subscription (an OAuth sign-in) is someone's own once the account has `HANDLE_ENFORCED_PEOPLE` active people: a
+ * profile then refuses a new one, and the subscriptions it already has stay (Q-P6). A solo account signs in as before. */
+export function teamSubscriptionRefusal(activePeople: number): string | null {
+  return activePeople >= HANDLE_ENFORCED_PEOPLE ? 'A subscription is personal once two or more people are active: connect it under Settings › My inference.' : null;
+}
+
 /** How a `runtime.session` command is gated. `read`: any member, with a reading device. `workspace`: the role that may
  * hold workspaces, with no handle (browser views and share links, Q-H12). `comment`: the role that may comment (Q-H7,
  * Q-H14). `drive`: the handle (`driveRefusal`). `phase`: the target phase's action, and the handle or `workspace.assign`
@@ -440,6 +446,16 @@ export const PROCEDURE_POLICY = {
   'providers.usage': view,
   'providers.serviceUsage': view,
   'providers.models': view,
+  'personal.providers.list': personal,
+  'personal.providers.login.start': personal,
+  'personal.providers.login.events': personal,
+  'personal.providers.login.respond': personal,
+  'personal.providers.login.cancel': personal,
+  'personal.providers.account.disable': personal,
+  'personal.providers.account.enable': personal,
+  'personal.providers.account.remove': personal,
+  'personal.providers.apiKey.set': personal,
+  'personal.providers.usage': personal,
   'devices.list': personal,
   'devices.revoke': personal,
   'deployment.status': view,

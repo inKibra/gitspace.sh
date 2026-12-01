@@ -38,7 +38,7 @@ const resourceReaders: Record<string, { path: string; description: string }> = {
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, pairing a Chrome, and protected terminal bytes. Decisions the person makes are tools for a
 // connection granted `operator.decide` (`requiresOperatorDecision`).
-const excluded = (path: string) => path.startsWith('providers.login.') || [
+const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record',
 ].includes(path);

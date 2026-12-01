@@ -78,6 +78,16 @@ const card = (id: string): Element => {
 };
 
 describe('ProvidersSection', () => {
+  it('names a person\'s own accounts as theirs and never as in rotation, while a profile\'s stay in use', async () => {
+    await render({ owner: 'you' });
+    expect(row('cred-1').textContent).toContain('On');
+    expect(row('cred-1').textContent).not.toContain('In use');
+    expect(container.textContent).toContain('Only you see them, Owners included. Turns do not use them yet.');
+    expect(container.textContent).not.toContain('joins the rotation');
+    await render();
+    expect(row('cred-1').textContent).toContain('In use');
+    expect(container.textContent).toContain('Other profiles cannot use them.');
+  });
   it('puts connected providers first with their accounts, and offers the rest under Add a provider with how each connects', async () => {
     await render();
     const headings = [...container.querySelectorAll('h2')].map((heading) => heading.textContent);

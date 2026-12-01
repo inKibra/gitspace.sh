@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { env, runInDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
+import { personalCredentialsId } from '@gitspace/protocol/inference';
 import { orderedAccounts, type VaultAccess } from '@gitspace/runtime-core/inference';
 import { network } from './network.js';
 import { CredentialVaultDO } from '../src/application.js';
@@ -386,6 +387,44 @@ describe('Cloud inference credential authority', () => {
     refused = false;
     expect((await vault.cloudResolveCredential({ profileId: 'default', credentialId: id, forceRefresh: true })).credential).toMatchObject({ access: 'refreshed-access' });
     expect(await state()).toMatchObject({ signIn: null, row: { outReason: null } });
+  });
+
+  it('keeps a person\'s own subscription under their principal, out of every profile query', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([]));
+    const own = personalCredentialsId('p-rina');
+    network.use(http.post('https://platform.claude.com/v1/oauth/token', () => HttpResponse.json({
+      access_token: 'rina-access', refresh_token: 'rina-refresh', expires_in: 3600,
+      account: { uuid: 'rina', email_address: 'rina@example.com' }, organization: { uuid: 'org' },
+    })));
+    const { flowId } = await vault.cloudLoginStart({ profileId: own, providerId: 'anthropic' });
+    const pending = await vault.cloudLoginEvents({ profileId: own, flowId });
+    const auth = pending.events.find(event => event.type === 'auth');
+    const prompt = pending.events.find(event => event.type === 'prompt');
+    if (!auth || !prompt) throw new Error('Login must expose consent and code entry');
+    // A flow is read only under the credential store that started it.
+    await runInDurableObject(vault, instance => expect(instance.cloudLoginEvents({ profileId: 'default', flowId })).rejects.toThrow('Login flow is unavailable'));
+    await vault.cloudLoginRespond({ profileId: own, flowId, promptId: prompt.promptId, value: `code#${new URL(auth.url).searchParams.get('state')}` });
+    expect((await vault.cloudLoginEvents({ profileId: own, flowId })).events).toContainEqual(expect.objectContaining({ type: 'done', ok: true }));
+
+    const [account] = await vault.cloudCredentialAccounts(own);
+    expect(account).toMatchObject({ provider: 'anthropic', identity: 'email:rina@example.com|org:org' });
+    expect(await runInDurableObject(vault, (_instance, state) => state.storage.sql.exec<{ owner_principal: string | null }>('SELECT owner_principal FROM inference_credentials WHERE rowid = ?', Number(account!.id)).one().owner_principal)).toBe('p-rina');
+    expect(await vault.cloudCredentialAccounts('default')).toEqual([]);
+    expect((await vault.cloudProviders('default')).find(provider => provider.id === 'anthropic')).toMatchObject({ hasAuth: false, accounts: [] });
+    expect(await vault.cloudCredentialAccounts(personalCredentialsId('p-maya'))).toEqual([]);
+  });
+
+  it('refuses a new subscription for a profile once two people are active, and lets a solo account and a person\'s own sign in', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([]));
+    await expect(vault.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
+    await runInDurableObject(vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES ('p-maya', 'person', 'Maya', 1, 'member', 'active')");
+    });
+    await runInDurableObject(vault, instance => expect(instance.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).rejects.toThrow('A subscription is personal once two or more people are active: connect it under Settings › My inference.'));
+    await expect(vault.cloudLoginStart({ profileId: personalCredentialsId('p-maya'), providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
+    // API keys stay the team's to add.
+    await vault.cloudSetApiKey({ profileId: 'default', providerId: 'openai', key: 'team-key' });
+    expect((await vault.cloudCredentialAccounts('default')).map(entry => entry.provider)).toEqual(['openai']);
   });
 
   it('blocks new legacy Codex sign-ins without changing stored credentials', async () => {
