@@ -5,6 +5,8 @@
 // row is never read as done; one left unconfirmed past `AUDIT_PENDING_UNKNOWN_MS` reads with outcome `unknown`.
 import type { AuditFilter } from '@gitspace/protocol/rpc-contract';
 import { AUDIT_RETENTION_MS, AuditDetailSchema, isAuditAction, isAuditGroup, type AuditEntry } from '@gitspace/protocol/audit';
+import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
+import { slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 /** Rows one alarm deletes; a full batch brings the next alarm forward. */
@@ -64,17 +66,27 @@ export class AccountAuditDO extends BudgetedDurableObject {
     });
   }
 
-  /** Appends `entries` as `outcome`, keeping the first row of each `uid`. Returns how many were new. */
+  /** Appends `entries` as `outcome`, keeping the first row of each `uid`. Returns how many were new. A new phase move
+   * is posted to its project's Slack channels after the write, which a Slack failure never undoes. */
   append(entries: readonly AuditEntry[], outcome: 'done' | 'pending' = 'done'): number {
     let added = 0;
+    const moves: AuditEntry[] = [];
     this.ctx.storage.transactionSync(() => {
       for (const entry of entries) {
-        added += this.ctx.storage.sql.exec(
+        const inserted = this.ctx.storage.sql.exec(
           'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, sponsor, detail_json, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
           entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, entry.sponsor, JSON.stringify(entry.detail), outcome,
         ).toArray().length;
+        added += inserted;
+        if (inserted > 0 && outcome === 'done' && entry.action === 'phase.move') moves.push(entry);
       }
     });
+    for (const move of moves) {
+      const to = WorkspacePhaseSchema.safeParse(move.detail.to);
+      const workspace = move.detail.workspace;
+      if (move.projectId === null || !to.success || typeof workspace !== 'string') continue;
+      this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'phase', projectId: move.projectId, workspace, to: to.data }));
+    }
     return added;
   }
 

@@ -21,6 +21,7 @@ import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
 import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
 import { acrossRelease } from './release-worker.js';
+import { slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 const STATE_TTL_MS = 15 * 60_000;
@@ -1106,6 +1107,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const projects = normalized.watchKey !== null
       ? (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list()).filter((project) => project.lifecycle !== 'deleting').map((project) => ({ id: project.id }))
       : (await this.repositoryProjects()).filter((project) => project.repository === repository);
+    const merged = normalized.subjects[0];
+    if (normalized.event === 'pull_request' && normalized.action === 'closed' && normalized.merged === true && merged?.kind === 'pullRequest' && merged.number !== null) {
+      for (const project of projects) this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'merged', projectId: project.id, repository: normalized.repository, number: merged.number }));
+    }
     const bot = app ? `@${app.slug}` : null;
     const results = await Promise.allSettled(projects.map((project) =>
       accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${project.id}`).receive({ projectId: project.id, event: normalized, bot })));

@@ -240,6 +240,16 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `github.person.token.set` | `rpc.write` | F | T | T | T | Tool | Stores a fine-grained token as the caller's after GitHub names its login; the token never enters responses or logs. |
 | `github.person.disconnect` | `rpc.write` | F | T | T | F | Tool | Forgets one of the caller's tokens; GitHub keeps the authorization. |
 
+### slack
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `slack.get` | `rpc.read` | T | - | - | F | Tool | The team's Slack app: manifest link, client ID, installation and channels; never a secret. |
+| `slack.credentials.set`<br>`slack.install` | `rpc.write` | F | T | F | T | Excluded | Pasting the app's secrets and the OAuth install redirect stay in the browser (Settings › Plugins); requires `account.admin`. |
+| `slack.disconnect` | `rpc.write` | F | T | T | T | Tool | Revokes the bot token with Slack's `auth.revoke` and forgets the app and its channels (requires `account.admin`). |
+| `slack.channels.set` | `rpc.write` | F | F | T | T | Tool | Adds or replaces a channel's projects and kinds of posts; refused unless the bot is a member (requires `account.admin`). |
+| `slack.channels.remove` | `rpc.write` | F | T | T | F | Tool | Stops posting to a channel (requires `account.admin`). |
+
 ### devices
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |

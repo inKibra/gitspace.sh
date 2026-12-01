@@ -546,6 +546,13 @@ export const PROCEDURE_POLICY = {
   'github.projectAccess': visible,
   'github.repositoryAccess': view,
   'github.remoteAccess': view,
+  // The team's Slack app is a team connection: reading it is anyone's in the account, changing it Owners' and Admins'.
+  'slack.get': view,
+  'slack.credentials.set': { account: 'account.connections' },
+  'slack.install': { account: 'account.connections' },
+  'slack.disconnect': { account: 'account.connections' },
+  'slack.channels.set': { account: 'account.connections' },
+  'slack.channels.remove': { account: 'account.connections' },
   'mcp.grants.list': visible,
   'mcp.grants.put': { project: 'connections.edit' },
   'mcp.grants.delete': { project: 'connections.edit' },

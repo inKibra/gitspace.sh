@@ -40,6 +40,7 @@ import { runtimeCloudProcedures } from './account-runtime-rpc.js';
 import { speechCloudProcedures } from './speech.js';
 import { personalProviderCloudProcedures, providerCloudProcedures } from './account-provider-rpc.js';
 import { githubCloudProcedures } from './account-github-rpc.js';
+import { slackCloudProcedures } from './account-slack-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
 import { readCloudStackStatus } from './cloud-stack-status.js';
@@ -510,6 +511,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env, principalId),
+    slack: slackCloudProcedures(env, principalId),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },

@@ -57,6 +57,7 @@
     "./workspace-repositories": "./src/workspace-repositories.ts",
     "./teams": "./src/teams.ts",
     "./bots": "./src/bots.ts",
+    "./slack": "./src/slack.ts",
     "./confirmations": "./src/confirmations.ts",
     "./audit": "./src/audit.ts"
   },

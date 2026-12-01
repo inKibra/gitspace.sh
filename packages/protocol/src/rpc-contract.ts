@@ -95,6 +95,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
+import { SlackChannelSetCodec, SlackCredentialsCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1538,6 +1539,55 @@ export const githubAppRotateKeyContract = gitspaceRpc
   .procedure()
   .input(wire.object({ privateKey: wire.string }))
   .output(GitHubStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** The team's Slack app: the manifest link that creates it, whether credentials are saved and it is installed, and the
+ * channels it posts to. No secret is ever returned. */
+export const slackGetContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Saves the app's client id, client secret and signing secret, sealed in the vault; refused while it is installed. */
+export const slackCredentialsSetContract = gitspaceRpc
+  .procedure()
+  .input(SlackCredentialsCodec)
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Slack's install page for the app, carrying a one-time state the OAuth callback must present. */
+export const slackInstallContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ url: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Revokes the bot token in Slack and forgets the app, its credentials and its channels. */
+export const slackDisconnectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Adds a channel the bot is a member of, or replaces its projects and kinds of posts. */
+export const slackChannelsSetContract = gitspaceRpc
+  .procedure()
+  .input(SlackChannelSetCodec)
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Stops posting to a channel. */
+export const slackChannelsRemoveContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ channelId: wire.string }))
+  .output(SlackStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -3704,6 +3754,13 @@ export const gitspaceContract = gitspaceRpc.contract({
     projectAccess: githubProjectAccessContract,
     repositoryAccess: githubRepositoryAccessContract,
     remoteAccess: githubRemoteAccessContract,
+  },
+  slack: {
+    get: slackGetContract,
+    credentials: { set: slackCredentialsSetContract },
+    install: slackInstallContract,
+    disconnect: slackDisconnectContract,
+    channels: { set: slackChannelsSetContract, remove: slackChannelsRemoveContract },
   },
   mcp: {
     connections: {

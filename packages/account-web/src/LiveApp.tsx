@@ -45,6 +45,7 @@ import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 import { SkillsPage } from './SkillsPage.js';
 import { PluginsPage } from './PluginsPage.js';
+import { SlackAppSettings } from './settings/slack.js';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
@@ -1600,7 +1601,7 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
   const browsers = useBrowserPlugins(projects);
   const errors = [connections.state === 'failure' ? rpcErrorMessage(connections.error, 'mcp.connections.list') : null, catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : null, grantError, machines.state === 'failure' ? `Machine directory: ${rpcErrorMessage(machines.error, 'machine.list')}` : null].filter(Boolean).join(' · ');
   return <PluginsPage
-    providers={providers}
+    providers={<>{providers}<SlackAppSettings refusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')} projects={projects} /></>}
     projects={projects}
     browsers={browsers}
     connections={connectionRead.value ?? []}

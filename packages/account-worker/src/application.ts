@@ -112,6 +112,7 @@ import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp
 import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
+import { SLACK_TABLES, SlackApp, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
   InspectorStateError,
@@ -662,6 +663,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private readonly githubPersonRefreshes = new Map<string, Promise<GitHubPersonToken>>();
   /** Public invitation lookups per client in the current window (`teamInvitePreview`). */
   private readonly inviteLookups = new Map<string, { startedAt: number; count: number }>();
+  /** The team's Slack app, in this object's storage with its secrets sealed under the vault key. */
+  private readonly slack: SlackApp;
   /** A device credential changed: this isolate's registry drops its view, the relay rechecks its machine sockets and
    * service sessions against it, and connected machines refetch their device list. */
   private deviceCredentialsChanged(): void {
@@ -674,6 +677,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.inferenceChanges = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
+    const vaultKey = () => {
+      const config = this.config();
+      if (!config) throw new Error('This account has no credential vault');
+      return credentialProtocolBase64.decode(config.vault_key);
+    };
+    this.slack = new SlackApp({
+      sql: ctx.storage.sql, env,
+      seal: (value, context) => sealVaultText(value, vaultKey(), context),
+      open: (sealed, context) => openVaultText(sealed, vaultKey(), context),
+      personName: (principalId) => ctx.storage.sql.exec<{ name: string }>('SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ?', principalId).toArray()[0]?.name ?? principalId,
+    });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS vault_config (
@@ -874,6 +888,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
+      this.ctx.storage.sql.exec(SLACK_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
       // Principals gained an account role, a status and an email; a null role reads as owner, a null status as active.
       const principalColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principals)').toArray();
@@ -1715,9 +1730,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Opens the Needs-you row of `subjectKey`, or updates an open one (its detail, its audience, one more raise); a
-   * resolved row opens again from one. */
+   * resolved row opens again from one. A row that opens is posted to the Slack channels of its project that take
+   * failed runs. */
   raiseAttention(input: { kind: 'automation'; projectId: string; subjectKey: string; automation: AutomationAttention; audience: AttentionAudience }): void {
     const now = Date.now();
+    const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
       INSERT INTO attention(id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(subject_key) DO UPDATE SET kind = excluded.kind, project_id = excluded.project_id, detail_json = excluded.detail_json,
@@ -1727,6 +1744,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         resolved_at = NULL, resolved_by = NULL, resolution = NULL
     `, crypto.randomUUID(), input.kind, input.projectId, input.subjectKey, JSON.stringify(automationAttentionSchema.parse(input.automation)), JSON.stringify(attentionAudienceSchema.parse(input.audience)), now, now);
     this.needsYouChanged();
+    if (opens) {
+      this.ctx.waitUntil(this.slack.post({ kind: 'failed', projectId: input.projectId, automation: input.automation.name }).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'slack_post_failed', kind: 'failed', projectId: input.projectId, message: error instanceof Error ? error.message : String(error) }));
+      }));
+    }
   }
 
   /** Resolves the open row of `subjectKey`, when there is one, as `by` (`resolution` says how); true when one closed. */
@@ -2932,6 +2954,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM mcp_oauth_pending WHERE state = ?', state);
     return row && row.expires_at > Date.now() ? row.connection_id : null;
   }
+
+  slackState() { return this.slack.state(); }
+  setSlackCredentials(principalId: string, input: unknown) { return this.slack.setCredentials(principalId, input); }
+  startSlackInstall(principalId: string) { return this.slack.startInstall(principalId); }
+  completeSlackInstall(code: string, state: string) { return this.slack.completeInstall(code, state); }
+  disconnectSlack() { return this.slack.disconnect(); }
+  setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
+  removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
+  /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
+  slackPost(post: SlackPost) { return this.slack.post(post); }
 
   /** The App's secrets from its manifest conversion, sealed; the private key never leaves the vault. */
   async putGitHubApp(input: GitHubAppSecrets): Promise<void> {
@@ -5663,6 +5695,11 @@ const worker = {
     if (url.pathname.startsWith('/github/')) {
       const github = await githubRoute(request, env, url);
       if (github) return github;
+    }
+    // Slack's install callback carries the one-time state the install started with.
+    if (url.pathname.startsWith('/slack/')) {
+      const slack = await slackRoute(request, env, url);
+      if (slack) return slack;
     }
     // `principal` names the person whose MCP connections the authorization completes; the account is this Worker's.
     if (url.pathname === '/v1/mcp/composio/callback' && request.method === 'GET') {
