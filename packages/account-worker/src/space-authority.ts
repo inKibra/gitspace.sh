@@ -4,7 +4,7 @@ import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
-import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
@@ -16,9 +16,9 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, readCurrentCheckpoint, readRuntimeLfsRoots, reconcileRuntimeLfsSources, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
-import { questionState, type RuntimeSecureFillResult, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { questionState, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -626,6 +626,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const checkpoint = await (await this.getRuntime(raw)).cloudFiles.initializeSnapshot();
     if (!checkpoint) throw new Error('This workspace has no committed source in the cloud yet.');
     return checkpoint;
+  }
+  /** The workspace state the Inspector reads, `first` being the workspace's first repository, whose checkout is
+   * initialized as `runtimeRepositoryCheckpoint` does. */
+  async runtimeRepositoryState(raw: unknown, first: WorkspaceRepository): Promise<WorkspaceState> {
+    await this.runtimeRepositoryCheckpoint(raw);
+    return readWorkspaceState(this.ctx.storage, first).state;
   }
   /** A cloud workspace's checkout lives in this DO's runtime; machines only attach as caches. */
   async hasCloudRuntime(): Promise<boolean> {

@@ -4,7 +4,7 @@ import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { sharedGuideSchema, type SharedGuideDenied } from '@gitspace/protocol/inspector-contract';
 import type { GuideShareView } from '@gitspace/protocol/rpc-contract';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
-import { cloudRepositoryDiff, withGuideCheckout } from './cloud-repository.js';
+import { cloudRepositoryDiff, guideCommits, withGuideCheckout } from './cloud-repository.js';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
@@ -124,7 +124,7 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   }
   try {
     const source = await readInspectorContext(env, env.ACCOUNT_ID, record.workspaceId, projectId);
-    const diff = await withGuideCheckout(env, source, record.guide.baseCommit, record.guide.headCommit,
+    const diff = await withGuideCheckout(env, source, guideCommits(source, record.guide),
       checkout => cloudRepositoryDiff(env, env.ACCOUNT_ID, checkout, 'base', path));
     if (!await authority.getGuideShare(token)) return Response.json({ error: 'This link expired or was revoked' }, { status: 404, headers: NO_STORE });
     return Response.json(diff, { headers: NO_STORE });

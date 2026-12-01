@@ -855,7 +855,7 @@ describe('GitHub App', () => {
     // The Inspector's own base comparison reads origin's `staging` from the project repository: the workspace
     // repository holds only the branches it pushed.
     await seedCheckpoint(shared.workspaceId, 'feature', shared.head);
-    expect(await withCloudCheckout(env, env.ACCOUNT_ID, shared.source, 'base', 'origin/staging', async (checkout) => checkout.baseCommit)).toBe(shared.base);
+    expect(await withCloudCheckout(env, env.ACCOUNT_ID, shared.source, 'base', 'origin/staging', async (checkout) => checkout.repositories[0]!.baseCommit)).toBe(shared.base);
 
     // A guide written before guides recorded their base commit is not shared: its diffs cannot be pinned.
     const older = await share(pantry.id).then(async ({ source }) => {

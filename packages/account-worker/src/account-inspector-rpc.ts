@@ -66,7 +66,7 @@ import { InspectorConflictError, InspectorStateError } from './space-context.js'
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
-import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryStatus, cloudRepositoryTree, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
+import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, type ResourcePreviewFrame } from '@gitspace/protocol/resource-uri';
 import type { InspectorCloudContext } from './account-inspector-data.js';
@@ -79,7 +79,7 @@ async function repositoryFileAt(env: Env, userId: string, source: InspectorCloud
   if (!await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).hasCloudRuntime()) throw new InspectorStateError(LIVE_REPOSITORY_UNAVAILABLE);
   if (commit === null) return withCloudCheckout(env, userId, source, 'current', null, checkout => cloudRepositoryFile(env, userId, checkout, 'current', path));
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) throw new InspectorStateError('A commit is named by its full hash');
-  return withPinnedCloudCheckout(env, source, commit, commit, checkout => cloudRepositoryFile(env, userId, checkout, 'current', path));
+  return cloudRepositoryFileAt(env, userId, source, path, commit);
 }
 
 async function readCloudResource(env: Env, userId: string, source: InspectorCloudContext, url: string) {
@@ -623,11 +623,10 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       if (input.sinceRevision !== undefined) {
         const since = await source.context.getChangeGuide(source.identity, input.sinceRevision);
         if (!since) return err(errors.InspectorState({ resource: 'change-guide', message: `Change Guide revision ${input.sinceRevision} does not exist` }));
-        return ok(await withPinnedCloudCheckout(env, source, since.headCommit, guide.headCommit, checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
+        return ok(await withPinnedCloudCheckout(env, source, guideCommits(source, guide, since), checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
       }
       if (guide.baseCommit === null) return err(errors.InspectorState({ resource: 'change-guide', message: 'This Change Guide predates recorded base commits. Regenerate it to see its diffs.' }));
-      const baseCommit = guide.baseCommit;
-      return ok(await withGuideCheckout(env, source, baseCommit, guide.headCommit, checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
+      return ok(await withGuideCheckout(env, source, guideCommits(source, guide), checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));

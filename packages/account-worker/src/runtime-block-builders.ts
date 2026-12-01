@@ -4,7 +4,7 @@ import { changeSetBlock, diffBlock, excerptBlock, packageCandidates, PACKAGE_MAN
 import type { RepositoryStatus } from '@gitspace/protocol/inspector-contract';
 import type { RuntimeBlocksArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import type { InspectorCloudContext } from './account-inspector-data.js';
-import { cloudPackageFolders, cloudRepositoryDiff, cloudRepositoryFile, withCloudCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
+import { cloudPackageFolders, cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, withCloudCheckout } from './cloud-repository.js';
 
 /** A changed file's status as a ChangeSet shows it: an untracked or copied file is a new one. */
 const CHANGE_STATUS: Record<Exclude<RepositoryStatus, 'clean'>, ChangeSetFile['status']> = {
@@ -16,11 +16,12 @@ export async function cloudBlock(env: Env, userId: string, source: InspectorClou
   switch (args.op) {
     case 'diff': return withCloudCheckout(env, userId, source, 'base', args.base ?? null, async checkout => {
       const view = await cloudRepositoryDiff(env, userId, checkout, 'base', args.path);
-      return diffBlock({ path: args.path, patch: view.patch, base: `${args.base ?? source.project.baseBranch} (merge base ${checkout.baseCommit.slice(0, 7)})` });
+      return diffBlock({ path: args.path, patch: view.patch, base: `${args.base ?? source.project.baseBranch} (merge base ${view.baseCommit.slice(0, 7)})` });
     });
     case 'excerpt': {
-      const read = (checkout: CloudCheckout) => cloudRepositoryFile(env, userId, checkout, 'current', args.path);
-      const file = args.commit === undefined ? await withCloudCheckout(env, userId, source, 'current', null, read) : await withPinnedCloudCheckout(env, source, args.commit, args.commit, read);
+      const file = args.commit === undefined
+        ? await withCloudCheckout(env, userId, source, 'current', null, checkout => cloudRepositoryFile(env, userId, checkout, 'current', args.path))
+        : await cloudRepositoryFileAt(env, userId, source, args.path, args.commit);
       if (file.binary) throw new Error(`${args.path} is a binary file`);
       // A file unchanged since HEAD is HEAD's version: pinned, the excerpt's link keeps opening these lines.
       const commit = args.commit ?? (file.status === 'clean' ? file.headCommit : null);
@@ -30,7 +31,7 @@ export async function cloudBlock(env: Env, userId: string, source: InspectorClou
       const view = await cloudRepositoryDiff(env, userId, checkout, 'base', null);
       const files = view.files.flatMap(file => file.status === 'clean' ? [] : [{ path: file.path, added: file.additions ?? 0, removed: file.deletions ?? 0, status: CHANGE_STATUS[file.status], binary: file.binary ? true : null }]);
       const packages = await cloudPackageFolders(checkout, packageCandidates(files.map(file => file.path)), PACKAGE_MANIFESTS);
-      return changeSetBlock({ base: `${args.base ?? source.project.baseBranch} (merge base ${checkout.baseCommit.slice(0, 7)})`, head: view.headCommit.slice(0, 7), files, packages });
+      return changeSetBlock({ base: `${args.base ?? source.project.baseBranch} (merge base ${view.baseCommit.slice(0, 7)})`, head: view.headCommit.slice(0, 7), files, packages });
     });
     default: throw new Error(`blocks ${args.op} reads a job or process, not the working copy`);
   }
