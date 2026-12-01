@@ -61,7 +61,7 @@ describe('durable inference selection intent', () => {
     };
     /** Each read of the vault's catalog this object made, and whether it asked the vault to read providers again. */
     const catalogReads: boolean[] = [];
-    const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault } } as unknown as Env;
+    const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env;
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('A workspace runtime reads its models from the vault, never from the network'); });
     const identity = RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' });
     const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages);
@@ -118,7 +118,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
     const historical = await runtime.session.catalog();
     expect(historical.models.some(model => model.provider === 'anthropic')).toBe(true);
     expect(historical.roles).toEqual([]);
@@ -156,7 +156,7 @@ describe('durable inference selection intent', () => {
       cloudResolveCredential: rejectMutation, cloudCredentialFailure: rejectMutation,
     };
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(rejectMutation);
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
     const catalog = await runtime.session.catalog();
     expect(catalog).toEqual({
       models: [{ provider: 'studio', id: 'custom-chat:0', name: 'Custom Chat', contextWindow: 32768, unavailable: null }],
@@ -181,7 +181,7 @@ describe('durable inference selection intent', () => {
     };
     const runtime = await createCloudRuntimeInference(
       { storage: { get: async () => undefined, put: rejectMutation, delete: rejectMutation, list: async () => new Map() } } as unknown as DurableObjectState,
-      { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault } } as unknown as Env,
+      { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env,
       RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }),
       [],
       noImages,
@@ -223,7 +223,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages);
     const model = (await runtime.session.catalog()).models[0]!;
     profile = { ...profile, settings: { 'modelRoles.default': `openai/${model.id}` } };
     // Each listed view asks the vault for its accounts once when the router lists available models.

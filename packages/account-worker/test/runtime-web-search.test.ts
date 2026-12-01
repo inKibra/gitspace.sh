@@ -42,7 +42,7 @@ it("searches with the profile's search selector: Cloudflare's Web Search API, or
     yield { type: 'response', status: 200, headers: {} };
     yield { type: 'webSearch', found: { answer: 'Shannon was born in 1916.', results: [{ title: 'Claude Shannon', url: 'https://en.wikipedia.org/wiki/Claude_Shannon', description: 'Born April 30, 1916' }] } };
   };
-  const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault }, AI: { websearch } } as unknown as Env;
+  const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { websearch } } as unknown as Env;
   const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], run);
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, search?: string) => {

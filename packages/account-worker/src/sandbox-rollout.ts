@@ -68,7 +68,7 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
     state = store.saveCloudImage({ ...state, operation });
     console.info(JSON.stringify({ event: 'cloud_image_operation', machineId, operationId: operation.id, phase, barrier, resumeSpaceIds: operation.resumeSpaceIds, elapsedMs: Date.now() - attemptStarted, outcome: phase === 'complete' || phase === 'cancelled' ? 'success' : 'transition' }));
   };
-  const placements = async () => Promise.all((await store.listSpaces()).map(async ({ spaceId }) => ({ spaceId, placement: await authorities.getByName(`${env.ACCOUNT_ID}:${spaceId}`).get() })));
+  const placements = async () => Promise.all((await store.listSpaces()).map(async ({ spaceId }) => ({ spaceId, placement: await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${spaceId}`).get() })));
   try {
     if (operation.phase === 'resuming' || operation.phase === 'confirming' || operation.phase === 'cancelling') {
       // Canonical restart markers survive an interrupted or incomplete recovery intent.
@@ -111,7 +111,7 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
         // Explicit discard can return only to real previously committed manifests.
         // Never stop the candidate first and then discover recovery is impossible.
         for (const spaceId of operation.resumeSpaceIds) {
-          const placement = await authorities.getByName(`${env.ACCOUNT_ID}:${spaceId}`).get();
+          const placement = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${spaceId}`).get();
           if (!placement?.manifestKey || !placement.manifestHash || placement.publishedRevision < 1
             || (placement.machineId !== machineId && placement.resumeMachineId !== machineId)) throw new Error(`Workspace ${spaceId} has no owned committed checkpoint for explicit discard recovery`);
         }
@@ -131,7 +131,7 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
     if (operation.phase === 'fencing') {
       if (!operation.discardApproval || !operation.discardReceipt) throw new Error('Recovery requires explicit approval and a verified stopped-candidate receipt');
       for (const spaceId of operation.resumeSpaceIds) {
-        const authority = authorities.getByName(`${env.ACCOUNT_ID}:${spaceId}`);
+        const authority = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${spaceId}`);
         const placement = await authority.get();
         if (!placement) throw new Error(`Recovery workspace ${spaceId} is unavailable`);
         const recovered = await authority.recoverStoppedImage({ userId: env.ACCOUNT_ID, expectedGeneration: placement.generation, receipt: operation.discardReceipt });
@@ -155,7 +155,7 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
       const provider = cloudImageProviderStatusSchema.parse(await cloudImageProviderCall(env, `${path}/image/status`));
       if (provider.image !== state.desiredImage || provider.operationId !== operation.id || provider.prepared) throw new Error('Provider has not confirmed the selected image is running and ready');
       for (const spaceId of operation.resumeSpaceIds) {
-        const placement = await authorities.getByName(`${env.ACCOUNT_ID}:${spaceId}`).get();
+        const placement = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${spaceId}`).get();
         if (placement?.state !== 'open' || placement.machineId !== machineId) throw new Error(`Workspace ${spaceId} has not recovered on the replacement machine; retry recovery`);
       }
       const current = store.getMachine(machineId)!;
@@ -170,7 +170,7 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
       const resumed = await controlCloudflareSandboxMachine({ env, userId: env.ACCOUNT_ID, machineId, action: 'status' });
       if (!resumed || resumed.state !== 'online') throw new Error('Original machine is not ready after cancellation');
       for (const spaceId of operation.resumeSpaceIds) {
-        const placement = await authorities.getByName(`${env.ACCOUNT_ID}:${spaceId}`).get();
+        const placement = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${spaceId}`).get();
         if (placement?.state !== 'open' || placement.machineId !== machineId) throw new Error(`Workspace ${spaceId} still needs cancellation recovery`);
       }
       state.desiredImage = state.currentImage;

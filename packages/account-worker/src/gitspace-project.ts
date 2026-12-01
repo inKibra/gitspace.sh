@@ -8,12 +8,10 @@ export async function ensureAccountGitSpaceProject(
   userId: string,
   fallback: { sourceBranch?: string; sourceCommit?: string } = {},
 ): Promise<CloudProjectSummary> {
-  const namespace = env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>;
-  const index = namespace.get(namespace.idFromName(userId));
-  const authorityNamespace = env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>;
+  const index = accountObject(env.USER_PROJECTS, userId);
   const existing = (await index.list()).find((project) => project.role === 'gitspace-source');
   const ensure = async (reserved: CloudProjectSummary): Promise<CloudProjectSummary> => {
-    const project = await authorityNamespace.get(authorityNamespace.idFromName(`${userId}:${reserved.id}`)).ensureGitSpaceProject(reserved);
+    const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${reserved.id}`).ensureGitSpaceProject(reserved);
     await index.putWorkspaceLocation(project.id, project.id);
     // Its release automation, once: GitSpace's releases reach its project agent (docs/TENANT-RELEASES-DESIGN.md §5).
     await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`).addGitSpaceReleases({ projectId: project.id });
@@ -21,8 +19,8 @@ export async function ensureAccountGitSpaceProject(
   };
   if (existing && existing.lifecycle !== 'cloud-only') return ensure(existing);
   const [frontend, account] = await Promise.all([
-    releasesNamespace.get(releasesNamespace.idFromName(userId)).frontend(),
-    accountsNamespace.get(accountsNamespace.idFromName('account')).get(userId),
+    accountObject(env.TENANT_RELEASES, userId).frontend(),
+    accountObject(env.ACCOUNT_STATE, 'account').get(userId),
   ]);
   const release = frontend?.sha ?? account?.tenantRelease ?? null;
   let source: GitSpaceSourceProvenance = gitSpaceSourceProvenanceSchema.parse({
@@ -45,14 +43,14 @@ export async function ensureAccountGitSpaceProject(
       const metadata = gitSpaceSourceProvenanceSchema.parse(await new Response(file.body).json());
       source = { ...metadata, release: frontend.sha, commit: /^[a-f0-9]{40,64}$/iu.test(frontend.sha) ? frontend.sha : metadata.commit };
     } else {
-      const status = await releasesNamespace.get(releasesNamespace.idFromName(userId)).status(userId, { sha: null, version: null, startupTimeMs: null });
+      const status = await accountObject(env.TENANT_RELEASES, userId).status(userId, { sha: null, version: null, startupTimeMs: null });
       const record = status.releases.find((candidate) => candidate.sha === frontend.sha);
       const origin = record?.source ?? null;
       if (origin?.kind === 'canonical') source = { ...source, branch: origin.branch ?? source.branch, commit: origin.commit };
       if (origin?.kind === 'workspace') {
         const projectId = await index.locateWorkspace(origin.workspaceId);
         if (projectId) {
-          const workspaces = await authorityNamespace.get(authorityNamespace.idFromName(`${userId}:${projectId}`)).listWorkspaces();
+          const workspaces = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).listWorkspaces();
           source.branch = workspaces.find((workspace) => workspace.id === origin.workspaceId)?.branch ?? source.branch;
         }
       }

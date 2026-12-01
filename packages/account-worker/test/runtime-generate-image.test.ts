@@ -44,7 +44,7 @@ it("generates images with the profile's Images service: a FLUX model on Workers 
     return Response.json({ id: 'generation', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '', images: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${png}` } }] } }] });
   });
   const attempts: AttemptRunner = async function* () { throw new Error('Images are not chat attempts'); };
-  const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { getByName: () => vault }, AI: { run } } as unknown as Env;
+  const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run } } as unknown as Env;
   const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempts);
   const chat = (await runtime.session.catalog()).models[0]!;
   const admitted = async (revision: number, images: string) => {

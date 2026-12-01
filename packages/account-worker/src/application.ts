@@ -2852,13 +2852,11 @@ async function readBoundedJson(request: Request): Promise<unknown> {
 }
 
 function credentialVault(env: Env, userId: string) {
-  const namespace = env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>;
-  return namespace.get(namespace.idFromName(userId));
+  return accountObject(env.CREDENTIALS, userId);
 }
 
 function projectSecrets(env: Env, userId: string) {
-  const namespace = env.PROJECT_SECRETS as DurableObjectNamespace<ProjectSecretsDO>;
-  return namespace.get(namespace.idFromName(userId));
+  return accountObject(env.PROJECT_SECRETS, userId);
 }
 
 async function requireConfigurationProject(env: Env, userId: string, projectId: string) {
@@ -2876,14 +2874,11 @@ async function requireSecretContext(env: Env, userId: string, projectId: string,
   return workspaceId;
 }
 
-  return namespace.get(namespace.idFromName('account'));
 
 function userMcpConnections(env: Env, userId: string) {
-  const namespace = env.USER_MCP_CONNECTIONS as DurableObjectNamespace<UserMcpConnectionsDO>;
-  return namespace.get(namespace.idFromName(userId));
+  return principalObject(env.USER_MCP_CONNECTIONS, userId);
 }
 
-  return namespace.get(namespace.idFromName(`${userId}:${projectId}`));
 function composioStatePayload(principalId: string, state: string): ArrayBuffer {
   return new TextEncoder().encode(`${principalId}\n${state}`).buffer;
 }
@@ -2916,9 +2911,7 @@ async function verifyComposioState(env: Env, principalId: string, state: string,
 }
 
 function tenantReleases(env: Env, userId: string) {
-  // `get(idFromName)` rather than `getByName`: the dev Miniflare runtime predates the latter.
-  const namespace = env.TENANT_RELEASES as DurableObjectNamespace<TenantReleasesDO>;
-  return namespace.get(namespace.idFromName(userId));
+  return accountObject(env.TENANT_RELEASES, userId);
 }
 
 /** What this script reports as its own version: the build stamp, or `dev` for unstamped builds. */
@@ -4219,8 +4212,7 @@ const worker = {
         const registered = await vault.registerDevice(body.deviceGrant as SignedCredentialAuthorityGrant);
         if (registered.status === 'error' && registered.error.code !== 'STALE_DEVICE_GRANT') return Response.json(registered, { status: 400 });
         if (typeof body.gitBucketName === 'string') {
-          const namespace = env.USER_STORAGE as DurableObjectNamespace<UserStorageDO>;
-          const storage = namespace.get(namespace.idFromName(body.userId));
+          const storage = accountObject(env.USER_STORAGE, body.userId);
           await storage.beginProvisioning({ userId: body.userId, gitBucketName: body.gitBucketName });
           await storage.markReady({ userId: body.userId, gitBucketName: body.gitBucketName });
         }
@@ -4557,8 +4549,7 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'no-store' } });
         }
         if (body.operation.startsWith('settings.')) {
-          const settingsNamespace = env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>;
-          const settings = settingsNamespace.get(settingsNamespace.idFromName(body.userId));
+          const settings = principalObject(env.USER_SETTINGS, body.userId);
           let value: unknown;
           switch (body.operation) {
             case 'settings.get':
@@ -4586,8 +4577,7 @@ const worker = {
               { status: 400 },
             );
           }
-          const authorityNamespace = env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>;
-          const authority = authorityNamespace.get(authorityNamespace.idFromName(`${body.userId}:${projectId}`));
+          const authority = accountObject(env.PROJECT_AUTHORITY, `${body.userId}:${projectId}`);
           let value: unknown;
           switch (body.operation) {
             case 'project.environment.get':
@@ -4738,8 +4728,7 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation.startsWith('catalog.')) {
-          const catalogNamespace = env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>;
-          const catalog = catalogNamespace.get(catalogNamespace.idFromName(body.userId));
+          const catalog = accountObject(env.FLEET_CATALOG, body.userId);
           let value: unknown;
           switch (body.operation) {
             case 'catalog.machine.put': value = await catalog.reportMachine(catalogMachinePayload(body.payload)); break;
