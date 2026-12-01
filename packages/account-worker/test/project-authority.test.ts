@@ -393,6 +393,23 @@ describe('ProjectAuthorityDO', () => {
     expect((await stub.setBaseBranch(active.revision, 'develop', 'b'.repeat(40))).remote).toBeNull();
   });
 
+  it('stores a new workspace\'s repositories and reads one recorded before the list as its one repository at .', async () => {
+    const stub = projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:pre-repositories`);
+    const project = await stub.bootstrap({ id: 'pre-repositories', name: 'Pre-repositories', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+    const repositories = [{ repoId: 'origin', path: '.' }];
+    await stub.putWorkspace({ id: 'listed-work', projectId: project.id, kind: 'worktree', name: 'Work', branch: 'work', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, repositories, expectedRevision: 0 });
+    await stub.putWorkspace({ id: 'old-work', projectId: project.id, kind: 'worktree', name: 'Work', branch: 'work', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await runInDurableObject(stub, async (_authority, state) => {
+      const stored = (id: string) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', id).one().repositories_json;
+      expect(stored('listed-work')).toBe(JSON.stringify(repositories));
+      state.storage.sql.exec('ALTER TABLE workspaces DROP COLUMN repositories_json');
+      const restarted = new ProjectAuthorityDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      expect(restarted.getWorkspace('old-work')).toMatchObject({ name: 'Work', repositories });
+      expect(stored('old-work')).toBeNull();
+    });
+  });
+
   it('moves an active project to another repository only at its current revision, forgetting what the old origin said', async () => {
     const stub = projectEnv.PROJECT_AUTHORITY.getByName('moved-repository');
     const project = await stub.bootstrap({ id: 'moved-repository', name: 'Moved', repositoryReference: 'https://github.com/someone/moved.git', baseBranch: 'main', createdBy: 'user' });

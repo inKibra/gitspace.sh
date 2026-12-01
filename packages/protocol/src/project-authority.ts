@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AgentHealthStateSchema, AgentLifecycleStateSchema, SessionActivitySchema } from '@gitspace/protocol-agent';
 import { StackRestackSchema } from '@gitspace/protocol-workspace';
+import { WorkspaceRepositorySchema } from '@gitspace/protocol-runtime';
 
 export const projectLifecycleSchema = z.enum([
   'cloud-only',
@@ -167,6 +168,9 @@ export const cloudWorkspaceDefinitionSchema = z.object({
   revision: z.number().int().positive(),
   /** This workspace's branch on the origin; null until first checked. */
   remote: remoteBranchStateSchema.nullable().default(null),
+  /** Where each of its repositories sits in it (`workspaceRepositories`). Definitions recorded before the list read as
+   * its default; copies saved before the field lack it. */
+  repositories: z.array(WorkspaceRepositorySchema).min(1).max(64).optional(),
   archivedAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

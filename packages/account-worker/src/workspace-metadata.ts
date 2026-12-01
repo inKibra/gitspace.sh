@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cloudWorkspaceDefinitionSchema, projectLifecycleSchema, workspaceLifecycleSchema, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle } from '@gitspace/protocol';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 
@@ -18,6 +19,9 @@ export const WorkspaceMetadataSchema = z.object({
   projectLifecycle: projectLifecycleSchema,
   /** The project revision `projectLifecycle` was decided at. */
   projectRevision: z.number().int().nonnegative(),
+  /** Where each of its repositories sits in it; records stored before the list lack it and read as its default
+   * (`workspaceRepositories`). */
+  repositories: cloudWorkspaceDefinitionSchema.shape.repositories,
 });
 export type WorkspaceMetadata = z.infer<typeof WorkspaceMetadataSchema>;
 
@@ -60,8 +64,8 @@ export function writeWorkspaceMetadata(storage: DurableObjectStorage, metadata: 
 export function adoptWorkspaceMetadata(current: WorkspaceMetadata | null, workspace: CloudWorkspaceDefinition, project: Pick<CloudProjectSummary, 'id' | 'lifecycle' | 'revision'>): WorkspaceMetadata {
   if (workspace.projectId !== project.id || (current && (current.projectId !== workspace.projectId || current.workspaceId !== workspace.id))) throw new Error('Workspace metadata identity mismatch');
   const definition = !current || workspace.revision > current.revision
-    ? { lifecycle: workspace.lifecycle, branch: workspace.branch, phase: workspace.phase, revision: workspace.revision }
-    : { lifecycle: current.lifecycle, branch: current.branch, phase: current.phase, revision: current.revision };
+    ? { lifecycle: workspace.lifecycle, branch: workspace.branch, phase: workspace.phase, revision: workspace.revision, repositories: workspaceRepositories(workspace) }
+    : { lifecycle: current.lifecycle, branch: current.branch, phase: current.phase, revision: current.revision, repositories: current.repositories };
   const projectState = !current || project.revision > current.projectRevision
     ? { projectLifecycle: project.lifecycle, projectRevision: project.revision }
     : { projectLifecycle: current.projectLifecycle, projectRevision: current.projectRevision };

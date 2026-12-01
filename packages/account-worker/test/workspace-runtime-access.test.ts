@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { requireWorkspaceAccess } from '../src/runtime-access.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { checkoutSource } from '../src/runtime-attachments.js';
+import { adoptWorkspaceMetadata, readWorkspaceMetadata, writeWorkspaceMetadata } from '../src/workspace-metadata.js';
 
 /** Every project authority access throws: a decision made against this env came from workspace-local state. */
 const projectUnreachable: Env = { ...env, PROJECT_AUTHORITY: new Proxy(env.PROJECT_AUTHORITY, { get() { throw new Error('ProjectAuthority was consulted'); } }) };
@@ -73,6 +76,35 @@ describe('workspace runtime access', () => {
     expect(await space.deleteWorkspace(archived)).toMatchObject({ lifecycle: 'deleting' });
     await withoutProject(async local => {
       await expect(local.runtimeAccess(identity, false)).rejects.toThrow('Runtime workspace is unavailable');
+    });
+  });
+
+  it('keeps a workspace\'s repositories in its metadata and sends them with its checkout source', async () => {
+    const projectId = 'runtime-repositories';
+    const workspaceId = 'runtime-repositories-work';
+    const authority = await activeProject(projectId);
+    const created = await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Work', branch: 'work', phase: 'plan', sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const project = await authority.getProject();
+    if (!project) throw new Error('Project is missing');
+    const repositories = [{ repoId: 'origin', path: '.' }];
+    const head = 'c'.repeat(40);
+    const checkpoint = { checkpointRef: `refs/gitspace/spaces/${workspaceId}/checkpoints`, headCommit: head, branch: 'work', indexCommit: head, trackedWorktreeCommit: head, worktreeCommit: head, indexTree: head, worktreeTree: head };
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), async (_instance, state) => {
+      // A record stored before the list reads without one, until a newer definition brings it.
+      const { repositories: _absent, ...older } = adoptWorkspaceMetadata(null, created, project);
+      writeWorkspaceMetadata(state.storage, older);
+      expect(readWorkspaceMetadata(state.storage)).toEqual(older);
+      const adopted = writeWorkspaceMetadata(state.storage, adoptWorkspaceMetadata(readWorkspaceMetadata(state.storage), { ...created, revision: created.revision + 1, repositories }, project));
+      expect(adopted.repositories).toEqual(repositories);
+      expect(readWorkspaceMetadata(state.storage)).toEqual(adopted);
+
+      const source = await checkoutSource({
+        code: new ArtifactsCodeStore(env.ARTIFACTS),
+        origin: async () => null,
+        sourceFacts: { read: async () => ({ commit: head, remote: 'https://example.com/work.git', requiresFiltersOrSubmodules: false }), write: async () => {} },
+        repositories: () => readWorkspaceMetadata(state.storage)?.repositories ?? [],
+      }, { projectId, workspaceId }, checkpoint);
+      expect(source).toMatchObject({ commit: head, origin: null, repositories });
     });
   });
 });

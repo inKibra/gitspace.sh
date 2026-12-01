@@ -4,6 +4,7 @@ import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { cloudImageDiscardReceiptSchema, type CloudImageDiscardReceipt } from '@gitspace/protocol/cloud-image';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import { RuntimeApprovalAnswerSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeProcessExitedInputSchema, RuntimeMachineIdSchema, RuntimeJsonSchema, RuntimeSubmitInputSchema, RuntimeCancelInputSchema, RuntimeAnswerInputSchema, RuntimeWatchInputSchema, RuntimeToolResultRequestSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeAttachment, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { approveExecutionsAsPerson } from './lifecycle-approvals.js';
@@ -1231,6 +1232,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         read: async () => CheckoutSourceFactsSchema.nullable().catch(null).parse(await this.ctx.storage.get('assignment.source') ?? null),
         write: facts => this.ctx.storage.put('assignment.source', facts),
       },
+      repositories: () => workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {}),
     };
   }
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import type { RuntimeGitCheckpoint, RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName } from '@gitspace/runtime-workspace-do';
@@ -342,7 +343,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const definition = await authority.putWorkspace({
     id: workspaceId, projectId: project.id, kind: 'worktree', name, branch: input.branch, phase,
     sourceKind: input.sourceKind, sourceRef, sourceCommit: null,
-    lifecycle: 'provisioning', goalId: null, expectedRevision: 0,
+    lifecycle: 'provisioning', goalId: null, repositories: workspaceRepositories({}), expectedRevision: 0,
   });
   await accountObject(env.USER_PROJECTS, userId).putWorkspaceLocation(workspaceId, project.id);
   if (dependsOn.length > 0 || sourceWorkspace) {

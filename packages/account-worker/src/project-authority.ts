@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { Result } from 'better-result';
 import { cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type RemoteBranchState } from '@gitspace/protocol';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { OriginNeedsMachineError } from './origin-access.js';
 import { readOriginHeads } from './project-remote.js';
 import { runQueuedOperation } from './cloud-workspace-lifecycle.js';
@@ -125,6 +126,8 @@ interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  /** `CloudWorkspaceDefinition.repositories` as JSON; null in rows recorded before the list, which read as its default. */
+  repositories_json: string | null;
 }
 
 interface OperationRow extends Record<string, SqlStorageValue> {
@@ -278,6 +281,7 @@ function workspaceDefinition(row: WorkspaceRow): CloudWorkspaceDefinition {
     goalId: row.goal_id,
     revision: row.revision,
     remote: remoteState(row),
+    repositories: workspaceRepositories(row.repositories_json ? { repositories: cloudWorkspaceDefinitionSchema.shape.repositories.parse(JSON.parse(row.repositories_json)) } : {}),
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1147,6 +1151,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       }
       try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN source_commit TEXT'); }
       catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
+      try { this.ctx.storage.sql.exec('ALTER TABLE workspaces ADD COLUMN repositories_json TEXT'); }
+      catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       addRemoteColumns(this.ctx.storage, 'project');
       addRemoteColumns(this.ctx.storage, 'workspaces');
       try { this.ctx.storage.sql.exec('ALTER TABLE project_mcp_grants ADD COLUMN project_space_enabled INTEGER NOT NULL DEFAULT 1'); } catch {}
@@ -1692,7 +1698,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     });
   }
 
-  /** Origin state is not an input: only `recordRemoteHeads` sets it, and a branch change clears it. */
+  /** Origin state is not an input: only `recordRemoteHeads` sets it, and a branch change clears it. The repository list
+   * is recorded with the workspace's first write only. */
   putWorkspace(input: Omit<CloudWorkspaceDefinition, 'revision' | 'createdAt' | 'updatedAt' | 'archivedAt' | 'remote'> & {
     expectedRevision: number;
   }): CloudWorkspaceDefinition {
@@ -1719,8 +1726,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     const now = new Date().toISOString();
     const revision = (current?.revision ?? 0) + 1;
     this.ctx.storage.sql.exec(
-      `INSERT INTO workspaces(workspace_id,project_id,kind,name,branch,phase,source_kind,source_ref,lifecycle,goal_id,revision,archived_at,created_at,updated_at,source_commit)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO workspaces(workspace_id,project_id,kind,name,branch,phase,source_kind,source_ref,lifecycle,goal_id,revision,archived_at,created_at,updated_at,source_commit,repositories_json)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(workspace_id) DO UPDATE SET
          name=excluded.name,
          branch=excluded.branch,
@@ -1751,6 +1758,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       current?.created_at ?? now,
       now,
       sourceCommit,
+      input.repositories ? JSON.stringify(workspaceRepositories(input)) : null,
     );
     return workspaceDefinition(this.ctx.storage.sql.exec<WorkspaceRow>(
       'SELECT * FROM workspaces WHERE workspace_id=?',

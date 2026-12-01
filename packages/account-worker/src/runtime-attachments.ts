@@ -1,5 +1,6 @@
 import { RuntimeAssignmentSchema, RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import type { RuntimeAttachment, RuntimeSnapshotCommitInput } from '@gitspace/protocol-runtime';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { AttachmentStore, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
@@ -40,8 +41,10 @@ export type RuntimeAttachmentControllerOptions = {
   capabilities(machineId: RuntimeAttachment['machineId']): Promise<string[]>;
   /** What the last assignment read learned about a commit's checkout: computed once per commit, not per read. */
   sourceFacts: { read(): Promise<CheckoutSourceFacts | null>; write(facts: CheckoutSourceFacts): Promise<void> };
+  /** The workspace's repositories (`workspaceRepositories` of its metadata). */
+  repositories(): WorkspaceRepository[];
 };
-export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'code' | 'origin' | 'sourceFacts'>;
+export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'code' | 'origin' | 'sourceFacts' | 'repositories'>;
 
 async function requiresFiltersOrSubmodules(code: ArtifactsCodeStore, repository: string, commit: string) {
   const metadata = await code.readCommit(repository, commit);
@@ -69,7 +72,7 @@ export async function checkoutSource(services: CheckoutSourceServices, identity:
     facts = { commit: checkpoint.worktreeCommit, remote: info.remote, requiresFiltersOrSubmodules: filtered };
     await services.sourceFacts.write(facts);
   }
-  return { ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: facts.requiresFiltersOrSubmodules, remote: facts.remote, origin: await services.origin(identity.projectId), checkpoint };
+  return { ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: facts.requiresFiltersOrSubmodules, remote: facts.remote, origin: await services.origin(identity.projectId), repositories: services.repositories(), checkpoint };
 }
 
 /** Invoked behind canonical project/workspace and enrolled-machine authorization. */

@@ -14,6 +14,7 @@ import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { changeAgentWorkspace } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { readWorkspaceMetadata } from '../src/workspace-metadata.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
@@ -145,6 +146,9 @@ describe('cloud workspace lifecycle with no machines', () => {
       operation: { projectId: project.id, workspaceId, kind: 'workspace.create', state: 'succeeded', error: null },
     });
     expect((await authority.listWorkspaces()).find(workspace => workspace.id === workspaceId)).toMatchObject({ lifecycle: 'active', sourceKind: 'base', sourceRef: 'main', sourceCommit: commit('1') });
+    const repositories = JSON.stringify([{ repoId: 'origin', path: '.' }]);
+    expect(await runInDurableObject(authority, (_instance, state) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', workspaceId).one().repositories_json)).toBe(repositories);
+    expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
     expect((await authority.listOperations()).find(operation => operation.workspaceId === workspaceId)?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
     expect(await index.locateWorkspace(workspaceId)).toBe(project.id);
     expect(artifacts.forks).toContainEqual({ workspaceId, source: `project-${project.id}`, start: commit('1') });
