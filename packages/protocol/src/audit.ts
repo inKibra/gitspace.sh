@@ -61,6 +61,16 @@ const DIRECT_ACTIONS = {
   'approval.guide': 'approval',
   'site-credential.use': 'resource',
   'mcp.call': 'resource',
+  'secret.create': 'resource',
+  'secret.rotate': 'resource',
+  'secret.delete': 'resource',
+  /** A rule change; its row keeps `confirmedWith` (TEAMS-DESIGN step 7, Q-S10). */
+  'secret.rule.set': 'resource',
+  /** A value delivered through `channel` (`script` or `connection`): its name and scope, never the value. */
+  'secret.use': 'resource',
+  'secret.shell.open': 'resource',
+  'secret.shell.drop': 'resource',
+  'secret.autofill': 'resource',
 } as const satisfies Readonly<Record<string, AuditGroup>>;
 export type DirectAuditAction = keyof typeof DIRECT_ACTIONS;
 
@@ -478,6 +488,12 @@ function text(detail: AuditDetail, key: string): string {
 function accountRoleLabel(value: string): string {
   return isAccountRole(value) ? accountRoleName(value) : value;
 }
+/** “team secret STRIPE_KEY”, “project secret DATABASE_URL”, “their own secret STAGING_LOGIN”, from a secret row's
+ * `scope` and `name`. */
+function secretLabel(detail: AuditDetail): string {
+  const scope = text(detail, 'scope');
+  return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
+}
 
 /** The sentence for one row, in the words of the teams mock's audit page. */
 export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSentence {
@@ -529,6 +545,14 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'prompt.answer': said = `Answered the agent in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'site-credential.use': said = `${text(detail, 'event') === 'saved' ? 'Saved a value' : 'Filled a value'} for ${text(detail, 'origin')} through secure input`; break;
     case 'mcp.call': said = `Called ${text(detail, 'tool')} on ${text(detail, 'connection') || 'an MCP connection'}${text(detail, 'outcome') === 'succeeded' ? '' : ` (${text(detail, 'outcome')})`}`; break;
+    case 'secret.create': said = `Added ${secretLabel(detail)}`; break;
+    case 'secret.rotate': said = `Rotated ${secretLabel(detail)}`; break;
+    case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
+    case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
+    case 'secret.use': said = `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
+    case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
+    case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
+    case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
     case 'handle.release': said = `Let go of ${possessive(subject)} handle of ${text(detail, 'workspace') || 'a workspace'}: removed from ${text(detail, 'removedFrom') === 'account' ? 'the team' : 'its project'}`; break;

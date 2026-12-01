@@ -28,7 +28,7 @@ export type ProjectAction =
   | 'workspace.archive' | 'workspace.delete' | 'notes.delete'
   | 'phase.plan' | 'phase.code' | 'phase.review' | 'phase.ship'
   | 'environment.approve'
-  | 'secrets.view' | 'secrets.edit' | 'connections.edit'
+  | 'secrets.view' | 'secrets.edit' | 'secrets.rules' | 'connections.edit'
   | 'automations.propose' | 'automations.enable'
   | 'chatter.post' | 'chatter.pin' | 'chatter.close';
 
@@ -72,6 +72,7 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
   { title: 'Secrets & connections', description: 'Values are write-only; seeing means names, rules and use.', rows: [
     { action: 'secrets.view', label: 'See project secrets and their rules', phrase: 'see project secrets' },
     { action: 'secrets.edit', label: 'Add, rotate and replace project secrets', phrase: 'edit project secrets' },
+    { action: 'secrets.rules', label: 'Edit the rules of project secrets: who uses them and how they reach work', phrase: 'edit secret rules' },
     { action: 'connections.edit', label: 'Edit project connections', phrase: 'edit project connections' },
   ] },
   { title: 'Automations', description: 'Agents can propose automations too; enabling one is a person’s call.', rows: [
@@ -370,6 +371,18 @@ const settings = { project: 'project.settings' } as const satisfies ProcedurePol
 const environment = { project: 'environment.approve' } as const satisfies ProcedurePolicy;
 const propose = { project: 'automations.propose' } as const satisfies ProcedurePolicy;
 const enable = { project: 'automations.enable' } as const satisfies ProcedurePolicy;
+
+/** Who reads and sets a secret's rule, by the secret's scope: a team secret's are Owners' and Admins' (`account.credentials`);
+ * a project secret's (and the rule for a value it asks each holder for) need `secrets.view` to read and `secrets.rules`
+ * (Leads; Owners pass Lead) to set; a person's own, and their narrowing of a project's ask, are theirs. Forbidding the
+ * cleared shell on any team or project secret is Owners' and Admins', Lead of its project or not. The `secrets.rule.*`
+ * procedures take their policy from here by their input's scope. */
+export const SECRET_RULE_POLICY = {
+  team: { get: view, set: { account: 'account.credentials' } },
+  project: { get: { project: 'secrets.view' }, set: { project: 'secrets.rules' } },
+  personal: { get: personal, set: personal },
+  shellForbidden: { account: 'account.credentials' },
+} as const satisfies Readonly<Record<'team' | 'project' | 'personal', { get: ProcedurePolicy; set: ProcedurePolicy }> & { shellForbidden: ProcedurePolicy }>;
 
 /** Every public procedure has one policy; adding a contract requires a decision here. Machines, automations and the
  * project agent reach a workspace object directly, never through this policy, so the handle does not bind them. */

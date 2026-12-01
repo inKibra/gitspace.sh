@@ -5,6 +5,8 @@ import {
   DEFAULT_PROJECT_ROLES,
   HANDLE_SEED_WINDOW_MS,
   PROCEDURE_POLICY,
+  SECRET_RULE_POLICY,
+  isProjectAction,
   driveRefusal,
   handleSeed,
   isAccountRole,
@@ -79,6 +81,24 @@ describe('project roles', () => {
     expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', 'phase.code')).toBe("Your project role in Crumb (Designer) can't move into Code");
     expect(whyProject(DEFAULT_PROJECT_ROLES.contributor, 'Ledger', 'phase.review', 'Deps bot')).toBe("Deps bot’s project role in Ledger (Contributor) can't move into Review");
     expect(whyProject(null, 'Crumb', 'chatter.post')).toBe('You’re not a member of Crumb');
+  });
+
+  it('only Leads edit secret rules; no default role lists it', () => {
+    expect(whyProject(DEFAULT_PROJECT_ROLES.lead, 'Crumb', 'secrets.rules')).toBeNull();
+    for (const role of ['engineer', 'designer', 'contributor', 'viewer'] as const) expect(DEFAULT_PROJECT_ROLES[role].allowed.has('secrets.rules')).toBe(false);
+    expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', 'secrets.rules')).toBe("Your project role in Crumb (Engineer) can't edit secret rules");
+    expect(isProjectAction('secrets.rules')).toBe(true);
+  });
+
+  it('a secret rule is set by its scope’s policy, and only Owners and Admins forbid shells', () => {
+    expect(whyAccount('admin', SECRET_RULE_POLICY.team.set.account)).toBeNull();
+    expect(whyAccount('owner', SECRET_RULE_POLICY.shellForbidden.account)).toBeNull();
+    expect(whyAccount('member', SECRET_RULE_POLICY.team.set.account)).toBe("Your account role (Member) can't manage team secrets");
+    expect(whyAccount('member', SECRET_RULE_POLICY.shellForbidden.account)).toBe("Your account role (Member) can't manage team secrets");
+    expect(whyProject(DEFAULT_PROJECT_ROLES.lead, 'Crumb', SECRET_RULE_POLICY.project.set.project)).toBeNull();
+    expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', SECRET_RULE_POLICY.project.set.project)).not.toBeNull();
+    expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', SECRET_RULE_POLICY.project.get.project)).toBeNull();
+    expect(SECRET_RULE_POLICY.personal.set).toEqual({});
   });
 });
 
