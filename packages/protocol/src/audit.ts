@@ -510,6 +510,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.cancel': said = `Stopped the turn in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'prompt.answer': said = `Answered the agent in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'site-credential.use': said = `${text(detail, 'event') === 'saved' ? 'Saved a value' : 'Filled a value'} for ${text(detail, 'origin')} through secure input`; break;
+    case 'mcp.call': said = `Called ${text(detail, 'tool')} on ${text(detail, 'connection') || 'an MCP connection'}${text(detail, 'outcome') === 'succeeded' ? '' : ` (${text(detail, 'outcome')})`}`; break;
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

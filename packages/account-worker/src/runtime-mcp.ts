@@ -64,9 +64,20 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     // Composio materializes its own credential; custom servers may answer with an OAuth challenge.
     const authProvider = connection.transport.type === 'composio' ? undefined : await mcpBackgroundAuth(env, connection.id);
     // The audit's actor is the owner: a tool call reaches here with `RuntimeIdentity` (project and workspace) only, and
-    // no turn or session principal; step 2's session principal replaces it.
+    // no turn or session principal; step 2's session principal replaces it. A finished call also writes one `mcp.call`
+    // row to the account's audit log, best effort (Q-A6): a row that cannot be written is logged and the call's
+    // outcome stands.
     const audit = async (outcome: 'started' | 'succeeded' | 'failed' | 'canceled') => {
       await connections().appendAudit({ principalId: env.ACCOUNT_ID, projectId: identity.projectId, connectionId: connection.id, machineId: null, type: 'tool-invocation', toolName: invocation?.name ?? null, outcome, message: null });
+      if (outcome === 'started') return;
+      try {
+        await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).appendAccountAudit({
+          actor: env.ACCOUNT_ID, action: 'mcp.call', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId,
+          detail: { connectionId: connection.id, connection: connection.label, tool: invocation?.name ?? null, outcome },
+        });
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'audit_append_failed', action: 'mcp.call', connectionId: connection.id, message: error instanceof Error ? error.message : String(error) }));
+      }
     };
     let observedRevision = connection.revision;
     const observe = async (status: 'ready' | 'failed' | 'sign-in-required', message: string | null, serverVersion: string | null = null) => {

@@ -1,5 +1,5 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
+import { createDeviceBinding, credentialProtocolBase64, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -12,9 +12,9 @@ import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { BROWSER_GROUP_ROWS, createRuntimeBrowserAuthority, type RuntimeBrowserAuthorityOptions } from '../src/runtime-browser.js';
 import type { SecureInputRecord } from '../src/secure-input.js';
 import { hostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
-import { browser, enrollPasskey, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
+import { browser, enrollPasskey, passkeyChallenge, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
-import type { CredentialVaultDO } from '../src/application.js';
+import { CredentialVaultDO } from '../src/application.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
 
@@ -195,13 +195,41 @@ test('a submit fills once: a second answer, an expired request and a closed ques
   expect(spaces.fill).toHaveBeenCalledOnce();
 });
 
-test('the audit names the principal a team member\'s device acts as, beside the device', async () => {
+test('the audit names the principal a team member\'s device acts as, beside the device; a fill, not a decline, reaches the account audit log', async () => {
   const person = await signedIn();
   await actAs(person.deviceId, 'principal-member-ines', 'member');
   workspace();
+  const from = new Date().toISOString();
   const declined = await request(person.vault);
   expect((await person.post({ op: 'decline', id: declined.id })).status).toBe(200);
   expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'declined', requestId: declined.id, deviceId: person.deviceId, principalId: 'principal-member-ines' });
+  // The member has no passkey of their own: the account's recovery key confirms the answer.
+  const filled = await request(person.vault);
+  const view = await passkeyChallenge(person.phone, 'secure-input.answer', [filled.id]);
+  if (!view.required) throw new Error('Step-up expected');
+  const proof = encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } });
+  expect((await page({ op: 'submit', id: filled.id, value: TYPED, save: false }, person.phone, proof)).status).toBe(200);
+  await person.vault.forwardAudit();
+  const logged = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+  expect(logged.rows.map(({ action, actor, viaDevice, projectId, workspaceId, detail }) => ({ action, actor, viaDevice, projectId, workspaceId, detail }))).toEqual([{
+    action: 'site-credential.use', actor: 'principal-member-ines', viaDevice: person.deviceId, projectId: filled.projectId, workspaceId: filled.workspaceId,
+    detail: { event: 'filled', origin: 'https://accounts.example.com', requestId: filled.id, credentialId: null },
+  }]);
+  expect(JSON.stringify(logged)).not.toContain(TYPED);
+});
+
+test('a fill and save whose site-credential.use row cannot be written still succeed, kept in the vault\'s own audit, and the failure is logged', async () => {
+  const person = await signedIn();
+  const spaces = workspace();
+  vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit').mockImplementation(() => { throw new Error('audit outbox unavailable'); });
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const origin = `https://${crypto.randomUUID()}.example`;
+  const asked = await request(person.vault, origin);
+  expect((await person.post({ op: 'submit', id: asked.id, value: TYPED, save: true })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: true } });
+  expect(spaces.fill).toHaveBeenCalledOnce();
+  expect(await person.vault.siteCredentials(origin, 'password')).toHaveLength(1);
+  expect((await person.vault.siteCredentialAudit()).map(entry => entry.event).slice(0, 2)).toEqual(['saved', 'filled']);
+  expect(logged.mock.calls.map(([line]) => String(line)).filter(line => line.includes('"event":"audit_append_failed","action":"site-credential.use"'))).toHaveLength(2);
 });
 
 test('a fill the browser refuses answers declined with why; Decline on the page declines the question', async () => {

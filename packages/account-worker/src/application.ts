@@ -1296,7 +1296,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.waitUntil(Promise.resolve().then(() => this.forwardAudit()));
   }
 
-  /** Records a change made in another object (project members and roles, in the project index), after it. */
+  /** Records a change made in another object (project members and roles, in the project index), after it, and a
+   * secure-input use (`auditSiteCredential`). */
   appendAccountAudit(change: AuditChange): void {
     this.audit(change);
   }
@@ -2412,10 +2413,21 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return row ? openVaultText(row.sealed_value, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['site-credential/v1', credentialId, owner, origin, kind])) : null;
   }
 
-  /** Every secure fill, refusal, decline and save, by request, origin, device, principal and workspace; never the value. */
+  /** Every secure fill, refusal, decline and save, by request, origin, device, principal and workspace; never the value.
+   * A fill or a save also writes a `site-credential.use` row to the account's audit log, best effort (Q-A6): a row that
+   * cannot be written is logged and the fill or save stands. */
   auditSiteCredential(entry: { event: 'filled' | 'refused' | 'declined' | 'saved'; origin: string; requestId: string; credentialId: string | null; deviceId: string; principalId: string; projectId: string; workspaceId: string; detail: string | null }): void {
     this.ctx.storage.sql.exec('INSERT INTO site_credential_audit(at, event, origin, request_id, credential_id, device_id, principal_id, project_id, workspace_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       new Date().toISOString(), entry.event, entry.origin, entry.requestId, entry.credentialId, entry.deviceId, entry.principalId, entry.projectId, entry.workspaceId, entry.detail);
+    if (entry.event !== 'filled' && entry.event !== 'saved') return;
+    try {
+      this.appendAccountAudit({
+        actor: entry.principalId, action: 'site-credential.use', subject: null, viaDevice: entry.deviceId, projectId: entry.projectId, workspaceId: entry.workspaceId,
+        detail: { event: entry.event, origin: entry.origin, requestId: entry.requestId, credentialId: entry.credentialId },
+      });
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'audit_append_failed', action: 'site-credential.use', requestId: entry.requestId, message: error instanceof Error ? error.message : String(error) }));
+    }
   }
 
   /** The newest audit entries, for the account's own review and tests. `principalId` is null on rows written before it was recorded. */
