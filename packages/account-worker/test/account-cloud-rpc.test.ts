@@ -1222,6 +1222,26 @@ describe('cloud projects and workspace relations with no machines', () => {
     } });
   });
 
+  it('checks a repository address before any project holds it: its default branch and how GitSpace reaches it', async () => {
+    const fixture = await account(['rpc.read', 'rpc.write']);
+    const client = inspectorClient(fixture);
+    network.use(
+      http.get('https://github.com/example/public.git/info/refs', () => new HttpResponse(`001e# service=git-upload-pack\n0000${'a'.repeat(40)} HEAD\0multi_ack symref=HEAD:refs/heads/trunk agent=git/github\n0000`)),
+      http.get('https://github.com/example/private.git/info/refs', () => new HttpResponse(null, { status: 401 })),
+    );
+    expect(await client.github.remoteAccess({ url: 'example/public' })).toEqual({ status: 'ok', value: { url: 'https://github.com/example/public.git', defaultBranch: 'trunk', access: { state: 'ready' } } });
+    expect(await client.github.remoteAccess({ url: 'git@github.com:example/private.git' })).toEqual({ status: 'ok', value: {
+      url: 'git@github.com:example/private.git', defaultBranch: null,
+      access: { state: 'needs-app', repository: 'example/private', organization: 'example', appName: null, bridge: null, branches: [], awaitsCopy: false },
+    } });
+    const ssh = 'git@git.example.org:acme/vault.git';
+    expect(await client.github.remoteAccess({ url: ssh })).toEqual({ status: 'ok', value: {
+      url: ssh, defaultBranch: null, access: { state: 'needs-machine', origin: ssh, bridge: null, branches: [], awaitsCopy: false },
+    } });
+    // Checking creates nothing.
+    expect(await env.USER_PROJECTS.getByName(fixture.userId).list('active')).toEqual([]);
+  });
+
   it('reports what the account runs without any machine', async () => {
     const fixture = await account(['rpc.read', 'rpc.write']);
     network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: null } })));

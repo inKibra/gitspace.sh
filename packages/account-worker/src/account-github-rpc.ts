@@ -1,12 +1,13 @@
 import { accountObject } from './account-objects.js';
-import type { GitSpaceRpcContext, VerifiedDevice } from '@gitspace/protocol';
+import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
 import {
   githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonSetContract,
-  githubProjectAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract, githubStateContract,
-  githubUninstalledDismissContract,
+  githubProjectAccessContract, githubRemoteAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract,
+  githubStateContract, githubUninstalledDismissContract,
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
+import { remoteDefaultBranch } from './cloud-project.js';
 import { settleCopiedProject } from './cloud-workspace-lifecycle.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -74,9 +75,16 @@ export function githubCloudProcedures(env: Env, requireAdministration: () => Pro
     try { return ok(await github.projectRepositoryAccess(input.projectId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read project repositories access', message: message(error) })); }
   });
+  const remoteAccess = server.implement(githubRemoteAccessContract).handler(async ({ input, errors }) => {
+    try {
+      const url = normalizeRemoteRepositoryUrl(input.url);
+      const [defaultBranch, access] = await Promise.all([remoteDefaultBranch(env, url), github.remoteAccess(url)]);
+      return ok({ url, defaultBranch, access });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'check repository access', message: message(error) })); }
+  });
   return {
     state, app: { start: startApp, rotateKey }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
     installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved }, person: { set: setPerson }, projectAccess,
-    repositoryAccess,
+    repositoryAccess, remoteAccess,
   };
 }

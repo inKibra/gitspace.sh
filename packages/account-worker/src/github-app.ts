@@ -434,11 +434,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * project's repository waits for a machine to copy it in (`awaitsCopy`).
    */
   private async repositoryAccess(project: CloudProjectSummary, repository: ProjectRepository, workspaces: CloudWorkspaceDefinition[], bridge: GitHubProjectBridge | null): Promise<GitHubProjectAccess> {
-    const origin = repository.url;
-    if (origin === null) return { state: 'ready' };
-    const github = githubRepositoryOf(origin);
+    if (repository.url === null) return { state: 'ready' };
     const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(project.id, repository.baseBranch);
-    const branches = projectBranches(repository.baseBranch, workspaces);
+    return this.originAccess(repository.url, bridge, projectBranches(repository.baseBranch, workspaces), awaitsCopy);
+  }
+
+  /** Whether the cloud reads a repository no project holds yet (in `normalizeRemoteRepositoryUrl` form), in
+   * `repositoryAccess`'s terms with no bridge, no branches, and no copy awaited. */
+  async remoteAccess(origin: string): Promise<GitHubProjectAccess> {
+    return this.originAccess(origin, null, [], false);
+  }
+
+  /** `repositoryAccess` of one origin, given its project's bridge, branches and `awaitsCopy`. */
+  private async originAccess(origin: string, bridge: GitHubProjectBridge | null, branches: string[], awaitsCopy: boolean): Promise<GitHubProjectAccess> {
+    const github = githubRepositoryOf(origin);
     if (github === null && !CLOUD_READ_REMOTE.test(origin.trim())) return { state: 'needs-machine', origin, bridge, branches, awaitsCopy };
     if (github === null || this.coverage(github) !== null || await this.publicOnGitHub(github)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
     const organization = github.slice(0, github.indexOf('/'));

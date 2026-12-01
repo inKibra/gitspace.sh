@@ -178,6 +178,11 @@ export type GitHubProjectAccess = z.infer<typeof GitHubProjectAccessSchema>;
 /** One of a project's repositories (`projectRepositories`) and whether the cloud reads it. `url` null: no origin. */
 export const GitHubRepositoryReachSchema = z.object({ id: z.string().min(1), url: z.string().min(1).nullable(), access: GitHubProjectAccessSchema });
 export type GitHubRepositoryReach = z.infer<typeof GitHubRepositoryReachSchema>;
+/** A repository no project holds yet, as project creation records it (`url`, normalized), the default branch its remote
+ * advertises (null when GitSpace cannot read it: private and uncovered, unreachable, or SSH off GitHub), and whether the
+ * cloud reads it, with no bridge or branches since no project exists. */
+export const GitHubRemoteReachSchema = z.object({ url: z.string().min(1), defaultBranch: z.string().min(1).nullable(), access: GitHubProjectAccessSchema });
+export type GitHubRemoteReach = z.infer<typeof GitHubRemoteReachSchema>;
 
 /** A browser form POST to GitHub: `action` with one hidden field `manifest`. */
 export const GitHubAppManifestFormSchema = z.object({ action: z.string().url(), manifest: z.string().min(2).max(16_384) });
@@ -186,5 +191,6 @@ export type GitHubAppManifestForm = z.infer<typeof GitHubAppManifestFormSchema>;
 export const GitHubStateCodec = wire.serializable((value): value is GitHubState => GitHubStateSchema.safeParse(value).success, { id: 'gitspace/github-state/v3', jsonSchema: GitHubStateSchema });
 export const GitHubProjectAccessCodec = wire.serializable((value): value is GitHubProjectAccess => GitHubProjectAccessSchema.safeParse(value).success, { id: 'gitspace/github-project-access/v5', jsonSchema: GitHubProjectAccessSchema });
 export const GitHubRepositoryReachCodec = wire.serializable((value): value is GitHubRepositoryReach => GitHubRepositoryReachSchema.safeParse(value).success, { id: 'gitspace/github-repository-reach/v1', jsonSchema: GitHubRepositoryReachSchema });
+export const GitHubRemoteReachCodec = wire.serializable((value): value is GitHubRemoteReach => GitHubRemoteReachSchema.safeParse(value).success, { id: 'gitspace/github-remote-reach/v1', jsonSchema: GitHubRemoteReachSchema });
 export const GitHubAppOwnerCodec = wire.serializable((value): value is GitHubAppOwner => GitHubAppOwnerSchema.safeParse(value).success, { id: 'gitspace/github-app-owner/v1', jsonSchema: GitHubAppOwnerSchema });
 export const GitHubAppManifestFormCodec = wire.serializable((value): value is GitHubAppManifestForm => GitHubAppManifestFormSchema.safeParse(value).success, { id: 'gitspace/github-app-manifest-form/v1', jsonSchema: GitHubAppManifestFormSchema });

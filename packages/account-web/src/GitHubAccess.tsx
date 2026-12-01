@@ -1,5 +1,5 @@
 import type { ProjectCopyOperation } from '@gitspace/protocol';
-import type { GitHubInstallationView, GitHubProjectAccess, GitHubProjectBridge } from '@gitspace/protocol/github';
+import type { GitHubInstallationView, GitHubProjectAccess, GitHubProjectBridge, GitHubRemoteReach } from '@gitspace/protocol/github';
 import { Badge, Button, Select, SelectContent, SelectItem, SelectTrigger, useShape } from '@gitspace/ui';
 import { Check, Clock, Copy01, LinkExternal01, Lock01, Monitor01 } from '@untitledui/icons';
 import { useState, type ReactElement, type ReactNode } from 'react';
@@ -186,6 +186,61 @@ export function RepositoryAccessCard({ access, copy, onInstall, onOpenSettings, 
     : access.state === 'needs-machine'
       ? <MachineOriginCard origin={access.origin} copy={copy} />
       : <GitHubAccessCard access={access} copy={copy} onInstall={onInstall} onOpenSettings={onOpenSettings} onAttachMachine={onAttachMachine} />;
+}
+
+/**
+ * Project creation's "Connect repositories" step: how GitSpace will reach a repository no project holds yet
+ * (`github.remoteAccess`). A private GitHub repository the App does not cover offers the App's next step in a new tab,
+ * Check again, and the machine way in (`onUseMachine`); an SSH origin off GitHub names the machine way in. Both machine
+ * ways in happen on the project page once the project exists. `onInstall` resolves to the App's install page.
+ */
+export function RemoteReachPanel({ reach, viaMachine, checking, onCheckAgain, onUseMachine, onInstall, onOpenSettings }: { reach: GitHubRemoteReach; viaMachine: boolean; checking: boolean; onCheckAgain(): void; onUseMachine(): void; onInstall(): Promise<string>; onOpenSettings(): void }): ReactElement {
+  const shape = useShape();
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const access = reach.access;
+  const install = async () => {
+    setInstalling(true);
+    setError(null);
+    try { window.open(await onInstall(), '_blank', 'noopener,noreferrer'); }
+    catch (cause) { setError(rpcErrorMessage(cause, 'Install GitHub App')); }
+    finally { setInstalling(false); }
+  };
+  const machineLine = 'Once the project exists, one of your machines that can read it (with your account SSH key) copies it in from the project page and keeps it in sync.';
+  return <section aria-label="Repository access" className={`flex flex-col gap-2 bg-surface-2 p-3 ${shape.container}`}>
+    <div className="flex items-start justify-between gap-3">
+      <span className="min-w-0 font-mono text-caption text-muted-foreground [overflow-wrap:anywhere]">{reach.url}</span>
+      {access.state === 'ready' ? <Badge variant="dot" size="compact" color="green">GitSpace Cloud</Badge>
+        : access.state === 'needs-machine' || access.state === 'awaits-copy' || viaMachine ? <Badge variant="dot" size="compact" color="gray">Needs a machine</Badge>
+          : access.state === 'requested' ? <Badge variant="dot" size="compact" color="amber">Waiting on {access.organization}</Badge>
+            : access.state === 'not-selected' ? <Badge variant="dot" size="compact" color="amber">Repository not allowed</Badge>
+              : <Badge variant="dot" size="compact" color="gray">Not connected</Badge>}
+    </div>
+    {access.state === 'ready'
+      ? <p className="text-caption text-muted-foreground">GitSpace reads it itself: it is public, or your GitHub App covers it.</p>
+      : access.state === 'needs-machine' || access.state === 'awaits-copy'
+        ? <p className="text-caption text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with your account SSH key. {machineLine}</p>
+        : viaMachine
+          ? <p className="text-caption text-muted-foreground">This repository is private, and you chose one of your machines instead of the App. {machineLine}</p>
+          : <>
+            {access.state === 'needs-app' && access.appName === null
+              ? <p className="text-caption text-muted-foreground">This repository is private, and this account has no GitHub App yet. Create it in Settings → GitHub, then install it on {access.organization}, or use one of your machines that can read the repository.</p>
+              : access.state === 'needs-app'
+                ? <p className="text-caption text-muted-foreground">This repository is private, and your GitHub App, <span className="text-foreground">{access.appName}</span>, isn't installed on {access.organization}. If you're not an owner of {access.organization}, GitHub sends your install to its owners as a request.</p>
+                : access.state === 'requested'
+                  ? <><p className="text-caption text-muted-foreground">You asked to install <span className="text-foreground">{access.appName}</span> on {access.organization}. Only an organization owner can approve it.</p><OwnerSteps appName={access.appName} organization={access.organization} repository={access.repository} /></>
+                  : <p className="text-caption text-muted-foreground"><span className="text-foreground">{access.appName}</span> is installed on {access.organization}, but only for selected repositories, and <span className="font-mono text-foreground">{access.repository.slice(access.repository.indexOf('/') + 1)}</span> isn't one of them. An owner adds it in the App's repository access.</p>}
+            <div className="flex flex-wrap gap-2">
+              {access.state === 'needs-app' && access.appName === null ? <Button variant="primary" size="compact" type="button" onClick={onOpenSettings}>Open Settings → GitHub</Button>
+                : access.state === 'needs-app' ? <Button variant="primary" size="compact" type="button" loading={installing} trailingIcon={glyph(LinkExternal01)} onClick={() => void install()}>Install on {access.organization}</Button>
+                  : access.state === 'requested' ? <CopyStepsButton text={ownerStepsText(access.appName, access.organization, access.repository)} />
+                    : <Button variant="primary" size="compact" type="button" trailingIcon={glyph(LinkExternal01)} onClick={() => window.open(githubInstallationUrl(access.installation), '_blank', 'noopener,noreferrer')}>Add {access.repository.slice(access.repository.indexOf('/') + 1)} on GitHub</Button>}
+              <Button variant="secondary" size="compact" type="button" loading={checking} onClick={onCheckAgain}>Check again</Button>
+              <Button variant="ghost" size="compact" type="button" leadingIcon={glyph(Monitor01)} onClick={onUseMachine}>Use one of my machines instead</Button>
+            </div>
+          </>}
+    {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+  </section>;
 }
 
 /** An SSH origin off GitHub waiting for its copy: one of the person's machines copies it in with the account SSH key. */

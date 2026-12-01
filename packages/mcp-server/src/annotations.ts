@@ -9,6 +9,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "github.state": { readOnlyHint: true, openWorldHint: false },
   "github.projectAccess": { readOnlyHint: true, openWorldHint: true },
   "github.repositoryAccess": { readOnlyHint: true, openWorldHint: true },
+  "github.remoteAccess": { readOnlyHint: true, openWorldHint: true },
   "runtime.snapshot": { readOnlyHint: true, openWorldHint: false },
   "runtime.answer": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "inspector.requirement.setAcceptance": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

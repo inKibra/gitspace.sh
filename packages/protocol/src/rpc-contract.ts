@@ -91,7 +91,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
-import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubProjectAccessCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
+import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1337,6 +1337,14 @@ export const githubRepositoryAccessContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string }))
   .output(wire.array(GitHubRepositoryReachCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** A repository address before any project holds it: its normalized URL, default branch, and whether the cloud reads it. */
+export const githubRemoteAccessContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ url: wire.string }))
+  .output(GitHubRemoteReachCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
@@ -2868,6 +2876,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     person: { set: githubPersonSetContract },
     projectAccess: githubProjectAccessContract,
     repositoryAccess: githubRepositoryAccessContract,
+    remoteAccess: githubRemoteAccessContract,
   },
   mcp: {
     connections: {

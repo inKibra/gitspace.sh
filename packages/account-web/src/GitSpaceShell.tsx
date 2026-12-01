@@ -58,7 +58,7 @@ import { ResourceFiles, type ResourceFile } from './resource-files.js';
 import type { WorkspaceDraftBinding, WorkspaceDraftCapture } from './workspace-draft.js';
 import { PrChips, StatusBadge } from './sidebar/parts.js';
 import { ProjectGraphsContext } from './sidebar/project-graph.js';
-import { githubRepositoryOf } from '@gitspace/protocol/github';
+import { githubRepositoryOf, type GitHubRemoteReach } from '@gitspace/protocol/github';
 import { BlockReferences, type BlockReferenceTargets } from './blocks/references.js';
 import { GuideSectionNavigation } from './chat/staging.js';
 import { anchorEntity } from './comments/CommentLayer.js';
@@ -70,6 +70,9 @@ import { GhostMainTranscript, GhostWorkspace } from './ghost/GhostEntry.js';
 import { GhostDock } from './ghost/GhostWindow.js';
 import { composeInWorkspace, finishGhostRequest, summonGhost, useGhostRequest, useGhosts, type GhostSubject } from './ghost/ghost-store.js';
 import { QuestionCardsContext } from './QuestionCards.js';
+import { RemoteReachPanel, rememberGitHubInstall } from './GitHubAccess.js';
+import { rpcClient } from './rpc-client.js';
+import { navigateProductUrl, setProductRoute } from './routes.js';
 
 /**
  * Where a space lives right now. A cloud runtime workspace lives in the cloud and reports its own status (machines are
@@ -566,24 +569,80 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
 }
 
 // ── Projects ──
+/**
+ * Create or import a project. A repository address goes through the "Connect repositories" step first: GitSpace reads
+ * the remote's default branch and how it will reach it (`github.remoteAccess`), and only then creates. A private GitHub
+ * repository the App does not cover creates once the App covers it (Check again) or the person picks the machine way in;
+ * an SSH origin off GitHub creates with the machine way in. One repository only.
+ */
 export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, error }: { open: boolean; onOpenChange(open: boolean): void; onSubmit(input: CreateProjectInput): Promise<void>; pending: boolean; error: string | null }) {
-  const [form, setForm] = useState<Record<'name' | 'baseBranch' | 'repositoryUrl', string>>({ name: '', baseBranch: '', repositoryUrl: '' });
-  const set = (key: keyof typeof form) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const [baseBranch, setBaseBranch] = useState('');
+  const [reach, setReach] = useState<{ address: string; value: GitHubRemoteReach } | null>(null);
+  const [viaMachine, setViaMachine] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const typed = address.trim();
+  // A check answers the address it was made for; editing the address asks for a new one.
+  const checked = reach !== null && reach.address === typed ? reach.value : null;
+  const branch = baseBranch.trim();
+  const check = async () => {
+    setChecking(true);
+    setCheckError(null);
+    try {
+      const result = await rpcClient.github.remoteAccess({ url: typed });
+      if (result.status === 'error') { setCheckError(rpcErrorMessage(result.error, 'Check repository')); return; }
+      setReach({ address: typed, value: result.value });
+      if (result.value.access.state === 'ready') setViaMachine(false);
+      // The remote's default branch fills the field unless the person typed another branch.
+      if (result.value.defaultBranch && (!branch || branch === reach?.value.defaultBranch)) setBaseBranch(result.value.defaultBranch);
+    } catch (cause) { setCheckError(rpcErrorMessage(cause, 'Check repository')); }
+    finally { setChecking(false); }
+  };
+  const reachable = checked !== null && (checked.access.state === 'ready' || checked.access.state === 'needs-machine' || checked.access.state === 'awaits-copy' || viaMachine);
+  const canCreate = typed === '' || (reachable && branch !== '');
+  const openGitHubSettings = () => {
+    const url = setProductRoute(new URL(window.location.href), 'settings');
+    url.searchParams.set('section', 'github');
+    onOpenChange(false);
+    navigateProductUrl(url);
+  };
   return <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
     <DialogContent>
       <DialogHeader><DialogTitle>Create or import</DialogTitle><DialogDescription>Paste a repository address to import it, or leave it empty to create a new repository.</DialogDescription></DialogHeader>
-      <form id="create-project-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (!pending) void onSubmit({ name: form.name.trim(), baseBranch: form.baseBranch.trim() || null, repositoryUrl: form.repositoryUrl.trim() || null }); }}>
+      <form id="create-project-form" className="flex flex-col gap-4" onSubmit={(event) => {
+        event.preventDefault();
+        if (pending || checking) return;
+        if (typed !== '' && checked === null) void check();
+        else if (canCreate) void onSubmit({ name: name.trim(), baseBranch: branch || null, repositoryUrl: checked?.url ?? null });
+      }}>
         <InputGroup>
-          <InputField index={0} label="Project name" placeholder="My project" value={form.name} onChange={set('name')} required autoFocus />
-          <InputField index={1} label="Repository address (optional)" placeholder="https://github.com/owner/repository" value={form.repositoryUrl} onChange={set('repositoryUrl')} />
-          <InputField index={2} label="Base branch (optional)" placeholder={form.repositoryUrl.trim() ? 'Detect repository default branch' : 'main'} value={form.baseBranch} onChange={set('baseBranch')} />
+          <InputField index={0} label="Project name" placeholder="My project" value={name} onChange={setName} required autoFocus />
+          <InputField index={1} label="Repository address (optional)" placeholder="https://github.com/owner/repository" value={address} onChange={setAddress} error={checkError ?? undefined} />
+          {typed === '' || checked !== null
+            ? <InputField index={2} label={typed === '' ? 'Base branch (optional)' : 'Base branch'} placeholder={typed === '' ? 'main' : 'The branch to import'} value={baseBranch} onChange={setBaseBranch} required={typed !== ''} />
+            : null}
         </InputGroup>
-        <p className="text-caption text-muted-foreground">Use the repository’s root URL, an SSH address, or owner/repository for GitHub. A .git suffix is optional. GitHub imports use your shared SSH key; add it to your GitHub account in Settings → Git.</p>
+        {checked === null
+          ? <p className="text-caption text-muted-foreground">Use the repository’s root URL, an SSH address, or owner/repository for GitHub. A .git suffix is optional. GitSpace checks how it reaches the repository and reads its default branch before creating the project.</p>
+          : <>
+            <RemoteReachPanel reach={checked} viaMachine={viaMachine} checking={checking} onCheckAgain={() => void check()} onUseMachine={() => setViaMachine(true)} onOpenSettings={openGitHubSettings}
+              onInstall={async () => {
+                const result = await rpcClient.github.install.start({});
+                if (result.status === 'error') throw result.error;
+                rememberGitHubInstall(null);
+                return result.value.url;
+              }} />
+            {checked.defaultBranch === null && reachable ? <p className="text-caption text-muted-foreground">GitSpace can't read this repository's default branch. Enter the branch to import.</p> : null}
+          </>}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       </form>
       <DialogFooter>
         <Button variant="secondary" type="button" disabled={pending} onClick={() => onOpenChange(false)}>Cancel</Button>
-        <Button type="submit" form="create-project-form" variant="primary" loading={pending} disabled={pending}>{pending ? 'Creating project…' : 'Create project'}</Button>
+        {typed !== '' && checked === null
+          ? <Button type="submit" form="create-project-form" variant="primary" loading={checking} disabled={checking}>{checking ? 'Checking repository…' : 'Check repository'}</Button>
+          : <Button type="submit" form="create-project-form" variant="primary" loading={pending} disabled={pending || checking || !canCreate}>{pending ? 'Creating project…' : 'Create project'}</Button>}
       </DialogFooter>
     </DialogContent>
   </Dialog>;
