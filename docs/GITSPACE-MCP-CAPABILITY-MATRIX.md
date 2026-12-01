@@ -224,7 +224,7 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `devices.list` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. Owners and Admins see every person's devices; anyone else sees only their own. |
 | `devices.revoke` | `devices.manage` | F | T | T | F | Tool | Revokes access, potentially including delegated descendants. Require devices.manage and explicit target. Anyone revokes their own devices; another person's needs an Owner or Admin, and an Owner's needs an Owner. |
 
-### people, project members, project roles and team domains
+### people, project members, project roles, team domains and invitations
 
 Every change here appends a row to the vault's account audit table. Account-scoped API clients need `account.admin` for each mutation, beside the caller's account role (TEAMS-DESIGN §3).
 
@@ -241,7 +241,10 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `projectRoles.list` | `rpc.read` | T | - | - | F | Tool | Lead, the defaults with their edits, and custom roles, each with its holders. |
 | `projectRoles.create`<br>`projectRoles.update`<br>`projectRoles.delete` | `rpc.write` + `account.admin` for clients | F | F/T/T | F/T/F | F | Tool | Owner or Admin. Lead is fixed; defaults may be edited, not deleted; a custom role is deleted only while no membership holds it. |
 | `team.domains.list` | `rpc.read` | T | - | - | F | Tool | The email domains invitations may go to. |
-| `team.domains.add`<br>`team.domains.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin. Public email providers and duplicates are refused. |
+| `team.domains.add`<br>`team.domains.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin. Public email providers and duplicates are refused. Removing a domain revokes its pending invitations; the last domain stays while any invitation is pending. |
+| `invites.list` | `rpc.read` | T | - | - | F | Tool | Owner or Admin. Invitations with email, account role, projects, status and expiry; never their links. |
+| `invites.create`<br>`invites.resend` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin; an Owner invitation needs an Owner. The caller's browser signs a delegating browser invite (at most seven days) and a `team.invite.create` step-up names it, so an MCP client cannot send one. The address must be at an allowed domain and not on the team; a removed address returns as the same principal. Returns the single-use `#join=` link; a resend's old link stops working. |
+| `invites.revoke` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Owner or Admin; an Owner invitation needs an Owner. The link stops working and the invited person leaves the team before joining. |
 
 ### deployment
 

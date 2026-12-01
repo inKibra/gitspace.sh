@@ -1,6 +1,7 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
+import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
+import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directory';
 import { createGitSpaceClient } from '@gitspace/protocol/client';
@@ -47,7 +48,8 @@ function everyCommitInCloud() {
   vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockImplementation(async (_repository, hash) => ({ hash, treeHash: hash, message: hash, author: identity, committer: identity, parents: [], authoredAt: 1, committedAt: 1 }));
 }
 
-async function account(capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'fleet.control', 'devices.manage'], kind: 'browser' | 'client' = 'browser', scope: DeviceScope = { kind: 'user' }) {
+/** An account-wide device enrolled by the root key; `canDelegate` lets it sign invitations. */
+async function account(capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'fleet.control', 'devices.manage'], kind: 'browser' | 'client' = 'browser', scope: DeviceScope = { kind: 'user' }, canDelegate = false) {
   const userId = env.ACCOUNT_ID;
   const handle = env.TENANT_ID;
   const rootKey = tenantRootPrivateKey;
@@ -55,16 +57,21 @@ async function account(capabilities: DeviceCapability[] = ['rpc.read', 'rpc.writ
   const vault = env.CREDENTIALS.getByName(userId);
   await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
   await env.USER_SETTINGS.getByName(userId).setHandle('bootstrap', 0, handle);
-  const invite = signDeviceInvite({ version: 1, userId, inviteId: crypto.randomUUID(), kind, label: null, scope, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, rootKey);
+  const invite = signDeviceInvite({ version: 1, userId, inviteId: crypto.randomUUID(), kind, label: null, scope, capabilities, canDelegate, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, rootKey);
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(browserKey)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: browserKey });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
+  return { userId, handle, vault, ...rpcSigner(binding.deviceId, browserKey) };
+}
+
+/** `/rpc` requests on the account's host, signed by the device `deviceId` holding `signingPrivateKey`. */
+function rpcSigner(deviceId: string, signingPrivateKey: Uint8Array) {
   const request = (envelope: unknown) => {
     const body = stringify(envelope);
-    const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: browserKey });
-    return new Request(`https://${handle}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature } });
+    const signature = signRpcRequest({ deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey });
+    return new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': env.ACCOUNT_ID, 'x-gitspace-device': signature } });
   };
-  return { userId, handle, vault, deviceId: binding.deviceId, signingPrivateKey: browserKey, request };
+  return { deviceId, signingPrivateKey, request };
 }
 
 const single = (path: string, input: unknown = {}) => ({ v: 1, path, input });
@@ -2122,9 +2129,10 @@ describe('project actions by project role', () => {
 describe('team management', () => {
   const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'fleet.control', 'devices.manage'];
   interface Caller { deviceId: string; signingPrivateKey: Uint8Array; request(envelope: unknown): Request }
-  /** A browser of a person with `accountRole`, mapped in the vault as an accepted invite will map it. */
-  async function person(accountRole: 'admin' | 'member') {
-    const fixture = await account(capabilities);
+  /** A browser of a person with `accountRole`, mapped in the vault as an accepted invite will map it; `canDelegate`
+   * lets it sign invitations. */
+  async function person(accountRole: 'admin' | 'member', canDelegate = false) {
+    const fixture = await account(capabilities, 'browser', { kind: 'user' }, canDelegate);
     const principalId = `p-${accountRole}-${crypto.randomUUID()}`;
     await actAs(fixture.deviceId, principalId, accountRole);
     return { ...fixture, principalId };
@@ -2291,7 +2299,7 @@ describe('team management', () => {
     expect((await call(admin, 'team.domains.add', { domain: 'not a domain' })).text).toContain('use the part after the @');
     expect(await call(member, 'team.domains.add', { domain: 'other.example' })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
     expect(await value(member, 'team.domains.list')).toMatchObject([{ domain: 'studio.crumbco.example' }]);
-    expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example' });
+    expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example', revokedInvites: 0 });
     expect((await call(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is not an allowed domain');
     expect(await audit()).toEqual([['domain.add', admin.principalId, null], ['domain.remove', env.ACCOUNT_ID, null]]);
   });
@@ -2299,5 +2307,179 @@ describe('team management', () => {
   it('refuses an Owner\'s API client team changes without account.admin', async () => {
     const client = await account(['rpc.read', 'rpc.write'], 'client');
     expect(await call(client, 'team.domains.add', { domain: 'studio.crumbco.example' })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'team.domains.add requires account-scoped account.admin' } }) });
+  });
+
+  /** A seven-day invitation link signed by `from`'s browser, as the People page signs one. */
+  const inviteLink = (from: Caller) => {
+    const issuedAt = Date.now();
+    return encodeDeviceInviteToken(signDeviceInvite({
+      version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities, canDelegate: true,
+      issuedAt, expiresAt: issuedAt + TEAM_INVITE_TTL_MS, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+    }, from.signingPrivateKey, { kind: 'device', deviceId: from.deviceId }));
+  };
+  const linkedInvite = (token: string) => {
+    const signed = decodeDeviceInviteToken(token);
+    if (!signed) throw new Error('Not an invitation token');
+    return signed;
+  };
+  /** `invites.create` with a fresh link `from` signed and the step-up naming it. */
+  const invite = async (from: Caller, input: { email: string; accountRole: string; projects?: { projectId: string; roleId: string }[] }) => {
+    const token = inviteLink(from);
+    return call(from, 'invites.create', { projects: [], ...input, invite: token }, await stepUp(from, 'team.invite.create', [linkedInvite(token).invite.inviteId]));
+  };
+  const InviteSchema = z.object({ inviteId: z.string(), principalId: z.string(), email: z.string(), accountRole: z.string(), status: z.string(), createdBy: z.string() });
+  const SentSchema = z.object({ invite: InviteSchema, link: z.string() });
+  const sent = async (from: Caller, input: { email: string; accountRole: string; projects?: { projectId: string; roleId: string }[] }) => {
+    const { text } = await invite(from, input);
+    const parsed = answered.safeParse(parse(text));
+    if (!parsed.success) throw new Error(text);
+    return SentSchema.parse(parsed.data.value);
+  };
+  /** A new browser redeeming `link`: through `/v1/devices/enroll`, or (`vaultOnly`) straight into the vault, as when the
+   * Worker stops after the vault admits the browser and before the invitation's projects are applied. */
+  const join = async (link: string, vaultOnly = false) => {
+    const signed = linkedInvite(new URLSearchParams(new URL(link).hash.slice(1)).get('join') ?? '');
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const binding = createDeviceBinding({ inviteId: signed.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Laptop', boundAt: Date.now(), signingPrivateKey: key });
+    if (vaultOnly) expect(await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite: signed, binding })).toMatchObject({ status: 'ok' });
+    else {
+      const response = await SELF.fetch(new URL('/v1/devices/enroll', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite: signed, binding }) });
+      if (response.status !== 200) return { status: response.status, text: await response.text() };
+    }
+    invalidateDeviceAuthority();
+    return { status: 200, text: '', ...rpcSigner(binding.deviceId, key) };
+  };
+  const joined = async (link: string, vaultOnly = false) => {
+    const result = await join(link, vaultOnly);
+    if (!('request' in result)) throw new Error(result.text);
+    return result;
+  };
+
+  it('lets Owners and Admins invite an address at an allowed domain, an Owner only by an Owner, into projects they may add people to', async () => {
+    const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin', true);
+    const member = await person('member', true);
+    const audit = await auditFrom();
+    expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('Add an allowed email domain first');
+    await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+    expect(await invite(member, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'owner' })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }] })).text).toContain('join it first');
+    expect((await invite(owner, { email: 'ada@other.example', accountRole: 'member' })).text).toContain('@other.example isn’t an allowed email domain');
+    expect((await invite(owner, { email: 'ada@gmail.com', accountRole: 'member' })).text).toContain('@gmail.com isn’t an allowed email domain');
+    expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'custom-gone' }] })).text).toContain('Project role custom-gone does not exist');
+    expect((await invite(owner, { email: 'grace@studio.crumbco.example', accountRole: 'owner', projects: [{ projectId, roleId: 'engineer' }] })).text).toContain('an Owner invitation names no projects');
+    // The link takes the inviter's passkey, naming exactly that link.
+    const token = inviteLink(owner);
+    const create = { email: 'Ada@Studio.Crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }], invite: token };
+    expect((await call(owner, 'invites.create', create)).text).toContain('to confirm this');
+    expect((await call(owner, 'invites.create', create, await stepUp(owner, 'team.invite.create', [crypto.randomUUID()]))).text).toContain('issued for another action');
+    const ada = SentSchema.parse(await value(owner, 'invites.create', create, await stepUp(owner, 'team.invite.create', [linkedInvite(token).invite.inviteId])));
+    expect(ada).toEqual({ link: `${new URL('/', env.ACCOUNT_URL).href}#join=${token}`, invite: { inviteId: linkedInvite(token).invite.inviteId, principalId: expect.stringMatching(/^p-/u), email: 'ada@studio.crumbco.example', accountRole: 'member', status: 'pending', createdBy: env.ACCOUNT_ID } });
+    expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'admin' })).text).toContain('ada@studio.crumbco.example already has a pending invitation: resend it instead');
+    const grace = await sent(owner, { email: 'grace@studio.crumbco.example', accountRole: 'owner' });
+    expect(PeopleSchema.parse(await value(owner, 'people.list'))).toEqual(expect.arrayContaining([
+      expect.objectContaining({ principalId: ada.invite.principalId, accountRole: 'member', status: 'invited' }),
+      expect.objectContaining({ principalId: grace.invite.principalId, accountRole: 'owner', status: 'invited' }),
+    ]));
+    expect((await call(member, 'invites.list')).status).toBe(403);
+    expect(z.array(InviteSchema).parse(await value(admin, 'invites.list')).map((entry) => entry.email)).toEqual(['grace@studio.crumbco.example', 'ada@studio.crumbco.example']);
+    await joined(ada.link);
+    expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('ada@studio.crumbco.example is already on the team');
+    expect(await audit()).toEqual([
+      ['domain.add', env.ACCOUNT_ID, null],
+      ['invite.create', env.ACCOUNT_ID, ada.invite.principalId],
+      ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
+      ['project.member.add', env.ACCOUNT_ID, ada.invite.principalId],
+    ]);
+  });
+
+  it('resends a link, refusing the old one; revokes an invitation; only an Owner resends or revokes an Owner invitation', async () => {
+    const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+    const admin = await person('admin', true);
+    await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+    const audit = await auditFrom();
+    const first = await sent(admin, { email: 'ada@studio.crumbco.example', accountRole: 'member' });
+    const token = inviteLink(admin);
+    const nextId = linkedInvite(token).invite.inviteId;
+    expect((await call(admin, 'invites.resend', { inviteId: first.invite.inviteId, invite: token })).text).toContain('to confirm this');
+    const second = SentSchema.parse(await value(admin, 'invites.resend', { inviteId: first.invite.inviteId, invite: token }, await stepUp(admin, 'team.invite.create', [nextId])));
+    expect(second.invite).toEqual({ ...first.invite, inviteId: nextId, createdBy: admin.principalId });
+    expect(z.array(InviteSchema).parse(await value(owner, 'invites.list')).map((entry) => entry.inviteId)).toEqual([nextId]);
+    expect((await join(first.link)).text).toContain('DEVICE_INVITE_CANCELLED');
+
+    const grace = await sent(owner, { email: 'grace@studio.crumbco.example', accountRole: 'owner' });
+    expect((await call(admin, 'invites.revoke', { inviteId: grace.invite.inviteId })).text).toContain('Your account role (Admin) can\'t change Owners');
+    const graceToken = inviteLink(admin);
+    expect((await call(admin, 'invites.resend', { inviteId: grace.invite.inviteId, invite: graceToken }, await stepUp(admin, 'team.invite.create', [linkedInvite(graceToken).invite.inviteId]))).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect(await value(owner, 'invites.revoke', { inviteId: grace.invite.inviteId })).toMatchObject({ inviteId: grace.invite.inviteId, status: 'revoked' });
+    expect((await call(owner, 'invites.revoke', { inviteId: grace.invite.inviteId })).text).toContain('This invitation was already revoked');
+    expect(PeopleSchema.parse(await value(owner, 'people.list'))).toContainEqual(expect.objectContaining({ principalId: grace.invite.principalId, status: 'removed' }));
+    expect((await join(grace.link)).text).toContain('DEVICE_INVITE_CANCELLED');
+
+    expect((await join(second.link)).status).toBe(200);
+    expect(await audit()).toEqual([
+      ['invite.create', admin.principalId, first.invite.principalId],
+      ['invite.resend', admin.principalId, first.invite.principalId],
+      ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
+      ['invite.revoke', env.ACCOUNT_ID, grace.invite.principalId],
+    ]);
+  });
+
+  it('puts a person who joins in the invitation\'s projects once with onboarding done, and finishes an interrupted join on their next request', async () => {
+    const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+    const audit = await auditFrom();
+    const membersOf = async () => z.array(z.object({ principalId: z.string(), roleId: z.string(), addedBy: z.string().nullable() })).parse(await value(owner, 'projects.members.list', { projectId })).slice(1);
+    const projectsOf = async (caller: Caller, principalId: string) => z.object({ projects: z.array(z.object({ projectId: z.string(), roleId: z.string() })) }).parse(await value(caller, 'people.get', { principalId })).projects;
+    const applied = (inviteId: string) => runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql
+      .exec<{ memberships_applied: number }>('SELECT memberships_applied FROM team_invites WHERE invite_id = ?', inviteId).one().memberships_applied);
+
+    const ada = await sent(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }] });
+    const adaBrowser = await joined(ada.link);
+    expect(await membersOf()).toEqual([{ principalId: ada.invite.principalId, roleId: 'engineer', addedBy: env.ACCOUNT_ID }]);
+    expect((await env.USER_SETTINGS.getByName(ada.invite.principalId).get('test')).onboardingComplete).toBe(true);
+    expect(await applied(ada.invite.inviteId)).toBe(1);
+    // Applied once: taken out of the project, they are not put back.
+    await value(owner, 'projects.members.remove', { projectId, principalId: ada.invite.principalId });
+    expect(await projectsOf(adaBrowser, ada.invite.principalId)).toEqual([]);
+
+    const grace = await sent(owner, { email: 'grace@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'viewer' }] });
+    const graceBrowser = await joined(grace.link, true);
+    expect(await membersOf()).toEqual([]);
+    expect(await applied(grace.invite.inviteId)).toBe(0);
+    expect(await projectsOf(graceBrowser, grace.invite.principalId)).toEqual([{ projectId, roleId: 'viewer' }]);
+    expect(await applied(grace.invite.inviteId)).toBe(1);
+    expect((await env.USER_SETTINGS.getByName(grace.invite.principalId).get('test')).onboardingComplete).toBe(true);
+    expect(await projectsOf(graceBrowser, grace.invite.principalId)).toEqual([{ projectId, roleId: 'viewer' }]);
+    expect(await audit()).toEqual([
+      ['invite.create', env.ACCOUNT_ID, ada.invite.principalId],
+      ['project.member.add', env.ACCOUNT_ID, ada.invite.principalId],
+      ['project.member.remove', env.ACCOUNT_ID, ada.invite.principalId],
+      ['invite.create', env.ACCOUNT_ID, grace.invite.principalId],
+      ['project.member.add', env.ACCOUNT_ID, grace.invite.principalId],
+    ]);
+  });
+
+  it('revokes a domain\'s pending invitations when it is removed, and keeps the last domain while any invitation is pending', async () => {
+    const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+    await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+    await value(owner, 'team.domains.add', { domain: 'labs.crumbco.example' });
+    const ada = await sent(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' });
+    const lin = await sent(owner, { email: 'lin@labs.crumbco.example', accountRole: 'member' });
+    const audit = await auditFrom();
+    expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example', revokedInvites: 1 });
+    expect(z.array(InviteSchema).parse(await value(owner, 'invites.list')).map((entry) => [entry.email, entry.status])).toEqual([['lin@labs.crumbco.example', 'pending'], ['ada@studio.crumbco.example', 'revoked']]);
+    expect((await join(ada.link)).text).toContain('DEVICE_INVITE_CANCELLED');
+    expect((await call(owner, 'team.domains.remove', { domain: 'labs.crumbco.example' })).text).toContain('@labs.crumbco.example is the last allowed domain and 1 invitation is pending: revoke it first');
+    await value(owner, 'invites.revoke', { inviteId: lin.invite.inviteId });
+    expect(await value(owner, 'team.domains.remove', { domain: 'labs.crumbco.example' })).toEqual({ domain: 'labs.crumbco.example', revokedInvites: 0 });
+    expect(await audit()).toEqual([
+      ['domain.remove', env.ACCOUNT_ID, null],
+      ['invite.revoke', env.ACCOUNT_ID, lin.invite.principalId],
+      ['domain.remove', env.ACCOUNT_ID, null],
+    ]);
   });
 });

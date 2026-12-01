@@ -1862,10 +1862,59 @@ export const addAllowedDomainContract = gitspaceRpc
   .output(AllowedDomainCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Revokes the domain's pending invitations (`revokedInvites`: how many). The last domain stays while any invitation is
+ * pending. */
 export const removeAllowedDomainContract = gitspaceRpc
   .procedure()
   .input(wire.object({ domain: wire.string }))
-  .output(wire.object({ domain: wire.string }))
+  .output(wire.object({ domain: wire.string, revokedInvites: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A project an invitation puts its person in once they join, as `roleId`. */
+const InviteProjectCodec = wire.object({ projectId: wire.string, roleId: wire.string });
+/** A team invitation (TEAMS-DESIGN §1): who it is for, as what, and the projects they join with it. `principalId`: the
+ * person it admits, new or, for an address that was on the team before, the same person again. `createdBy`: who sent
+ * its current link. */
+export const TeamInviteCodec = wire.object({
+  inviteId: wire.string,
+  principalId: wire.string,
+  email: wire.string,
+  accountRole: AccountRoleCodec,
+  projects: wire.array(InviteProjectCodec),
+  status: wire.enum(['pending', 'accepted', 'revoked', 'expired']),
+  createdBy: wire.string,
+  createdAt: wire.string,
+  expiresAt: wire.string,
+});
+export type TeamInvite = InputOf<typeof TeamInviteCodec>;
+/** An invitation with its link, `https://<account host>/#join=<token>`. The link is the credential: only its creation and
+ * its resend answer it. */
+const SentTeamInviteCodec = wire.object({ invite: TeamInviteCodec, link: wire.string });
+export const listTeamInvitesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(TeamInviteCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** `invite`: the browser invitation the caller's browser signed (`encodeDeviceInviteToken`), a delegating, account-wide
+ * browser invite living at most `TEAM_INVITE_TTL_MS`. Takes a `team.invite.create` step-up naming its invite id. */
+export const createTeamInviteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ email: wire.string, accountRole: AccountRoleCodec, projects: wire.array(InviteProjectCodec), invite: wire.string }))
+  .output(SentTeamInviteCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A new link for a pending or expired invitation, signed as for `create`; the old link stops working. */
+export const resendTeamInviteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ inviteId: wire.string, invite: wire.string }))
+  .output(SentTeamInviteCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const revokeTeamInviteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ inviteId: wire.string }))
+  .output(TeamInviteCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** `models`: the profile's chat models; `imageModels`: its image models and `decisionModels` its classifier models
@@ -3017,6 +3066,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
+  invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract },
   secrets: {
     list: listProjectSecretsContract,

@@ -12,6 +12,9 @@ import type { CredentialVaultDO } from '../src/index.js';
 import { softwareAuthenticator, type CeremonyOptions, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import { answerSchema, browser, enrollPasskey as enroll, passkeyChallenge as challenge, passkeyPost as post, passkeyProof, RP, vault } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
+import { actAs } from './principals.js';
+import { invalidateDeviceAuthority } from '../src/device-authority.js';
+import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
 
 describe('passkey enrollment', () => {
   it('enrolls the first passkey from a full-access browser, lists it, and needs a step-up from it for the next', async () => {
@@ -222,6 +225,46 @@ describe('passkey sign-in', () => {
     await setPrincipal(member);
     const memberDevice = await signedIn();
     expect((await rows()).devices).toEqual([{ device_id: memberDevice, principal_id: member }]);
+  });
+
+  it('lets a person who joined by invitation enroll their first passkey and sign in with it, so revoking the inviter\'s browser leaves them signed in', async () => {
+    const laptop = await browser();
+    expect((await enroll(laptop, await softwareAuthenticator())).status).toBe(200);
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-admin-ledger', 'admin');
+    await vault().addAllowedDomain({ domain: 'studio.crumbco.example', actor: env.ACCOUNT_ID });
+    const issuedAt = Date.now();
+    const invite = signDeviceInvite({
+      version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: [...BROWSER_GRANT_CAPABILITIES], canDelegate: true,
+      issuedAt, expiresAt: issuedAt + TEAM_INVITE_TTL_MS, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+    }, admin.key, { kind: 'device', deviceId: admin.deviceId });
+    const view = await challenge(admin, 'team.invite.create', [invite.invite.inviteId]);
+    if (!view.required) throw new Error('Step-up expected');
+    const stepUp = encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), rootKey)) } });
+    const created = await vault().createTeamInvite({ invite, email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [], actor: { principalId: 'p-admin-ledger', deviceId: admin.deviceId, stepUp } });
+    if (created.status !== 'ok') throw new Error(created.error.message);
+    const { principalId } = created.value;
+    // The link admits a first browser, whose grant rests on the inviter's.
+    const firstKey = crypto.getRandomValues(new Uint8Array(32));
+    const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(firstKey)), label: 'Laptop', boundAt: Date.now(), signingPrivateKey: firstKey });
+    expect((await SELF.fetch(new URL('/v1/devices/enroll', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite, binding }) })).status).toBe(200);
+    const first = { deviceId: binding.deviceId, key: firstKey };
+    // Their first passkey needs no step-up, though the account has the Owner's.
+    const adaKey = await softwareAuthenticator();
+    expect(await enroll(first, adaKey)).toMatchObject({ status: 200, json: { value: { credentialId: adaKey.credentialId } } });
+    // Signing in with it admits a browser on the passkey alone.
+    const phoneKey = crypto.getRandomValues(new Uint8Array(32));
+    const signedIn = await signIn(adaKey, await signInOptions(phoneKey), phoneKey);
+    expect(signedIn.status).toBe(200);
+    const phone = { deviceId: z.object({ deviceId: z.string() }).parse(signedIn.json.value).deviceId, key: phoneKey };
+    expect((await vault().listDeviceGrants()).find((record) => record.binding.deviceId === phone.deviceId)?.invite.issuer).toMatchObject({ kind: 'passkey', credentialId: adaKey.credentialId });
+    expect(await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql
+      .exec<{ principal_id: string }>('SELECT principal_id FROM device_principal WHERE device_id = ?', phone.deviceId).one().principal_id)).toBe(principalId);
+    // The inviter's browser is revoked: the first browser goes with it, the passkey's stays signed in as the person.
+    expect(await vault().revokeDeviceGrant(admin.deviceId)).toMatchObject({ status: 'ok' });
+    invalidateDeviceAuthority();
+    expect(await post(first, 'list', {})).toMatchObject({ status: 403, json: { error: { code: 'RPC_DEVICE_UNKNOWN' } } });
+    expect(await post(phone, 'list', {})).toMatchObject({ status: 200, json: { value: { passkeys: [{ credentialId: adaKey.credentialId }] } } });
   });
 });
 

@@ -598,6 +598,23 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.broadcastDirectory();
   }
 
+  /** Puts a person who joined through an invitation in its projects, `addedBy` its sender. A project deleted since, or
+   * whose role no longer exists, is skipped, and a project they are already in keeps their role there, so applying the
+   * same invitation again changes nothing. Answers the memberships it added. */
+  joinInvitedProjects(input: { principalId: string; addedBy: string; projects: readonly { projectId: string; roleId: string }[] }): { projectId: string; roleId: string }[] {
+    const { sql } = this.ctx.storage;
+    const before = new Set(this.memberships(input.principalId).keys());
+    const added = this.ctx.storage.transactionSync(() => input.projects.filter((project) => sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', project.projectId).toArray().length
+      && (DEFAULT_ROLES.has(project.roleId) || sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', project.roleId).toArray().length)
+      && sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,'direct',?,?)
+        ON CONFLICT(project_id,principal_id) DO NOTHING`, project.projectId, input.principalId, project.roleId, input.addedBy, new Date().toISOString()).rowsWritten > 0));
+    if (added.length > 0) {
+      this.resendMemberships(input.principalId, before);
+      this.broadcastDirectory();
+    }
+    return added;
+  }
+
   /** Takes a principal out of a project; their open tabs drop it. False when they were not in it. */
   removeProjectMember(projectId: string, principalId: string): boolean {
     const before = new Set(this.memberships(principalId).keys());

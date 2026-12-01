@@ -425,6 +425,8 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'team.account-role.set',
   /** Remove an Owner from the account; target: their principal id. */
   'team.person.remove',
+  /** Create or resend a team invitation, whose link admits a browser as a new person; target: the link's invite id. */
+  'team.invite.create',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;
@@ -576,7 +578,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove'].includes(path)) return 'account.admin';
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
   return null;

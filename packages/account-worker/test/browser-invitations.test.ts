@@ -2,14 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, verifyDeviceGrantRecord,
+  BROWSER_GRANT_CAPABILITIES, createDeviceBinding, credentialProtocolBase64, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, verifyDeviceGrantRecord,
   type DeviceInvite, type SignedDeviceInvite,
 } from '@gitspace/protocol';
+import { TEAM_INVITE_TTL_MS, type AccountRole } from '@gitspace/protocol/teams';
 import type { CredentialVaultDO } from '../src/index.js';
 import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
+import { answerSchema, browser, passkeyChallenge, passkeyPost, vault, type TestBrowser } from './fixtures/passkeys.js';
+import { actAs } from './principals.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -237,5 +240,162 @@ describe('registered browser invitations', () => {
     invalidateDeviceAuthority();
     expect(await (await SELF.fetch(signedRequest(owner, 'cancel', { inviteId: suspended.invite.inviteId }))).json()).toMatchObject({ error: { code: 'ACCOUNT_UNAVAILABLE' } });
     expect(await (await redeem(suspended)).json()).toMatchObject({ error: { code: 'ACCOUNT_UNAVAILABLE' } });
+  });
+});
+
+describe('team invitations', () => {
+  const DOMAIN = 'studio.crumbco.example';
+  /** A seven-day invitation link signed by `from`'s browser, as the People page signs one. */
+  const link = (from: TestBrowser, overrides: Partial<DeviceInvite> = {}): SignedDeviceInvite => {
+    const issuedAt = Date.now();
+    return signDeviceInvite({
+      version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: [...BROWSER_GRANT_CAPABILITIES],
+      canDelegate: true, issuedAt, expiresAt: issuedAt + TEAM_INVITE_TTL_MS, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL, ...overrides,
+    }, from.key, { kind: 'device', deviceId: from.deviceId });
+  };
+  /** The recovery key's `team.invite.create` step-up for `inviteId`, issued to `from`'s browser. */
+  const stepUp = async (from: TestBrowser, inviteId: string): Promise<string> => {
+    const view = await passkeyChallenge(from, 'team.invite.create', [inviteId]);
+    if (!view.required) throw new Error('Step-up expected');
+    return encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), rootKey)) } });
+  };
+  /** Registers an invitation as `from`'s browser acting as `principalId`, with the step-up its link needs. */
+  const create = async (from: TestBrowser, principalId: string, input: { email: string; accountRole?: AccountRole; invite?: SignedDeviceInvite }) => {
+    const invite = input.invite ?? link(from);
+    return vault().createTeamInvite({ invite, email: input.email, accountRole: input.accountRole ?? 'member', projects: [], actor: { principalId, deviceId: from.deviceId, stepUp: await stepUp(from, invite.invite.inviteId) } });
+  };
+  const created = async (from: TestBrowser, principalId: string, input: { email: string; accountRole?: AccountRole; invite?: SignedDeviceInvite }) => {
+    const result = await create(from, principalId, input);
+    if (result.status !== 'ok') throw new Error(result.error.message);
+    return result.value;
+  };
+  /** A new browser redeeming the link, as the join page does. */
+  const join = async (invite: SignedDeviceInvite) => {
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Laptop', boundAt: Date.now(), signingPrivateKey: key });
+    const response = await SELF.fetch(new URL('/v1/devices/enroll', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite, binding }) });
+    return { status: response.status, json: answerSchema.parse(await response.json()), browser: { deviceId: binding.deviceId, key } };
+  };
+  /** The join page's read of an invitation, from client address `client`. */
+  const preview = async (inviteId: string, client = crypto.randomUUID()) => {
+    const response = await SELF.fetch(new URL(`/v1/team-invites/${inviteId}`, env.ACCOUNT_URL), { headers: { 'cf-connecting-ip': client } });
+    return { status: response.status, retryAfter: response.headers.get('retry-after'), json: answerSchema.parse(await response.json()) };
+  };
+  const principalOf = (deviceId: string) => runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql
+    .exec<{ principal_id: string }>('SELECT principal_id FROM device_principal WHERE device_id = ?', deviceId).toArray()[0]?.principal_id ?? null);
+  const owner = (from: TestBrowser) => ({ principalId: env.ACCOUNT_ID, deviceId: from.deviceId, stepUp: null });
+
+  it('registers a seven-day link for a new person, admits one browser as that person, and shows the join page whom it is for', async () => {
+    await browser();
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-admin-ledger', 'admin');
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    const email = `ada@${DOMAIN}`;
+    expect(await create(admin, 'p-admin-ledger', { email, invite: link(admin, { expiresAt: Date.now() + TEAM_INVITE_TTL_MS + 60_000 }) })).toMatchObject({ error: { message: 'Browser invitation lifetime must not exceed seven days' } });
+    expect(await create(admin, 'p-admin-ledger', { email, invite: link(admin, { canDelegate: false }) })).toMatchObject({ error: { message: expect.stringContaining('must let its browser enroll a passkey') } });
+    expect(await create(admin, 'p-admin-ledger', { email, invite: link(await browser()) })).toMatchObject({ error: { code: 'INVALID_DEVICE_INVITE' } });
+
+    const invite = link(admin);
+    const { inviteId } = invite.invite;
+    const value = await created(admin, 'p-admin-ledger', { email: `Ada@${DOMAIN.toUpperCase()}`, invite });
+    expect(value).toEqual({
+      inviteId, principalId: expect.stringMatching(/^p-/u), email, accountRole: 'member', projects: [], status: 'pending', createdBy: 'p-admin-ledger',
+      createdAt: expect.any(String), expiresAt: new Date(invite.invite.expiresAt).toISOString(),
+    });
+    expect(await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql
+      .exec<{ principal_id: string }>('SELECT principal_id FROM browser_invitations WHERE invite_id = ?', inviteId).one().principal_id)).toBe(value.principalId);
+    expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: value.principalId, email, accountRole: 'member', status: 'invited' }));
+    expect(await preview(inviteId)).toMatchObject({ status: 200, json: { status: 'ok', value: { team: env.TENANT_ID, email, accountRole: 'member', inviter: 'p-admin-ledger', status: 'pending', expiresAt: value.expiresAt } } });
+
+    const joined = await join(invite);
+    expect(joined).toMatchObject({ status: 200, json: { status: 'ok' } });
+    expect(await principalOf(joined.browser.deviceId)).toBe(value.principalId);
+    expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: value.principalId, status: 'active' }));
+    expect((await passkeyPost(joined.browser, 'list', {})).status).toBe(200);
+    expect(await join(invite)).toMatchObject({ status: 400, json: { error: { code: 'DEVICE_INVITE_USED' } } });
+    expect((await preview(inviteId)).json).toMatchObject({ value: { status: 'accepted' } });
+    expect(await preview(crypto.randomUUID())).toMatchObject({ status: 404, json: { error: { code: 'TEAM_INVITE_NOT_FOUND' } } });
+  });
+
+  it('refuses a revoked or expired link; an expired invitation holds no address', async () => {
+    const laptop = await browser();
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    const revoked = link(laptop);
+    const ada = await created(laptop, env.ACCOUNT_ID, { email: `ada@${DOMAIN}`, invite: revoked });
+    expect(await vault().revokeTeamInvite({ inviteId: ada.inviteId, actor: owner(laptop) })).toMatchObject({ status: 'ok', value: { status: 'revoked' } });
+    expect(await join(revoked)).toMatchObject({ status: 400, json: { error: { code: 'DEVICE_INVITE_CANCELLED' } } });
+    expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: ada.principalId, status: 'removed' }));
+
+    const lapsed = link(laptop);
+    const grace = await created(laptop, env.ACCOUNT_ID, { email: `grace@${DOMAIN}`, invite: lapsed });
+    await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => {
+      state.storage.sql.exec('UPDATE browser_invitations SET expires_at = ? WHERE invite_id = ?', Date.now() - 1, grace.inviteId);
+    });
+    expect(await join(lapsed)).toMatchObject({ status: 400, json: { error: { code: 'DEVICE_INVITE_EXPIRED' } } });
+    expect((await preview(grace.inviteId)).json).toMatchObject({ value: { status: 'expired' } });
+    const again = await created(laptop, env.ACCOUNT_ID, { email: `grace@${DOMAIN}` });
+    expect(again.principalId).toBe(grace.principalId);
+    expect((await vault().teamInvites()).filter((entry) => entry.principalId === grace.principalId).map((entry) => [entry.inviteId, entry.status])).toEqual([[again.inviteId, 'pending']]);
+  });
+
+  it('refuses an address outside the allowed domains or already on the team, an Owner invitation from an Admin, and a link without its step-up', async () => {
+    const laptop = await browser();
+    const admin = await browser();
+    await actAs(admin.deviceId, 'p-admin-ledger', 'admin');
+    const email = `ada@${DOMAIN}`;
+    expect(await create(laptop, env.ACCOUNT_ID, { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: 'Add an allowed email domain first: invitations go only to addresses at allowed domains' } });
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com isn’t an allowed email domain: an Owner or Admin adds it first' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '“ada” isn’t an email address' } });
+    expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your account role (Admin) can\'t change Owners' } });
+    const invite = link(laptop);
+    expect(await vault().createTeamInvite({ invite, email, accountRole: 'owner', projects: [], actor: owner(laptop) })).toMatchObject({ error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
+    expect(await vault().teamInvites()).toEqual([]);
+    const ada = await created(laptop, env.ACCOUNT_ID, { email, accountRole: 'owner', invite });
+    expect(ada).toMatchObject({ accountRole: 'owner', status: 'pending' });
+    expect(await create(admin, 'p-admin-ledger', { email: email.toUpperCase() })).toMatchObject({ error: { code: 'INVITE_EMAIL_TAKEN', message: `${email} already has a pending invitation: resend it instead` } });
+    expect((await join(invite)).status).toBe(200);
+    expect(await create(admin, 'p-admin-ledger', { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_TAKEN', message: `${email} is already on the team` } });
+  });
+
+  it('replaces the link on a resend, cancels a removed person\'s invitation, and invites a returning address back as the same person', async () => {
+    const laptop = await browser();
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    const email = `ada@${DOMAIN}`;
+    const first = link(laptop);
+    const ada = await created(laptop, env.ACCOUNT_ID, { email, invite: first });
+    const second = link(laptop);
+    expect(await vault().resendTeamInvite({ inviteId: ada.inviteId, invite: second, actor: { ...owner(laptop), stepUp: await stepUp(laptop, second.invite.inviteId) } }))
+      .toMatchObject({ status: 'ok', value: { inviteId: second.invite.inviteId, principalId: ada.principalId, status: 'pending' } });
+    expect(await join(first)).toMatchObject({ status: 400, json: { error: { code: 'DEVICE_INVITE_CANCELLED' } } });
+    expect((await preview(ada.inviteId)).status).toBe(404);
+
+    // Removing the invited person cancels their invitation.
+    expect(await vault().removePrincipal({ principalId: ada.principalId, actor: owner(laptop) })).toMatchObject({ status: 'ok' });
+    expect((await vault().teamInvites()).map((entry) => [entry.inviteId, entry.status])).toEqual([[second.invite.inviteId, 'revoked']]);
+    expect(await join(second)).toMatchObject({ status: 400, json: { error: { code: 'DEVICE_INVITE_CANCELLED' } } });
+
+    // Invited again, the address is the same person; once more after they joined and were removed.
+    const third = link(laptop);
+    expect(await created(laptop, env.ACCOUNT_ID, { email, invite: third })).toMatchObject({ principalId: ada.principalId, status: 'pending' });
+    expect((await vault().teamInvites()).map((entry) => entry.inviteId)).toEqual([third.invite.inviteId]);
+    const joined = await join(third);
+    expect(await principalOf(joined.browser.deviceId)).toBe(ada.principalId);
+    expect(await vault().removePrincipal({ principalId: ada.principalId, actor: owner(laptop) })).toMatchObject({ status: 'ok', value: { revokedDevices: 1 } });
+    const fourth = link(laptop);
+    expect(await created(laptop, env.ACCOUNT_ID, { email, invite: fourth })).toMatchObject({ principalId: ada.principalId });
+    const rejoined = await join(fourth);
+    expect(await principalOf(rejoined.browser.deviceId)).toBe(ada.principalId);
+    expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: ada.principalId, status: 'active' }));
+  });
+
+  it('answers each client at most twenty invitation reads a minute', async () => {
+    const laptop = await browser();
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    const { inviteId } = await created(laptop, env.ACCOUNT_ID, { email: `ada@${DOMAIN}` });
+    const client = `client-${crypto.randomUUID()}`;
+    for (let read = 0; read < 20; read += 1) expect((await preview(inviteId, client)).status).toBe(200);
+    expect(await preview(inviteId, client)).toMatchObject({ status: 429, retryAfter: expect.stringMatching(/^\d+$/u), json: { error: { code: 'RATE_LIMITED' } } });
+    expect((await preview(inviteId)).status).toBe(200);
   });
 });

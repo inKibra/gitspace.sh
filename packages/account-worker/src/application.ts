@@ -144,8 +144,9 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { accountChangeNeedsStepUp, allowedDomainRefusal, isAccountRole, lastOwnerRefusal, whyChangeAccountRole, type AccountRole } from '@gitspace/protocol/teams';
-import type { AllowedDomain, PersonView } from '@gitspace/protocol/rpc-contract';
+import { accountChangeNeedsStepUp, allowedDomainRefusal, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, type AccountRole } from '@gitspace/protocol/teams';
+import type { AllowedDomain, PersonView, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
@@ -342,10 +343,54 @@ export interface AccountAuditEntry {
   actor: string;
   kind: 'person.role' | 'person.remove' | 'domain.add' | 'domain.remove'
     | 'project.member.add' | 'project.member.role' | 'project.member.remove' | 'project.member.join'
-    | 'project-role.create' | 'project-role.update' | 'project-role.delete';
+    | 'project-role.create' | 'project-role.update' | 'project-role.delete'
+    | 'invite.create' | 'invite.resend' | 'invite.revoke';
   subject: string | null;
   detail: Readonly<Record<string, string | readonly string[] | null>>;
 }
+
+/** A project an invitation puts its person in, as `roleId`. */
+export interface InviteProject {
+  projectId: string;
+  roleId: string;
+}
+
+/** An accepted invitation whose projects and onboarding are not yet applied; `createdBy` added the person. */
+export interface TeamJoin {
+  inviteId: string;
+  principalId: string;
+  createdBy: string;
+  projects: InviteProject[];
+}
+
+/** What the join page shows before redeeming: whom an invitation is for, as what, and from whom. `inviter`: the
+ * sender's name in the vault, null when it has none. */
+export interface TeamInvitePreview {
+  email: string;
+  accountRole: AccountRole;
+  inviter: { principalId: string; name: string | null };
+  status: TeamInvite['status'];
+  expiresAt: string;
+}
+
+interface TeamInviteRow extends Record<string, SqlStorageValue> {
+  invite_id: string;
+  principal_id: string;
+  email: string;
+  account_role: string;
+  projects_json: string;
+  status: BrowserInvitationRow['status'];
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+}
+
+/** A team invitation's status is its browser invitation's. */
+const TEAM_INVITE_STATUS: Readonly<Record<BrowserInvitationRow['status'], TeamInvite['status']>> = { pending: 'pending', redeemed: 'accepted', cancelled: 'revoked', expired: 'expired' };
+const INVITE_PROJECTS = z.array(z.strictObject({ projectId: z.string(), roleId: z.string() }));
+/** Public invitation lookups each client may make per window. */
+const INVITE_LOOKUPS_PER_WINDOW = 20;
+const INVITE_LOOKUP_WINDOW_MS = 60_000;
 
 interface MachineRow extends Record<string, SqlStorageValue> {
   machine_id: string;
@@ -508,6 +553,14 @@ function publicError(code: string, message: string, retryAfterMs?: number): Cred
   return { status: 'error', error: { code, message, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) } };
 }
 
+function teamInviteView(row: TeamInviteRow): TeamInvite {
+  return {
+    inviteId: row.invite_id, principalId: row.principal_id, email: row.email, accountRole: z.enum(['owner', 'admin', 'member']).parse(row.account_role),
+    projects: INVITE_PROJECTS.parse(JSON.parse(row.projects_json)), status: TEAM_INVITE_STATUS[row.status], createdBy: row.created_by,
+    createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
+  };
+}
+
 export class CredentialVaultDO extends BudgetedDurableObject {
   private inferenceMigration: Promise<InferenceState> | null = null;
   private readonly inferenceChanges: LiveChanges;
@@ -517,6 +570,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Refreshes in flight, one per credential; see `singleFlight`. */
   private readonly profileRefreshes = new Map<string, Promise<void>>();
   private readonly legacyRefreshes = new Map<string, Promise<StoredVaultOAuthCredential>>();
+  /** Public invitation lookups per client in the current window (`teamInvitePreview`). */
+  private readonly inviteLookups = new Map<string, { startedAt: number; count: number }>();
   /** A device credential changed: this isolate's registry drops its view, the relay rechecks its machine sockets and
    * service sessions against it, and connected machines refetch their device list. */
   private deviceCredentialsChanged(): void {
@@ -688,6 +743,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS account_audit (
           id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor_principal TEXT NOT NULL, kind TEXT NOT NULL,
           subject_principal TEXT, detail_json TEXT NOT NULL
+        );
+        -- A team invitation: the browser invitation of the same id holds its link's status, expiry and principal. A
+        -- resend moves the row to its new link's id. memberships_applied: its projects and the person's onboarding were
+        -- applied after they joined.
+        CREATE TABLE IF NOT EXISTS team_invites (
+          invite_id TEXT PRIMARY KEY, email TEXT NOT NULL, account_role TEXT NOT NULL CHECK (account_role IN ('owner','admin','member')),
+          projects_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, memberships_applied INTEGER NOT NULL DEFAULT 0
         );
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
@@ -1076,15 +1138,29 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (inserted || backfilled) this.deviceCredentialsChanged();
   }
 
+  /** `joinPending`: the principal joined through an invitation whose projects and onboarding are not applied yet. */
   private principalRecords(): PrincipalRecord[] {
-    return this.ctx.storage.sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals').toArray().map((row) => ({
+    return this.ctx.storage.sql.exec<PrincipalRow & { join_pending: number }>(`
+      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status,
+        EXISTS (SELECT 1 FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
+          WHERE b.principal_id = p.principal_id AND b.status = 'redeemed' AND t.memberships_applied = 0) AS join_pending
+      FROM principals p
+    `).toArray().map((row) => ({
       principalId: row.principal_id,
       kind: z.enum(['person', 'bot', 'system']).parse(row.kind),
       displayName: row.display_name,
       createdAt: row.created_at,
       ...(isAccountRole(row.account_role) ? { accountRole: row.account_role } : {}),
       ...(row.status === null ? {} : { status: z.enum(['invited', 'active', 'removed']).parse(row.status) }),
+      ...(row.join_pending ? { joinPending: true } : {}),
     }));
+  }
+
+  /** The account role of an active principal; null for one that is invited, removed or unknown. */
+  private activeRole(principalId: string): AccountRole | null {
+    const row = this.ctx.storage.sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
+    if (!row || (row.status !== null && row.status !== 'active')) return null;
+    return isAccountRole(row.account_role) ? row.account_role : 'owner';
   }
 
   /** The people of the account, oldest first, with their active passkeys and last passkey use. */
@@ -1142,14 +1218,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const { sql } = this.ctx.storage;
-    const select = 'SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?';
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
-      const row = sql.exec<PrincipalRow>(select, principalId).toArray()[0];
+      const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
       if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
-      const acting = sql.exec<PrincipalRow>(select, actor.principalId).toArray()[0];
-      if (!acting || (acting.status !== null && acting.status !== 'active')) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not a user of this account');
+      const actorRole = this.activeRole(actor.principalId);
+      if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not a user of this account');
       const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
-      const forbidden = whyChangeAccountRole({ actor: isAccountRole(acting.account_role) ? acting.account_role : 'owner', current, next });
+      const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
       if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
       if (next === current) return { status: 'ok', value: { revokedPasskeys: 0 } };
       // Only an active principal counts toward the account's Owners, so only its change can remove the last one.
@@ -1208,13 +1283,209 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
-  removeAllowedDomain(input: { domain: string; actor: string }): CredentialVaultResult<{ domain: string }> {
+  /** Stops allowing invitations to `domain` and revokes its pending invitations (`closeTeamInvites`). The last domain
+   * stays while any invitation is pending: none could be resent. */
+  removeAllowedDomain(input: { domain: string; actor: string }): CredentialVaultResult<{ domain: string; revokedInvites: number }> {
     const domain = input.domain.trim().toLowerCase().replace(/^@/u, '');
-    return this.ctx.storage.transactionSync((): CredentialVaultResult<{ domain: string }> => {
-      if (this.ctx.storage.sql.exec('DELETE FROM allowed_domains WHERE domain = ?', domain).rowsWritten === 0) return publicError('DOMAIN_NOT_FOUND', `@${domain} is not an allowed domain`);
-      this.audit({ actor: input.actor, kind: 'domain.remove', subject: null, detail: { domain } });
-      return { status: 'ok', value: { domain } };
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ domain: string; revokedInvites: number }> => {
+      const domains = this.allowedDomains().map((entry) => entry.domain);
+      if (!domains.includes(domain)) return publicError('DOMAIN_NOT_FOUND', `@${domain} is not an allowed domain`);
+      const pending = this.teamInviteRows(null).filter((row) => row.status === 'pending');
+      if (domains.length === 1 && pending.length > 0) {
+        return publicError('LAST_DOMAIN', `@${domain} is the last allowed domain and ${pending.length === 1 ? '1 invitation is' : `${pending.length} invitations are`} pending: revoke ${pending.length === 1 ? 'it' : 'them'} first`);
+      }
+      const revoked = pending.filter((row) => row.email.endsWith(`@${domain}`));
+      this.ctx.storage.sql.exec('DELETE FROM allowed_domains WHERE domain = ?', domain);
+      this.closeTeamInvites(revoked);
+      this.audit({ actor: input.actor, kind: 'domain.remove', subject: null, detail: { domain, revokedInvites: revoked.map((row) => row.invite_id) } });
+      return { status: 'ok', value: { domain, revokedInvites: revoked.length } };
     });
+    if (result.status === 'ok' && result.value.revokedInvites > 0) this.deviceCredentialsChanged();
+    return result;
+  }
+
+  /**
+   * Registers a team invitation (TEAMS-DESIGN §1): `invite`, a link the actor's browser signed (`teamInviteLinkRefusal`),
+   * admits a browser as the person `email` names, as `accountRole`, who joins `projects` once they redeem it. The
+   * actor's role allows it (an Owner invitation needs an Owner), the address is at an allowed domain and belongs to no
+   * one active or holding a pending invitation, and a `team.invite.create` step-up names the link. An address whose
+   * person was removed, or whose invitations all lapsed, brings back that same principal; any other gets a new one.
+   * The principal, the browser invitation carrying it and the team invitation are written in one transaction.
+   */
+  createTeamInvite(input: { invite: SignedDeviceInvite; email: string; accountRole: AccountRole; projects: readonly InviteProject[]; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+    const now = Date.now();
+    const email = input.email.trim().toLowerCase();
+    const { inviteId } = input.invite.invite;
+    const { sql } = this.ctx.storage;
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const forbidden = whyAccount(this.activeRole(input.actor.principalId), input.accountRole === 'owner' ? 'account.owners' : 'account.team');
+      if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      const refusal = inviteEmailRefusal(email, this.allowedDomains().map((entry) => entry.domain));
+      if (refusal) return publicError('INVITE_EMAIL_REFUSED', refusal);
+      const invalid = this.teamInviteLinkRefusal(input.invite, input.actor.deviceId, now);
+      if (invalid) return invalid;
+      // Expires lapsed links first, so a lapsed invitation holds no address.
+      this.teamInviteRows(null);
+      const holders = sql.exec<{ principal_id: string; status: string | null; pending: number }>(`
+        SELECT p.principal_id, p.status, EXISTS (SELECT 1 FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
+          WHERE b.principal_id = p.principal_id AND b.status = 'pending') AS pending
+        FROM principals p WHERE p.email = ? ORDER BY p.created_at
+      `, email).toArray();
+      if (holders.some((row) => row.status === null || row.status === 'active')) return publicError('INVITE_EMAIL_TAKEN', `${email} is already on the team`);
+      if (holders.some((row) => row.pending)) return publicError('INVITE_EMAIL_TAKEN', `${email} already has a pending invitation: resend it instead`);
+      const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [inviteId] }, proof: input.actor.stepUp });
+      if (stepped.status === 'error') return stepped;
+      const returning = holders[0]?.principal_id;
+      const principalId = returning ?? `p-${crypto.randomUUID()}`;
+      if (returning) {
+        // Their earlier invitations that were never accepted have dead links: this one replaces them.
+        sql.exec("DELETE FROM team_invites WHERE invite_id IN (SELECT invite_id FROM browser_invitations WHERE principal_id = ? AND status <> 'redeemed')", principalId);
+        sql.exec("UPDATE principals SET account_role = ?, status = 'invited' WHERE principal_id = ?", input.accountRole, principalId);
+      } else {
+        sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, email) VALUES (?, 'person', NULL, ?, ?, 'invited', ?)", principalId, now, input.accountRole, email);
+      }
+      sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
+        inviteId, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
+      sql.exec('INSERT INTO team_invites(invite_id, email, account_role, projects_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        inviteId, email, input.accountRole, JSON.stringify(input.projects), input.actor.principalId, now);
+      this.audit({ actor: input.actor.principalId, kind: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) } });
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'error') return result;
+    this.deviceCredentialsChanged();
+    return this.teamInvite(inviteId);
+  }
+
+  /** A new link for a pending or expired invitation, checked as `createTeamInvite` checks one: the old link is
+   * cancelled, and the invitation moves to the new link's id, sent now by the actor. */
+  resendTeamInvite(input: { inviteId: string; invite: SignedDeviceInvite; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+    const now = Date.now();
+    const next = input.invite.invite.inviteId;
+    const { sql } = this.ctx.storage;
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const row = this.openTeamInvite(input.inviteId, input.actor);
+      if (row.status === 'error') return row;
+      const refusal = inviteEmailRefusal(row.value.email, this.allowedDomains().map((entry) => entry.domain));
+      if (refusal) return publicError('INVITE_EMAIL_REFUSED', refusal);
+      const invalid = this.teamInviteLinkRefusal(input.invite, input.actor.deviceId, now);
+      if (invalid) return invalid;
+      const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [next] }, proof: input.actor.stepUp });
+      if (stepped.status === 'error') return stepped;
+      sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE invite_id = ? AND status = 'pending'", input.inviteId);
+      sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
+        next, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, row.value.principal_id);
+      sql.exec('UPDATE team_invites SET invite_id = ?, created_by = ?, created_at = ? WHERE invite_id = ?', next, input.actor.principalId, now, input.inviteId);
+      this.audit({ actor: input.actor.principalId, kind: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next } });
+      return { status: 'ok', value: null };
+    });
+    return result.status === 'error' ? result : this.teamInvite(next);
+  }
+
+  /** Revokes a pending or expired invitation (`closeTeamInvites`). */
+  revokeTeamInvite(input: { inviteId: string; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const row = this.openTeamInvite(input.inviteId, input.actor);
+      if (row.status === 'error') return row;
+      this.closeTeamInvites([row.value]);
+      this.audit({ actor: input.actor.principalId, kind: 'invite.revoke', subject: row.value.principal_id, detail: { inviteId: input.inviteId } });
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'error') return result;
+    this.deviceCredentialsChanged();
+    return this.teamInvite(input.inviteId);
+  }
+
+  /** A pending or expired invitation the actor may resend or revoke: an Owner invitation needs an Owner. */
+  private openTeamInvite(inviteId: string, actor: TeamActor): CredentialVaultResult<TeamInviteRow> {
+    const row = this.teamInviteRows(inviteId)[0];
+    if (!row) return publicError('TEAM_INVITE_NOT_FOUND', 'No such invitation');
+    const forbidden = whyAccount(this.activeRole(actor.principalId), row.account_role === 'owner' ? 'account.owners' : 'account.team');
+    if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+    if (row.status !== 'pending' && row.status !== 'expired') return publicError('TEAM_INVITE_CLOSED', `This invitation was already ${TEAM_INVITE_STATUS[row.status]}`);
+    return { status: 'ok', value: row };
+  }
+
+  /** Cancels invitations' links; the people they were for, never having joined, leave the team (a later invitation to
+   * the address brings each back). */
+  private closeTeamInvites(rows: readonly TeamInviteRow[]): void {
+    for (const row of rows) {
+      this.ctx.storage.sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE invite_id = ? AND status IN ('pending', 'expired')", row.invite_id);
+      this.ctx.storage.sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ? AND status = 'invited'", row.principal_id);
+    }
+  }
+
+  /** Every team invitation, newest first. */
+  teamInvites(): TeamInvite[] {
+    return this.teamInviteRows(null).map(teamInviteView);
+  }
+
+  private teamInvite(inviteId: string): CredentialVaultResult<TeamInvite> {
+    const row = this.teamInviteRows(inviteId)[0];
+    return row ? { status: 'ok', value: teamInviteView(row) } : publicError('TEAM_INVITE_NOT_FOUND', 'No such invitation');
+  }
+
+  /** One team invitation, or all newest first, each with its link's status, after marking lapsed links expired. */
+  private teamInviteRows(inviteId: string | null): TeamInviteRow[] {
+    const { sql } = this.ctx.storage;
+    sql.exec("UPDATE browser_invitations SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?", Date.now());
+    return sql.exec<TeamInviteRow>(`
+      SELECT t.invite_id, b.principal_id, t.email, t.account_role, t.projects_json, b.status, t.created_by, t.created_at, b.expires_at
+      FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
+      WHERE ? IS NULL OR t.invite_id = ? ORDER BY t.created_at DESC, t.invite_id
+    `, inviteId, inviteId).toArray();
+  }
+
+  /**
+   * Why `signed` cannot be a team invitation's link (null when it can): as a browser invitation link (map §4), issued
+   * by the actor's delegating browser `deviceId` for this account, account-wide, within the browser's authority and
+   * never registered before; delegating with `devices.manage`, so the browser it admits can enroll the person's
+   * passkey; and living at most `TEAM_INVITE_TTL_MS`.
+   */
+  private teamInviteLinkRefusal(signed: SignedDeviceInvite, deviceId: string, now: number): CredentialVaultResult<never> | null {
+    const invite = signed.invite;
+    if (!invite.canDelegate || !invite.capabilities.includes('devices.manage')) return publicError('INVALID_DEVICE_INVITE', 'A team invitation must let its browser enroll a passkey: sign it delegating, with devices.manage');
+    return this.delegatedInviteRefusal(signed, deviceId, { ttlMs: TEAM_INVITE_TTL_MS, lifetime: 'seven days' }, now);
+  }
+
+  /** Accepted invitations whose projects and onboarding are not applied yet: one invitation's, or one person's. */
+  teamJoinsDue(select: { inviteId: string } | { principalId: string }): TeamJoin[] {
+    const inviteId = 'inviteId' in select ? select.inviteId : null;
+    const principalId = 'principalId' in select ? select.principalId : null;
+    return this.ctx.storage.sql.exec<{ invite_id: string; principal_id: string; created_by: string; projects_json: string }>(`
+      SELECT t.invite_id, b.principal_id, t.created_by, t.projects_json FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
+      WHERE b.status = 'redeemed' AND t.memberships_applied = 0 AND (? IS NULL OR t.invite_id = ?) AND (? IS NULL OR b.principal_id = ?)
+    `, inviteId, inviteId, principalId, principalId).toArray().map((row) => ({
+      inviteId: row.invite_id, principalId: row.principal_id, createdBy: row.created_by, projects: INVITE_PROJECTS.parse(JSON.parse(row.projects_json)),
+    }));
+  }
+
+  /** Marks an invitation's join applied and audits each project it put its person in (`applied`), once: false when it
+   * was already applied. Its sender is the audit's actor. */
+  completeTeamJoin(input: { inviteId: string; applied: InviteProject[] }): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const join = this.teamJoinsDue({ inviteId: input.inviteId })[0];
+      if (!join) return false;
+      this.ctx.storage.sql.exec('UPDATE team_invites SET memberships_applied = 1 WHERE invite_id = ?', input.inviteId);
+      for (const project of input.applied) {
+        this.audit({ actor: join.createdBy, kind: 'project.member.add', subject: join.principalId, detail: { projectId: project.projectId, roleId: project.roleId, inviteId: input.inviteId } });
+      }
+      return true;
+    });
+  }
+
+  /** `GET /v1/team-invites/<id>`, unauthenticated: what the join page shows. A client (`client`, its address) makes
+   * at most `INVITE_LOOKUPS_PER_WINDOW` lookups a minute; the count lives in this object's memory. */
+  teamInvitePreview(input: { inviteId: string; client: string }): CredentialVaultResult<TeamInvitePreview> {
+    const now = Date.now();
+    for (const [client, window] of this.inviteLookups) if (window.startedAt + INVITE_LOOKUP_WINDOW_MS <= now) this.inviteLookups.delete(client);
+    const window = this.inviteLookups.get(input.client) ?? { startedAt: now, count: 0 };
+    if (window.count >= INVITE_LOOKUPS_PER_WINDOW) return publicError('RATE_LIMITED', 'Too many invitation lookups; try again in a minute', window.startedAt + INVITE_LOOKUP_WINDOW_MS - now);
+    this.inviteLookups.set(input.client, { startedAt: window.startedAt, count: window.count + 1 });
+    const row = this.teamInviteRows(input.inviteId)[0];
+    if (!row) return publicError('TEAM_INVITE_NOT_FOUND', 'No such invitation');
+    const inviter = this.ctx.storage.sql.exec<{ display_name: string | null; email: string | null }>('SELECT display_name, email FROM principals WHERE principal_id = ?', row.created_by).toArray()[0];
+    const { email, accountRole, status, expiresAt } = teamInviteView(row);
+    return { status: 'ok', value: { email, accountRole, inviter: { principalId: row.created_by, name: inviter?.display_name ?? inviter?.email ?? null }, status, expiresAt } };
   }
 
   /** The one read per-request authentication makes: each isolate caches it (`device-authority.ts`). */
@@ -1564,39 +1835,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (parsed.userId !== config.user_id) return publicError('INVALID_BROWSER_INVITATION', 'Browser invitation belongs to another account');
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
-    const issuer = this.deviceGrant(authorized.value.deviceId)!;
-    if (!issuer.invite.invite.canDelegate) return publicError('RPC_FORBIDDEN', 'Browser may not delegate access');
+    if (!this.deviceGrant(authorized.value.deviceId)?.invite.invite.canDelegate) return publicError('RPC_FORBIDDEN', 'Browser may not delegate access');
     const now = Date.now();
     if ('invite' in parsed) {
-      const signed = parsed.invite;
-      const invite = signed.invite;
-      if (signed.issuer.kind !== 'device' || signed.issuer.deviceId !== authorized.value.deviceId
-        || invite.userId !== config.user_id || invite.kind !== 'browser' || invite.scope.kind !== 'user') {
-        return publicError('INVALID_DEVICE_INVITE', 'Browser invitation must belong to this account and issuing browser');
-      }
-      const parent = verifyDeviceGrantRecord(issuer, credentialProtocolBase64.decode(config.root_public_key), now, (deviceId) => this.deviceGrant(deviceId), 1);
-      if (!parent || !verifyDeviceInvite(signed, parent.signingPublicKey)
-        || !invite.capabilities.every((capability) => parent.capabilities.includes(capability))) {
-        return publicError('INVALID_DEVICE_INVITE', 'Browser invitation is invalid or exceeds its issuer authority');
-      }
-      if (invite.expiresAt <= now) return publicError('DEVICE_INVITE_EXPIRED', 'Browser invitation has expired');
-      if (invite.issuedAt > now + ENROLLMENT_CLOCK_SKEW_MS || invite.expiresAt <= invite.issuedAt
-        || invite.expiresAt - invite.issuedAt > BROWSER_INVITATION_TTL_MS || invite.expiresAt > now + BROWSER_INVITATION_TTL_MS) {
-        return publicError('INVALID_DEVICE_INVITE', 'Browser invitation lifetime must not exceed five minutes');
-      }
-      let ancestor: DeviceGrantRecord | null = issuer;
-      let authorityExpiresAt = Infinity;
-      while (ancestor) {
-        authorityExpiresAt = Math.min(authorityExpiresAt, deviceGrantExpiresAt(ancestor) ?? Infinity);
-        ancestor = ancestor.invite.issuer.kind === 'device' ? this.deviceGrant(ancestor.invite.issuer.deviceId) : null;
-      }
-      if (authorityExpiresAt !== Infinity && (invite.grantTtlMs === null || invite.expiresAt + invite.grantTtlMs > authorityExpiresAt)) {
-        return publicError('INVALID_DEVICE_INVITE', 'Browser access may not outlive its issuer authority');
-      }
-      if (this.ctx.storage.sql.exec('SELECT device_id FROM device_grants WHERE invite_id = ?', invite.inviteId).toArray().length
-        || this.browserInvitation(invite.inviteId, now)) {
-        return publicError('DEVICE_INVITE_EXISTS', 'Browser invitation was already registered or redeemed');
-      }
+      const invite = parsed.invite.invite;
+      const invalid = this.delegatedInviteRefusal(parsed.invite, authorized.value.deviceId, { ttlMs: BROWSER_INVITATION_TTL_MS, lifetime: 'five minutes' }, now);
+      if (invalid) return invalid;
       // A stolen browser session alone cannot mint another full-access browser: registering the link takes a step-up.
       return this.ctx.storage.transactionSync((): CredentialVaultResult<BrowserInvitationValue> => {
         const stepped = this.passkeys.consumeStepUp({ deviceId: authorized.value.deviceId, action: { purpose: 'browser-invitation.create', targets: [invite.inviteId] }, proof: input.stepUp });
@@ -1615,6 +1859,47 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       invitation.status = 'cancelled';
     }
     return { status: 'ok', value: { inviteId: invitation.invite_id, expiresAt: invitation.expires_at, status: invitation.status, deviceId: invitation.device_id } };
+  }
+
+  /**
+   * Why `signed` cannot be registered as a browser invitation link of the delegating browser `deviceId` (null when it
+   * can): it must be that browser's account-wide browser invite for this account, within the browser's capabilities and
+   * grant lifetime, living at most `limit.ttlMs` (`limit.lifetime` names it), and never registered or redeemed before.
+   */
+  private delegatedInviteRefusal(signed: SignedDeviceInvite, deviceId: string, limit: { ttlMs: number; lifetime: string }, now: number): CredentialVaultResult<never> | null {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const issuer = this.deviceGrant(deviceId);
+    if (!issuer?.invite.invite.canDelegate || issuer.invite.invite.kind !== 'browser') return publicError('RPC_FORBIDDEN', 'Browser may not delegate access');
+    const invite = signed.invite;
+    if (signed.issuer.kind !== 'device' || signed.issuer.deviceId !== deviceId
+      || invite.userId !== config.user_id || invite.kind !== 'browser' || invite.scope.kind !== 'user') {
+      return publicError('INVALID_DEVICE_INVITE', 'Browser invitation must belong to this account and issuing browser');
+    }
+    const parent = verifyDeviceGrantRecord(issuer, credentialProtocolBase64.decode(config.root_public_key), now, (id) => this.deviceGrant(id), 1);
+    if (!parent || !verifyDeviceInvite(signed, parent.signingPublicKey)
+      || !invite.capabilities.every((capability) => parent.capabilities.includes(capability))) {
+      return publicError('INVALID_DEVICE_INVITE', 'Browser invitation is invalid or exceeds its issuer authority');
+    }
+    if (invite.expiresAt <= now) return publicError('DEVICE_INVITE_EXPIRED', 'Browser invitation has expired');
+    if (invite.issuedAt > now + ENROLLMENT_CLOCK_SKEW_MS || invite.expiresAt <= invite.issuedAt
+      || invite.expiresAt - invite.issuedAt > limit.ttlMs || invite.expiresAt > now + limit.ttlMs) {
+      return publicError('INVALID_DEVICE_INVITE', `Browser invitation lifetime must not exceed ${limit.lifetime}`);
+    }
+    let ancestor: DeviceGrantRecord | null = issuer;
+    let authorityExpiresAt = Infinity;
+    while (ancestor) {
+      authorityExpiresAt = Math.min(authorityExpiresAt, deviceGrantExpiresAt(ancestor) ?? Infinity);
+      ancestor = ancestor.invite.issuer.kind === 'device' ? this.deviceGrant(ancestor.invite.issuer.deviceId) : null;
+    }
+    if (authorityExpiresAt !== Infinity && (invite.grantTtlMs === null || invite.expiresAt + invite.grantTtlMs > authorityExpiresAt)) {
+      return publicError('INVALID_DEVICE_INVITE', 'Browser access may not outlive its issuer authority');
+    }
+    if (this.ctx.storage.sql.exec('SELECT device_id FROM device_grants WHERE invite_id = ?', invite.inviteId).toArray().length
+      || this.browserInvitation(invite.inviteId, now)) {
+      return publicError('DEVICE_INVITE_EXISTS', 'Browser invitation was already registered or redeemed');
+    }
+    return null;
   }
 
   private browserInvitation(inviteId: string, now: number): BrowserInvitationRow | null {
@@ -1800,6 +2085,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (invitation) this.ctx.storage.sql.exec("UPDATE browser_invitations SET status = 'redeemed', device_id = ? WHERE invite_id = ? AND status = 'pending'", input.binding.deviceId, invite.inviteId);
         const principalId = (invitation ? invitation.principal_id : input.principalId) ?? config.user_id;
         if (principalId !== config.user_id) this.ctx.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', input.binding.deviceId, principalId);
+        // Only a team invitation admits an invited principal: redeeming it makes them a person of the account.
+        this.ctx.storage.sql.exec("UPDATE principals SET status = 'active' WHERE principal_id = ? AND status = 'invited'", principalId);
       });
     } catch {
       return publicError('DEVICE_INVITE_USED', 'Device invite was already redeemed');
@@ -4508,10 +4795,37 @@ const worker = {
         const handle = accountHandleForHostname(env, url.hostname);
         if (handle && handle !== account.value.handle) return Response.json(publicError('ACCOUNT_HOST_MISMATCH', 'Request does not belong to this account hostname'), { status: 403, headers: cors });
         const result = await credentialVault(env, invite.invite.userId).enrollDevice({ invite, binding });
+        // A team invitation's projects and onboarding; if this stops short, the person's next request applies them.
+        if (result.status === 'ok') await applyTeamJoins(env, invite.invite.userId, { inviteId: invite.invite.inviteId });
         return Response.json(result, { status: result.status === 'ok' ? 200 : 400, headers: cors });
       } catch (error) {
         return Response.json({ status: 'error', error: { code: 'INVALID_DEVICE_ENROLLMENT', message: error instanceof Error ? error.message : 'Invalid enrollment' } }, { status: 400, headers: cors });
       }
+    }
+    // The join page reads what it is joining before redeeming the link; the id is the link's invite id. Unauthenticated
+    // and open to any origin like enrollment, and rate-limited per client address by the vault.
+    const teamInviteRoute = /^\/v1\/team-invites\/([0-9a-f-]{36})$/u.exec(url.pathname);
+    if (teamInviteRoute) {
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'cache-control': 'private, no-store' };
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: cors });
+      const account = await activeAccount(env, env.ACCOUNT_ID);
+      if (account.status === 'error') {
+        const denied = accountAccessResponse(account)!;
+        return new Response(denied.body, { status: denied.status, headers: { ...cors, 'content-type': 'application/json' } });
+      }
+      const handle = accountHandleForHostname(env, url.hostname);
+      if (handle && handle !== account.value.handle) return Response.json(publicError('ACCOUNT_HOST_MISMATCH', 'Request does not belong to this account hostname'), { status: 403, headers: cors });
+      const preview = await credentialVault(env, env.ACCOUNT_ID).teamInvitePreview({ inviteId: teamInviteRoute[1]!, client: request.headers.get('cf-connecting-ip') ?? 'unknown' });
+      if (preview.status === 'error') {
+        const status = preview.error.code === 'RATE_LIMITED' ? 429 : 404;
+        const retryAfter: Record<string, string> = preview.error.retryAfterMs === undefined ? {} : { 'retry-after': String(Math.ceil(preview.error.retryAfterMs / 1000)) };
+        return Response.json(preview, { status, headers: { ...cors, ...retryAfter } });
+      }
+      const { inviter, ...invitation } = preview.value;
+      // The vault holds no name for the account's first Owner: their profile does.
+      const name = inviter.name ?? ((await principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite')).profile.displayName || null);
+      return Response.json({ status: 'ok', value: { team: account.value.handle, ...invitation, inviter: name } }, { headers: cors });
     }
     // GitHub reaches these without a GitSpace credential: webhooks carry the App's signature, callbacks a one-time state.
     if (url.pathname.startsWith('/github/')) {

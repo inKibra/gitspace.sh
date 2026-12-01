@@ -48,7 +48,7 @@ import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
 import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 import { projectRefusal } from './runtime-access.js';
-import { teamCloudProcedures } from './account-team-rpc.js';
+import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
@@ -605,6 +605,9 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const { code, message: text } = authorized.error;
     return reject(code === 'RPC_FORBIDDEN' ? 403 : code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401, code, text);
   }
+  // A joined person's invitation projects that redeeming did not apply (the Worker stopped between the vault and the
+  // project index) are applied before their first call is judged against their projects.
+  if (authorized.value.joinPending) await applyTeamJoins(env, userId, { principalId: authorized.value.principalId });
   const refused = await procedurePolicyRefusal(env, userId, items, authorized.value);
   if (refused) return reject(403, refused.code, refused.message);
   const terminals = items.filter((item) => accountRpcAuthority(item.path) === 'machine' && item.path.startsWith('terminals.'));

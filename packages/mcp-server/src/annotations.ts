@@ -142,6 +142,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "team.domains.list": { "readOnlyHint": true, "openWorldHint": false },
   "team.domains.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "team.domains.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "invites.list": { "readOnlyHint": true, "openWorldHint": false },
+  "invites.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "invites.resend": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "invites.revoke": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "deployment.status": {
     "readOnlyHint": true,
     "openWorldHint": false

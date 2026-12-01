@@ -1,21 +1,24 @@
-// Team management (TEAMS-DESIGN §3–§4): people and their account roles, project members and project roles, and the
-// email domains invitations may go to. People, roles and domains live in the credential vault; memberships and
-// project roles in the project index. The procedure policy has already checked each call's account action; the
-// handlers apply the rules that depend on the person changed. Every change appends to the vault's `account_audit`.
+// Team management (TEAMS-DESIGN §3–§4): people and their account roles, project members and project roles, the
+// email domains invitations may go to, and the invitations. People, roles, domains and invitations live in the
+// credential vault; memberships and project roles in the project index. The procedure policy has already checked each
+// call's account action; the handlers apply the rules that depend on the person changed. Every change appends to the
+// vault's `account_audit`.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
 import {
   listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
   listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
-  type PersonView, type ProjectMember,
+  listTeamInvitesContract, createTeamInviteContract, resendTeamInviteContract, revokeTeamInviteContract,
+  type PersonView, type ProjectMember, type TeamInvite,
 } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
-import { accountObject } from './account-objects.js';
-import type { CredentialVaultResult, TeamActor } from './application.js';
+import { accountObject, principalObject } from './account-objects.js';
+import type { CredentialVaultResult, InviteProject, TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
+import { invalidateDeviceAuthority } from './device-authority.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -56,6 +59,34 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     const [row, target] = await Promise.all([index.projectMembers(projectId).then((rows) => rows.find((candidate) => candidate.principalId === principalId)), person(principalId)]);
     if (!row) throw new Error(`${nameOf(target)} isn’t a member of this project`);
     return { ...row, displayName: target.displayName, accountRole: target.accountRole };
+  };
+
+  /** The projects an invitation names: each once, in a project where the caller may add a person with `accountRole`
+   * (`whyMembers`, `whyChangeMemberRole`), with a project role that exists. An Owner invitation names none. */
+  const checkInviteProjects = async (input: { email: string; accountRole: AccountRole; projects: readonly InviteProject[] }): Promise<void> => {
+    if (input.accountRole === 'owner' && input.projects.length > 0) throw new Error('Owners lead every project: an Owner invitation names no projects');
+    if (new Set(input.projects.map((project) => project.projectId)).size !== input.projects.length) throw new Error('An invitation names each project once');
+    const roles = new Set((await index.projectRoles()).map((role) => role.roleId));
+    for (const project of input.projects) {
+      const access = await index.projectAccess(viewer, project.projectId);
+      if (access.status === 'refused') throw new Error(access.reason);
+      const why = whyMembers({ accountRole: actor.accountRole, projectRole: { ...access.role, allowed: new Set(access.role.allowed) } }, access.project)
+        ?? whyChangeMemberRole({ actor: actor.accountRole, target: input.accountRole, targetName: input.email });
+      if (why) throw new Error(why);
+      if (!roles.has(project.roleId)) throw new Error(`Project role ${project.roleId} does not exist`);
+    }
+  };
+  /** The signed browser invite an invitation's link carries. */
+  const signedLink = (token: string): SignedDeviceInvite => {
+    const invite = decodeDeviceInviteToken(token);
+    if (!invite) throw new Error('The invitation is not a signed browser invitation');
+    return invite;
+  };
+  /** The invitation and its link, which opens the join page on this account's host. */
+  const sent = (invite: TeamInvite, token: string) => {
+    const link = new URL('/', env.ACCOUNT_URL);
+    link.hash = new URLSearchParams({ join: token }).toString();
+    return { invite, link: link.href };
   };
 
   const list = server.implement(listPeopleContract).handler(async ({ errors }) => {
@@ -180,10 +211,58 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     catch (error) { return err(errors.OperationFailed({ operation: 'stop allowing domain', message: message(error) })); }
   });
 
+  const invites = server.implement(listTeamInvitesContract).handler(async ({ errors }) => {
+    try { return ok(await vault.teamInvites()); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'list invitations', message: message(error) })); }
+  });
+  const invite = server.implement(createTeamInviteContract).handler(async ({ input, errors }) => {
+    try {
+      const signed = signedLink(input.invite);
+      await checkInviteProjects(input);
+      return ok(sent(unwrap(await vault.createTeamInvite({ invite: signed, email: input.email, accountRole: input.accountRole, projects: input.projects, actor: vaultActor })), input.invite));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'invite person', message: message(error) })); }
+  });
+  const resend = server.implement(resendTeamInviteContract).handler(async ({ input, errors }) => {
+    try { return ok(sent(unwrap(await vault.resendTeamInvite({ inviteId: input.inviteId, invite: signedLink(input.invite), actor: vaultActor })), input.invite)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'resend invitation', message: message(error) })); }
+  });
+  const revokeInvite = server.implement(revokeTeamInviteContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.revokeTeamInvite({ inviteId: input.inviteId, actor: vaultActor }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'revoke invitation', message: message(error) })); }
+  });
+
   return {
     people: { list, get, setAccountRole, remove },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
     team: { domains: { list: domains, add: addDomain, remove: removeDomain } },
+    invites: { list: invites, create: invite, resend, revoke: revokeInvite },
   };
+}
+
+/**
+ * Finishes joins through accepted team invitations (one invitation's, or one person's): puts the person in the
+ * invitation's projects, marks their onboarding done, since a person joining a team uses its inference (TEAMS-DESIGN
+ * question 23), then marks the invitation applied. Each step is safe to repeat. A failure is logged and the join stays
+ * pending, so the person's next request (`handleAccountCloudRpc`) applies it.
+ */
+export async function applyTeamJoins(env: Env, userId: string, select: { inviteId: string } | { principalId: string }): Promise<void> {
+  const vault = accountObject(env.CREDENTIALS, userId);
+  try {
+    const joins = await vault.teamJoinsDue(select);
+    for (const join of joins) {
+      const applied = await accountObject(env.USER_PROJECTS, userId).joinInvitedProjects({ principalId: join.principalId, addedBy: join.createdBy, projects: join.projects });
+      const settings = principalObject(env.USER_SETTINGS, join.principalId);
+      const current = await settings.get('team-invite');
+      if (!current.onboardingComplete) {
+        const written = await settings.update('team-invite', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: current.git, defaults: current.defaults });
+        if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
+      }
+      await vault.completeTeamJoin({ inviteId: join.inviteId, applied });
+    }
+    // This isolate's registry marked these joins pending (on a person's request, it marked theirs): it reads them again.
+    if (joins.length > 0 || 'principalId' in select) invalidateDeviceAuthority();
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'team_join_failed', userId, message: message(error) }));
+  }
 }

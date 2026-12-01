@@ -63,6 +63,8 @@ export interface PrincipalRecord {
   accountRole?: AccountRole;
   /** Absent means active. A removed principal's requests are refused. */
   status?: PrincipalStatus;
+  /** The principal joined through a team invitation whose projects and onboarding are not applied yet. */
+  joinPending?: true;
 }
 
 export type PrincipalStatus = 'invited' | 'active' | 'removed';
@@ -264,7 +266,7 @@ export class DeviceVerifier {
     capabilities: readonly DeviceCapability[];
     browserOnly?: boolean;
     accountScope: boolean;
-  }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; accountRole: AccountRole; bodySha256: string }> {
+  }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; accountRole: AccountRole; joinPending: boolean; bodySha256: string }> {
     if (!this.registry) return reject('RPC_FORBIDDEN', 'Account credential authority does not own this tenant', true);
     const header = input.header ? decodeSignedRpcHeader(input.header) : null;
     if (!header) return reject('RPC_UNAUTHORIZED', 'Device signature is missing or invalid');
@@ -285,7 +287,7 @@ export class DeviceVerifier {
     const principal = this.registry.principals?.find((record) => record.principalId === principalId);
     if (this.registry.principals && !principal) return reject('PRINCIPAL_UNKNOWN', 'Device acts for no person of this account');
     if (principal?.status === 'removed') return reject('PRINCIPAL_REMOVED', 'This person was removed from the account');
-    return { status: 'ok', value: { device, principalId, accountRole: principal?.accountRole ?? 'owner', bodySha256: header.bodySha256 } };
+    return { status: 'ok', value: { device, principalId, accountRole: principal?.accountRole ?? 'owner', joinPending: principal?.joinPending === true, bodySha256: header.bodySha256 } };
   }
 
   /**

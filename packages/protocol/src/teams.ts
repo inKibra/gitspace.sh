@@ -207,6 +207,20 @@ export function allowedDomainRefusal(domain: string, allowed: readonly string[])
   return null;
 }
 
+/** A team invitation's link lasts seven days (TEAMS-DESIGN question 2). */
+export const TEAM_INVITE_TTL_MS = 7 * 24 * 60 * 60_000;
+const EMAIL = /^[^\s@]+@([^\s@]+)$/u;
+
+/** Null when `email` (lowercase) may be invited while `allowed` are the allowed email domains, else why not. A public
+ * provider is never allowed, so its addresses are refused too. */
+export function inviteEmailRefusal(email: string, allowed: readonly string[]): string | null {
+  const domain = EMAIL.exec(email)?.[1];
+  if (domain === undefined || !DOMAIN.test(domain)) return `“${email}” isn’t an email address`;
+  if (allowed.length === 0) return 'Add an allowed email domain first: invitations go only to addresses at allowed domains';
+  if (!allowed.includes(domain)) return `@${domain} isn’t an allowed email domain: an Owner or Admin adds it first`;
+  return null;
+}
+
 /** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
  * in the procedure's project, or `'visible'` (membership only). An empty policy is personal or self-scoped: any
  * principal, with the handler scoping data to the caller (devices, settings, personal connections). */
@@ -496,6 +510,11 @@ export const PROCEDURE_POLICY = {
   'team.domains.list': view,
   'team.domains.add': { account: 'account.team' },
   'team.domains.remove': { account: 'account.team' },
+  // An Owner invitation, its resend and its revocation need an Owner: the vault applies `account.owners`.
+  'invites.list': { account: 'account.team' },
+  'invites.create': { account: 'account.team' },
+  'invites.resend': { account: 'account.team' },
+  'invites.revoke': { account: 'account.team' },
   'incidents.record': personal,
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
 
