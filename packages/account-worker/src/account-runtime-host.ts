@@ -105,7 +105,8 @@ export async function createAccountWorkspaceRuntime(
   const retrying = tasksTable ? ctx.storage.sql.exec<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM tasks WHERE status != 'terminal' AND background = 0").toArray().map(row => String(row.conversation_id)) : [];
   const images = await createRuntimeImages(env, identity.workspaceId);
   const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity.workspaceId));
-  const configuration = await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
+  // Runtime configuration is the account's, whichever principal a session acts for (step 2's session principal).
+  const configuration = await accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
   const settings = { ...RUNTIME_SETTING_DEFAULTS, ...parseRuntimeSettings(JSON.parse(configuration.content || '{}')) };
   const judge = (conversationId: string, state: string, questions: Record<string, string>) => historyJudgment(args => inference.modelHelper({ conversationId, operation: 'judge', args }), state, questions);
   const code = new ArtifactsCodeStore(env.ARTIFACTS, ctx.storage);

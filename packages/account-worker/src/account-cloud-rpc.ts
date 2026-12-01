@@ -88,7 +88,9 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, origin: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
-  const settings = principalObject(env.USER_SETTINGS, userId);
+  // Profile, Git author and defaults belong to the principal; runtime config, the Git SSH identity and the snapshot to the account.
+  const settings = principalObject(env.USER_SETTINGS, principalId);
+  const accountSettings = accountObject(env.USER_SETTINGS, userId);
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   const deviceRecords = async () => {
     const [root, records] = await Promise.all([vault.rootPublicKey(), vault.listDeviceGrants()]);
@@ -145,7 +147,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const getGit = server.implement(getGitIdentityContract).handler(async ({ errors }) => {
     try {
-      const identity = await settings.getGitIdentity();
+      const identity = await accountSettings.getGitIdentity();
       if (!identity) return ok(null);
       const { privateKey: _privateKey, ...view } = identity;
       return ok(view);
@@ -160,17 +162,17 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const getRuntime = server.implement(getRuntimeSettingsContract).handler(async ({ errors }) => {
     try {
-      return ok(runtimeView(await settings.getRuntime()));
+      return ok(runtimeView(await accountSettings.getRuntime()));
     } catch (error) { return err(errors.OperationFailed({ operation: 'get runtime settings', message: message(error) })); }
   });
   const setRuntime = server.implement(setRuntimeSettingContract).handler(async ({ input, errors }) => {
     try {
-      const result = await settings.setRuntime(deviceId, input);
+      const result = await accountSettings.setRuntime(deviceId, input);
       return result.status === 'conflict' ? err(errors.SettingsConflict(result)) : ok(runtimeView(result.value));
     } catch (error) { return err(errors.OperationFailed({ operation: 'set runtime setting', message: message(error) })); }
   });
   const settingsState = server.implement(settingsStateContract).handler(async ({ errors }) => {
-    try { return ok(await settings.snapshot()); }
+    try { return ok(await accountSettings.snapshot()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read settings', message: message(error) })); }
   });
 

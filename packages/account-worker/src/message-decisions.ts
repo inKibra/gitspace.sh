@@ -16,8 +16,8 @@ function decisionLine(decision: RuntimeMessageDecision): string {
  * caller to retry. The project's notice of a new entry is only logged when it fails. */
 export async function journalMessageDecisions(env: Env, identity: RuntimeIdentity, phase: string, sent: SentDecisions): Promise<void> {
   const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
-  const { profile } = await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get(sent.deviceId);
   const createdBy = (await attributedPrincipals(env))(sent.deviceId);
+  const { profile } = await principalObject(env.USER_SETTINGS, createdBy).get(sent.deviceId);
   const who = (profile.displayName.trim() || profile.handle || 'A person').slice(0, 512);
   const space = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
   const project = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);

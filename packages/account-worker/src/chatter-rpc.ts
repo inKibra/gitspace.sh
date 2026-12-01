@@ -33,7 +33,7 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
   };
   /** The person this device acts as, as their posts and topic actions name them. */
   const person = async (): Promise<ChatterAuthor> => {
-    const { profile } = await principalObject(env.USER_SETTINGS, userId).get(deviceId);
+    const { profile } = await principalObject(env.USER_SETTINGS, principalId).get(deviceId);
     return { kind: 'person', id: principalId, name: profile.displayName.trim() || profile.handle || 'a person' };
   };
 

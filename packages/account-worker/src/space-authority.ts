@@ -1102,7 +1102,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (!actor.canApprove) throw new Error('Human approval capability required');
       const decision = RuntimeApprovalAnswerSchema.safeParse(input.answer);
       if (!decision.success) throw new Error('An approval answer is { approved, note }');
-      const { profile } = await principalObject(this.env.USER_SETTINGS, this.env.ACCOUNT_ID).get(actor.deviceId);
+      const { profile } = await principalObject(this.env.USER_SETTINGS, actor.principalId).get(actor.deviceId);
       const text = await settleProjectAnswers({ questionId: asked.id, card: asked.tool.args, decision: decision.data, person: profile.displayName.trim() || profile.handle || 'the user',
         deliver: (workspaceId, answer) => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).projectAnswer({ projectId: input.projectId, workspaceId }, answer) });
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, text);

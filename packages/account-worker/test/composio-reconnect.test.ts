@@ -1,4 +1,5 @@
 import { env, SELF } from 'cloudflare:test';
+import { signComposioState } from '../src/application.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
 import { parse, stringify } from 'devalue';
@@ -133,5 +134,24 @@ describe('Composio plugin reconnect', () => {
     expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId })).value).toEqual(before);
     expect(before.transport.connectedAccountId).toBe(first);
     expect(fake.deleted).toEqual([]);
+  });
+
+  it('completes a non-owner principal\'s authorization in that principal\'s connections, with the account\'s Composio key', async () => {
+    await signedRpc();
+    const fake = composio();
+    fake.accounts.set('ca_helper', 'ACTIVE');
+    const state = crypto.randomUUID();
+    const helper = env.USER_MCP_CONNECTIONS.getByName('helper');
+    const pending = await helper.createComposio('helper', { id: 'composio-gmail-helper', label: 'Helper Gmail', toolkit: 'gmail', connectedAccountId: 'ca_helper', state, expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    expect(pending.status).not.toBe('ready');
+    const callback = new URL('/v1/mcp/composio/callback', `https://${env.TENANT_ID}.gitspace.sh`);
+    callback.searchParams.set('principal', 'helper');
+    callback.searchParams.set('gitspace_state', state);
+    callback.searchParams.set('signature', await signComposioState(env, 'helper', state, 'composio-test-key-reconnect'));
+
+    const returned = await SELF.fetch(callback.toString());
+    expect(returned.status).toBe(200);
+    expect((await helper.get('helper', 'composio-gmail-helper'))?.status).toBe('ready');
+    expect(await env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID).list(env.ACCOUNT_ID)).toEqual([]);
   });
 });

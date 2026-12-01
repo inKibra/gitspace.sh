@@ -853,7 +853,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private async migrateInference(): Promise<InferenceState> {
     const config = this.config();
     if (!config) throw new Error('Account credential vault is unavailable');
-    const settings = principalObject(this.env.USER_SETTINGS, config.user_id);
+    const settings = accountObject(this.env.USER_SETTINGS, config.user_id);
     const prepared = await settings.prepareInferenceMigration();
     const projects = await accountObject(this.env.USER_PROJECTS, config.user_id).list();
     this.ctx.storage.transactionSync(() => {
@@ -909,7 +909,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const config = this.config();
     if (config) {
       const revision = this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_migration WHERE id = 1').one().revision;
-      this.ctx.waitUntil(principalObject(this.env.USER_SETTINGS, config.user_id).inferenceChanged(revision));
+      this.ctx.waitUntil(accountObject(this.env.USER_SETTINGS, config.user_id).inferenceChanged(revision));
     }
   }
 
@@ -4288,7 +4288,7 @@ const worker = {
       }
     }
     // The settings object admits the socket; its signed proof rides in `Sec-WebSocket-Protocol`.
-    if (url.pathname === '/v1/settings/events') return principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).fetch(request);
+    if (url.pathname === '/v1/settings/events') return accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).fetch(request);
     if (url.pathname === '/v1/devices/enroll') {
       // Browsers enroll cross-origin from the machine-served app; the invite is
       // the credential, so the route is open to any origin.
@@ -4317,13 +4317,14 @@ const worker = {
       const github = await githubRoute(request, env, url);
       if (github) return github;
     }
+    // `principal` names the person whose MCP connections the authorization completes; the account is this Worker's.
     if (url.pathname === '/v1/mcp/composio/callback' && request.method === 'GET') {
       const principalId = url.searchParams.get('principal') ?? '';
       const state = url.searchParams.get('gitspace_state') ?? '';
       const signature = url.searchParams.get('signature') ?? '';
-      const denied = accountAccessResponse(await activeAccount(env, principalId));
+      const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
       if (denied) return denied;
-      const accountApiKey = principalId ? await credentialVault(env, principalId).getProviderSecret('composio') : null;
+      const accountApiKey = principalId ? await credentialVault(env, env.ACCOUNT_ID).getProviderSecret('composio') : null;
       if (!principalId || !state || !await verifyComposioState(env, principalId, state, signature, accountApiKey)) {
         return new Response('Invalid or expired Composio authorization', { status: 400, headers: { 'cache-control': 'no-store' } });
       }
@@ -4578,17 +4579,18 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'no-store' } });
         }
         if (body.operation.startsWith('settings.')) {
-          const settings = principalObject(env.USER_SETTINGS, body.userId);
+          // A machine credential acts for the owner principal, the account id. The Git SSH identity is the account's.
+          const accountSettings = accountObject(env.USER_SETTINGS, body.userId);
           let value: unknown;
           switch (body.operation) {
             case 'settings.get':
-              value = await settings.get(body.machineId);
+              value = await principalObject(env.USER_SETTINGS, body.userId).get(body.machineId);
               break;
             case 'settings.git.get':
-              value = await settings.getGitIdentity();
+              value = await accountSettings.getGitIdentity();
               break;
             case 'settings.git.update': {
-              const result = await settings.updateGitIdentity(body.machineId, gitIdentityUpdateSchema.parse(body.payload));
+              const result = await accountSettings.updateGitIdentity(body.machineId, gitIdentityUpdateSchema.parse(body.payload));
               if (result.status === 'conflict') throw new SettingsRevisionConflict(result.resource, result.expected, result.actual);
               value = result.value;
               break;

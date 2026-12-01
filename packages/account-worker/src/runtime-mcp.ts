@@ -21,6 +21,8 @@ function redacted(value: unknown, secrets: string[]): RuntimeJson {
 /** All credentials are resolved inside the account Worker; none enter tool arguments. */
 export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
+  // A cloud runtime session names no person: connections and their audit are the owner's (the account id). Step 2's
+  // session principal names whose connections a session uses.
   const connections = () => principalObject(env.USER_MCP_CONNECTIONS, env.ACCOUNT_ID);
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   async function admitted(connectionId: string) {

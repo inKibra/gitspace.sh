@@ -218,6 +218,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_fts');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_indexed');
   async function enabledSkills() {
+    // A cloud runtime session names no person, so skills are the owner's (the account id); step 2's session principal names whose.
     const skills = await principalObject(env.USER_SKILLS, env.ACCOUNT_ID).list();
     const base = identity.workspaceId === baseWorkspaceId;
     return skills.filter(skill => {
@@ -303,6 +304,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
+      // The owner's default machine (the account id): a cloud runtime session names no person until step 2's session principal.
       const defaultId = (await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get('runtime')).defaults.machineId;
       const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => Number(right.id === defaultId) - Number(left.id === defaultId));
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
