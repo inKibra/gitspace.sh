@@ -91,6 +91,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'invites.create': 'cloud',
   'invites.resend': 'cloud',
   'invites.revoke': 'cloud',
+  'audit.list': 'cloud',
+  'audit.export': 'cloud',
   'deployment.status': 'cloud',
   'deployment.launch': 'machine',
   'deployment.checkCanonical': 'cloud',

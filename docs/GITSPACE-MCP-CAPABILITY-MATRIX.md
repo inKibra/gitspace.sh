@@ -249,6 +249,8 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `invites.list` | `rpc.read` | T | - | - | F | Tool | Owner or Admin. Invitations with email, account role, projects, status and expiry; never their links. |
 | `invites.create`<br>`invites.resend` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin; an Owner invitation needs an Owner. The caller's browser signs a delegating browser invite (at most seven days) and a `team.invite.create` step-up names it, so an MCP client cannot send one. The address must be at an allowed domain and not on the team; a removed address returns as the same principal. Returns the single-use `#join=` link; a resend's old link stops working. |
 | `invites.revoke` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Owner or Admin; an Owner invitation needs an Owner. The link stops working and the invited person leaves the team before joining. |
+| `audit.list` | `rpc.read` | T | - | - | F | Tool | Owner or Admin (`account.audit`). The account audit log, newest first, filtered by actor, group, project, time and text, with a cursor. An Admin reads account-wide rows and rows of projects they are in; other projects' rows are redacted. Kept a year. |
+| `audit.export` | `rpc.read` | T | - | - | F | Tool | As `audit.list`, the filtered log as CSV or JSON in parts under the RPC size limit (a cursor continues it), ending after 100,000 rows with `truncated` when more matched. |
 
 ### deployment
 

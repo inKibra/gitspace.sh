@@ -1,0 +1,109 @@
+// The account audit log (TEAMS-DESIGN §4, §9; Teams step 4): one object per account, named by the account id, holding
+// every recorded change for a year. Writers append rows keyed by a `uid`, so a retried append (the vault's outbox,
+// a prompt row's retry) adds nothing. Reads are filtered pages newest first, scoped to what the caller may see.
+import type { AuditFilter } from '@gitspace/protocol/rpc-contract';
+import { AUDIT_RETENTION_MS, AuditDetailSchema, isAuditAction, isAuditGroup, type AuditEntry } from '@gitspace/protocol/audit';
+import { BudgetedDurableObject } from './storage-quarantine.js';
+
+/** Rows one alarm deletes; a full batch brings the next alarm forward. */
+const PRUNE_BATCH = 5_000;
+const PRUNE_EVERY_MS = 24 * 60 * 60_000;
+const PRUNE_AGAIN_MS = 60_000;
+
+/** What a reader may see: every row, or (an Admin) account-wide rows and those of `projectIds`; other projects' rows
+ * are redacted, and filters on who or what never match them. */
+export type AuditScope = { readonly kind: 'all' } | { readonly kind: 'projects'; readonly projectIds: readonly string[] };
+/** A row as read. A redacted row keeps its time, group, action's group and project; who and what are blank. */
+export interface AuditLogRow extends AuditEntry {
+  readonly id: number;
+  readonly redacted: boolean;
+}
+
+interface Row extends Record<string, SqlStorageValue> {
+  id: number; uid: string; at: number; actor: string; via: string | null; via_device: string | null; group_kind: string; action: string;
+  project_id: string | null; workspace_id: string | null; subject: string | null; confirmed_with: string | null; detail_json: string;
+}
+
+export class AccountAuditDO extends BudgetedDurableObject {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS audit(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          uid TEXT NOT NULL UNIQUE,
+          at INTEGER NOT NULL,
+          actor TEXT NOT NULL,
+          via TEXT,
+          via_device TEXT,
+          group_kind TEXT NOT NULL,
+          action TEXT NOT NULL,
+          project_id TEXT,
+          workspace_id TEXT,
+          subject TEXT,
+          confirmed_with TEXT,
+          detail_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+        CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor, at);
+        CREATE INDEX IF NOT EXISTS audit_project ON audit(project_id, at);
+        CREATE INDEX IF NOT EXISTS audit_group ON audit(group_kind, at);
+        CREATE INDEX IF NOT EXISTS audit_subject ON audit(subject, at);
+      `);
+      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    });
+  }
+
+  /** Appends `entries`, keeping the first row of each `uid`. Returns how many were new. */
+  append(entries: readonly AuditEntry[]): number {
+    let added = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const entry of entries) {
+        added += this.ctx.storage.sql.exec(
+          'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, JSON.stringify(entry.detail),
+        ).toArray().length;
+      }
+    });
+    return added;
+  }
+
+  /** The rows matching `filter` in `scope`, newest first, after row `cursor`; `cursor` continues when the page is full. */
+  list(input: { filter: AuditFilter; scope: AuditScope; cursor: number | null; limit: number }): { rows: AuditLogRow[]; cursor: number | null } {
+    const { filter, scope } = input;
+    const where: string[] = [];
+    const bindings: SqlStorageValue[] = [];
+    const visible = scope.kind === 'all' ? null : JSON.stringify(scope.projectIds);
+    if (input.cursor !== null) { where.push('id < ?'); bindings.push(input.cursor); }
+    if (filter.group !== undefined) { where.push('group_kind = ?'); bindings.push(filter.group); }
+    if (filter.projectId === null) where.push('project_id IS NULL');
+    else if (filter.projectId !== undefined) { where.push('project_id = ?'); bindings.push(filter.projectId); }
+    if (filter.from !== undefined) { where.push('at >= ?'); bindings.push(Date.parse(filter.from)); }
+    if (filter.to !== undefined) { where.push('at < ?'); bindings.push(Date.parse(filter.to)); }
+    const needle = filter.text?.trim().toLowerCase() ?? '';
+    const aboutContent = filter.actor !== undefined || filter.anyPerson === true || needle !== '';
+    if (filter.actor !== undefined) { where.push('actor = ?'); bindings.push(filter.actor); }
+    if (filter.anyPerson === true) where.push("actor != 'system'");
+    if (needle !== '') { where.push("instr(lower(action || ' ' || detail_json || ' ' || coalesce(via, '')), ?) > 0"); bindings.push(needle); }
+    // Who and what of a redacted row never match a filter, or its matching would tell them.
+    if (visible !== null && aboutContent) { where.push('(project_id IS NULL OR project_id IN (SELECT value FROM json_each(?)))'); bindings.push(visible); }
+    const rows = this.ctx.storage.sql.exec<Row>(`SELECT * FROM audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`, ...bindings, input.limit).toArray();
+    const seen = scope.kind === 'all' ? null : new Set(scope.projectIds);
+    return {
+      rows: rows.flatMap((row): AuditLogRow[] => {
+        if (!isAuditAction(row.action) || !isAuditGroup(row.group_kind)) return [];
+        const redacted = seen !== null && row.project_id !== null && !seen.has(row.project_id);
+        return [redacted
+          ? { id: row.id, uid: row.uid, at: row.at, actor: '', via: null, viaDevice: null, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: null, subject: null, confirmedWith: null, detail: {}, redacted }
+          : { id: row.id, uid: row.uid, at: row.at, actor: row.actor, via: row.via, viaDevice: row.via_device, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: row.workspace_id, subject: row.subject, confirmedWith: row.confirmed_with, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)), redacted }];
+      }),
+      cursor: rows.length === input.limit ? rows[rows.length - 1]?.id ?? null : null,
+    };
+  }
+
+  /** Deletes rows older than a year, a batch at a time. */
+  async alarm(): Promise<void> {
+    const pruned = this.ctx.storage.sql.exec('DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at < ? ORDER BY at LIMIT ?) RETURNING id', Date.now() - AUDIT_RETENTION_MS, PRUNE_BATCH).toArray().length;
+    await this.ctx.storage.setAlarm(Date.now() + (pruned >= PRUNE_BATCH ? PRUNE_AGAIN_MS : PRUNE_EVERY_MS));
+  }
+}

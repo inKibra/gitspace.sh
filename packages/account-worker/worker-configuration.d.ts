@@ -24,6 +24,7 @@ interface Env {
   BROWSER_SESSION: DurableObjectNamespace<import('./src/index').BrowserSessionDO>;
   STORAGE_MIGRATION: DurableObjectNamespace<import('./src/index').StorageMigrationDO>;
   GHOSTS: DurableObjectNamespace<import('./src/index').GhostDO>;
+  AUDIT_LOG: DurableObjectNamespace<import('./src/index').AccountAuditDO>;
   DATA: R2Bucket;
   BLOBS: R2Bucket;
   ARTIFACTS: Artifacts;

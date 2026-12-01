@@ -80,6 +80,7 @@ export { ImageReader } from './image-reader.js';
 export { StorageMigrationDO } from './storage-migration.js';
 export { GhostDO } from './ghost.js';
 export { ProjectChatterDO } from './project-chatter.js';
+export { AccountAuditDO } from './audit-log.js';
 declare const GITSPACE_WORKER_SHA: string | undefined;
 const WORKER_VERSION = typeof GITSPACE_WORKER_SHA === 'string' ? GITSPACE_WORKER_SHA : 'channel';
 

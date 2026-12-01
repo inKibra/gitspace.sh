@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
+export type { AuditGroup } from './audit.js';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
 export const ACCOUNT_ROLES: readonly AccountRole[] = ['owner', 'admin', 'member'];
@@ -537,6 +538,9 @@ export const PROCEDURE_POLICY = {
   'invites.create': { account: 'account.team' },
   'invites.resend': { account: 'account.team' },
   'invites.revoke': { account: 'account.team' },
+  // Owners read every row; the handler redacts, for an Admin, rows of projects they are not in (Q-A5).
+  'audit.list': { account: 'account.audit' },
+  'audit.export': { account: 'account.audit' },
   'incidents.record': personal,
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
 

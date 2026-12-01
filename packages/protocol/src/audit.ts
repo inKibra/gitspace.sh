@@ -1,0 +1,522 @@
+// The account audit log's taxonomy (TEAMS-DESIGN §4, §9): every row has a group (the log's kind filter) and an action.
+// Actions are either written directly by the code that makes the change (team changes, prompts, phase moves, handle
+// changes) or are the path of a procedure the RPC layer records after it succeeds (`PROCEDURE_AUDIT`). Pure data and
+// functions: the worker stores and filters with them and the web renders with `auditSentence`.
+import { z } from 'zod';
+import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
+import type { GitSpaceProcedurePath } from './account-rpc.js';
+import { accountRoleName, isAccountRole } from './teams.js';
+
+/** The log's kinds. `agent` (per-person MCP grants) and `bot` have no actions until bots exist (TEAMS-DESIGN step 9, 10). */
+export const AUDIT_GROUPS = ['team', 'prompt', 'comment', 'handle', 'phase', 'approval', 'resource', 'setting', 'agent', 'bot'] as const;
+export type AuditGroup = typeof AUDIT_GROUPS[number];
+const AUDIT_GROUP_SET: ReadonlySet<string> = new Set(AUDIT_GROUPS);
+export function isAuditGroup(value: string): value is AuditGroup {
+  return AUDIT_GROUP_SET.has(value);
+}
+
+/** The actions their own code writes, each in one group. */
+const DIRECT_ACTIONS = {
+  'person.role': 'team',
+  'person.remove': 'team',
+  'credential.revoke': 'team',
+  'domain.add': 'team',
+  'domain.remove': 'team',
+  'invite.create': 'team',
+  'invite.resend': 'team',
+  'invite.revoke': 'team',
+  'project.member.add': 'team',
+  'project.member.role': 'team',
+  'project.member.remove': 'team',
+  'project.member.join': 'team',
+  'project-role.create': 'team',
+  'project-role.update': 'team',
+  'project-role.delete': 'team',
+  'passkey.enroll': 'team',
+  'passkey.revoke': 'team',
+  'device.join': 'team',
+  'device.revoke': 'team',
+  'mcp-token.create': 'team',
+  'mcp-oauth.grant': 'team',
+  'browser-invite.create': 'team',
+  /** A refused passkey step-up: the only refused attempt the log keeps (TEAMS-DESIGN step 4, Q-A7). */
+  'step-up.failed': 'team',
+  'prompt.submit': 'prompt',
+  'prompt.steer': 'prompt',
+  'prompt.cancel': 'prompt',
+  'prompt.answer': 'prompt',
+  'comment.stage': 'comment',
+  'comment.browser': 'comment',
+  'note.delete': 'comment',
+  'handle.claim': 'handle',
+  'handle.release': 'handle',
+  'handle.ask': 'handle',
+  'handle.accept': 'handle',
+  'handle.decline': 'handle',
+  'handle.takeover': 'handle',
+  'handle.assign': 'handle',
+  'phase.move': 'phase',
+  'approval.lifecycle': 'approval',
+  'approval.plan': 'approval',
+  'approval.guide': 'approval',
+  'site-credential.use': 'resource',
+  'mcp.call': 'resource',
+} as const satisfies Readonly<Record<string, AuditGroup>>;
+export type DirectAuditAction = keyof typeof DIRECT_ACTIONS;
+
+/**
+ * How a procedure is audited. `rpc`: the RPC layer appends one row, with the path as its action, after a successful
+ * call. `handler`: its handler appends its own rows (with direct actions), inside or right after the change it makes.
+ * `unrecorded`: a mutation that changes nothing anyone else sees or answers for, with the reason.
+ */
+export type AuditSpec =
+  | { readonly group: AuditGroup; readonly writer: 'rpc' | 'handler' }
+  | { readonly unrecorded: string };
+
+const rpc = <G extends AuditGroup>(group: G) => ({ group, writer: 'rpc' }) as const;
+const handler = <G extends AuditGroup>(group: G) => ({ group, writer: 'handler' }) as const;
+const unrecorded = (reason: string): AuditSpec => ({ unrecorded: reason });
+const resource = rpc('resource');
+const setting = rpc('setting');
+const approval = rpc('approval');
+const team = handler('team');
+const own = unrecorded('The caller’s own working state, seen by no one else');
+
+/** Every public procedure's audit: null for a read (query or subscription), else its spec. Adding a contract requires
+ * a decision here. */
+export const PROCEDURE_AUDIT = {
+  'runtime.snapshot': null,
+  'runtime.draft': own,
+  // Prompts carry their turn and excerpt from the workspace object (Q-A3); the session's prompt command too.
+  'runtime.submit': handler('prompt'),
+  'runtime.cancel': handler('prompt'),
+  'runtime.answer': handler('prompt'),
+  'runtime.browserTrust': null,
+  'runtime.watch': null,
+  'runtime.session': handler('prompt'),
+  'runtime.services': resource,
+  'runtime.sync': unrecorded('Copies the workspace between its caches; the agent’s work is recorded where it happens'),
+  'runtime.attachment.cache.request': unrecorded('Asks a cache for bytes the caller may already read'),
+  'runtime.attachment.detach': resource,
+  'machines': null,
+  'machine.updateNotes': resource,
+  'machine.updateAgentAttach': resource,
+  'machine.createSandbox': resource,
+  'machine.sleep': resource,
+  'machine.resume': resource,
+  'machine.destroy': resource,
+  'machine.remove': resource,
+  'machine.image.list': null,
+  'machine.image.set': resource,
+  'machine.image.retry': resource,
+  'machine.image.cancel': resource,
+  'machine.image.recover': resource,
+  'machine.image.defaults.get': null,
+  'machine.image.defaults.set': resource,
+  'settings.get': null,
+  'settings.git.get': null,
+  'settings.update': unrecorded('A person’s own preferences'),
+  'settings.reserveHandle': rpc('team'),
+  'settings.runtime.get': null,
+  'settings.runtime.set': resource,
+  'settings.state': null,
+  'inference.list': null,
+  'inference.create': resource,
+  'inference.update': resource,
+  'inference.delete': resource,
+  'inference.assign': resource,
+  'speech.clip': own,
+  'providers.list': null,
+  'providers.login.start': resource,
+  'providers.login.events': null,
+  'providers.login.respond': resource,
+  'providers.login.cancel': resource,
+  'providers.logout': resource,
+  'providers.account.disable': resource,
+  'providers.account.enable': resource,
+  'providers.account.remove': resource,
+  'providers.apiKey.set': resource,
+  'providers.usage': null,
+  'providers.serviceUsage': null,
+  'providers.models': null,
+  'devices.list': null,
+  'devices.revoke': team,
+  'people.list': null,
+  'people.get': null,
+  'people.setAccountRole': team,
+  'people.remove': team,
+  'people.presence': null,
+  'people.connections': null,
+  'people.revoke': team,
+  'people.notices': null,
+  'projects.members.list': null,
+  'projects.members.add': team,
+  'projects.members.setRole': team,
+  'projects.members.remove': team,
+  'projects.members.join': team,
+  'projectRoles.list': null,
+  'projectRoles.create': team,
+  'projectRoles.update': team,
+  'projectRoles.delete': team,
+  'team.domains.list': null,
+  'team.domains.add': team,
+  'team.domains.remove': team,
+  'invites.list': null,
+  'invites.create': team,
+  'invites.resend': team,
+  'invites.revoke': team,
+  'audit.list': null,
+  'audit.export': null,
+  'deployment.status': null,
+  'deployment.launch': resource,
+  'deployment.checkCanonical': unrecorded('Compares the release with the published one and changes nothing'),
+  'deployment.discardLaunch': resource,
+  'deployment.backToDefault': resource,
+  'deployment.launchPublished': resource,
+  'secrets.list': null,
+  'secrets.put': resource,
+  'secrets.delete': resource,
+  'secrets.account.list': null,
+  'secrets.account.put': resource,
+  'secrets.account.delete': resource,
+  'secrets.account.grant': resource,
+  'secrets.account.revoke': resource,
+  'configuration.values.get': null,
+  'configuration.values.put': setting,
+  'configuration.values.delete': setting,
+  'environment.state': null,
+  'environment.get': null,
+  'environment.putBundle': setting,
+  'environment.setProfile': setting,
+  'environment.putValue': setting,
+  'environment.deleteValue': setting,
+  'environment.approve': approval,
+  'environment.revokeApproval': approval,
+  'environment.runChecks': resource,
+  'environment.runPhase': resource,
+  'environment.cancelRun': resource,
+  'environment.runLog': null,
+  'environment.serviceTokens': null,
+  'environment.mintServiceToken': resource,
+  'environment.rotateServiceTokenKey': resource,
+  'environment.revokeServiceToken': resource,
+  'mcp.connections.list': null,
+  'mcp.connections.create': resource,
+  'mcp.connections.update': resource,
+  'mcp.connections.delete': resource,
+  'mcp.connections.status': null,
+  'mcp.connections.signIn': resource,
+  'mcp.composio.setup.get': null,
+  'mcp.composio.setup.put': resource,
+  'mcp.composio.setup.delete': resource,
+  'mcp.composio.catalog': null,
+  'mcp.composio.authorize': resource,
+  'mcp.composio.reconnect': resource,
+  'mcp.composio.refresh': unrecorded('Reloads a plugin’s tool list from its provider'),
+  'mcp.composio.tools': null,
+  'mcp.composio.updateTools': resource,
+  'mcp.composio.disconnect': resource,
+  'storageIncidents.list': null,
+  'storageIncidents.resume': resource,
+  'storageIncidents.pause': resource,
+  'storageIncidents.inspect': null,
+  'github.state': null,
+  'github.app.start': resource,
+  'github.app.rotateKey': resource,
+  'github.install.start': resource,
+  'github.request.cancel': resource,
+  'github.request.record': resource,
+  'github.installation.confirm': resource,
+  'github.installation.uninstall': resource,
+  'github.uninstalled.dismiss': resource,
+  'github.removed.clear': resource,
+  'github.person.set': resource,
+  'github.projectAccess': null,
+  'github.repositoryAccess': null,
+  'github.remoteAccess': null,
+  'mcp.grants.list': null,
+  'mcp.grants.put': setting,
+  'mcp.grants.delete': setting,
+  'mcp.discover': unrecorded('Probes a server address before anything is connected'),
+  'automations.list': null,
+  'automations.create': setting,
+  'automations.update': setting,
+  'automations.delete': setting,
+  'automations.approve': approval,
+  'automations.runNow': setting,
+  'automations.cancelRun': setting,
+  'automations.retryRun': setting,
+  'automations.runs': null,
+  'automations.test': null,
+  'automations.events': null,
+  'automations.authors': null,
+  'automations.runOnEvent': setting,
+  'automations.link': setting,
+  'automations.unlink': setting,
+  'automations.updateSettings': setting,
+  'automations.overview': null,
+  'automations.exceptions.list': null,
+  'automations.exceptions.set': setting,
+  'chatter.watch': null,
+  // Chatter keeps its own posts; the log does not copy them (Q-A4).
+  'chatter.post': unrecorded('Chatter keeps its posts'),
+  'chatter.topics': null,
+  'chatter.topicAct': rpc('comment'),
+  'chatter.issues': null,
+  'chatter.fileIssue': rpc('comment'),
+  'chatter.volumes': null,
+  'chatter.setVolume': unrecorded('A person’s own listening level'),
+  'chatter.setProjectMute': unrecorded('A person’s own listening level'),
+  'chatter.hearings': null,
+  'chatter.digestPreview': null,
+  'skills.list': null,
+  'skills.update': setting,
+  'inspector.view': null,
+  'inspector.transcript': null,
+  'inspector.transcriptPage': null,
+  'inspector.transcriptContent': null,
+  'inspector.availability': null,
+  'inspector.overview': null,
+  'inspector.goal.put': setting,
+  'inspector.goal.attachEvidence': setting,
+  'inspector.requirement.setAcceptance': approval,
+  'inspector.workflow.put': setting,
+  'inspector.workflow.waiveGate': approval,
+  'inspector.rubric.put': setting,
+  'inspector.rubric.appendJudgment': approval,
+  'inspector.journal.list': null,
+  'inspector.journal.startPhase': setting,
+  'inspector.journal.endPhase': setting,
+  'inspector.journal.append': setting,
+  'inspector.guide.put': setting,
+  'inspector.guide.putSection': setting,
+  'inspector.guide.removeSection': setting,
+  'inspector.guide.moveSection': setting,
+  'inspector.guide.analyze': setting,
+  'inspector.guide.submit': setting,
+  'inspector.guide.markSectionRead': own,
+  'inspector.guide.setApproval': approval,
+  'inspector.guide.diff': null,
+  'inspector.guide.revisions': null,
+  'inspector.guide.get': null,
+  'inspector.guide.shares.list': null,
+  'inspector.guide.shares.create': resource,
+  'inspector.guide.shares.revoke': resource,
+  'inspector.review.list': null,
+  'inspector.repository.tree': null,
+  'inspector.repository.treePage': null,
+  'inspector.repository.status': null,
+  'inspector.repository.file': null,
+  'inspector.repository.diff': null,
+  'inspector.resources.read': null,
+  'inspector.resources.readPage': null,
+  'inspector.artifacts.read': null,
+  'inspector.artifacts.write': resource,
+  'inspector.artifacts.import': resource,
+  'inspector.artifacts.uploadBegin': unrecorded('An upload is recorded once, when it commits'),
+  'inspector.artifacts.uploadChunk': unrecorded('An upload is recorded once, when it commits'),
+  'inspector.artifacts.uploadCommit': resource,
+  'inspector.artifacts.uploadAbort': unrecorded('An aborted upload leaves nothing'),
+  'inspector.artifacts.readPage': null,
+  'inspector.artifacts.file': null,
+  'inspector.artifacts.list': null,
+  'inspector.artifacts.copyToProject': resource,
+  'inspector.artifacts.delete': resource,
+  'inspector.artifacts.shares.list': null,
+  'inspector.artifacts.shares.create': resource,
+  'inspector.artifacts.shares.revoke': resource,
+  'inspector.services.list': null,
+  'inspector.services.start': resource,
+  'inspector.services.stop': resource,
+  'project.list': null,
+  'project.create': setting,
+  'project.ensureGitSpace': unrecorded('Creates the account’s own GitSpace project when it is missing'),
+  'project.archive': setting,
+  'project.restore': setting,
+  'project.setBaseBranch': setting,
+  'project.setRepository': setting,
+  'project.updateBase': setting,
+  'project.seed': setting,
+  'project.seedOperation': null,
+  'project.remote.refresh': unrecorded('Fetches the repository’s branches'),
+  'project.remote.branches': null,
+  'project.remote.checkInterval': null,
+  'project.remote.setCheckInterval': setting,
+  'project.delete': setting,
+  'project.operation': null,
+  'project.operations.retry': setting,
+  'project.operations.dismiss': setting,
+  'space.view': null,
+  'workspace.create': setting,
+  'workspace.retryCreate': setting,
+  'workspace.archive': setting,
+  'workspace.restore': setting,
+  'workspace.delete': setting,
+  'workspace.setRelations': rpc('phase'),
+  'workspace.rename': setting,
+  'workspace.stackStatus': null,
+  'workspace.shipPlan': null,
+  'terminals.events': null,
+  'terminals.live': null,
+  'terminals.list': null,
+  'terminals.create': resource,
+  'terminals.read': null,
+  'terminals.send': unrecorded('Keystrokes; the terminal’s opening and closing are recorded'),
+  'terminals.stop': resource,
+  'incidents.record': unrecorded('Reports a failure the caller saw'),
+} as const satisfies Readonly<Record<GitSpaceProcedurePath, AuditSpec | null>>;
+
+/** The log keeps a row a year (Q-A2): the teams mock's “Kept for a year”. */
+export const AUDIT_RETENTION_MS = 365 * 24 * 60 * 60_000;
+/** An export holds at most this many rows (Q-A15). */
+export const AUDIT_EXPORT_MAX_ROWS = 100_000;
+
+type ProcedureAudit = typeof PROCEDURE_AUDIT;
+/** The procedures the RPC layer records, each its own action. */
+export type RecordedProcedurePath = { [P in keyof ProcedureAudit]: ProcedureAudit[P] extends { writer: 'rpc' } ? P : never }[keyof ProcedureAudit];
+export type AuditAction = DirectAuditAction | RecordedProcedurePath;
+
+const DIRECT_GROUPS: Readonly<Record<string, AuditGroup>> = DIRECT_ACTIONS;
+const PROCEDURE_SPECS: Readonly<Record<string, AuditSpec | null>> = PROCEDURE_AUDIT;
+/** The group `action` belongs to, or null when it is no action. */
+function groupOf(action: string): AuditGroup | null {
+  if (Object.hasOwn(DIRECT_GROUPS, action)) return DIRECT_GROUPS[action] ?? null;
+  const spec = Object.hasOwn(PROCEDURE_SPECS, action) ? PROCEDURE_SPECS[action] : null;
+  return spec && 'writer' in spec && spec.writer === 'rpc' ? spec.group : null;
+}
+export function isAuditAction(value: string): value is AuditAction {
+  return groupOf(value) !== null;
+}
+export function auditGroup(action: AuditAction): AuditGroup {
+  const group = groupOf(action);
+  if (group === null) throw new Error(`Unknown audit action ${action}`);
+  return group;
+}
+
+/** What a row says about its action: ids, names and short values, never a secret. */
+export type AuditDetail = Readonly<Record<string, string | readonly string[] | null>>;
+export const AuditDetailSchema = z.record(z.string(), z.union([z.string(), z.array(z.string()), z.null()]));
+
+/** A change as its writer records it. `actor`: a principal id, or `system` for automations and the project agent.
+ * `via`: the MCP client's label when a person acted through one; `viaDevice` its device. `subject`: the principal the
+ * change concerns. `confirmedWith`: the passkey credential id of the step-up the change took. */
+export interface AuditChange {
+  readonly actor: string;
+  readonly action: AuditAction;
+  readonly subject: string | null;
+  readonly detail: AuditDetail;
+  readonly via?: string | null;
+  readonly viaDevice?: string | null;
+  readonly projectId?: string | null;
+  readonly workspaceId?: string | null;
+  readonly confirmedWith?: string | null;
+}
+/** One row of the log. `uid`: the writer's idempotency key; appending a `uid` twice keeps the first. `at`: epoch ms. */
+export interface AuditEntry {
+  readonly uid: string;
+  readonly at: number;
+  readonly actor: string;
+  readonly via: string | null;
+  readonly viaDevice: string | null;
+  readonly group: AuditGroup;
+  readonly action: AuditAction;
+  readonly projectId: string | null;
+  readonly workspaceId: string | null;
+  readonly subject: string | null;
+  readonly confirmedWith: string | null;
+  readonly detail: AuditDetail;
+}
+/** The actor of system work: automations, the project agent and machine-initiated turns. */
+export const SYSTEM_ACTOR = 'system';
+
+/** The row `change` makes at `at` under `uid`. */
+export function auditEntry(uid: string, at: number, change: AuditChange): AuditEntry {
+  const projectId = change.projectId ?? (typeof change.detail.projectId === 'string' ? change.detail.projectId : null);
+  return {
+    uid, at, actor: change.actor, via: change.via ?? null, viaDevice: change.viaDevice ?? null, group: auditGroup(change.action), action: change.action,
+    projectId, workspaceId: change.workspaceId ?? null, subject: change.subject, confirmedWith: change.confirmedWith ?? null, detail: change.detail,
+  };
+}
+
+/** Names for ids, as the reader resolves them: people (kept after removal), projects and project roles. */
+export interface AuditNames {
+  person(principalId: string): string;
+  project(projectId: string): string;
+  projectRole(roleId: string): string;
+}
+/** A row as the log reads it: who (with their MCP client) and what (naming the project). */
+export interface AuditSentence {
+  readonly actor: string;
+  readonly text: string;
+}
+
+/** A person's name, possessive: “Theo’s”. */
+function possessive(name: string): string {
+  return `${name}’s`;
+}
+function text(detail: AuditDetail, key: string): string {
+  const value = detail[key];
+  return typeof value === 'string' ? value : '';
+}
+function accountRoleLabel(value: string): string {
+  return isAccountRole(value) ? accountRoleName(value) : value;
+}
+
+/** The sentence for one row, in the words of the teams mock's audit page. */
+export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSentence {
+  const actorName = entry.actor === SYSTEM_ACTOR ? 'GitSpace' : names.person(entry.actor);
+  const actor = entry.via ? `${actorName} via ${entry.via}` : actorName;
+  const subject = entry.subject === null ? '' : names.person(entry.subject);
+  const project = entry.projectId === null ? null : names.project(entry.projectId);
+  const { detail } = entry;
+  const role = (key: string) => names.projectRole(text(detail, key));
+  const projectsOf = (value: string | readonly string[] | null | undefined): string[] => (Array.isArray(value) ? value : []).map((pair: string) => {
+    const [projectId = '', roleId = ''] = pair.split(':');
+    return `${names.projectRole(roleId)} in ${names.project(projectId)}`;
+  });
+  const inProject = project === null ? '' : ` in ${project}`;
+  let said: string;
+  let namesProject = false;
+  switch (entry.action) {
+    case 'person.role': said = `Changed ${possessive(subject)} account role: ${accountRoleLabel(text(detail, 'from'))} → ${accountRoleLabel(text(detail, 'to'))}`; break;
+    case 'person.remove': said = `Removed ${subject} from the team. History keeps the name.`; break;
+    case 'credential.revoke': said = `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
+    case 'domain.add': said = `Allowed invitations to @${text(detail, 'domain')}`; break;
+    case 'domain.remove': said = `Stopped allowing invitations to @${text(detail, 'domain')}`; break;
+    case 'invite.create': {
+      const projects = projectsOf(detail.projects);
+      said = `Invited ${text(detail, 'email')} with account role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;
+      namesProject = projects.length > 0;
+      break;
+    }
+    case 'invite.resend': said = `Resent ${possessive(subject)} invitation`; break;
+    case 'invite.revoke': said = `Revoked ${possessive(subject)} invitation`; break;
+    case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
+    case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;
+    case 'project.member.remove': said = `Removed ${subject} from ${project ?? ''}`; namesProject = true; break;
+    case 'project.member.join': said = `Joined ${project ?? ''} as ${role('roleId')}`; namesProject = true; break;
+    case 'project-role.create': said = `Created project role ${text(detail, 'name')}`; break;
+    case 'project-role.update': said = `Changed project role ${text(detail, 'name')}`; break;
+    case 'project-role.delete': said = `Deleted project role ${role('roleId')}`; break;
+    case 'passkey.enroll': said = `Added a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
+    case 'passkey.revoke': said = `Removed a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
+    case 'device.join': said = `Connected ${text(detail, 'label') || 'a device'}`; break;
+    case 'device.revoke': said = `Signed out ${text(detail, 'label') || 'a device'}`; break;
+    case 'mcp-token.create': said = `Created an MCP token${text(detail, 'label') ? ` for ${text(detail, 'label')}` : ''}`; break;
+    case 'mcp-oauth.grant': said = `Connected ${text(detail, 'label') || 'an MCP client'}`; break;
+    case 'browser-invite.create': said = 'Created a browser invitation'; break;
+    case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
+    case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
+    case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
+    case 'prompt.cancel': said = `Stopped the turn in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'prompt.answer': said = `Answered the agent in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'phase.move': {
+      const phase = WorkspacePhaseSchema.safeParse(detail.to);
+      said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;
+      break;
+    }
+    default: said = `${entry.action}${text(detail, 'workspace') ? ` on ${text(detail, 'workspace')}` : ''}`;
+  }
+  const confirmed = entry.confirmedWith === null ? '' : ` · confirmed with ${possessive(actorName)} passkey`;
+  return { actor, text: `${said}${namesProject ? '' : inProject}${confirmed}` };
+}

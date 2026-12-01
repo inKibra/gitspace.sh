@@ -145,6 +145,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
+import { AuditDetailSchema, auditEntry, isAuditAction, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
@@ -329,6 +330,30 @@ interface PrincipalRow extends Record<string, SqlStorageValue> {
   /** Null means active. */
   status: string | null;
 }
+interface AccountAuditRow extends Record<string, SqlStorageValue> {
+  id: number;
+  at: number;
+  actor_principal: string;
+  kind: string;
+  subject_principal: string | null;
+  detail_json: string;
+  /** Null on rows written before the audit log. */
+  context_json: string | null;
+}
+/** An outbox row's context: what a team change records beyond its actor, subject and detail. */
+const AUDIT_CONTEXT = z.object({
+  via: z.string().nullable().default(null),
+  viaDevice: z.string().nullable().default(null),
+  projectId: z.string().nullable().default(null),
+  workspaceId: z.string().nullable().default(null),
+  confirmedWith: z.string().nullable().default(null),
+});
+/** Outbox rows one forward sends at a time. */
+const AUDIT_FORWARD_BATCH = 200;
+/** How soon the alarm tries again when the audit log could not be reached. */
+const AUDIT_FORWARD_RETRY_MS = 60_000;
+/** Forwarded outbox rows are kept this long, then deleted: the audit log is the record. */
+const AUDIT_OUTBOX_KEEP_MS = 30 * 24 * 60 * 60_000;
 
 /** Who makes a team change: the principal the signed device acts as, the device (step-ups are issued to it), and the
  * step-up it presented (`x-gitspace-step-up`), if any. */
@@ -338,17 +363,6 @@ export interface TeamActor {
   stepUp: string | null;
 }
 
-/** One team change, as `account_audit` records it. `subject`: the person it changed, when it changed one. */
-export interface AccountAuditEntry {
-  actor: string;
-  kind: 'person.role' | 'person.remove' | 'domain.add' | 'domain.remove'
-    | 'project.member.add' | 'project.member.role' | 'project.member.remove' | 'project.member.join'
-    | 'project-role.create' | 'project-role.update' | 'project-role.delete'
-    | 'invite.create' | 'invite.resend' | 'invite.revoke'
-    | 'credential.revoke';
-  subject: string | null;
-  detail: Readonly<Record<string, string | readonly string[] | null>>;
-}
 /** A `credential.revoked` notice's detail: what was revoked. */
 const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
 
@@ -741,11 +755,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS device_principal (device_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
         -- The email domains team invitations may go to.
         CREATE TABLE IF NOT EXISTS allowed_domains (domain TEXT PRIMARY KEY, added_by TEXT NOT NULL, added_at TEXT NOT NULL);
-        -- Append-only: one row per team change (people, project members, project roles, allowed domains). Narrow on
-        -- purpose; the account audit log (Teams step 4) keeps or moves it.
+        -- Append-only: the outbox of the account audit log (src/audit-log.ts). Team changes are written here in their own
+        -- transaction, then forwarded as vault:<id>; forwarded_at is set once the log has the row, and forwarded rows go
+        -- after 30 days. kind is the action; context_json the change's via, project, workspace and step-up.
         CREATE TABLE IF NOT EXISTS account_audit (
           id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor_principal TEXT NOT NULL, kind TEXT NOT NULL,
-          subject_principal TEXT, detail_json TEXT NOT NULL
+          subject_principal TEXT, detail_json TEXT NOT NULL, context_json TEXT, forwarded_at INTEGER
         );
         -- What was done to something a principal connected, for them to read (TEAMS-DESIGN question 17).
         CREATE TABLE IF NOT EXISTS principal_notices (
@@ -777,6 +792,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
         if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
       }
+      // The audit table became the audit log's outbox.
+      const auditColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(account_audit)').toArray();
+      if (!auditColumns.some(column => column.name === 'context_json')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN context_json TEXT');
+      if (!auditColumns.some(column => column.name === 'forwarded_at')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN forwarded_at INTEGER');
+      this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS account_audit_outbox ON account_audit(forwarded_at, id)');
       const columns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(credential_devices)').toArray();
       if (!columns.some((column) => column.name === 'grant_json')) this.ctx.storage.sql.exec('ALTER TABLE credential_devices ADD COLUMN grant_json TEXT');
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
@@ -1259,21 +1279,54 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
       }
-      this.audit({ actor: actor.principalId, kind: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next } });
+      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next } });
       return { status: 'ok', value: { revokedPasskeys } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
     return result;
   }
 
-  private audit(entry: AccountAuditEntry): void {
-    this.ctx.storage.sql.exec('INSERT INTO account_audit(at, actor_principal, kind, subject_principal, detail_json) VALUES (?, ?, ?, ?, ?)',
-      Date.now(), entry.actor, entry.kind, entry.subject, JSON.stringify(entry.detail));
+  /** Writes `change` to the outbox, in the caller's transaction when there is one, and forwards it to the audit log
+   * once that transaction has committed. */
+  private audit(change: AuditChange): void {
+    const context = { via: change.via ?? null, viaDevice: change.viaDevice ?? null, projectId: change.projectId ?? null, workspaceId: change.workspaceId ?? null, confirmedWith: change.confirmedWith ?? null };
+    this.ctx.storage.sql.exec('INSERT INTO account_audit(at, actor_principal, kind, subject_principal, detail_json, context_json) VALUES (?, ?, ?, ?, ?, ?)',
+      Date.now(), change.actor, change.action, change.subject, JSON.stringify(change.detail), JSON.stringify(context));
+    // A microtask runs after the synchronous transaction that wrote the row.
+    this.ctx.waitUntil(Promise.resolve().then(() => this.forwardAudit()));
   }
 
-  /** Records a team change made in another object (project members and roles, in the project index), after it. */
-  appendAccountAudit(entry: AccountAuditEntry): void {
-    this.audit(entry);
+  /** Records a change made in another object (project members and roles, in the project index), after it. */
+  appendAccountAudit(change: AuditChange): void {
+    this.audit(change);
+  }
+
+  /**
+   * Sends the outbox's unforwarded rows to the audit log as `vault:<id>` and marks them forwarded; the log keeps one
+   * row per id, so a row sent twice (a lost reply, two forwards racing) is stored once. When the log cannot be reached
+   * the alarm tries again. Forwarded rows older than `AUDIT_OUTBOX_KEEP_MS` are deleted.
+   */
+  async forwardAudit(): Promise<void> {
+    const config = this.config();
+    if (!config) return;
+    try {
+      for (;;) {
+        const rows = this.ctx.storage.sql.exec<AccountAuditRow>('SELECT id, at, actor_principal, kind, subject_principal, detail_json, context_json FROM account_audit WHERE forwarded_at IS NULL ORDER BY id LIMIT ?', AUDIT_FORWARD_BATCH).toArray();
+        if (rows.length === 0) break;
+        const entries = rows.flatMap((row): AuditEntry[] => {
+          if (!isAuditAction(row.kind)) return [];
+          const context = AUDIT_CONTEXT.parse(row.context_json === null ? {} : JSON.parse(row.context_json));
+          return [auditEntry(`vault:${row.id}`, row.at, { ...context, actor: row.actor_principal, action: row.kind, subject: row.subject_principal, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)) })];
+        });
+        await accountObject(this.env.AUDIT_LOG, config.user_id).append(entries);
+        this.ctx.storage.sql.exec('UPDATE account_audit SET forwarded_at = ? WHERE id IN (SELECT value FROM json_each(?))', Date.now(), JSON.stringify(rows.map((row) => row.id)));
+        if (rows.length < AUDIT_FORWARD_BATCH) break;
+      }
+      this.ctx.storage.sql.exec('DELETE FROM account_audit WHERE forwarded_at IS NOT NULL AND forwarded_at < ?', Date.now() - AUDIT_OUTBOX_KEEP_MS);
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'audit_forward_failed', message: error instanceof Error ? error.message : String(error) }));
+      await this.scheduleAlarm(Date.now() + AUDIT_FORWARD_RETRY_MS);
+    }
   }
 
   /** What `principalId` connected that the vault holds: their active device grants other than MCP clients, their
@@ -1374,7 +1427,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string }): void {
     const at = Date.now();
     const detail = { kind: input.kind, id: input.id, label: input.label };
-    this.audit({ actor: input.actor, kind: 'credential.revoke', subject: input.principalId, detail });
+    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail });
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
   }
 
@@ -1420,7 +1473,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (refusal) return publicError('DOMAIN_REFUSED', refusal);
       const added = { domain, addedBy: input.actor, addedAt: new Date().toISOString() };
       this.ctx.storage.sql.exec('INSERT INTO allowed_domains(domain, added_by, added_at) VALUES (?, ?, ?)', added.domain, added.addedBy, added.addedAt);
-      this.audit({ actor: input.actor, kind: 'domain.add', subject: null, detail: { domain } });
+      this.audit({ actor: input.actor, action: 'domain.add', subject: null, detail: { domain } });
       return { status: 'ok', value: added };
     });
   }
@@ -1439,7 +1492,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const revoked = pending.filter((row) => row.email.endsWith(`@${domain}`));
       this.ctx.storage.sql.exec('DELETE FROM allowed_domains WHERE domain = ?', domain);
       this.closeTeamInvites(revoked);
-      this.audit({ actor: input.actor, kind: 'domain.remove', subject: null, detail: { domain, revokedInvites: revoked.map((row) => row.invite_id) } });
+      this.audit({ actor: input.actor, action: 'domain.remove', subject: null, detail: { domain, revokedInvites: revoked.map((row) => row.invite_id) } });
       return { status: 'ok', value: { domain, revokedInvites: revoked.length } };
     });
     if (result.status === 'ok' && result.value.revokedInvites > 0) this.deviceCredentialsChanged();
@@ -1490,7 +1543,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         inviteId, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
       sql.exec('INSERT INTO team_invites(invite_id, email, account_role, projects_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         inviteId, email, input.accountRole, JSON.stringify(input.projects), input.actor.principalId, now);
-      this.audit({ actor: input.actor.principalId, kind: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) } });
+      this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) } });
       return { status: 'ok', value: null };
     });
     if (result.status === 'error') return result;
@@ -1517,7 +1570,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
         next, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, row.value.principal_id);
       sql.exec('UPDATE team_invites SET invite_id = ?, created_by = ?, created_at = ? WHERE invite_id = ?', next, input.actor.principalId, now, input.inviteId);
-      this.audit({ actor: input.actor.principalId, kind: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next } });
+      this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next } });
       return { status: 'ok', value: null };
     });
     return result.status === 'error' ? result : this.teamInvite(next);
@@ -1529,7 +1582,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const row = this.openTeamInvite(input.inviteId, input.actor);
       if (row.status === 'error') return row;
       this.closeTeamInvites([row.value]);
-      this.audit({ actor: input.actor.principalId, kind: 'invite.revoke', subject: row.value.principal_id, detail: { inviteId: input.inviteId } });
+      this.audit({ actor: input.actor.principalId, action: 'invite.revoke', subject: row.value.principal_id, detail: { inviteId: input.inviteId } });
       return { status: 'ok', value: null };
     });
     if (result.status === 'error') return result;
@@ -1609,7 +1662,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!join) return false;
       this.ctx.storage.sql.exec('UPDATE team_invites SET memberships_applied = 1 WHERE invite_id = ?', input.inviteId);
       for (const project of input.applied) {
-        this.audit({ actor: join.createdBy, kind: 'project.member.add', subject: join.principalId, detail: { projectId: project.projectId, roleId: project.roleId, inviteId: input.inviteId } });
+        this.audit({ actor: join.createdBy, action: 'project.member.add', subject: join.principalId, detail: { projectId: project.projectId, roleId: project.roleId, inviteId: input.inviteId } });
       }
       return true;
     });
@@ -2916,7 +2969,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS cloud_provider_logins (flow_id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, provider TEXT NOT NULL, revision INTEGER NOT NULL, sealed_state TEXT NOT NULL, events_json TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL)");
   }
 
-  private async scheduleLoginAlarm(at: number): Promise<void> {
+  /** Brings the vault's alarm forward to `at` (at least a second away); a sooner alarm stays. */
+  private async scheduleAlarm(at: number): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
       const current = await this.ctx.storage.getAlarm();
       const next = Math.max(Date.now() + 1_000, at);
@@ -2925,10 +2979,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   private scheduleLoginState(state: LoginState): Promise<void> {
-    return this.scheduleLoginAlarm(Math.min(Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity));
+    return this.scheduleAlarm(Math.min(Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity));
   }
 
+  /** Forwards the audit outbox, advances provider logins, and sets the next alarm while either has work left. */
   async alarm(): Promise<void> {
+    await this.forwardAudit();
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -2951,6 +3007,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const state = loginStateSchema.parse(JSON.parse(await openVaultText(row.sealed_state, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, row.revision]))));
         next = Math.min(next, Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity);
       }
+      if (this.ctx.storage.sql.exec('SELECT 1 FROM account_audit WHERE forwarded_at IS NULL LIMIT 1').toArray().length) next = Math.min(next, Date.now() + AUDIT_FORWARD_RETRY_MS);
       if (next === Infinity) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(Math.max(Date.now() + 1_000, next));
     });
@@ -3042,7 +3099,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
     })();
     // Alarms keep this object resident while the in-memory flow waits on the provider.
-    await this.scheduleLoginAlarm(Date.now() + 20_000);
+    await this.scheduleAlarm(Date.now() + 20_000);
     return { flowId };
   }
 
@@ -3113,7 +3170,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.activeLoginAttempts.add(row.flow_id);
     try {
       // Commit a recovery wakeup before any non-replayable provider exchange.
-      await this.scheduleLoginAlarm(Date.now() + 30_000);
+      await this.scheduleAlarm(Date.now() + 30_000);
       const transition = response ? await respondLogin(state, { code: response.value }) : await pollLogin(state);
       await this.ctx.blockConcurrencyWhile(async () => {
         const current = this.loginRow(row.profile_id, row.flow_id);

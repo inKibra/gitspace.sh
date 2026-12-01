@@ -190,7 +190,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const project = await manageable(input.projectId, target);
       if ((await index.projectMembers(input.projectId)).some((row) => row.principalId === input.principalId)) throw new Error(`${nameOf(target)} is already in ${project}: change their project role instead`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: 'direct', addedBy: actor.principalId });
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.add', subject: input.principalId, detail: { projectId: input.projectId, roleId: input.roleId } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.add', subject: input.principalId, detail: { projectId: input.projectId, roleId: input.roleId } });
       return ok(await memberRow(input.projectId, input.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'add project member', message: message(error) })); }
   });
@@ -201,7 +201,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const held = (await index.projectMembers(input.projectId)).find((row) => row.principalId === input.principalId);
       if (!held) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy });
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.role', subject: input.principalId, detail: { projectId: input.projectId, from: held.roleId, to: input.roleId } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.role', subject: input.principalId, detail: { projectId: input.projectId, from: held.roleId, to: input.roleId } });
       return ok(await memberRow(input.projectId, input.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'change project role', message: message(error) })); }
   });
@@ -210,7 +210,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const target = await person(input.principalId);
       const project = await manageable(input.projectId, target);
       if (!await index.removeProjectMember(input.projectId, input.principalId)) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.remove', subject: input.principalId, detail: { projectId: input.projectId } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.remove', subject: input.principalId, detail: { projectId: input.projectId } });
       return ok({ projectId: input.projectId, principalId: input.principalId });
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove project member', message: message(error) })); }
   });
@@ -221,7 +221,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const access = await index.projectAccess(viewer, input.projectId);
       if (access.status === 'member') throw new Error(`You’re already in ${access.project}`);
       await index.putProjectMember({ projectId: input.projectId, principalId: actor.principalId, roleId: DEFAULT_PROJECT_ROLES.lead.id, joinedVia: 'join', addedBy: actor.principalId });
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.join', subject: actor.principalId, detail: { projectId: input.projectId, roleId: DEFAULT_PROJECT_ROLES.lead.id } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.join', subject: actor.principalId, detail: { projectId: input.projectId, roleId: DEFAULT_PROJECT_ROLES.lead.id } });
       return ok(await memberRow(input.projectId, actor.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'join project', message: message(error) })); }
   });
@@ -233,21 +233,21 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const createRole = server.implement(createProjectRoleContract).handler(async ({ input, errors }) => {
     try {
       const role = await index.createProjectRole(input);
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.create', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project-role.create', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
       return ok(role);
     } catch (error) { return err(errors.OperationFailed({ operation: 'create project role', message: message(error) })); }
   });
   const updateRole = server.implement(updateProjectRoleContract).handler(async ({ input, errors }) => {
     try {
       const role = await index.updateProjectRole(input);
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.update', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project-role.update', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
       return ok(role);
     } catch (error) { return err(errors.OperationFailed({ operation: 'update project role', message: message(error) })); }
   });
   const deleteRole = server.implement(deleteProjectRoleContract).handler(async ({ input, errors }) => {
     try {
       await index.deleteProjectRole(input.roleId);
-      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.delete', subject: null, detail: { roleId: input.roleId } });
+      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project-role.delete', subject: null, detail: { roleId: input.roleId } });
       return ok({ roleId: input.roleId });
     } catch (error) { return err(errors.OperationFailed({ operation: 'delete project role', message: message(error) })); }
   });

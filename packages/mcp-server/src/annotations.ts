@@ -150,6 +150,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "invites.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "invites.resend": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "invites.revoke": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "audit.list": { "readOnlyHint": true, "openWorldHint": false },
+  "audit.export": { "readOnlyHint": true, "openWorldHint": false },
   "deployment.status": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -22,6 +22,7 @@ import { CloudImageChoiceCodec, CloudImageSelectionCodec, CloudImageStateCodec }
 import { StreamCursorCodec, streamCodec } from './stream-codec.js';
 import { TranscriptChunkCodec, TranscriptPageCodec, TranscriptContentPageCodec, TranscriptPageRequestFields, TranscriptContentRequestFields } from './transcript.js';
 import { DRIVE_FILE_MAX_BYTES } from './artifact-storage.js';
+import { AUDIT_GROUPS } from './audit.js';
 import {
   AUTOMATION_AUTHOR_EVENTS,
   AUTOMATION_MODES,
@@ -2011,6 +2012,59 @@ export const revokeTeamInviteContract = gitspaceRpc
   .output(TeamInviteCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** The audit log's filters. `actor`: a principal id, or `system`; `anyPerson`: every actor but `system`. `projectId`:
+ * one project, or null for account-wide rows. `from`/`to`: ISO times, `to` exclusive. `text`: a substring of the action,
+ * its detail or the actor's MCP client. */
+export const AuditFilterCodec = wire.object({
+  actor: wire.optional(wire.string),
+  anyPerson: wire.optional(wire.boolean),
+  group: wire.optional(wire.enum(AUDIT_GROUPS)),
+  projectId: wire.optional(wire.nullable(wire.string)),
+  from: wire.optional(wire.string),
+  to: wire.optional(wire.string),
+  text: wire.optional(wire.string),
+});
+export type AuditFilter = InputOf<typeof AuditFilterCodec>;
+/** One row of the audit log, newest first. `actor` and `text` are its sentence (`auditSentence`) with names resolved:
+ * removed people keep theirs. `redacted`: a row in a project the caller (an Admin) is not in; it keeps its time, group
+ * and project and drops who and what. `confirmedWith`: the row's change took a passkey step-up. */
+export const AuditRowCodec = wire.object({
+  id: wire.integer({ min: 1 }),
+  at: wire.string,
+  actorId: wire.nullable(wire.string),
+  actor: wire.string,
+  via: wire.nullable(wire.string),
+  group: wire.enum(AUDIT_GROUPS),
+  action: wire.string,
+  projectId: wire.nullable(wire.string),
+  workspaceId: wire.nullable(wire.string),
+  subject: wire.nullable(wire.string),
+  confirmedWith: wire.boolean,
+  text: wire.string,
+  redacted: wire.boolean,
+});
+export type AuditRow = InputOf<typeof AuditRowCodec>;
+/** A page of the audit log for Owners and Admins (TEAMS-DESIGN §9): `cursor` continues after the page's last row. An
+ * Owner reads every row; an Admin reads account-wide rows and those of projects they are in, and other projects' rows
+ * redacted. */
+export const listAuditContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ filter: AuditFilterCodec, cursor: wire.optional(wire.nullable(wire.integer({ min: 1 }))), limit: wire.optional(wire.integer({ min: 1, max: 200 })) }))
+  .output(wire.object({ entries: wire.array(AuditRowCodec), cursor: wire.nullable(wire.integer({ min: 1 })) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Where an export continues: after row `after`, with `exported` rows already sent. */
+const AuditExportCursorCodec = wire.object({ after: wire.integer({ min: 1 }), exported: wire.integer({ min: 0 }) });
+/** One part of the filtered log as CSV or JSON, newest first, with the read scope of `audit.list`; an answer stays under
+ * the RPC size limit, so an export is read part by part until `cursor` is null. CSV: the first part starts with the
+ * header row and parts join with a line break. JSON: each part is an array of rows. The export ends after
+ * `AUDIT_EXPORT_MAX_ROWS` rows; `truncated` says more matched. */
+export const exportAuditContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ filter: AuditFilterCodec, format: wire.enum(['csv', 'json']), cursor: wire.optional(wire.nullable(AuditExportCursorCodec)) }))
+  .output(wire.object({ format: wire.enum(['csv', 'json']), body: wire.string, rows: wire.integer({ min: 0 }), cursor: wire.nullable(AuditExportCursorCodec), truncated: wire.boolean }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 /** `models`: the profile's chat models; `imageModels`: its image models and `decisionModels` its classifier models
  * (both `contextWindow` null; `images`: takes input images). */
 export const listAvailableModelsContract = gitspaceRpc
@@ -3167,6 +3221,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
+  audit: { list: listAuditContract, export: exportAuditContract },
   deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract },
   secrets: {
     list: listProjectSecretsContract,

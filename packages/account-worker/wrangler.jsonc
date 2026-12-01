@@ -103,6 +103,11 @@
         // One memory-only object per ghost (src/ghost.ts); it never writes storage.
         "name": "GHOSTS",
         "class_name": "GhostDO"
+      },
+      {
+        // One per account (src/audit-log.ts): the audit log, kept a year.
+        "name": "AUDIT_LOG",
+        "class_name": "AccountAuditDO"
       }
     ]
   },
@@ -170,6 +175,10 @@
     {
       "tag": "account-v9-chatter",
       "new_sqlite_classes": ["ProjectChatterDO"]
+    },
+    {
+      "tag": "account-v10-audit-log",
+      "new_sqlite_classes": ["AccountAuditDO"]
     }
   ],
   "vars": {

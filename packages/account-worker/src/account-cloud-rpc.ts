@@ -50,6 +50,7 @@ import type { ProjectViewer } from './project-authority.js';
 import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 import { projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
+import { auditCloudProcedures } from './account-audit-rpc.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
@@ -492,6 +493,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
+    ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },

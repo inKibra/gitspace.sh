@@ -1,8 +1,8 @@
 // The vault's principal tables: the account owner is seeded as its first principal, an Owner, and published in the
 // registry snapshot; the account never loses its last active Owner.
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CredentialVaultDO } from '../src/application.js';
 
 async function bootstrapped() {
@@ -71,5 +71,36 @@ describe('vault principals', () => {
     await insertPrincipal(vault, 'owner', 'active');
     expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin', actor })).toMatchObject({ status: 'error', error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
     expect(await vault.removePrincipal({ principalId: userId, actor })).toMatchObject({ status: 'error', error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
+  });
+});
+
+describe('the vault as the audit log\'s outbox', () => {
+  const logged = async (userId: string) => (await env.AUDIT_LOG.getByName(userId).list({ filter: {}, scope: { kind: 'all' }, cursor: null, limit: 100 })).rows
+    .map((row) => [row.uid, row.action, row.actor, row.detail.domain]);
+  const unforwarded = (vault: DurableObjectStub<CredentialVaultDO>) => runInDurableObject(vault, (_instance, state) => state.storage.sql
+    .exec<{ id: number }>('SELECT id FROM account_audit WHERE forwarded_at IS NULL').toArray().length);
+
+  it('forwards a team change to the audit log once its transaction commits, and a refused change not at all', async () => {
+    const { userId, vault } = await bootstrapped();
+    expect(await vault.addAllowedDomain({ domain: 'studio.crumbco.example', actor: userId })).toMatchObject({ status: 'ok' });
+    expect(await vault.addAllowedDomain({ domain: 'gmail.com', actor: userId })).toMatchObject({ status: 'error' });
+    await vi.waitFor(async () => expect(await logged(userId)).toEqual([['vault:1', 'domain.add', userId, 'studio.crumbco.example']]));
+    expect(await unforwarded(vault)).toBe(0);
+  });
+
+  it('keeps a change it could not forward and sends it once from its alarm, never twice', async () => {
+    const { userId, vault } = await bootstrapped();
+    const log = env.AUDIT_LOG.getByName(userId);
+    await log.quarantineStorage('audit log unavailable');
+    expect(await vault.addAllowedDomain({ domain: 'studio.crumbco.example', actor: userId })).toMatchObject({ status: 'ok' });
+    await vi.waitFor(async () => expect(await runInDurableObject(vault, (_instance, state) => state.storage.getAlarm())).not.toBeNull());
+    expect(await unforwarded(vault)).toBe(1);
+    await log.resumeStorage();
+    expect(await runDurableObjectAlarm(vault)).toBe(true);
+    expect(await unforwarded(vault)).toBe(0);
+    // A forward whose reply was lost sends the row again; the log keeps one.
+    await runInDurableObject(vault, (_instance, state) => { state.storage.sql.exec('UPDATE account_audit SET forwarded_at = NULL'); });
+    await vault.forwardAudit();
+    expect(await logged(userId)).toEqual([['vault:1', 'domain.add', userId, 'studio.crumbco.example']]);
   });
 });

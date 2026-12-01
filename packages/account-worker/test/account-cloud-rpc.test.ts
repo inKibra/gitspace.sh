@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directory';
 import { createGitSpaceClient } from '@gitspace/protocol/client';
@@ -2158,13 +2159,15 @@ describe('team management', () => {
     if (!view.required) throw new Error('Step-up expected');
     return encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } });
   };
-  /** The audit rows appended after this call, as [kind, actor, subject]. */
+  /** The audit log's rows written after this call, oldest first, as [action, actor, subject]: the vault's outbox is
+   * forwarded, then the account's audit log read. */
   const auditFrom = async () => {
-    const rows = () => runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql
-      .exec<{ kind: string; actor_principal: string; subject_principal: string | null }>('SELECT kind, actor_principal, subject_principal FROM account_audit ORDER BY id').toArray()
-      .map((row) => [row.kind, row.actor_principal, row.subject_principal]));
-    const before = (await rows()).length;
-    return async () => (await rows()).slice(before);
+    const from = new Date().toISOString();
+    return async () => {
+      await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+      const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+      return page.rows.toReversed().map((row) => [row.action, row.actor, row.subject]);
+    };
   };
   const PeopleSchema = z.array(z.object({ principalId: z.string(), accountRole: z.string(), status: z.string() }));
 
@@ -2626,4 +2629,59 @@ describe('team management', () => {
       solTab.socket.close();
     }
   });
+
+  const AuditPageSchema = z.object({ entries: z.array(z.object({ actorId: z.string().nullable(), action: z.string(), subject: z.string().nullable(), projectId: z.string().nullable(), text: z.string(), redacted: z.boolean() })), cursor: z.number().nullable() });
+  it('reads the audit log to Owners and Admins only, redacting for an Admin the projects they are not in', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const project = `Saved inspection ${projectId}`;
+    const [admin, member] = await Promise.all([person('admin'), person('member')]);
+    const from = new Date().toISOString();
+    await value(owner, 'projects.members.add', { projectId, principalId: member.principalId, roleId: 'engineer' });
+    const domain = `${crypto.randomUUID().slice(0, 8)}.crumbco.example`;
+    await value(admin, 'team.domains.add', { domain });
+    const read = async (caller: Caller) => AuditPageSchema.parse(await value(caller, 'audit.list', { filter: { from } })).entries.map((row) => [row.action, row.actorId, row.subject, row.redacted, row.text]);
+
+    expect(await call(member, 'audit.list', { filter: {} })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t read the audit log') });
+    expect(await call(member, 'audit.export', { filter: {}, format: 'csv' })).toMatchObject({ status: 403 });
+    expect(await read(owner)).toEqual([
+      ['domain.add', admin.principalId, null, false, `Allowed invitations to @${domain}`],
+      ['project.member.add', env.ACCOUNT_ID, member.principalId, false, `Added ${member.principalId} to ${project} as Engineer`],
+    ]);
+    expect(await read(admin)).toEqual([
+      ['domain.add', admin.principalId, null, false, `Allowed invitations to @${domain}`],
+      ['project.member.add', null, null, true, `Activity in ${project}, a project you’re not in`],
+    ]);
+    // Once in the project, the Admin reads its rows too, their own join among them.
+    await value(admin, 'projects.members.join', { projectId });
+    expect((await read(admin)).map(([action, actor, subject, redacted]) => [action, actor, subject, redacted])).toEqual([
+      ['project.member.join', admin.principalId, admin.principalId, false],
+      ['domain.add', admin.principalId, null, false],
+      ['project.member.add', env.ACCOUNT_ID, member.principalId, false],
+    ]);
+
+    const ExportSchema = z.object({ format: z.string(), body: z.string(), rows: z.number(), cursor: z.object({ after: z.number(), exported: z.number() }).nullable(), truncated: z.boolean() });
+    const csv = ExportSchema.parse(await value(owner, 'audit.export', { filter: { from, group: 'team' }, format: 'csv' }));
+    expect(csv).toMatchObject({ format: 'csv', rows: 3, cursor: null, truncated: false });
+    expect(csv.body.split('\r\n')).toEqual(['at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text', expect.stringContaining(',project.member.join,'), expect.stringContaining(`,domain.add,,,,false,Allowed invitations to @${domain}`), expect.stringContaining(`,project.member.add,${projectId},`)]);
+    const json = ExportSchema.parse(await value(admin, 'audit.export', { filter: { from, actor: env.ACCOUNT_ID }, format: 'json' }));
+    expect(z.array(z.object({ action: z.string() })).parse(JSON.parse(json.body))).toEqual([expect.objectContaining({ action: 'project.member.add' })]);
+  });
+
+  it('exports in parts under the RPC size limit, ending after 100,000 rows and saying more matched', async () => {
+    const owner = await account(capabilities);
+    const actor = `p-bulk-${crypto.randomUUID()}`;
+    await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).append(Array.from({ length: AUDIT_EXPORT_MAX_ROWS + 1 }, (_, index) => auditEntry(`bulk:${actor}:${index}`, Date.now(), { actor, action: 'domain.add', subject: null, detail: {} })));
+    const PartSchema = z.object({ body: z.string(), rows: z.number(), cursor: z.object({ after: z.number(), exported: z.number() }).nullable(), truncated: z.boolean() });
+    let part = PartSchema.parse(await value(owner, 'audit.export', { filter: { actor }, format: 'csv' }));
+    let rows = part.rows;
+    expect(part.body.split('\r\n')[0]).toBe('at,actor,via,group,action,projectId,workspaceId,subject,confirmedWith,text');
+    while (part.cursor !== null) {
+      expect(part.truncated).toBe(false);
+      part = PartSchema.parse(await value(owner, 'audit.export', { filter: { actor }, format: 'csv', cursor: part.cursor }));
+      expect(part.body.startsWith('at,')).toBe(false);
+      rows += part.rows;
+    }
+    expect({ rows, truncated: part.truncated }).toEqual({ rows: AUDIT_EXPORT_MAX_ROWS, truncated: true });
+  }, 300_000);
 });
