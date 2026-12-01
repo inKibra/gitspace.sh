@@ -58,9 +58,9 @@ describe('UserMcpConnectionsDO', () => {
   it('round-trips stdio, Streamable HTTP, and SSE records with references but no secret values', async () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-roundtrip');
     const records = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => [
-      authority.create('principal-a', stdioDraft),
-      authority.create('principal-a', remoteDraft('http')),
-      authority.create('principal-a', remoteDraft('sse')),
+      authority.create('principal-a', 'personal', stdioDraft),
+      authority.create('principal-a', 'personal', remoteDraft('http')),
+      authority.create('principal-a', 'personal', remoteDraft('sse')),
     ]);
 
     expect(records.map((record) => record.transport.type)).toEqual(['stdio', 'http', 'sse']);
@@ -71,7 +71,7 @@ describe('UserMcpConnectionsDO', () => {
 
   it('enforces optimistic revisions and redacts status and audit credentials', async () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-revisions');
-    const created = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.create('principal-a', stdioDraft));
+    const created = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.create('principal-a', 'personal', stdioDraft));
     await expect(runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.update(
       'principal-a',
       created.id,
@@ -102,7 +102,7 @@ describe('UserMcpConnectionsDO', () => {
 
   it('stores Composio plugins without credentials and consumes authorization state once', async () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-composio');
-    const created = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.createComposio('principal-a', {
+    const created = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.createComposio('principal-a', 'personal', {
       id: 'composio-github-a',
       label: 'Work GitHub',
       toolkit: 'github',
@@ -128,10 +128,10 @@ describe('UserMcpConnectionsDO', () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-composio-legacy');
     const migrated = await runInDurableObject(stub, (authority: UserMcpConnectionsDO, state) => {
       const insert = (id: string, allowedTools: string[]) => state.storage.sql.exec(
-        'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         id, 'principal-a', id, 1, JSON.stringify({ kind: 'cloud' }),
         JSON.stringify({ type: 'composio', toolkit: 'notion', connectedAccountId: `ca_${id}`, allowedTools }),
-        30_000, 'ready', null, null, null, null, 4, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z',
+        30_000, 'ready', null, null, null, null, 4, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', 'personal',
       );
       insert('untouched', []);
       insert('curated', ['NOTION_SEARCH_NOTION_PAGE']);
@@ -145,9 +145,32 @@ describe('UserMcpConnectionsDO', () => {
     });
   });
 
+  it('reads the account’s connections from before scopes as the team’s and anyone else’s as their own; the first Owner’s new own ones stay theirs', async () => {
+    const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-scope-migration');
+    const listed = await runInDurableObject(stub, (authority: UserMcpConnectionsDO, state) => {
+      state.storage.sql.exec('DROP TABLE mcp_connections');
+      state.storage.sql.exec(`CREATE TABLE mcp_connections(connection_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL,
+        target_json TEXT NOT NULL, transport_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, status TEXT NOT NULL, status_message TEXT, status_checked_at TEXT,
+        server_fingerprint TEXT, server_version TEXT, revision INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+      const insert = (id: string, principalId: string) => state.storage.sql.exec(
+        'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, principalId, id, 1, JSON.stringify({ kind: 'workspace' }), JSON.stringify(remoteDraft('http').transport),
+        5_000, 'ready', null, null, null, null, 2, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z',
+      );
+      insert('ledger', mcpEnv.ACCOUNT_ID);
+      insert('maya-ledger', 'p-maya');
+      authority.migrateScope(mcpEnv.ACCOUNT_ID);
+      authority.migrateScope(mcpEnv.ACCOUNT_ID);
+      authority.create(mcpEnv.ACCOUNT_ID, 'personal', { ...remoteDraft('http'), id: 'owner-ledger' });
+      const ids = (principalId: string, scope: 'team' | 'personal') => authority.list(principalId, scope).map((connection) => connection.id);
+      return { team: ids(mcpEnv.ACCOUNT_ID, 'team'), ownersOwn: ids(mcpEnv.ACCOUNT_ID, 'personal'), mayas: ids('p-maya', 'personal'), mayasAsTeam: ids('p-maya', 'team') };
+    });
+    expect(listed).toEqual({ team: ['ledger'], ownersOwn: ['owner-ledger'], mayas: ['maya-ledger'], mayasAsTeam: [] });
+  });
+
   it('stores Paper Desktop as machine-pinned direct Streamable HTTP', async () => {
     const stub = mcpEnv.USER_MCP_CONNECTIONS.getByName('mcp-paper');
-    const paper = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.create('principal-a', {
+    const paper = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.create('principal-a', 'personal', {
       id: 'paper',
       label: 'Paper Desktop',
       enabled: true,

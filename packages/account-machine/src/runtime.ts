@@ -126,7 +126,7 @@ export async function startMachineRuntime() {
     () => machineCheckouts().filter(local => local.attachment.state !== 'detached'),
     github,
   );
-  await gitIdentity.start();
+  await gitIdentity.refresh();
   const commitHooks = await installCommitHooks(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));

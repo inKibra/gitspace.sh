@@ -12,7 +12,7 @@ import {
   gitspaceContract, getUserSettingsContract, updateUserSettingsContract, reserveUserHandleContract,
   getGitIdentityContract, getRuntimeSettingsContract, setRuntimeSettingContract, settingsStateContract, listMachinesContract,
   createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract,
-  sleepMachineContract, resumeMachineContract, destroyMachineContract, removeMachineContract,
+  sleepMachineContract, resumeMachineContract, destroyMachineContract, removeMachineContract, setMachineOwnerContract,
   listCloudImagesContract, getCloudImageDefaultContract, setCloudImageDefaultContract,
   setCloudImageContract, retryCloudImageContract, cancelCloudImageContract, recoverCloudImageContract,
   listProjectsContract, listDevicesContract, revokeDeviceContract,
@@ -47,7 +47,7 @@ import { readCloudShipPlan } from './cloud-ship-plan.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, isGitSpaceProcedurePath, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { PROCEDURE_POLICY, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
@@ -276,6 +276,15 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       return ok(await catalog.putMachine({ ...machine, agentsMayAttach: input.agentsMayAttach }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'update machine agent attach', message: message(error) })); }
   });
+  const setOwner = server.implement(setMachineOwnerContract).handler(async ({ input, errors }) => {
+    try {
+      if (input.owner !== null) {
+        const principal = (await currentView()).registry?.principals?.find((item) => item.principalId === input.owner);
+        if (!principal || (principal.kind !== 'person' && principal.kind !== 'bot') || (principal.status ?? 'active') !== 'active') throw new Error('A machine is given to an active person or bot of the account');
+      }
+      return ok(await catalog.setMachineOwner(input.machineId, input.owner));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'give machine', message: message(error) })); }
+  });
   const projectIndex = accountObject(env.USER_PROJECTS, userId);
   const projects = server.implement(listProjectsContract).handler(async ({ input, errors }) => {
     try {
@@ -500,7 +509,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId) },
@@ -523,14 +532,23 @@ const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROC
 
 /** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
  * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
- * device, then its project actions. One refusal refuses the whole batch. */
+ * device, then its project actions. A call the role refuses on a machine the caller owns (`ownedMachineOf`) is read
+ * again as its owner's. One refusal refuses the whole batch. */
 async function procedurePolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
-  for (const item of items) {
-    const action = isGitSpaceProcedurePath(item.path) ? procedurePolicyFor(item.path, item.input).account : undefined;
-    const why = action === undefined ? null : whyAccount(caller.accountRole, action);
+  for (const { path, input } of items) {
+    let why: string | null = null;
+    if (isGitSpaceProcedurePath(path)) {
+      const action = procedurePolicyFor(path, input).account;
+      why = action === undefined ? null : whyAccount(caller.accountRole, action);
+      const machineId = why === null ? null : ownedMachineOf(path, input);
+      if (machineId !== null && (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.owner === caller.principalId) {
+        const owned = procedurePolicyFor(path, input, true).account;
+        why = owned === undefined ? null : whyAccount(caller.accountRole, owned);
+      }
+    }
     if (why !== null) return { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why };
-    const administration = requiredAdministrativeCapability(item.path, item.input);
-    if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${item.path} requires account-scoped ${administration}` };
+    const administration = requiredAdministrativeCapability(path, input);
+    if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${path} requires account-scoped ${administration}` };
   }
   return projectPolicyRefusal(env, userId, items, caller);
 }

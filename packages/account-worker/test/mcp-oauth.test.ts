@@ -75,10 +75,10 @@ describe('MCP sign-in for custom plugins', () => {
   it('signs in once through the browser and connects with the issued token', async () => {
     const rpc = await signedRpc();
     const seen = protectedServer();
-    const created = connectionView.parse(await rpc('mcp.connections.create', { connection: { id: 'orchard', label: 'Orchard', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: MCP, headers: [] }, timeoutMs: 5_000 } }));
+    const created = connectionView.parse(await rpc('mcp.connections.create', { scope: 'team', connection: { id: 'orchard', label: 'Orchard', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: MCP, headers: [] }, timeoutMs: 5_000 } }));
     expect(created.value).toMatchObject({ status: 'sign-in-required', statusMessage: 'Sign in to connect' });
 
-    const started = z.object({ status: z.literal('ok'), value: z.object({ authorizationUrl: z.string() }) }).parse(await rpc('mcp.connections.signIn', { connectionId: 'orchard' }));
+    const started = z.object({ status: z.literal('ok'), value: z.object({ authorizationUrl: z.string() }) }).parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'orchard' }));
     const authorization = new URL(started.value.authorizationUrl);
     expect(authorization.origin + authorization.pathname).toBe(`${ISSUER}/authorize`);
     expect(authorization.searchParams.get('client_id')).toBe('client-1');
@@ -95,7 +95,7 @@ describe('MCP sign-in for custom plugins', () => {
     expect(await landed.text()).toContain('Plugin signed in');
     expect(seen.bearer.length).toBeGreaterThan(0);
     // The status names the server and the era the connection fell back to: this server knows no `server/discover`.
-    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'orchard' })).value).toMatchObject({ status: 'ready', statusMessage: null, serverVersion: 'orchard 1.0.0 · MCP 2025-06-18 (legacy era)' });
+    expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: 'orchard' })).value).toMatchObject({ status: 'ready', statusMessage: null, serverVersion: 'orchard 1.0.0 · MCP 2025-06-18 (legacy era)' });
 
     // The state was spent: a replayed callback cannot exchange another code.
     const replayed = await SELF.fetch(callback);
@@ -108,15 +108,15 @@ describe('MCP sign-in for custom plugins', () => {
     const rpc = await signedRpc();
     const seen = protectedServer();
     const draft = { id: 'moving', label: 'Moving', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: MCP, headers: [] }, timeoutMs: 5_000 };
-    connectionView.parse(await rpc('mcp.connections.create', { connection: draft }));
-    const started = z.object({ status: z.literal('ok'), value: z.object({ authorizationUrl: z.string() }) }).parse(await rpc('mcp.connections.signIn', { connectionId: 'moving' }));
+    connectionView.parse(await rpc('mcp.connections.create', { scope: 'team', connection: draft }));
+    const started = z.object({ status: z.literal('ok'), value: z.object({ authorizationUrl: z.string() }) }).parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'moving' }));
     const authorization = new URL(started.value.authorizationUrl);
     seen.challenge = authorization.searchParams.get('code_challenge') ?? '';
     const callback = new URL('/v1/mcp/oauth/callback', env.ACCOUNT_URL);
     callback.searchParams.set('code', 'code-1');
     callback.searchParams.set('state', authorization.searchParams.get('state') ?? '');
     expect((await SELF.fetch(callback)).status).toBe(200);
-    const ready = connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'moving' }));
+    const ready = connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: 'moving' }));
     expect(ready.value.status).toBe('ready');
 
     const elsewhere = 'https://elsewhere.test/mcp';
@@ -125,7 +125,7 @@ describe('MCP sign-in for custom plugins', () => {
       received.push(request.headers.get('authorization') ?? '');
       return new HttpResponse(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="OAuth"' } });
     }));
-    const moved = connectionView.parse(await rpc('mcp.connections.update', { connectionId: 'moving', expectedRevision: ready.value.revision, connection: { ...draft, transport: { ...draft.transport, url: elsewhere } } }));
+    const moved = connectionView.parse(await rpc('mcp.connections.update', { scope: 'team', connectionId: 'moving', expectedRevision: ready.value.revision, connection: { ...draft, transport: { ...draft.transport, url: elsewhere } } }));
     expect(moved.value.status).toBe('sign-in-required');
     expect(received).toEqual(['']);
   });
@@ -199,27 +199,28 @@ describe('MCP sign-in with a chosen client', () => {
     const rpc = await signedRpc();
     const server = clientServer('riverbend.test', { metadataDocument: true, clients: { 'riverbend-client': 'riverbend-secret' } });
     const created = await rpc('mcp.connections.create', {
+      scope: 'team',
       connection: { id: 'riverbend', label: 'Riverbend', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'preregistered', clientId: 'riverbend-client', hasSecret: true } }, timeoutMs: 5_000 },
       clientSecret: 'riverbend-secret',
     });
     expect(created).toMatchObject({ status: 'ok', value: { status: 'sign-in-required', transport: { signIn: { method: 'preregistered', clientId: 'riverbend-client', hasSecret: true } } } });
     expect(JSON.stringify(created)).not.toContain('riverbend-secret');
 
-    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'riverbend' }));
+    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'riverbend' }));
     expect(new URL(started.value.authorizationUrl).searchParams.get('client_id')).toBe('riverbend-client');
     expect((await finishSignIn(started.value.authorizationUrl)).status).toBe(200);
 
     expect(server.seen.registrations).toBe(0);
     expect(server.seen.tokenAuthorization).toEqual([`Basic ${btoa('riverbend-client:riverbend-secret')}`]);
-    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'riverbend' })).value.status).toBe('ready');
+    expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: 'riverbend' })).value.status).toBe('ready');
     expect(JSON.stringify(await rpc('mcp.connections.list'))).not.toContain('riverbend-secret');
   });
 
   it('signs in with the account client metadata document, which the authorization server fetches', async () => {
     const rpc = await signedRpc();
     const server = clientServer('meadowlark.test', { metadataDocument: true, clients: {} });
-    connectionView.parse(await rpc('mcp.connections.create', { connection: { id: 'meadowlark', label: 'Meadowlark', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
-    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'meadowlark' }));
+    connectionView.parse(await rpc('mcp.connections.create', { scope: 'team', connection: { id: 'meadowlark', label: 'Meadowlark', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
+    const started = signInStarted.parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'meadowlark' }));
     const documentUrl = new URL('/oauth/mcp-client.json', env.ACCOUNT_URL).href;
     expect(new URL(started.value.authorizationUrl).searchParams.get('client_id')).toBe(documentUrl);
     expect((await finishSignIn(started.value.authorizationUrl)).status).toBe(200);
@@ -227,14 +228,14 @@ describe('MCP sign-in with a chosen client', () => {
     expect(server.seen.registrations).toBe(0);
     expect(server.seen.tokenClientIds).toEqual([documentUrl]);
     expect(server.seen.documents).toEqual([expect.objectContaining({ client_id: documentUrl, redirect_uris: [new URL('/v1/mcp/oauth/callback', env.ACCOUNT_URL).href], token_endpoint_auth_method: 'none' })]);
-    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'meadowlark' })).value.status).toBe('ready');
+    expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: 'meadowlark' })).value.status).toBe('ready');
   });
 
   it('refuses a metadata-document sign-in to a server that does not accept one, without registering', async () => {
     const rpc = await signedRpc();
     const server = clientServer('northwind.test', { metadataDocument: false, clients: {} });
-    connectionView.parse(await rpc('mcp.connections.create', { connection: { id: 'northwind', label: 'Northwind', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
-    expect(JSON.stringify(await rpc('mcp.connections.signIn', { connectionId: 'northwind' }))).toContain('does not accept a client metadata document');
+    connectionView.parse(await rpc('mcp.connections.create', { scope: 'team', connection: { id: 'northwind', label: 'Northwind', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: server.mcp, headers: [], signIn: { method: 'metadata-document' } }, timeoutMs: 5_000 } }));
+    expect(JSON.stringify(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'northwind' }))).toContain('does not accept a client metadata document');
     expect(server.seen.registrations).toBe(0);
   });
 
@@ -243,19 +244,19 @@ describe('MCP sign-in with a chosen client', () => {
     const first = clientServer('ledger.test', { metadataDocument: false, clients: { 'ledger-client': 'first-secret' } });
     const second = clientServer('acme.test', { metadataDocument: false, clients: { 'ledger-client': 'second-secret' } });
     const draft = { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: first.mcp, headers: [], signIn: { method: 'preregistered', clientId: 'ledger-client', hasSecret: true } }, timeoutMs: 5_000 };
-    connectionView.parse(await rpc('mcp.connections.create', { connection: draft, clientSecret: 'first-secret' }));
-    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
-    const ready = connectionView.parse(await rpc('mcp.connections.status', { connectionId: 'ledger' }));
+    connectionView.parse(await rpc('mcp.connections.create', { scope: 'team', connection: draft, clientSecret: 'first-secret' }));
+    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
+    const ready = connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: 'ledger' }));
     expect(ready.value.status).toBe('ready');
 
     const moved = { ...draft, transport: { ...draft.transport, url: second.mcp } };
-    const refused = await rpc('mcp.connections.update', { connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved });
+    const refused = await rpc('mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved });
     expect(refused).toMatchObject({ status: 'error' });
     expect(JSON.stringify(refused)).toContain('Enter the client secret');
 
-    const updated = connectionView.parse(await rpc('mcp.connections.update', { connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved, clientSecret: 'second-secret' }));
+    const updated = connectionView.parse(await rpc('mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: ready.value.revision, connection: moved, clientSecret: 'second-secret' }));
     expect(updated.value.status).toBe('sign-in-required');
-    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
+    expect((await finishSignIn(signInStarted.parse(await rpc('mcp.connections.signIn', { scope: 'team', connectionId: 'ledger' })).value.authorizationUrl)).status).toBe(200);
     expect(second.seen.tokenAuthorization).toEqual([`Basic ${btoa('ledger-client:second-secret')}`]);
     expect(second.seen.bearer).not.toContain('Bearer token-ledger.test');
     expect(second.seen.registrations).toBe(0);

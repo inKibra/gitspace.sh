@@ -744,7 +744,7 @@ test('shell, structural reads, and lifecycle runs fail without an available mach
 });
 
 /** Account machines the attach tests choose from, removed afterwards so other tests see an empty fleet. */
-async function withFleet(machines: Array<{ label: string; online?: boolean; agentsMayAttach?: boolean }>, defaultLabel: string | null, run: (ids: Record<string, string>) => Promise<void>) {
+async function withFleet(machines: Array<{ label: string; online?: boolean; agentsMayAttach?: boolean; owner?: string }>, defaultLabel: string | null, run: (ids: Record<string, string>) => Promise<void>) {
   const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
   const settings = env.USER_SETTINGS.getByName(env.ACCOUNT_ID);
   const ids: Record<string, string> = {};
@@ -756,7 +756,7 @@ async function withFleet(machines: Array<{ label: string; online?: boolean; agen
   for (const machine of machines) {
     const id = `attach-${crypto.randomUUID()}`;
     ids[machine.label] = id;
-    await catalog.putMachine({ id, label: machine.label, state: machine.online === false ? 'offline' : 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(machine.agentsMayAttach === undefined ? {} : { agentsMayAttach: machine.agentsMayAttach }) });
+    await catalog.putMachine({ id, label: machine.label, state: machine.online === false ? 'offline' : 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(machine.agentsMayAttach === undefined ? {} : { agentsMayAttach: machine.agentsMayAttach }), ...(machine.owner === undefined ? {} : { owner: machine.owner }) });
   }
   try {
     await setDefault(defaultLabel === null ? null : ids[defaultLabel] ?? null);
@@ -847,6 +847,31 @@ test('machines attach asks the user instead of attaching a machine agents may no
     expect(named.questions).toEqual([expect.objectContaining({ kind: 'approval', answer: null, tool: { name: 'machines', args: { op: 'attach', machine: privateId } } })]);
     // Unnamed, a permitted machine is preferred over a default agents may not attach.
     expect(await attachInFreshWorkspace({})).toMatchObject({ outcome: { state: 'attaching', machineId: machineId(ids, 'Shared') }, questions: [] });
+  });
+});
+
+test('machines attach takes a person\'s own machine only into a workspace they hold, named or as the default', async () => {
+  const { people } = await starterProject('own-machine');
+  const workspaceId = `own-machine-${crypto.randomUUID()}`;
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:own-machine`).putWorkspace({ id: workspaceId, projectId: 'own-machine', kind: 'worktree', name: 'Gift cards', branch: workspaceId, phase: 'plan', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.putWorkspaceLocation(workspaceId, 'own-machine');
+  const identity = RuntimeIdentitySchema.parse({ projectId: 'own-machine', workspaceId });
+  const attach = (args: { machine?: string }) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-machine:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const fixture = await ownerFixture(ctx, identity);
+    try {
+      const result = await fixture.invoke('machines', { op: 'attach', ...args });
+      return { status: result.status, text: fixture.text(result), requested: fixture.attachRequests };
+    } finally { await fixture.runtime.snapshot(); await fixture.runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  await withFleet([{ label: 'Eli laptop', owner: people.engineer }, { label: 'Team box' }], 'Eli laptop', async ids => {
+    const laptop = machineId(ids, 'Eli laptop'), box = machineId(ids, 'Team box');
+    // Eli holds no handle here: the account's default, his laptop, is passed over for the team's machine.
+    expect(await attach({})).toMatchObject({ status: 'completed', requested: [box] });
+    expect(await attach({ machine: 'Eli laptop' })).toEqual({ status: 'failed', text: 'Eli laptop is someone\'s own machine: it joins only workspaces its owner holds. Attach a team machine, or ask its owner to hold this workspace.', requested: [] });
+    await index.claimHandle({ workspaceId, principalId: people.engineer, via: 'claim' });
+    expect(await attach({ machine: 'Eli laptop' })).toMatchObject({ status: 'completed', requested: [laptop] });
+    expect(await attach({})).toMatchObject({ status: 'completed', requested: [laptop] });
   });
 });
 

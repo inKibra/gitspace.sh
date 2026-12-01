@@ -31,15 +31,16 @@ function serveTools() {
   });
 }
 
-/** A connection of `principalId`'s to `url`, granted to the project's workspaces, sending `headers`. */
-async function connect(projectId: string, principalId: string, label: string, url = URL_, headers: McpHeaderBinding[] = []) {
+/** A connection to `url`, the team's or `owner`'s own, granted to the project's workspaces, sending `headers`. */
+async function connect(projectId: string, owner: string, label: string, url = URL_, headers: McpHeaderBinding[] = []) {
   const connectionId = `${label.toLowerCase()}-${crypto.randomUUID()}`;
-  await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, { id: connectionId, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url, headers }, timeoutMs: 5_000 });
+  const principalId = owner === 'team' ? env.ACCOUNT_ID : owner;
+  await principalObject(env.USER_MCP_CONNECTIONS, principalId).create(principalId, owner === 'team' ? 'team' : 'personal', { id: connectionId, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url, headers }, timeoutMs: 5_000 });
   await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putMcpGrant({ connectionId, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, createdBy: env.ACCOUNT_ID });
   return connectionId;
 }
 
-/** A workspace with the team's (the owner's) Orchard connection granted to it, and the owner's connections. */
+/** A workspace with the team's Orchard connection granted to it, and the team's connections. */
 async function granted() {
   serveTools();
   const projectId = crypto.randomUUID(), workspaceId = crypto.randomUUID();
@@ -50,7 +51,7 @@ async function granted() {
   await authority.bootstrap({ id: projectId, name: 'Orchard', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
   await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'pick', branch: 'main', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(workspaceId, projectId);
-  const connectionId = await connect(projectId, env.ACCOUNT_ID, 'Orchard');
+  const connectionId = await connect(projectId, 'team', 'Orchard');
   return { projectId, workspaceId, connectionId, connections: principalObject(env.USER_MCP_CONNECTIONS, env.ACCOUNT_ID) };
 }
 
@@ -109,6 +110,17 @@ test('a turn lists its starter\'s connections and the other holders\', the start
   expect(z.array(z.object({ connectionId: z.string() })).parse(await createCloudRuntimeMcp(env, { projectId, workspaceId }, { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true }, new Set()).discover({})).map(entry => entry.connectionId)).toEqual([team]);
 });
 
+test('the first Owner\'s own connection is not the team\'s: a Member\'s turn neither lists nor calls it, and the Owner\'s turn prefers it to the team\'s for one service', async () => {
+  const { projectId, workspaceId, connectionId: team } = await granted();
+  const ownersOrchard = await connect(projectId, env.ACCOUNT_ID, 'Orchard');
+  const ownersGrove = await connect(projectId, env.ACCOUNT_ID, 'Grove', `${URL_}/grove`);
+  const listed = async (actor: ActingPerson) => z.array(z.object({ connectionId: z.string() })).parse(await createCloudRuntimeMcp(env, { projectId, workspaceId }, actor, new Set()).discover({})).map(entry => entry.connectionId);
+  const member = startedBy(`p-member-${crypto.randomUUID()}`);
+  expect(await listed(member)).toEqual([team]);
+  await expect(createCloudRuntimeMcp(env, { projectId, workspaceId }, member, new Set()).invoke({ connectionId: ownersGrove, name: 'pick', arguments: {} })).rejects.toThrow('MCP connection is not granted to this workspace');
+  expect(await listed(startedBy(env.ACCOUNT_ID))).toEqual([ownersGrove, ownersOrchard]);
+});
+
 test('a tool call whose mcp.call row cannot be written still answers its result, and the failure is logged', async () => {
   const { projectId, workspaceId, connectionId } = await granted();
   vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit').mockImplementation(() => { throw new Error('audit outbox unavailable'); });
@@ -122,7 +134,7 @@ test('a header binding reaches the server as the person who made the connection,
   const { projectId, workspaceId } = await granted();
   const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
   await secrets.put({ projectId, name: 'ORCHARD_KEY', value: 'orchard-key-value', updatedBy: env.ACCOUNT_ID });
-  const connectionId = await connect(projectId, env.ACCOUNT_ID, 'Keyed', URL_, [{ name: 'x-orchard-key', secret: { source: 'project', name: 'ORCHARD_KEY' } }]);
+  const connectionId = await connect(projectId, 'team', 'Keyed', URL_, [{ name: 'x-orchard-key', secret: { source: 'project', name: 'ORCHARD_KEY' } }]);
   const member = `p-member-${crypto.randomUUID()}`;
   const from = new Date().toISOString();
   const delivered = new Set<string>();

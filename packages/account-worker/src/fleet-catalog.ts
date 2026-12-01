@@ -776,6 +776,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       : { ...input, state: this.presenceConnected(input.id) ? 'online' : 'offline', kind: 'physical', provider: 'physical', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
   }
 
+  /** Gives a machine to `owner`, a principal of the account, or to the team (null). */
+  setMachineOwner(machineId: string, owner: string | null): FleetMachineDefinition {
+    const current = this.storedMachine(machineId);
+    if (!current) throw new Error('Machine does not exist');
+    const { owner: _previous, ...machine } = current;
+    return this.putMachine(owner === null ? machine : { ...machine, owner });
+  }
+
   /** A cloud-issued destroy confirmation for a cloud machine whose runtime could not checkpoint. It is bound to the
    * machine and the exact owned-workspace scope, and expires; reissuing for an unchanged scope keeps the token. */
   issueForcedDiscard(machineId: string, workspaces: MachineDiscardScope[]): MachineDiscardConfirmation {
@@ -805,7 +813,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (current && current.label === input.label && current.state === input.state && current.rpcEndpoint === input.rpcEndpoint
       && current.kind === input.kind && current.notes === input.notes && current.provider === input.provider
       && current.desiredState === input.desiredState && current.lifecycleRevision === input.lifecycleRevision
-      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true)) return current;
+      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true)
+      && current.owner === input.owner) return current;
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`
         INSERT INTO fleet_machines(machine_id, definition_json, updated_at)

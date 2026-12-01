@@ -9,6 +9,7 @@ import {
   type DiscoveredMcpToolRpcView,
   type McpConnectionDraftInput,
   type McpConnectionRpcView,
+  type McpConnectionScope,
   type ProjectMcpGrantRpcView,
 } from '@gitspace/protocol/mcp-contract';
 import { COMPOSIO_TOOL_GROUPS, composioToolPolicySummary, pruneComposioToolPolicy, setComposioTool, setComposioToolGroup } from './composio-tool-policy.js';
@@ -49,10 +50,15 @@ import { ProjectAssignmentMatrix } from './ProjectAssignmentMatrix.js';
 import { BrowserPlugins, PairChromeDialog, type BrowserPluginsState, type PairChromeRequest } from './BrowserPlugins.js';
 import { useToasts } from './toasts.js';
 
+/** Every change names the `scope` of the connection it acts on: the team's or the viewer's own. */
 export interface PluginsPageProps {
   /** The plugin providers' account setup (Composio's API key), shown under the header. */
   providers?: ReactNode;
+  /** The viewer's own connections and the team's. */
   connections: readonly McpConnectionRpcView[];
+  /** Why the viewer can't change the team's plugins (they may still turn them on where they edit project connections),
+   * or null when they can. */
+  teamRefusal: string | null;
   grants: readonly ProjectMcpGrantRpcView[];
   projects: readonly { id: string; name: string }[];
   onDiscover(projectId: string): Promise<readonly DiscoveredMcpToolRpcView[]>;
@@ -64,18 +70,18 @@ export interface PluginsPageProps {
   assignmentsLoading?: boolean;
   error?: string;
   /** `clientSecret` is a pre-registered OAuth client's secret, sent once and never shown again. */
-  onCreate(connection: McpConnectionDraftInput, clientSecret: string | undefined): Promise<void>;
-  onUpdate(connectionId: string, expectedRevision: number, connection: McpConnectionDraftInput): Promise<void>;
-  onDelete(connectionId: string, expectedRevision: number): Promise<void>;
+  onCreate(scope: McpConnectionScope, connection: McpConnectionDraftInput, clientSecret: string | undefined): Promise<void>;
+  onUpdate(scope: McpConnectionScope, connectionId: string, expectedRevision: number, connection: McpConnectionDraftInput): Promise<void>;
+  onDelete(scope: McpConnectionScope, connectionId: string, expectedRevision: number): Promise<void>;
   /** Starts OAuth sign-in for a Streamable HTTP or SSE plugin: the page to open, or null when none is needed. */
-  onSignIn(connectionId: string): Promise<string | null>;
-  onAuthorizeComposio(toolkit: string, label: string): Promise<string>;
+  onSignIn(scope: McpConnectionScope, connectionId: string): Promise<string | null>;
+  onAuthorizeComposio(scope: McpConnectionScope, toolkit: string, label: string): Promise<string>;
   /** Starts a fresh Composio authorization for an expired or failed plugin: the page to open. */
-  onReconnectComposio(connectionId: string): Promise<string>;
-  onRefreshComposio(connectionId: string): Promise<void>;
-  onLoadComposioTools(connectionId: string): Promise<readonly ComposioPluginToolRpcView[]>;
-  onUpdateComposioTools(connectionId: string, expectedRevision: number, toolPolicy: ComposioToolPolicy): Promise<void>;
-  onDisconnectComposio(connectionId: string, expectedRevision: number): Promise<void>;
+  onReconnectComposio(scope: McpConnectionScope, connectionId: string): Promise<string>;
+  onRefreshComposio(scope: McpConnectionScope, connectionId: string): Promise<void>;
+  onLoadComposioTools(scope: McpConnectionScope, connectionId: string): Promise<readonly ComposioPluginToolRpcView[]>;
+  onUpdateComposioTools(scope: McpConnectionScope, connectionId: string, expectedRevision: number, toolPolicy: ComposioToolPolicy): Promise<void>;
+  onDisconnectComposio(scope: McpConnectionScope, connectionId: string, expectedRevision: number): Promise<void>;
   onSetGrant(projectId: string, connectionId: string, projectSpaceEnabled: boolean, workspacesEnabled: boolean, expectedRevision: number): Promise<void>;
   onRevokeGrant(projectId: string, connectionId: string, expectedRevision: number): Promise<void>;
   onRefresh(): Promise<void>;
@@ -149,6 +155,8 @@ export function PluginsPage(props: PluginsPageProps) {
   // and `&manage=<pairingId>` (Approve… in a Chrome's popup) that Chrome's Manage Chrome.
   const [linked] = useState(() => typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search));
   const [tab, setTab] = useState(() => linked.get('tab') === 'browsers' ? 2 : props.connections.some((connection) => connection.transport.type !== 'composio') ? 1 : 0);
+  // Team | Yours: the team's plugins, or the viewer's own.
+  const [scope, setScope] = useState<McpConnectionScope>('team');
   const [pairing, setPairing] = useState<PairChromeRequest | null>(() => linked.get('resume') ? { projectId: null, pairingId: linked.get('resume')! } : linked.has('pair') ? { projectId: linked.get('pair') || null } : null);
   useEffect(() => {
     if (!linked.has('pair') && !linked.has('manage') && !linked.has('resume')) return;
@@ -175,12 +183,15 @@ export function PluginsPage(props: PluginsPageProps) {
   const [discoveredTools, setDiscoveredTools] = useState<readonly DiscoveredMcpToolRpcView[] | null>(null);
 
   const normalizedQuery = query.trim().toLowerCase();
-  const customConnections = props.connections.filter((connection) => connection.transport.type !== 'composio');
-  const composioConnections = props.connections.filter((connection) => connection.transport.type === 'composio');
+  const scoped = props.connections.filter((connection) => connection.scope === scope);
+  // A team plugin is changed only by those who manage the team's plugins; anyone sees it and its project grants.
+  const editable = scope === 'personal' || props.teamRefusal === null;
+  const customConnections = scoped.filter((connection) => connection.transport.type !== 'composio');
+  const composioConnections = scoped.filter((connection) => connection.transport.type === 'composio');
   const visibleCustom = customConnections.filter((connection) => `${connection.label} ${connection.id} ${connection.transport.type}`.toLowerCase().includes(normalizedQuery));
   const visibleComposio = composioConnections.filter((connection) => `${connection.label} ${connection.id} ${connection.transport.type === 'composio' ? connection.transport.toolkit : ''}`.toLowerCase().includes(normalizedQuery));
   const visibleToolkits = props.composioCatalog.toolkits.filter((toolkit) => `${toolkit.name} ${toolkit.slug} ${toolkit.description ?? ''}`.toLowerCase().includes(normalizedQuery));
-  const expandedConnection = expanded === null ? null : props.connections.find((connection) => connection.id === expanded) ?? null;
+  const expandedConnection = expanded === null ? null : scoped.find((connection) => connection.id === expanded) ?? null;
   const connectedToolkit = connectingToolkit ? props.composioCatalog.toolkits.find((toolkit) => toolkit.slug === connectingToolkit) ?? null : null;
 
   useEffect(() => {
@@ -193,7 +204,7 @@ export function PluginsPage(props: PluginsPageProps) {
     setToolsLoading(true);
     const { groups, allow, deny } = expandedConnection.transport.toolPolicy;
     setToolPolicy({ groups: { ...groups }, allow: [...allow], deny: [...deny] });
-    void props.onLoadComposioTools(expandedConnection.id).then((tools) => {
+    void props.onLoadComposioTools(expandedConnection.scope, expandedConnection.id).then((tools) => {
       if (!cancelled) setComposioTools(tools);
     }).catch((failure: unknown) => {
       if (!cancelled) setActionError(rpcErrorMessage(failure, 'Load integration tools'));
@@ -201,7 +212,7 @@ export function PluginsPage(props: PluginsPageProps) {
       if (!cancelled) setToolsLoading(false);
     });
     return () => { cancelled = true; };
-  }, [expandedConnection?.id, expandedConnection?.revision]);
+  }, [expandedConnection?.scope, expandedConnection?.id, expandedConnection?.revision]);
 
   const settle = async (key: string, action: () => Promise<void>) => {
     if (pendingRef.current) return;
@@ -221,7 +232,7 @@ export function PluginsPage(props: PluginsPageProps) {
     const nextTransport: McpConnectionDraftInput['transport'] = transport === 'stdio'
       ? { type: 'stdio', command: command.trim(), args: JSON.parse(args) as string[], cwd: null, environment: bindings(secretBindings) }
       : { type: transport, url: url.trim(), headers: bindings(secretBindings), ...signIn };
-    await props.onCreate({ id: id.trim(), label: label.trim(), enabled: true, target: selectedTarget, transport: nextTransport, timeoutMs: Number(timeoutMs) }, secret);
+    await props.onCreate(scope, { id: id.trim(), label: label.trim(), enabled: true, target: selectedTarget, transport: nextTransport, timeoutMs: Number(timeoutMs) }, secret);
     setCreatingCustom(false);
   });
 
@@ -232,7 +243,7 @@ export function PluginsPage(props: PluginsPageProps) {
     setPending(`authorize:${connectedToolkit.slug}`);
     setActionError(null);
     try {
-      const redirectUrl = await props.onAuthorizeComposio(connectedToolkit.slug, accountLabel.trim() || `${connectedToolkit.name} account`);
+      const redirectUrl = await props.onAuthorizeComposio(scope, connectedToolkit.slug, accountLabel.trim() || `${connectedToolkit.name} account`);
       if (popup) popup.location.href = redirectUrl;
       else window.location.assign(redirectUrl);
       setConnectingToolkit(null);
@@ -266,8 +277,8 @@ export function PluginsPage(props: PluginsPageProps) {
       setPending(null);
     }
   };
-  const signIn = (connection: McpConnectionRpcView) => authorizeInPopup(`sign-in:${connection.id}`, 'gitspace-mcp-sign-in', 'Sign in', () => props.onSignIn(connection.id));
-  const reconnectComposio = (connection: McpConnectionRpcView) => authorizeInPopup(`reconnect:${connection.id}`, 'gitspace-composio', 'Reconnect plugin', () => props.onReconnectComposio(connection.id));
+  const signIn = (connection: McpConnectionRpcView) => authorizeInPopup(`sign-in:${connection.id}`, 'gitspace-mcp-sign-in', 'Sign in', () => props.onSignIn(connection.scope, connection.id));
+  const reconnectComposio = (connection: McpConnectionRpcView) => authorizeInPopup(`reconnect:${connection.id}`, 'gitspace-composio', 'Reconnect plugin', () => props.onReconnectComposio(connection.scope, connection.id));
 
   // The sign-in and Composio callback pages tell their opener when they finish, so the list shows the new state.
   useEffect(() => {
@@ -282,8 +293,20 @@ export function PluginsPage(props: PluginsPageProps) {
   // The open dialog shows the same error inline.
   useToasts([error && expandedConnection === null && connectedToolkit === null && !creatingCustom ? { key: `plugins:${error}`, tone: 'error', message: error, onDismiss: () => setActionError(null) } : null]);
   return <PageCanvas>
-    <PageHeader kicker="Account configuration" title="Plugins" description="Manage account connections, then explicitly grant each project access. Runtime diagnostics are separate and never required for management." />
+    <PageHeader kicker="Account configuration" title="Plugins" description="The team’s plugins and your own. A plugin reaches agents only in the projects that turn it on. Runtime diagnostics are separate and never required for management." />
     {props.providers ? <div className="flex flex-col gap-3 pb-6">{props.providers}</div> : null}
+
+    {tab !== 2 ? <div className="flex flex-col gap-2 pb-4">
+      <TabsSubtle selectedIndex={scope === 'team' ? 0 : 1} onSelect={(index) => { setScope(index === 0 ? 'team' : 'personal'); setExpanded(null); }} idPrefix="plugins-owner" aria-label="Whose plugins">
+        <TabsSubtleItem index={0} label={`Team · ${props.connections.filter((connection) => connection.scope === 'team').length}`} />
+        <TabsSubtleItem index={1} label={`Yours · ${props.connections.filter((connection) => connection.scope === 'personal').length}`} />
+      </TabsSubtle>
+      <p data-plugins-owner={scope} className="text-body text-muted-foreground">{scope === 'personal'
+        ? 'Your own plugins: used in turns you start and in workspaces you hold, where a project turns them on. Where a team plugin reaches the same service, yours is used.'
+        : props.teamRefusal === null
+          ? 'The team’s plugins: used where a project turns them on, unless the turn’s starter or a holder has their own for the same service turned on there.'
+          : `${props.teamRefusal}: Owners and Admins add and change the team’s plugins. Where you edit a project’s connections, turn one on under Manage plugin.`}</p>
+    </div> : null}
 
     <div className="flex flex-wrap items-center gap-3 pb-4">
       <TabsSubtle selectedIndex={tab} onSelect={setTab} idPrefix="plugins-source" aria-label="Plugin source">
@@ -293,7 +316,7 @@ export function PluginsPage(props: PluginsPageProps) {
       </TabsSubtle>
       <InputGroup className="w-full sm:ml-auto sm:max-w-xs"><InputField index={0} label="Filter plugins" labelHidden icon={SearchGlyph} placeholder="Search plugins" value={query} onChange={setQuery} /></InputGroup>
       <Button variant="ghost" leadingIcon={RefreshGlyph} aria-label="Refresh plugins" onClick={() => void settle('refresh', tab === 2 ? props.browsers.refresh : props.onRefresh)} disabled={pending !== null}>Refresh</Button>
-      {tab === 1 ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button> : null}
+      {tab === 1 && editable ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button> : null}
       {tab === 2 ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setPairing({ projectId: null })}>Pair a Chrome</Button> : null}
     </div>
 
@@ -306,9 +329,9 @@ export function PluginsPage(props: PluginsPageProps) {
           return <Card size="compact" key={connection.id}>
             <CardMedia icon={CloudGlyph} />
             <CardHeader><CardTitle>{connection.label}</CardTitle><CardDescription>{connection.transport.toolkit} · Composio managed</CardDescription><span className="text-caption tabular-nums text-muted-foreground">{composioToolPolicySummary(connection.transport.toolPolicy)} · {grantCount} project grants</span>{connection.statusMessage ? <span className="flex items-center gap-1 text-caption text-destructive"><AlertCircle width={12} height={12} strokeWidth={1.5} />{connection.statusMessage}</span> : null}</CardHeader>
-            <CardFooter className="gap-2"><Badge color={statusColor(connection.status)}>{connection.status}</Badge>{connection.status === 'connecting' ? <Button variant="ghost" loading={pending === `refresh:${connection.id}`} onClick={() => void settle(`refresh:${connection.id}`, () => props.onRefreshComposio(connection.id))}>Check connection</Button> : null}{connection.status === 'expired' || connection.status === 'failed' ? <Button variant="primary" disabled={pending !== null} loading={pending === `reconnect:${connection.id}`} onClick={() => void reconnectComposio(connection)}>Reconnect</Button> : null}<Button variant="ghost" onClick={() => setExpanded(connection.id)}>Manage plugin</Button><Button variant="tertiary" size="icon-compact" aria-label={`Disconnect ${connection.label}`} onClick={() => void settle(`disconnect:${connection.id}`, () => props.onDisconnectComposio(connection.id, connection.revision))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></CardFooter>
+            <CardFooter className="gap-2"><Badge color={statusColor(connection.status)}>{connection.status}</Badge>{editable && connection.status === 'connecting' ? <Button variant="ghost" loading={pending === `refresh:${connection.id}`} onClick={() => void settle(`refresh:${connection.id}`, () => props.onRefreshComposio(connection.scope, connection.id))}>Check connection</Button> : null}{editable && (connection.status === 'expired' || connection.status === 'failed') ? <Button variant="primary" disabled={pending !== null} loading={pending === `reconnect:${connection.id}`} onClick={() => void reconnectComposio(connection)}>Reconnect</Button> : null}<Button variant="ghost" onClick={() => setExpanded(connection.id)}>Manage plugin</Button>{editable ? <Button variant="tertiary" size="icon-compact" aria-label={`Disconnect ${connection.label}`} onClick={() => void settle(`disconnect:${connection.id}`, () => props.onDisconnectComposio(connection.scope, connection.id, connection.revision))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}</CardFooter>
           </Card>;
-        })}</CardGroup> : <EmptyState title="No Composio plugins connected" description="Choose a plugin below and connect an account. Connecting alone does not grant an agent access." />}
+        })}</CardGroup> : <EmptyState title="No Composio plugins connected" description={editable ? 'Choose a plugin below and connect an account. Connecting alone does not grant an agent access.' : 'Owners and Admins connect the team’s Composio plugins.'} />}
       </section>
 
       <section className="flex flex-col gap-3" aria-labelledby="available-composio-plugins">
@@ -318,7 +341,7 @@ export function PluginsPage(props: PluginsPageProps) {
           : visibleToolkits.length ? <CardGroup orientation="inline" border="outlined" separated>{visibleToolkits.map((toolkit) => <Card size="compact" key={toolkit.slug}>
             <CardMedia icon={CloudGlyph} />
             <CardHeader><CardTitle>{toolkit.name}</CardTitle><CardDescription>{toolkit.description ?? `Connect ${toolkit.name} through Composio.`}</CardDescription><span className="text-caption tabular-nums text-muted-foreground">{toolkit.toolsCount} available tools</span></CardHeader>
-            <CardFooter><Button variant="secondary" leadingIcon={LinkGlyph} onClick={() => { setConnectingToolkit(toolkit.slug); setAccountLabel(`${toolkit.name} account`); }}>Connect plugin</Button></CardFooter>
+            {editable ? <CardFooter><Button variant="secondary" leadingIcon={LinkGlyph} onClick={() => { setConnectingToolkit(toolkit.slug); setAccountLabel(`${toolkit.name} account`); }}>Connect plugin</Button></CardFooter> : null}
           </Card>)}</CardGroup> : <EmptyState title="No matching Composio plugins" description="Change the filter to search the plugin catalog." />}
       </section>
     </TabsSubtlePanel>
@@ -332,9 +355,9 @@ export function PluginsPage(props: PluginsPageProps) {
         return <Card size="compact" key={connection.id}>
           <CardMedia icon={connection.transport.type === 'stdio' ? ServerGlyph : LinkGlyph} />
           <CardHeader><CardTitle>{connection.label}</CardTitle><CardDescription>{transportLabel} · {targetLabel}</CardDescription><span className="text-caption tabular-nums text-muted-foreground"><span className="font-mono">{connection.id}</span> · {grantCount} project grants</span>{connection.statusMessage ? <span className="flex items-center gap-1 text-caption text-destructive"><AlertCircle width={12} height={12} strokeWidth={1.5} />{connection.statusMessage}</span> : null}</CardHeader>
-          <CardFooter className="gap-2"><Badge color={statusColor(connection.status)}>{connection.status}</Badge>{connection.status === 'sign-in-required' && connection.transport.type !== 'stdio' ? <Button variant="primary" disabled={pending !== null} onClick={() => void signIn(connection)}>Sign in</Button> : null}<Button variant="ghost" onClick={() => setExpanded(connection.id)}>Manage plugin</Button><Switch checked={connection.enabled} label={connection.enabled ? 'Enabled' : 'Disabled'} disabled={pending !== null} onToggle={() => void settle(`connection:${connection.id}`, () => props.onUpdate(connection.id, connection.revision, customConnectionDraft(connection, !connection.enabled)))} /><Button variant="tertiary" size="icon-compact" aria-label={`Delete ${connection.label}`} onClick={() => void settle(`delete:${connection.id}`, () => props.onDelete(connection.id, connection.revision))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></CardFooter>
+          <CardFooter className="gap-2"><Badge color={statusColor(connection.status)}>{connection.status}</Badge>{editable && connection.status === 'sign-in-required' && connection.transport.type !== 'stdio' ? <Button variant="primary" disabled={pending !== null} onClick={() => void signIn(connection)}>Sign in</Button> : null}<Button variant="ghost" onClick={() => setExpanded(connection.id)}>Manage plugin</Button><Switch checked={connection.enabled} label={connection.enabled ? 'Enabled' : 'Disabled'} disabled={pending !== null || !editable} onToggle={() => void settle(`connection:${connection.id}`, () => props.onUpdate(connection.scope, connection.id, connection.revision, customConnectionDraft(connection, !connection.enabled)))} />{editable ? <Button variant="tertiary" size="icon-compact" aria-label={`Delete ${connection.label}`} onClick={() => void settle(`delete:${connection.id}`, () => props.onDelete(connection.scope, connection.id, connection.revision))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}</CardFooter>
         </Card>;
-      })}</CardGroup> : <EmptyState icon={<PuzzlePiece01 width={22} height={22} strokeWidth={1.5} />} title={customConnections.length ? 'No matching custom plugins' : 'No custom plugins connected'} description={customConnections.length ? 'Change the filter to see your custom plugins.' : 'Connect a local stdio, Streamable HTTP, or SSE MCP server.'} action={customConnections.length ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button>} />}
+      })}</CardGroup> : <EmptyState icon={<PuzzlePiece01 width={22} height={22} strokeWidth={1.5} />} title={customConnections.length ? 'No matching custom plugins' : 'No custom plugins connected'} description={customConnections.length ? 'Change the filter to see these custom plugins.' : 'Connect a local stdio, Streamable HTTP, or SSE MCP server.'} action={customConnections.length || !editable ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button>} />}
     </TabsSubtlePanel>
     <TabsSubtlePanel index={2} selectedIndex={tab} idPrefix="plugins-source">
       <BrowserPlugins projects={props.projects} browsers={props.browsers} query={query} onPair={setPairing} manage={linked.get('manage')} />
@@ -362,7 +385,7 @@ export function PluginsPage(props: PluginsPageProps) {
               })}</CardGroup> : <p className="text-caption text-muted-foreground">No {label.toLowerCase()} tools yet.</p>}
             </section>;
           })}</div> : <EmptyState title="No tools available" description={expandedConnection.status === 'ready' ? 'Composio did not return tools for this plugin.' : 'Finish connecting this plugin before choosing tools.'} />}
-          <Button variant="secondary" disabled={pending !== null || expandedConnection.status !== 'ready' || toolsLoading} loading={pending === `tools:${expandedConnection.id}`} onClick={() => void settle(`tools:${expandedConnection.id}`, () => props.onUpdateComposioTools(expandedConnection.id, expandedConnection.revision, pruneComposioToolPolicy(toolPolicy, composioTools)))}>Save tool settings</Button>
+          <Button variant="secondary" disabled={pending !== null || !editable || expandedConnection.status !== 'ready' || toolsLoading} loading={pending === `tools:${expandedConnection.id}`} onClick={() => void settle(`tools:${expandedConnection.id}`, () => props.onUpdateComposioTools(expandedConnection.scope, expandedConnection.id, expandedConnection.revision, pruneComposioToolPolicy(toolPolicy, composioTools)))}>Save tool settings</Button>
         </div> : null}
         <ProjectAssignmentMatrix projects={props.projects} assignments={props.grants.filter((candidate) => candidate.connectionId === expandedConnection.id).map((candidate) => ({ projectId: candidate.projectId, projectSpaceEnabled: candidate.enabled && candidate.projectSpaceEnabled, workspacesEnabled: candidate.enabled && candidate.workspacesEnabled }))} defaultProjectSpaceEnabled={false} defaultWorkspacesEnabled={false} unassignedLabel="Not granted" resetLabel="Revoke" disabled={pending !== null || props.assignmentsLoading} onReset={(projectId) => { const grant = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === projectId); if (grant) void settle(`revoke:${projectId}:${expandedConnection.id}`, () => props.onRevokeGrant(projectId, expandedConnection.id, grant.revision)); }} onChange={(assignment) => { const current = props.grants.find((candidate) => candidate.connectionId === expandedConnection.id && candidate.projectId === assignment.projectId); void settle(`grant:${assignment.projectId}:${expandedConnection.id}`, () => props.onSetGrant(assignment.projectId, expandedConnection.id, assignment.projectSpaceEnabled, assignment.workspacesEnabled, current?.revision ?? 0)); }} />
         {props.assignmentsLoading ? <p role="status" className="text-caption text-muted-foreground">Loading project grants…</p> : null}
@@ -373,7 +396,7 @@ export function PluginsPage(props: PluginsPageProps) {
 
     <Dialog open={connectedToolkit !== null} onOpenChange={(open) => { if (!open && pending === null) setConnectingToolkit(null); }}><DialogContent><DialogHeader><DialogTitle>Connect {connectedToolkit?.name ?? 'plugin'}</DialogTitle><DialogDescription>Composio manages the account credential. Every tool starts allowed, and no agent receives access until you grant this plugin to a project.</DialogDescription></DialogHeader><InputGroup><InputField index={0} label="Account label" value={accountLabel} onChange={setAccountLabel} placeholder="Work account" /></InputGroup>{error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}<DialogFooter><Button variant="secondary" disabled={pending !== null} onClick={() => setConnectingToolkit(null)}>Cancel</Button><Button variant="primary" disabled={pending !== null} loading={pending?.startsWith('authorize:') === true} onClick={() => void authorizeComposio()}>Continue to authentication</Button></DialogFooter></DialogContent></Dialog>
 
-    <Dialog open={creatingCustom} onOpenChange={(open) => { if (pending === null) setCreatingCustom(open); }}><DialogContent size="lg"><DialogHeader><DialogTitle>Connect custom plugin</DialogTitle><DialogDescription>Run a local MCP server on a machine or connect a Streamable HTTP or SSE server. Project access is assigned separately.</DialogDescription></DialogHeader><div className="flex flex-col gap-4">
+    <Dialog open={creatingCustom} onOpenChange={(open) => { if (pending === null) setCreatingCustom(open); }}><DialogContent size="lg"><DialogHeader><DialogTitle>{scope === 'team' ? 'Connect team plugin' : 'Connect your own plugin'}</DialogTitle><DialogDescription>Run a local MCP server on a machine or connect a Streamable HTTP or SSE server. Project access is assigned separately.</DialogDescription></DialogHeader><div className="flex flex-col gap-4">
       <InputGroup className="w-full"><InputField index={0} label="Connection ID" placeholder="Stable lowercase identifier used by project grants" value={id} onChange={setId} /><InputField index={1} label="Display label" value={label} onChange={setLabel} /></InputGroup>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><Labeled label="Execution target"><Select value={target} onValueChange={(value) => setTarget(value as Target)}><SelectTrigger aria-label="Execution target" />{selectOptions([{ value: 'machine', label: 'Pinned machine' }, { value: 'workspace', label: 'Workspace sandbox' }])}</Select></Labeled>{target === 'machine' ? <Labeled label="Machine"><Select value={machineId} onValueChange={setMachineId}><SelectTrigger aria-label="Machine" />{selectOptions(props.machines.map((machine) => ({ value: machine.id, label: `${machine.label} · ${machine.state}` })))}</Select></Labeled> : null}<Labeled label="Transport"><Select value={transport} onValueChange={(value) => setTransport(value as Transport)}><SelectTrigger aria-label="Transport" />{selectOptions([{ value: 'http', label: 'Streamable HTTP' }, { value: 'stdio', label: 'stdio command' }, { value: 'sse', label: 'SSE' }])}</Select></Labeled></div>
       <InputGroup className="w-full">{transport === 'stdio' ? <InputField index={0} label="Command" placeholder="Pinned bunx/npx package or an absolute executable path" value={command} onChange={setCommand} /> : <InputField index={0} label="MCP URL" placeholder="http://127.0.0.1:29979/mcp" value={url} onChange={setUrl} type="url" />}<InputField index={1} label="Timeout (ms)" type="number" min="0" max="600000" value={timeoutMs} onChange={setTimeoutMs} /></InputGroup>

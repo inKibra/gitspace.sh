@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { McpConnectionDraftInput } from '@gitspace/protocol';
+import type { McpConnectionDraftInput, McpConnectionScope } from '@gitspace/protocol';
 import { PluginsPage } from './PluginsPage.js';
 import { Toasts } from './toasts.js';
 import type { BrowserPluginsState } from './BrowserPlugins.js';
@@ -51,15 +51,18 @@ async function type(label: string, value: string) {
   });
 }
 
-async function openAddDialog(onCreate: (connection: McpConnectionDraftInput, clientSecret: string | undefined) => Promise<void>) {
+type Create = (scope: McpConnectionScope, connection: McpConnectionDraftInput, clientSecret: string | undefined) => Promise<void>;
+/** Opens Add custom plugin under `owner` (Team | Yours) with a Streamable HTTP server filled in. */
+async function openAddDialog(onCreate: Create, owner: 'Team' | 'Yours' = 'Team') {
   await act(() => root.render(<Toasts><PluginsPage
-    projects={[]} connections={[]} grants={[]} machines={[]} browsers={browsers}
+    projects={[]} connections={[]} teamRefusal={null} grants={[]} machines={[]} browsers={browsers}
     composioCatalog={{ configured: true, toolkits: [] }}
     onAuthorizeComposio={async () => 'https://connect.composio.test'} onReconnectComposio={async () => 'https://connect.composio.test'}
     onSignIn={async () => null} onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop}
     onDiscover={async () => []} onRevokeGrant={noop} onCreate={onCreate} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
   /></Toasts>));
   await act(async () => {});
+  await click([...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.startsWith(owner)));
   await click(button('Custom plugins') ?? [...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('Custom')));
   await click(button('Add custom plugin'));
   await type('Connection ID', 'riverbend');
@@ -68,7 +71,7 @@ async function openAddDialog(onCreate: (connection: McpConnectionDraftInput, cli
 }
 
 it('creates a plugin with a client registered in advance and hands its secret over separately', async () => {
-  const onCreate = vi.fn(async (_connection: McpConnectionDraftInput, _clientSecret: string | undefined) => undefined);
+  const onCreate = vi.fn<Create>(async () => undefined);
   await openAddDialog(onCreate);
   await click(byLabel('OAuth sign-in'));
   await click(option('Client registered in advance'));
@@ -77,24 +80,40 @@ it('creates a plugin with a client registered in advance and hands its secret ov
   await type('Client secret', 'riverbend-secret');
   await click(button('Connect custom plugin'));
   expect(onCreate).toHaveBeenCalledOnce();
-  const [connection, clientSecret] = onCreate.mock.calls[0]!;
+  const [scope, connection, clientSecret] = onCreate.mock.calls[0]!;
+  expect(scope).toBe('team');
   expect(connection.transport).toEqual({ type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [], signIn: { method: 'preregistered', clientId: 'riverbend-client', hasSecret: true } });
   expect(JSON.stringify(connection)).not.toContain('riverbend-secret');
   expect(clientSecret).toBe('riverbend-secret');
 });
 
 it('creates a plugin that signs in with the client metadata document, or registers itself by default', async () => {
-  const onCreate = vi.fn(async (_connection: McpConnectionDraftInput, _clientSecret: string | undefined) => undefined);
+  const onCreate = vi.fn<Create>(async () => undefined);
   await openAddDialog(onCreate);
   await click(byLabel('OAuth sign-in'));
   await click(option('Client metadata document'));
   expect(document.body.textContent).toContain('/oauth/mcp-client.json');
   await click(button('Connect custom plugin'));
-  expect(onCreate.mock.calls[0]).toEqual([expect.objectContaining({ transport: { type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [], signIn: { method: 'metadata-document' } } }), undefined]);
+  expect(onCreate.mock.calls[0]).toEqual(['team', expect.objectContaining({ transport: { type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [], signIn: { method: 'metadata-document' } } }), undefined]);
 
   await act(() => root.unmount());
   root = createRoot(container);
   await openAddDialog(onCreate);
   await click(button('Connect custom plugin'));
-  expect(onCreate.mock.calls[1]?.[0].transport).toEqual({ type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [] });
+  expect(onCreate.mock.calls[1]?.[1].transport).toEqual({ type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [] });
+});
+
+it('adds a plugin under Yours as the viewer’s own, and under Team as the team’s', async () => {
+  const onCreate = vi.fn<Create>(async () => undefined);
+  await openAddDialog(onCreate, 'Yours');
+  expect(document.body.textContent).toContain('Connect your own plugin');
+  await click(button('Connect custom plugin'));
+  expect(onCreate.mock.calls.map(([scope, connection]) => [scope, connection.id])).toEqual([['personal', 'riverbend']]);
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await openAddDialog(onCreate, 'Team');
+  expect(document.body.textContent).toContain('Connect team plugin');
+  await click(button('Connect custom plugin'));
+  expect(onCreate.mock.calls.map(([scope]) => scope)).toEqual(['personal', 'team']);
 });

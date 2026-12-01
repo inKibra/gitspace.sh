@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 it('shows one command that installs from this account and pairs with the generated token', async () => {
-  await act(() => root.render(<AddMachinePanel machines={[]} onClose={() => {}} />));
+  await act(() => root.render(<AddMachinePanel machines={[]} teamAllowed onClose={() => {}} />));
   expect(container.textContent).toContain('Install Git and the OpenSSH client first.');
   const generate = [...container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Generate pairing command');
   await act(async () => { generate!.click(); });

@@ -692,8 +692,8 @@ describe('account cloud RPC without machines', () => {
       return parse(text);
     };
     const draft = { id: 'plugin', label: 'Plugin', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://example.test/mcp', headers: [] }, timeoutMs: 5_000 };
-    expect(await rpc('mcp.connections.create', { connection: draft })).toMatchObject({ status: 'ok', value: { id: 'plugin', revision: 1 } });
-    expect(await rpc('mcp.connections.list')).toMatchObject({ status: 'ok', value: [{ id: 'plugin', createdAt: expect.any(Date) }] });
+    expect(await rpc('mcp.connections.create', { scope: 'team', connection: draft })).toMatchObject({ status: 'ok', value: { id: 'plugin', scope: 'team', revision: 1 } });
+    expect(await rpc('mcp.connections.list')).toMatchObject({ status: 'ok', value: [{ id: 'plugin', scope: 'team', createdAt: expect.any(Date) }] });
     expect(await rpc('mcp.grants.list', { projectId })).toMatchObject({ status: 'ok', value: [] });
     expect(await rpc('mcp.grants.put', { projectId, connectionId: 'plugin', enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 })).toMatchObject({ status: 'ok', value: { projectId, workspacesEnabled: true, projectSpaceEnabled: false, revision: 1, createdBy: fixture.userId } });
     expect(await rpc('mcp.grants.put', { projectId: 'foreign', connectionId: 'plugin', enabled: true, projectSpaceEnabled: true, workspacesEnabled: true, expectedRevision: 0 })).toMatchObject({ status: 'error' });
@@ -2019,6 +2019,39 @@ describe('the account policy by account role', () => {
     expect((await owner.vault.ensureInference()).profiles.map((profile) => profile.name)).toEqual(['Default', 'Gated', 'Gated']);
   });
 
+  it('lets a Member manage their own machine and refuses them a team machine or someone else\'s; Owners and Admins give machines', async () => {
+    await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const other = await person('member');
+    const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    const [own, team, theirs] = ['own', 'team', 'theirs'].map((name) => `${name}-${crypto.randomUUID()}`);
+    for (const [id, owner] of [[own, member.principalId], [team, undefined], [theirs, other.principalId]] as const) {
+      await catalog.putMachine({ id, label: id, state: 'offline', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
+    }
+    const forbidden = refusal('Your account role (Member) can\'t manage team machines and browsers');
+    const notes = (machineId: string) => ({ machineId, notes: 'Bun and the Android SDK' });
+    try {
+      expect(parse((await call(member, 'machine.updateNotes', notes(own))).text)).toMatchObject({ status: 'ok', value: { id: own, notes: 'Bun and the Android SDK', owner: member.principalId } });
+      expect(parse((await call(member, 'machine.updateAgentAttach', { machineId: own, agentsMayAttach: false })).text)).toMatchObject({ status: 'ok', value: { id: own, agentsMayAttach: false } });
+      expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);
+      expect(await call(member, 'machine.updateNotes', notes(theirs))).toEqual(forbidden);
+      expect(await call(member, 'machine.remove', { machineId: theirs })).toEqual(forbidden);
+      // Giving a machine, even their own, is Owners' and Admins'.
+      expect(await call(member, 'machine.setOwner', { machineId: own, owner: null })).toEqual(forbidden);
+      expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: member.principalId })).text)).toMatchObject({ status: 'ok', value: { id: team, owner: member.principalId } });
+      expect(parse((await call(member, 'machine.updateNotes', notes(team))).text)).toMatchObject({ status: 'ok', value: { id: team, owner: member.principalId } });
+      // Given back to the team, it is no longer theirs to manage.
+      const given = parse((await call(admin, 'machine.setOwner', { machineId: team, owner: null })).text);
+      expect(given).toMatchObject({ status: 'ok', value: { id: team } });
+      expect(given.value).not.toHaveProperty('owner');
+      expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);
+      expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: 'p-nobody' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A machine is given to an active person or bot of the account' } } });
+    } finally {
+      for (const id of [own, team, theirs]) await catalog.removeMachine(id);
+    }
+  });
+
   it('keeps a Member\'s skills their own: a change of theirs leaves the Owner\'s as they were', async () => {
     const owner = await account();
     const member = await person('member');
@@ -2078,6 +2111,39 @@ describe('the account policy by account role', () => {
     const second = await person('member');
     expect(parse(await revoke(second, second.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: second.deviceId } });
     expect(parse(await revoke(owner, admin.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: admin.deviceId } });
+  });
+
+  it('lets a second Admin change a team plugin and a Lead turn it on in their project, never through anyone\'s own plugins', async () => {
+    const owner = await account();
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin');
+    const lead = await person('member');
+    await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: lead.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: owner.userId });
+    const draft = { id: 'ledger', label: 'Ledger', enabled: false, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [] }, timeoutMs: 5_000 };
+    const result = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown = {}) => parse((await call(fixture, path, input)).text);
+    const listed = async (fixture: { request: (envelope: unknown) => Request }) => z.object({ status: z.literal('ok'), value: z.array(z.object({ id: z.string(), scope: z.string() })) })
+      .parse(await result(fixture, 'mcp.connections.list')).value.map((connection) => `${connection.scope}:${connection.id}`);
+
+    expect(await result(owner, 'mcp.connections.create', { scope: 'team', connection: draft })).toMatchObject({ status: 'ok', value: { id: 'ledger', scope: 'team', principalId: owner.userId, revision: 1 } });
+    expect(await result(admin, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 1, connection: { ...draft, label: 'Ledger CRM' } }))
+      .toMatchObject({ status: 'ok', value: { id: 'ledger', scope: 'team', principalId: owner.userId, label: 'Ledger CRM', revision: 2 } });
+    expect(await call(lead, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 2, connection: draft })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await call(lead, 'mcp.connections.delete', { scope: 'team', connectionId: 'ledger', expectedRevision: 2 })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+
+    // The Lead sees the team's plugin and turns it on in their project with no account action.
+    expect(await listed(lead)).toEqual(['team:ledger']);
+    expect(await result(lead, 'mcp.grants.put', { projectId, connectionId: 'ledger', enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 }))
+      .toMatchObject({ status: 'ok', value: { projectId, connectionId: 'ledger', workspacesEnabled: true, createdBy: lead.principalId } });
+
+    // Each person's own plugins are theirs alone, the Owner's too, and an own plugin's procedures never reach the team's.
+    expect(await result(lead, 'mcp.connections.create', { scope: 'personal', connection: { ...draft, id: 'leads-ledger' } })).toMatchObject({ status: 'ok', value: { scope: 'personal', principalId: lead.principalId } });
+    expect(await result(owner, 'mcp.connections.create', { scope: 'personal', connection: { ...draft, id: 'owners-ledger' } })).toMatchObject({ status: 'ok', value: { scope: 'personal', principalId: owner.userId } });
+    expect(await listed(lead)).toEqual(['personal:leads-ledger', 'team:ledger']);
+    expect(await listed(admin)).toEqual(['team:ledger']);
+    expect(await listed(owner)).toEqual(['personal:owners-ledger', 'team:ledger']);
+    expect(await result(owner, 'mcp.connections.delete', { scope: 'personal', connectionId: 'ledger', expectedRevision: 2 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-not-found', data: { id: 'ledger' } } });
+    expect(await result(admin, 'mcp.connections.delete', { scope: 'team', connectionId: 'owners-ledger', expectedRevision: 1 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-not-found', data: { id: 'owners-ledger' } } });
+    expect(await result(admin, 'mcp.connections.delete', { scope: 'team', connectionId: 'ledger', expectedRevision: 2 })).toMatchObject({ status: 'ok', value: { deleted: true } });
   });
 });
 
@@ -2647,7 +2713,7 @@ describe('team management', () => {
     });
     // A plugin signed in through OAuth.
     const plugins = principalObject(env.USER_MCP_CONNECTIONS, member.principalId);
-    await plugins.create(member.principalId, { id: 'orchard', label: 'Orchard', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://orchard.example/mcp', headers: [] }, timeoutMs: 5_000 });
+    await plugins.create(member.principalId, 'personal', { id: 'orchard', label: 'Orchard', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://orchard.example/mcp', headers: [] }, timeoutMs: 5_000 });
     await member.vault.putMcpOAuth('orchard', '{}');
     const audit = await auditFrom();
 

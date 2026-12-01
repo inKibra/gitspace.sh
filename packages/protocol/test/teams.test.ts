@@ -118,6 +118,17 @@ describe('project roles', () => {
     expect(projectActionsFor('secrets.rule.set', { ...project, change: { kind: 'shellForbidden', forbidden: true } })).toEqual([]);
     expect(procedurePolicyFor('secrets.list', { projectId: 'crumb' })).toBe(PROCEDURE_POLICY['secrets.list']);
   });
+
+  it('a change to a team plugin is Owners’ and Admins’, to one’s own plugin anyone’s, and turning one on is the project’s', () => {
+    const team = { scope: 'team', connectionId: 'ledger', expectedRevision: 1 };
+    for (const path of ['mcp.connections.create', 'mcp.connections.update', 'mcp.connections.delete', 'mcp.connections.signIn', 'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.composio.refresh', 'mcp.composio.updateTools', 'mcp.composio.disconnect'] as const) {
+      expect(procedurePolicyFor(path, team), path).toEqual({ account: 'account.connections' });
+      expect(procedurePolicyFor(path, { ...team, scope: 'personal' }), path).toEqual({});
+    }
+    expect(procedurePolicyFor('mcp.connections.list', {})).toEqual({});
+    expect(procedurePolicyFor('mcp.connections.status', team)).toEqual({});
+    expect(procedurePolicyFor('mcp.grants.put', { projectId: 'crumb', connectionId: 'ledger' })).toEqual({ project: 'connections.edit' });
+  });
 });
 
 describe('members', () => {

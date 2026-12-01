@@ -13,6 +13,7 @@ import type { SecretUse } from '../src/cloud-space-authority.js';
 function connection(input: Partial<McpConnection> & Pick<McpConnection, 'id' | 'label' | 'target' | 'transport'>): McpConnection {
   return {
     principalId: 'principal-a',
+    scope: 'team',
     enabled: true,
     timeoutMs: 2_000,
     status: 'offline',

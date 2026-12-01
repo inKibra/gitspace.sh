@@ -57,8 +57,9 @@ function signedRequest(operation: string, body: Record<string, unknown>, deviceI
   }, body: bytes });
 }
 
-async function created(owner: TestAccount): Promise<CreatedPairing> {
-  const response = await SELF.fetch(signedRequest('create', { userId: owner.userId }, owner.deviceId, owner.key));
+/** A pairing `from`'s browser creates; `whose` is the Add machine choice, none as an earlier tab sends. */
+async function created(from: TestAccount, whose?: 'mine' | 'team'): Promise<CreatedPairing> {
+  const response = await SELF.fetch(signedRequest('create', { userId: from.userId, ...(whose === undefined ? {} : { owner: whose }) }, from.deviceId, from.key));
   expect(response.status).toBe(200);
   return (await response.json() as { value: { pairingId: string; token: string; expiresAt: number } }).value;
 }
@@ -308,5 +309,19 @@ describe('removing the person who paired a machine or invited people', () => {
     expect(await owner.vault.revokeDeviceGrant(admin.deviceId, owner.userId)).toMatchObject({ status: 'ok' });
     expect(await machine()).toEqual({ relay: 401, control: 401 });
     expect(await answers(others)).toEqual({ ada: 401, adaClient: 401 });
+  });
+
+  it('pairs a Member\'s computer as theirs ("Mine") and refuses them a team machine; an Admin\'s pairing that names neither is the team\'s', async () => {
+    const { owner, ada, grant } = await team();
+    const catalog = env.FLEET_CATALOG.getByName(owner.userId);
+    expect(await catalog.getMachine(grant.grant.machineId)).not.toHaveProperty('owner');
+    for (const body of [{ userId: owner.userId, owner: 'team' }, { userId: owner.userId }]) {
+      const refused = await SELF.fetch(signedRequest('create', body, ada.deviceId, ada.key));
+      expect(await refused.json()).toMatchObject({ status: 'error', error: { code: 'PAIRING_FORBIDDEN', message: 'Your account role (Member) can\'t manage team machines and browsers: Owners and Admins pair team machines' } });
+    }
+    const pairing = await created(ada, 'mine');
+    const mine = await approved(ada, pairing);
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    expect(await catalog.getMachine(mine.grant.machineId)).toMatchObject({ id: mine.grant.machineId, owner: ada.principalId });
   });
 });

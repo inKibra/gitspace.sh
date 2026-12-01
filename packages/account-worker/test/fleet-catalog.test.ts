@@ -21,4 +21,18 @@ describe('fleet machine metadata', () => {
     expect(await catalog.getMachine('machine-a')).toMatchObject({ agentsMayAttach: true });
   });
 
+  it('keeps whose machine it is: a machine recorded before owners is the team\'s, and is given to a person and back', async () => {
+    const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
+    await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    expect(await catalog.getMachine('machine-a')).not.toHaveProperty('owner');
+    expect(await catalog.setMachineOwner('machine-a', 'p-ada')).toMatchObject({ owner: 'p-ada' });
+    // An owner change alone is a change: nothing else about the machine moved.
+    expect(await catalog.listMachines()).toEqual([expect.objectContaining({ id: 'machine-a', owner: 'p-ada' })]);
+    // A machine's own startup report keeps who owns it.
+    await catalog.reportMachine({ id: 'machine-a', label: 'Desktop (renamed)', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    expect(await catalog.getMachine('machine-a')).toMatchObject({ label: 'Desktop (renamed)', owner: 'p-ada' });
+    expect(await catalog.setMachineOwner('machine-a', null)).not.toHaveProperty('owner');
+    expect(await catalog.getMachine('machine-a')).not.toHaveProperty('owner');
+    await expect(catalog.setMachineOwner('machine-b', 'p-ada')).rejects.toThrow('Machine does not exist');
+  });
 });

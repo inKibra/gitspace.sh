@@ -11,14 +11,17 @@ import {
   type McpComposioTransport,
   type McpConnection,
   type McpConnectionDraft,
+  type McpConnectionScope,
   type McpConnectionStatus,
 } from '@gitspace/protocol';
 import { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
+/** `scope`: `team` only in the account's store, under the account id; existing rows there read as the team's. */
 interface ConnectionRow extends Record<string, SqlStorageValue> {
   connection_id: string;
   principal_id: string;
+  scope: McpConnectionScope;
   label: string;
   enabled: number;
   target_json: string;
@@ -109,6 +112,7 @@ function connection(row: ConnectionRow): McpConnection {
   return {
     id: row.connection_id,
     principalId: row.principal_id,
+    scope: row.scope,
     label: row.label,
     enabled: row.enabled === 1,
     target: JSON.parse(row.target_json) as McpConnection['target'],
@@ -176,7 +180,8 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
           server_version TEXT,
           revision INTEGER NOT NULL,
           created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          scope TEXT NOT NULL DEFAULT 'team' CHECK (scope IN ('team','personal'))
         );
         CREATE TABLE IF NOT EXISTS mcp_audit_events(
           event_id TEXT PRIMARY KEY,
@@ -203,8 +208,17 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(composio_authorizations)').toArray().some((column) => column.name === 'connected_account_id')) {
         this.ctx.storage.sql.exec('ALTER TABLE composio_authorizations ADD COLUMN connected_account_id TEXT');
       }
+      this.migrateScope(env.ACCOUNT_ID);
       this.migrateLegacyComposioTransports();
     });
+  }
+
+  /** Adds `scope` to a store made before it: the account's existing connections stay the team's, and anyone else's
+   * are their own. Runs at construction and is idempotent. */
+  migrateScope(accountId: string): void {
+    if (this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(mcp_connections)').toArray().some((column) => column.name === 'scope')) return;
+    this.ctx.storage.sql.exec("ALTER TABLE mcp_connections ADD COLUMN scope TEXT NOT NULL DEFAULT 'team' CHECK (scope IN ('team','personal'))");
+    this.ctx.storage.sql.exec("UPDATE mcp_connections SET scope='personal' WHERE principal_id<>?", accountId);
   }
 
   /** Rewrites allow-list transports stored before tool policies; runs at construction and is idempotent. */
@@ -219,10 +233,12 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     }
   }
 
-  list(principalId: string): McpConnection[] {
+  /** `principalId`'s connections of `scope`. */
+  list(principalId: string, scope: McpConnectionScope): McpConnection[] {
     return this.ctx.storage.sql.exec<ConnectionRow>(
-      'SELECT * FROM mcp_connections WHERE principal_id=? ORDER BY label,connection_id',
+      'SELECT * FROM mcp_connections WHERE principal_id=? AND scope=? ORDER BY label,connection_id',
       principalId,
+      scope,
     ).toArray().map(connection);
   }
 
@@ -235,13 +251,13 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     return row ? connection(row) : null;
   }
 
-  create(principalId: string, candidate: McpConnectionDraft): McpConnection {
+  create(principalId: string, scope: McpConnectionScope, candidate: McpConnectionDraft): McpConnection {
     const draft = validateDraft(candidate);
     if (this.get(principalId, draft.id)) throw new McpConnectionRevisionConflictError(draft.id, 0, 1);
     const now = new Date().toISOString();
     const status: McpConnectionStatus = draft.enabled ? 'offline' : 'disabled';
     this.ctx.storage.sql.exec(
-      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       draft.id,
       principalId,
       draft.label,
@@ -257,12 +273,14 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       1,
       now,
       now,
+      scope,
     );
     return this.get(principalId, draft.id)!;
   }
 
   createComposio(
     principalId: string,
+    scope: McpConnectionScope,
     input: { id: string; label: string; toolkit: string; connectedAccountId: string; state: string; expiresAt: string },
   ): McpConnection {
     const transport: McpComposioTransport = mcpComposioTransportSchema.parse({
@@ -275,7 +293,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     if (this.get(principalId, input.id)) throw new McpConnectionRevisionConflictError(input.id, 0, 1);
     const now = new Date().toISOString();
     this.ctx.storage.sql.exec(
-      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO mcp_connections VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       input.id,
       principalId,
       input.label.trim(),
@@ -291,6 +309,7 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       1,
       now,
       now,
+      scope,
     );
     this.ctx.storage.sql.exec(
       'INSERT INTO composio_authorizations(state,principal_id,connection_id,expires_at) VALUES(?,?,?,?)',

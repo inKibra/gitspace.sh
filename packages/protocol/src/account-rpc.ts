@@ -32,6 +32,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'machine.resume': 'cloud',
   'machine.destroy': 'cloud',
   'machine.remove': 'cloud',
+  'machine.setOwner': 'cloud',
   'machine.image.list': 'cloud',
   'machine.image.set': 'cloud',
   'machine.image.retry': 'cloud',

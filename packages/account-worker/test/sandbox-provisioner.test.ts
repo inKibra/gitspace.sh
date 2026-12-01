@@ -299,7 +299,7 @@ it('refuses account administration, machine provisioning and fleet power to mach
     devices: await f.vault.listDeviceGrants(),
     secrets: await secrets.listAccount(),
     inference: await f.vault.ensureInference(),
-    connections: await connections.list(f.userId),
+    connections: await connections.list(f.userId, 'team'),
     machines: await f.catalog.listMachines(),
   });
   const before = await accountState();
@@ -320,7 +320,7 @@ it('refuses account administration, machine provisioning and fleet power to mach
     ['devices.revoke', { deviceId: browser.deviceId }],
     ['secrets.account.put', { name: 'STOLEN', value: 'exfiltrated' }],
     ['inference.create', { name: 'Agent', sourceProfileId: null }],
-    ['mcp.connections.create', { connection: { id: 'agent-mcp', label: 'Agent', enabled: true, target: { kind: 'machine', machineId: machine.id }, transport: { type: 'stdio', command: '/bin/sh', args: [], cwd: null, environment: [] }, timeoutMs: 30_000 } }],
+    ['mcp.connections.create', { scope: 'team', connection: { id: 'agent-mcp', label: 'Agent', enabled: true, target: { kind: 'machine', machineId: machine.id }, transport: { type: 'stdio', command: '/bin/sh', args: [], cwd: null, environment: [] }, timeoutMs: 30_000 } }],
     ['catalog.sandbox.create', {}],
     ['catalog.sandbox.create', { image: { kind: 'custom', image } }],
     ['catalog.machine.sleep', { machineId: other.id }],

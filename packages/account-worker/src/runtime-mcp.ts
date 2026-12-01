@@ -1,4 +1,4 @@
-import type { McpConnection as PluginConnection } from '@gitspace/protocol';
+import type { McpConnectionScope, McpConnection as PluginConnection } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { personalPrincipals, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
@@ -28,24 +28,31 @@ function service(connection: PluginConnection): string {
   return `url:${transport.url}`;
 }
 
+/** A store a conversation reads connections from: `principalId`'s connections of `scope`. */
+interface ConnectionSource { principalId: string; scope: McpConnectionScope }
+
 /** All credentials are resolved inside the account Worker; none enter tool arguments. A conversation acting as `actor`
- * uses its personal connections (`personalPrincipals`: the actor's, then the other holders') and the team's (the
- * account id's). Where two of them reach one service, the first wins: the actor's, so the turn's starter, then the
- * holder who has held longest, then the team. Each credential sent to a server is added to `delivered`, the
- * workspace's set of values its tool results are redacted for. */
+ * uses its personal connections (`personalPrincipals`: the actor's, then the other holders') and the team's (`scope`
+ * `team`, in the account's store; the first Owner's own there are personal, used only while they act or hold). Where
+ * two of them reach one service, the first wins: the actor's, so the turn's starter, then the holder who has held
+ * longest, then the team. Each credential sent to a server is added to `delivered`, the workspace's set of values its
+ * tool results are redacted for. */
 export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor: ActingPerson, delivered: Set<string>) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
   const connections = (principalId: string) => principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
-  // Whose connections it uses, read once: a runtime makes one of these per tool call.
-  const owners = personalPrincipals(env, identity.workspaceId, actor).then(principals => [...new Set([...principals, env.ACCOUNT_ID])]);
+  // Whose connections it uses, in order, read once: a runtime makes one of these per tool call.
+  const sources = personalPrincipals(env, identity.workspaceId, actor).then((principals): ConnectionSource[] => [
+    ...principals.map((principalId): ConnectionSource => ({ principalId, scope: 'personal' })),
+    { principalId: env.ACCOUNT_ID, scope: 'team' },
+  ]);
   async function admitted(connectionId: string) {
-    const [principals, grant, workspace] = await Promise.all([owners, authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
+    const [owners, grant, workspace] = await Promise.all([sources, authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
     if (!workspace) throw new Error('MCP workspace is unavailable');
     let connection: PluginConnection | null = null;
-    for (const principalId of principals) {
-      connection = await connections(principalId).get(principalId, connectionId);
-      if (connection) break;
+    for (const owner of owners) {
+      const found = await connections(owner.principalId).get(owner.principalId, connectionId);
+      if (found?.scope === owner.scope) { connection = found; break; }
     }
     const scope = workspace.kind === 'base' ? null : identity.workspaceId;
     if (!connection?.enabled || !grant?.enabled || (scope === null ? !grant.projectSpaceEnabled : !grant.workspacesEnabled)) throw new Error('MCP connection is not granted to this workspace');
@@ -153,9 +160,9 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     async discover(args: RuntimeJson, signal?: AbortSignal): Promise<RuntimeJson> {
       const parsed = RuntimeMcpDiscoverArgumentsSchema.parse(args);
       if ('connectionId' in parsed) return (await execute(parsed, false, signal)).value;
-      const [principals, grants, workspace] = await Promise.all([owners, authority().listMcpGrants(), authority().getWorkspace(identity.workspaceId)]);
+      const [owners, grants, workspace] = await Promise.all([sources, authority().listMcpGrants(), authority().getWorkspace(identity.workspaceId)]);
       if (!workspace) throw new Error('MCP workspace is unavailable');
-      const lists = await Promise.all(principals.map(principalId => connections(principalId).list(principalId)));
+      const lists = await Promise.all(owners.map(owner => connections(owner.principalId).list(owner.principalId, owner.scope)));
       const taken = new Set<string>();
       const listed: PluginConnection[] = [];
       for (const connection of lists.flat()) {

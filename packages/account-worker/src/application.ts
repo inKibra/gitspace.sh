@@ -254,6 +254,8 @@ interface PairingRow extends Record<string, SqlStorageValue> {
   state: 'created' | 'claimed' | 'approved' | 'enrolled' | 'cancelled';
   machine_json: string | null;
   grant_json: string | null;
+  /** Whose machine it pairs (P5); null pairs a team machine. */
+  owner_principal: string | null;
 }
 type MachinePairingValue =
   | { pairingId: string; token: string; expiresAt: number }
@@ -714,7 +716,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           expires_at INTEGER NOT NULL,
           state TEXT NOT NULL CHECK (state IN ('created', 'claimed', 'approved', 'enrolled', 'cancelled')),
           machine_json TEXT,
-          grant_json TEXT
+          grant_json TEXT,
+          owner_principal TEXT
         );
         CREATE TABLE IF NOT EXISTS oauth_credentials (
           id TEXT PRIMARY KEY,
@@ -907,6 +910,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       // A device revoked by its person's removal still vouches for what it issued before then (`issuerVouching`).
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(device_grants)').toArray().some((column) => column.name === 'revoked_by_removal')) this.ctx.storage.sql.exec('ALTER TABLE device_grants ADD COLUMN revoked_by_removal INTEGER');
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(machine_pairings)').toArray().some((column) => column.name === 'owner_principal')) this.ctx.storage.sql.exec('ALTER TABLE machine_pairings ADD COLUMN owner_principal TEXT');
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
       if (!legacyColumns.some(column => column.name === 'profile_id')) this.ctx.storage.sql.exec("ALTER TABLE oauth_credentials ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default'");
       // The non-secret account a credential signs in as, so listing providers decrypts nothing; filled on write, or once on first list.
@@ -2529,15 +2533,22 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (body.userId !== config.user_id) return publicError('INVALID_PAIRING', 'Pairing belongs to another account');
     const browserOperation = ['create', 'inspect', 'approve', 'cancel'].includes(input.operation);
     let browserDeviceId: string | undefined;
+    let browserPrincipal: string | undefined;
     if (browserOperation) {
       const authorized = this.authorizeBrowserRequest({ ...input, capabilities: PAIRING_CAPABILITIES });
       if (authorized.status === 'error') return authorized;
       browserDeviceId = authorized.value.deviceId;
+      browserPrincipal = authorized.value.principalId;
     }
     const now = Date.now();
     if (input.operation === 'create') {
       const issuer = this.deviceGrant(browserDeviceId!)!;
       if (!issuer.invite.invite.canDelegate) return publicError('PAIRING_FORBIDDEN', 'Browser may not delegate machine access');
+      // "Mine" pairs the browser's person's own machine; a team machine (also what a request naming neither pairs) is
+      // Owners' and Admins'.
+      const owner = body.owner === 'mine' ? browserPrincipal! : null;
+      const forbidden = owner === null ? whyAccount(this.activeRole(browserPrincipal!), 'account.resources') : null;
+      if (forbidden !== null) return publicError('PAIRING_FORBIDDEN', `${forbidden}: Owners and Admins pair team machines`);
       const pairingId = crypto.randomUUID();
       const token = credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
       const tokenHash = credentialProtocolBase64.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
@@ -2546,7 +2557,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const count = this.ctx.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM machine_pairings WHERE creator_device_id = ? AND state != 'cancelled'", browserDeviceId!).one().count;
       if (count >= 5) return publicError('PAIRING_LIMIT', 'Too many active pairing sessions');
       const expiresAt = now + MACHINE_PAIRING_TTL_MS;
-      this.ctx.storage.sql.exec("INSERT INTO machine_pairings(pairing_id, creator_device_id, token_hash, expires_at, state) VALUES (?, ?, ?, ?, 'created')", pairingId, browserDeviceId!, tokenHash, expiresAt);
+      this.ctx.storage.sql.exec("INSERT INTO machine_pairings(pairing_id, creator_device_id, token_hash, expires_at, state, owner_principal) VALUES (?, ?, ?, ?, 'created', ?)", pairingId, browserDeviceId!, tokenHash, expiresAt, owner);
       return { status: 'ok', value: { pairingId, token, expiresAt } };
     }
     const pairingId = z.uuid().parse(body.pairingId);
@@ -2629,6 +2640,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (row.state === 'approved') await accountObject(this.env.FLEET_CATALOG, config.user_id).putMachine({
       id: machine.machineId, label: machine.label, state: 'offline', rpcEndpoint: `${relayUrl}/tunnel/${encodeURIComponent(machine.machineId)}/rpc`,
       kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: signed.grant.generation, operationId: null, error: null,
+      ...(row.owner_principal === null ? {} : { owner: row.owner_principal }),
     });
     // Retrieval is retryable for the same proof-bound grant until the original
     // short expiry; a lost HTTP response never strands a newly enrolled CLI.
@@ -5917,18 +5929,20 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'no-store' } });
         }
         if (body.operation.startsWith('settings.')) {
-          // A machine credential acts for the owner principal, the account id. The Git SSH identity is the account's.
-          const accountSettings = accountObject(env.USER_SETTINGS, body.userId);
+          // A machine credential acts for the owner principal, the account id. The Git SSH identity is the account's
+          // (the team key), or on a person's or bot's own machine their own (TEAMS-DESIGN §7, P5).
+          const owner = body.operation.startsWith('settings.git.') ? (await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId))?.owner : undefined;
+          const identitySettings = owner === undefined ? accountObject(env.USER_SETTINGS, body.userId) : principalObject(env.USER_SETTINGS, owner);
           let value: unknown;
           switch (body.operation) {
             case 'settings.get':
               value = await principalObject(env.USER_SETTINGS, body.userId).get(body.machineId);
               break;
             case 'settings.git.get':
-              value = await accountSettings.getGitIdentity();
+              value = await identitySettings.getGitIdentity();
               break;
             case 'settings.git.update': {
-              const result = await accountSettings.updateGitIdentity(body.machineId, gitIdentityUpdateSchema.parse(body.payload));
+              const result = await identitySettings.updateGitIdentity(body.machineId, gitIdentityUpdateSchema.parse(body.payload));
               if (result.status === 'conflict') throw new SettingsRevisionConflict(result.resource, result.expected, result.actual);
               value = result.value;
               break;

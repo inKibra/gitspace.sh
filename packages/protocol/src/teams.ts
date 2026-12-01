@@ -414,6 +414,7 @@ export const PROCEDURE_POLICY = {
   'machine.resume': resources,
   'machine.destroy': resources,
   'machine.remove': resources,
+  'machine.setOwner': resources,
   'machine.image.list': view,
   'machine.image.set': resources,
   'machine.image.retry': resources,
@@ -505,6 +506,7 @@ export const PROCEDURE_POLICY = {
   'environment.mintServiceToken': environment,
   'environment.rotateServiceTokenKey': environment,
   'environment.revokeServiceToken': environment,
+  // The caller's own connections, or the team's by the input's `scope` (`procedurePolicyFor`, `TEAM_CONNECTION_PROCEDURES`).
   'mcp.connections.list': personal,
   'mcp.connections.create': personal,
   'mcp.connections.update': personal,
@@ -783,16 +785,43 @@ export function isBotManagedProcedure(path: string): boolean {
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
 const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
+const MachineInput = z.object({ machineId: z.string() });
+const TeamConnectionInput = z.object({ scope: z.literal('team') });
+
+/** The connection procedures that change a connection, or start its sign-in: on the caller's own (`scope: 'personal'`)
+ * they need nothing more; on the team's (`scope: 'team'`) they are Owners' and Admins' (`account.connections`). Reading
+ * either is anyone's, and a project's Lead turns a team connection on with `mcp.grants.put`. */
+const TEAM_CONNECTION_PROCEDURES: Readonly<Record<string, true>> = {
+  'mcp.connections.create': true, 'mcp.connections.update': true, 'mcp.connections.delete': true, 'mcp.connections.signIn': true,
+  'mcp.composio.authorize': true, 'mcp.composio.reconnect': true, 'mcp.composio.refresh': true, 'mcp.composio.updateTools': true, 'mcp.composio.disconnect': true,
+} satisfies Partial<Record<GitSpaceProcedurePath, true>>;
+
+/** The `machine.*` procedures a person may call on their own machine (P5) with no account action; on a team machine,
+ * or someone else's, they need the table's `account.resources`. */
+const MACHINE_OWNER_PROCEDURES: Readonly<Record<string, true>> = {
+  'machine.updateNotes': true, 'machine.updateAgentAttach': true, 'machine.sleep': true, 'machine.resume': true, 'machine.destroy': true, 'machine.remove': true,
+} satisfies Partial<Record<GitSpaceProcedurePath, true>>;
+
+/** The machine whose owner decides the policy of a call to `path` (`procedurePolicyFor`), or null. */
+export function ownedMachineOf(path: string, input: unknown): string | null {
+  if (!Object.hasOwn(MACHINE_OWNER_PROCEDURES, path)) return null;
+  const parsed = MachineInput.safeParse(input);
+  return parsed.success ? parsed.data.machineId : null;
+}
 
 /** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
- * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. */
-export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown): ProcedurePolicy {
+ * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. A
+ * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`). A call on the caller's own machine
+ * (`ownMachine`: the machine `ownedMachineOf` names is theirs) needs no account action. */
+export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, ownMachine = false): ProcedurePolicy {
   if (path === 'secrets.rule.get' || path === 'secrets.rule.set') {
     const parsed = SecretRuleInput.safeParse(input);
     if (!parsed.success) return PROCEDURE_POLICY[path];
     if (path === 'secrets.rule.get') return SECRET_RULE_POLICY[parsed.data.scope].get;
     return parsed.data.change?.kind === 'shellForbidden' ? SECRET_RULE_POLICY.shellForbidden : SECRET_RULE_POLICY[parsed.data.scope].set;
   }
+  if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
+  if (ownMachine && ownedMachineOf(path, input) !== null) return personal;
   return PROCEDURE_POLICY[path];
 }
 

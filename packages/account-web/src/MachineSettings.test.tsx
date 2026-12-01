@@ -11,7 +11,7 @@ import { MachineSettings } from './SettingsPage.js';
 const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: '2026-10-03T00:00:00.000Z', updatedBy: 'browser' };
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} {...overrides} />));
+  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} {...overrides} />));
 }
 
 let container: HTMLDivElement;
@@ -144,4 +144,29 @@ it('shows account image verification progress and failure beside the pin action'
   await act(async () => { verification.reject(rpcErrors.operationFailed({ operation: 'set cloud image default', message: 'images/prepare returned 409' })); await verification.promise.catch(() => undefined); });
   expect(panel?.querySelector('[role="alert"]')?.textContent).toContain('images/prepare returned 409');
   expect(panel?.querySelector('[role="status"]')).toBeNull();
+});
+
+const physical = (id: string, label: string, owner?: string) => ({ id, label, state: 'online' as const, kind: 'physical' as const, provider: 'physical' as const, notes: '', desiredState: 'online' as const, lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
+const buttons = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent);
+
+it('shows a Member their own machines to manage under Yours and the team\'s under Team, read-only, with no Give', async () => {
+  await render({ machineViewer: { principalId: 'p-ada', accountRole: 'member' }, machines: [physical('m-team', 'Build box'), physical('m-ada', 'Ada laptop', 'p-ada'), physical('m-eli', 'Eli laptop', 'p-eli')] });
+  expect(container.textContent).toContain('Ada laptop');
+  expect(container.textContent).not.toContain('Build box');
+  expect(buttons()).toEqual(expect.arrayContaining(['Notes', 'Remove']));
+  expect(buttons()).not.toContain('Give to …');
+  const teamTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('Team'));
+  await act(() => teamTab?.click());
+  expect(container.textContent).toContain('Build box');
+  expect(container.textContent).not.toContain('Eli laptop');
+  expect(buttons()).not.toContain('Notes');
+  expect(buttons()).not.toContain('Create cloud machine');
+});
+
+it('lets an Admin give a team machine to a person, and lists people\'s own machines under Team with whose they are', async () => {
+  await render({ machineViewer: { principalId: 'p-admin', accountRole: 'admin' }, machinePeople: [{ principalId: 'p-eli', name: 'Eli' }], machines: [physical('m-team', 'Build box'), physical('m-eli', 'Eli laptop', 'p-eli')] });
+  expect(container.textContent).toContain('Eli’s');
+  expect(buttons().filter((label) => label === 'Give to …')).toHaveLength(2);
+  await button('Give to …');
+  expect(container.textContent).toContain('Give Build box to …');
 });

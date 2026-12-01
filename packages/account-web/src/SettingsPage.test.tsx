@@ -26,7 +26,7 @@ describe('Settings as a full page', () => {
     settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceReady: true, gitIdentity: null,
     onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
-    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, devices: [], onRevokeDevice: noop, onSignOut: noop, onCreateApiClient: async () => 'gsk_test',
+    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop, onCreateApiClient: async () => 'gsk_test',
     composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,
     canManageMcp: false, canCreateMcp: false, onMcpStatus: unused, onMcpCreate: unused, onMcpRotate: unused, onMcpDisable: unused, onMcpRegrant: unused,
     canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,

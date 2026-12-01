@@ -89,6 +89,7 @@ import {
   ComposioToolPolicyCodec,
   DiscoveredMcpToolViewCodec,
   McpConnectionDraftCodec,
+  McpConnectionScopeCodec,
   McpConnectionViewCodec,
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
@@ -349,6 +350,9 @@ export const FleetMachineViewCodec = wire.object({
   error: wire.nullable(wire.string),
   /** Agents may attach this machine to a workspace on their own; absent means allowed. */
   agentsMayAttach: wire.optional(wire.boolean),
+  /** The principal whose machine this is (TEAMS-DESIGN §7, P5): it joins a workspace only while they hold it and uses
+   * their SSH key. Absent means the team's. */
+  owner: wire.optional(wire.string),
 });
 export const FleetMachineEventCodec = wire.union([
   wire.object({ type: wire.literal('ready') }),
@@ -1099,6 +1103,14 @@ export const removeMachineContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Gives a machine to a person or bot of the account, or to the team (`owner: null`). */
+export const setMachineOwnerContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string, owner: wire.nullable(wire.string) }))
+  .output(FleetMachineViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 export const getGitIdentityContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1295,6 +1307,9 @@ export const revokeWorkspaceServiceTokenContract = gitspaceRpc
   .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** The caller's own connections and the team's, each with its `scope`. Every connection procedure below names the
+ * `scope` it acts on: a team connection's changes are Owners' and Admins' (`procedurePolicyFor`), a personal one is the
+ * caller's own. */
 export const listMcpConnectionsContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1306,28 +1321,28 @@ export const listMcpConnectionsContract = gitspaceRpc
  * in the vault and never returned. On update, omitting it keeps the stored secret while the address and client id stay. */
 export const createMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
   .output(McpConnectionViewCodec)
   .errors({ McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const updateMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number, connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number, connection: McpConnectionDraftCodec, clientSecret: wire.optional(wire.string) }))
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const deleteMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number }))
   .output(wire.object({ connectionId: wire.string, deleted: wire.boolean }))
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const getMcpConnectionStatusContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string }))
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -1336,7 +1351,7 @@ export const getMcpConnectionStatusContract = gitspaceRpc
  * null when the stored grant was refreshed without one. The account Worker's callback finishes it. */
 export const signInMcpConnectionContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string }))
   .output(wire.object({ authorizationUrl: wire.nullable(wire.string) }))
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -1583,7 +1598,7 @@ export const listComposioPluginCatalogContract = gitspaceRpc
 
 export const authorizeComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ toolkit: wire.string, label: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, toolkit: wire.string, label: wire.string }))
   .output(ComposioPluginAuthorizationViewCodec)
   .errors({ McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -1592,35 +1607,35 @@ export const authorizeComposioPluginContract = gitspaceRpc
  * signed callback finds the new one active; a reconnect that never completes leaves the connection as it was. */
 export const reconnectComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string }))
   .output(ComposioPluginAuthorizationViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const refreshComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string }))
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const listComposioPluginToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string }))
   .output(wire.array(ComposioPluginToolViewCodec))
   .errors({ McpNotFound: rpcErrors.mcpNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
 export const updateComposioPluginToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number, toolPolicy: ComposioToolPolicyCodec }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number, toolPolicy: ComposioToolPolicyCodec }))
   .output(McpConnectionViewCodec)
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
 export const disconnectComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ connectionId: wire.string, expectedRevision: wire.number }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number }))
   .output(wire.object({ connectionId: wire.string, deleted: wire.boolean }))
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3634,6 +3649,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     resume: resumeMachineContract,
     destroy: destroyMachineContract,
     remove: removeMachineContract,
+    setOwner: setMachineOwnerContract,
     image: { list: listCloudImagesContract, set: setCloudImageContract, retry: retryCloudImageContract, cancel: cancelCloudImageContract, recover: recoverCloudImageContract, defaults: { get: getCloudImageDefaultContract, set: setCloudImageDefaultContract } },
   },
   settings: {

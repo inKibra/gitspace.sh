@@ -24,7 +24,9 @@ async function requestPairing<T>(action: string, payload: object, signal?: Abort
   return result.value;
 }
 
-export function AddMachinePanel({ machines, onClose }: { machines: readonly SettingsMachineView[]; onClose: () => void }) {
+/** `teamAllowed`: the viewer may pair a team machine (Owners and Admins); everyone may pair their own. */
+export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: readonly SettingsMachineView[]; teamAllowed: boolean; onClose: () => void }) {
+  const [whose, setWhose] = useState<'team' | 'mine'>(teamAllowed ? 'team' : 'mine');
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [status, setStatus] = useState<PairingStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,7 +60,7 @@ export function AddMachinePanel({ machines, onClose }: { machines: readonly Sett
     try {
       const device = await loadDevice();
       if (!device?.canDelegate) throw new Error('This browser cannot authorize machines. Recover your account in the browser to obtain an account-wide device grant.');
-      const created = await requestPairing<Omit<Pairing, 'userId' | 'apiUrl'>>('create', {});
+      const created = await requestPairing<Omit<Pairing, 'userId' | 'apiUrl'>>('create', { owner: whose });
       setPairing({ ...created, userId: device.userId, apiUrl: new URL('/', window.location.origin).href });
       setStatus(null);
       setExpired(false);
@@ -105,6 +107,11 @@ export function AddMachinePanel({ machines, onClose }: { machines: readonly Sett
         {!pairing || expired || status?.state === 'cancelled' ? <>
           <p className="text-body text-muted-foreground">Generate a command for this account, run it in that computer’s terminal, then approve the matching signing key below. The command expires after ten minutes.</p>
           {expired ? <p role="status" className="text-caption text-muted-foreground">The pairing command expired. Cancel any old attempt in the terminal before starting a new one.</p> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant={whose === 'mine' ? 'primary' : 'secondary'} size="compact" disabled={busy} onClick={() => setWhose('mine')}>Mine</Button>
+            <Button variant={whose === 'team' ? 'primary' : 'secondary'} size="compact" disabled={busy || !teamAllowed} onClick={() => setWhose('team')}>The team’s</Button>
+          </div>
+          <p className="text-caption text-muted-foreground">{whose === 'mine' ? 'Mine: it joins only workspaces you hold and uses your own SSH key.' : 'The team’s: it joins any workspace and uses the team SSH key.'}{teamAllowed ? '' : ' Owners and Admins pair team machines.'}</p>
           <div><Button variant="primary" disabled={busy} onClick={() => { void create(); }}>{busy ? 'Creating command...' : 'Generate pairing command'}</Button></div>
         </> : null}
         {command ? <><InputCopy value={command} /><p role="status" className="text-caption text-muted-foreground">Waiting for the computer. Expires at <span className="tabular-nums">{new Date(pairing!.expiresAt).toLocaleTimeString()}</span>.</p></> : null}

@@ -122,8 +122,12 @@ export class SharedGitIdentityCoordinator {
     this.knownHostsPath = join(directory, 'known_hosts');
   }
 
-  async start(): Promise<void> {
+  /** Reads the machine's Git identity (the team's, or its owner's on a person's or bot's own machine) and materializes
+   *  it when it changed; with none stored, or an invalid one, generates and stores one. Startup and every apply read it,
+   *  so a machine given to someone else uses their key from its next apply. */
+  async refresh(): Promise<void> {
     let identity = await this.cloud.getGitIdentity();
+    if (identity && identity.fingerprint === this.identity?.fingerprint && identity.privateKey === this.identity.privateKey) return;
     if (!identity || !(await validIdentity(identity))) {
       const generated = await generateIdentity();
       try {
@@ -194,7 +198,7 @@ export class SharedGitIdentityCoordinator {
   /** `APPLY_CONCURRENCY` repositories at a time; one that fails does not stop the others. A checkout of a paused
    *  workspace is skipped: it refuses every request until an administrator resumes it, so it is no failure to retry. */
   private async applyNow(settings: UserSettings, checkouts: readonly LocalAttachment[]): Promise<void> {
-    if (!this.identity) throw new Error('Shared Git identity is not initialized');
+    await this.refresh();
     const sshCommand = this.sshCommand();
     const failures: string[] = [];
     const repositories = checkouts.flatMap(checkout => checkpointRepositories(checkout).map(target => ({ checkout, target })));

@@ -87,11 +87,11 @@ const authorizationView = z.object({ status: z.literal('ok'), value: z.object({ 
 
 /** Connects Gmail through the browser return, then lets its account expire and refreshes it. */
 async function expiredGmail(rpc: Rpc, fake: FakeComposio) {
-  const started = authorizationView.parse(await rpc('mcp.composio.authorize', { toolkit: 'gmail', label: 'Work Gmail' }));
+  const started = authorizationView.parse(await rpc('mcp.composio.authorize', { scope: 'team', toolkit: 'gmail', label: 'Work Gmail' }));
   const first = started.value.connection.transport.connectedAccountId;
   fake.accounts.set(first, 'ACTIVE');
   expect((await SELF.fetch(fake.callbacks.at(-1)!)).status).toBe(200);
-  expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId: started.value.connection.id })).value.status).toBe('ready');
+  expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId: started.value.connection.id })).value.status).toBe('ready');
   fake.accounts.set(first, 'EXPIRED');
   return { connectionId: started.value.connection.id, first };
 }
@@ -102,10 +102,10 @@ describe('Composio plugin reconnect', () => {
     const fake = composio();
     const { connectionId, first } = await expiredGmail(rpc, fake);
 
-    const expired = connectionView.parse(await rpc('mcp.composio.refresh', { connectionId }));
+    const expired = connectionView.parse(await rpc('mcp.composio.refresh', { scope: 'team', connectionId }));
     expect(expired.value).toMatchObject({ status: 'expired', statusMessage: 'Composio account is expired' });
 
-    const reconnect = authorizationView.parse(await rpc('mcp.composio.reconnect', { connectionId }));
+    const reconnect = authorizationView.parse(await rpc('mcp.composio.reconnect', { scope: 'team', connectionId }));
     const second = [...fake.accounts.keys()].at(-1)!;
     expect(second).not.toBe(first);
     expect(reconnect.value.redirectUrl).toBe(`https://connect.composio.test/${second}`);
@@ -113,7 +113,7 @@ describe('Composio plugin reconnect', () => {
 
     fake.accounts.set(second, 'ACTIVE');
     expect((await SELF.fetch(fake.callbacks.at(-1)!)).status).toBe(200);
-    const reconnected = connectionView.parse(await rpc('mcp.connections.status', { connectionId }));
+    const reconnected = connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId }));
     expect(reconnected.value).toMatchObject({ status: 'ready', statusMessage: null, transport: { connectedAccountId: second } });
     expect(fake.deleted).toEqual([first]);
   });
@@ -122,16 +122,16 @@ describe('Composio plugin reconnect', () => {
     const rpc = await signedRpc();
     const fake = composio();
     const { connectionId, first } = await expiredGmail(rpc, fake);
-    const before = connectionView.parse(await rpc('mcp.composio.refresh', { connectionId })).value;
+    const before = connectionView.parse(await rpc('mcp.composio.refresh', { scope: 'team', connectionId })).value;
 
-    authorizationView.parse(await rpc('mcp.composio.reconnect', { connectionId }));
-    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId })).value).toEqual(before);
+    authorizationView.parse(await rpc('mcp.composio.reconnect', { scope: 'team', connectionId }));
+    expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId })).value).toEqual(before);
 
     // Composio sends the browser back before the new account finished connecting.
     const returned = await SELF.fetch(fake.callbacks.at(-1)!);
     expect(returned.status).toBe(400);
     expect(await returned.text()).toContain('keeps its previous connection');
-    expect(connectionView.parse(await rpc('mcp.connections.status', { connectionId })).value).toEqual(before);
+    expect(connectionView.parse(await rpc('mcp.connections.status', { scope: 'team', connectionId })).value).toEqual(before);
     expect(before.transport.connectedAccountId).toBe(first);
     expect(fake.deleted).toEqual([]);
   });
@@ -142,7 +142,7 @@ describe('Composio plugin reconnect', () => {
     fake.accounts.set('ca_helper', 'ACTIVE');
     const state = crypto.randomUUID();
     const helper = env.USER_MCP_CONNECTIONS.getByName('helper');
-    const pending = await helper.createComposio('helper', { id: 'composio-gmail-helper', label: 'Helper Gmail', toolkit: 'gmail', connectedAccountId: 'ca_helper', state, expiresAt: new Date(Date.now() + 600_000).toISOString() });
+    const pending = await helper.createComposio('helper', 'personal', { id: 'composio-gmail-helper', label: 'Helper Gmail', toolkit: 'gmail', connectedAccountId: 'ca_helper', state, expiresAt: new Date(Date.now() + 600_000).toISOString() });
     expect(pending.status).not.toBe('ready');
     const callback = new URL('/v1/mcp/composio/callback', `https://${env.TENANT_ID}.gitspace.sh`);
     callback.searchParams.set('principal', 'helper');
@@ -152,6 +152,7 @@ describe('Composio plugin reconnect', () => {
     const returned = await SELF.fetch(callback.toString());
     expect(returned.status).toBe(200);
     expect((await helper.get('helper', 'composio-gmail-helper'))?.status).toBe('ready');
-    expect(await env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID).list(env.ACCOUNT_ID)).toEqual([]);
+    const account = env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID);
+    expect([...await account.list(env.ACCOUNT_ID, 'team'), ...await account.list(env.ACCOUNT_ID, 'personal')]).toEqual([]);
   });
 });

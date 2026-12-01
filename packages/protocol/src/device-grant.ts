@@ -636,7 +636,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
     'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke',
-    'bots.create', 'bots.update', 'bots.reassign'].includes(path)) return 'account.admin';
+    'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
   return null;

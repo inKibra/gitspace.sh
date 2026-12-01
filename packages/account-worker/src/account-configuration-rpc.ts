@@ -1,6 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
-import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpTransport, type ProjectMcpGrant } from '@gitspace/protocol';
+import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpConnectionScope, type McpTransport, type ProjectMcpGrant } from '@gitspace/protocol';
 import {
   listProjectSecretsContract,
   putProjectSecretContract,
@@ -98,6 +98,10 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const secrets = accountObject(env.PROJECT_SECRETS, userId);
   const skills = principalObject(env.USER_SKILLS, principalId);
   const connections = principalObject(env.USER_MCP_CONNECTIONS, principalId);
+  const teamConnections = accountObject(env.USER_MCP_CONNECTIONS, userId);
+  /** Where a connection of `scope` lives: the caller's own under their principal, the team's under the account. The
+   * account's store also holds the first Owner's own, so a connection is the scope's only when its row says so. */
+  const owned = (scope: McpConnectionScope) => scope === 'team' ? { owner: userId, store: teamConnections } : { owner: principalId, store: connections };
   const vault = accountObject(env.CREDENTIALS, userId);
   const project = async (projectId: string) => {
     const access = await projects.projectAccess(viewer, projectId);
@@ -119,13 +123,14 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       await (await project(projectId)).setEnvironmentValue(name, value);
     }
   };
-  const connection = async (id: string) => {
-    const value = await connections.get(principalId, id);
-    if (!value) throw new McpConnectionNotFoundError(id);
+  const connection = async (scope: McpConnectionScope, id: string) => {
+    const { owner, store } = owned(scope);
+    const value = await store.get(owner, id);
+    if (value?.scope !== scope) throw new McpConnectionNotFoundError(id);
     return value;
   };
-  const composioConnection = async (id: string) => {
-    const value = await connection(id);
+  const composioConnection = async (scope: McpConnectionScope, id: string) => {
+    const value = await connection(scope, id);
     if (value.transport.type !== 'composio') throw new Error('Connection is not a Composio plugin');
     return { ...value, transport: value.transport };
   };
@@ -135,7 +140,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const noteSignIn = async (saved: McpConnection): Promise<McpConnection> => {
     if (!saved.enabled || (saved.transport.type !== 'http' && saved.transport.type !== 'sse') || await mcpOAuthGranted(env, saved.id)) return saved;
     const { challenged } = await probeMcpSignIn(saved.transport.url).catch(() => ({ challenged: false }));
-    return challenged ? connections.recordStatus({ principalId, connectionId: saved.id, observedRevision: saved.revision, status: 'sign-in-required', message: 'Sign in to connect' }) : saved;
+    return challenged ? owned(saved.scope).store.recordStatus({ principalId: saved.principalId, connectionId: saved.id, observedRevision: saved.revision, status: 'sign-in-required', message: 'Sign in to connect' }) : saved;
   };
   /** The server and client a grant belongs to: the address and the configured sign-in, secret presence included. */
   const signInTarget = (transport: McpTransport): string | null => transport.type === 'http' || transport.type === 'sse'
@@ -368,9 +373,14 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'updateSkill', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** The caller's own connections, then the team's. */
+  const listOwnAndTeam = async () => {
+    const [own, team] = await Promise.all([connections.list(principalId, 'personal'), teamConnections.list(userId, 'team')]);
+    return [...own, ...team];
+  };
   const listConnections = server.implement(listMcpConnectionsContract).handler(async ({ errors }) => {
     try {
-      return ok((await connections.list(principalId)).map(mcpConnectionView));
+      return ok((await listOwnAndTeam()).map(mcpConnectionView));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'listConnections', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -379,7 +389,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     try {
       const draft = input.connection as McpConnectionDraft;
       checkClientSecret(draft.transport, input.clientSecret, false);
-      const saved = await connections.create(principalId, draft);
+      const { owner, store } = owned(input.scope);
+      const saved = await store.create(owner, input.scope, draft);
       if (saved.transport.type === 'http' || saved.transport.type === 'sse') await resetMcpSignIn(env, saved.id, saved.transport.signIn, input.clientSecret ?? null);
       return ok(mcpConnectionView(await noteSignIn(saved)));
     } catch (error) {
@@ -389,11 +400,11 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const updateConnection = server.implement(updateMcpConnectionContract).handler(async ({ input, errors }) => {
     try {
-      const before = await connection(input.connectionId);
+      const before = await connection(input.scope, input.connectionId);
       const draft = input.connection as McpConnectionDraft;
       const sameTarget = signInTarget(before.transport) === signInTarget(draft.transport);
       checkClientSecret(draft.transport, input.clientSecret, sameTarget);
-      const saved = await connections.update(principalId, input.connectionId, input.expectedRevision, draft);
+      const saved = await owned(input.scope).store.update(before.principalId, input.connectionId, input.expectedRevision, draft);
       // A grant or client belongs to the server and client it was issued for; neither is reused once they change.
       if (!sameTarget || input.clientSecret !== undefined) {
         await resetMcpSignIn(env, saved.id, saved.transport.type === 'http' || saved.transport.type === 'sse' ? saved.transport.signIn : undefined, input.clientSecret ?? null);
@@ -408,8 +419,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const deleteConnection = server.implement(deleteMcpConnectionContract).handler(async ({ input, errors }) => {
     try {
-      const current = await connection(input.connectionId); if (current.transport.type === 'composio') throw new Error('Use plugin disconnect for Composio connections');
-      const deleted = await connections.delete(principalId, input.connectionId, input.expectedRevision);
+      const current = await connection(input.scope, input.connectionId); if (current.transport.type === 'composio') throw new Error('Use plugin disconnect for Composio connections');
+      const deleted = await owned(input.scope).store.delete(current.principalId, input.connectionId, input.expectedRevision);
       await vault.deleteMcpOAuth(input.connectionId);
       return ok({ connectionId: input.connectionId, deleted });
     } catch (error) {
@@ -420,7 +431,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const connectionStatus = server.implement(getMcpConnectionStatusContract).handler(async ({ input, errors }) => {
     try {
-      return ok(mcpConnectionView(await connection(input.connectionId)));
+      return ok(mcpConnectionView(await connection(input.scope, input.connectionId)));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       return err(errors.OperationFailed({ operation: 'connectionStatus', message: error instanceof Error ? error.message : String(error) }));
@@ -428,7 +439,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const signIn = server.implement(signInMcpConnectionContract).handler(async ({ input, errors }) => {
     try {
-      const current = await connection(input.connectionId);
+      const current = await connection(input.scope, input.connectionId);
       if (current.transport.type !== 'http' && current.transport.type !== 'sse') throw new McpConnectionValidationError('transport', 'Only Streamable HTTP and SSE plugins sign in');
       if (!current.enabled) throw new McpConnectionValidationError('enabled', 'Enable the plugin before signing in');
       return ok({ authorizationUrl: await startMcpSignIn(env, current.id, current.transport.url) });
@@ -445,9 +456,13 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'listGrants', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** A project's grant may name the caller's own connection or the team's: turning a team connection on in a project is
+   * `connections.edit` there, with no account action. */
   const putGrant = server.implement(putProjectMcpGrantContract).handler(async ({ input, errors }) => {
     try {
-      await connection(input.connectionId); return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...input, createdBy: principalId })));
+      const [own, team] = await Promise.all([connections.get(principalId, input.connectionId), teamConnections.get(userId, input.connectionId)]);
+      if (own?.scope !== 'personal' && team?.scope !== 'team') throw new McpConnectionNotFoundError(input.connectionId);
+      return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...input, createdBy: principalId })));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
@@ -468,8 +483,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const canonical = await project(input.projectId);
       const identity = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
       const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, identity, 'rpc.write');
-      const [all, grants] = await Promise.all([connections.list(principalId), canonical.listMcpGrants()]);
-      const selected = all.filter(connection => connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
+      const [all, grants] = await Promise.all([listOwnAndTeam(), canonical.listMcpGrants()]);
+      const selected = all.filter((connection, index) => all.findIndex(other => other.id === connection.id) === index && connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
       const discovered = [];
       for (const [index, connection] of selected.entries()) {
         const result = RuntimeToolResultSchema.parse(await authority.runtimeDiscoverMcp({ ...identity, requestId: `${input.requestId}:${index}`, args: { connectionId: connection.id } }));
@@ -491,22 +506,24 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'catalog', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  /** Starts a Composio authorization whose browser return lands on the signed `/v1/mcp/composio/callback`. */
-  const startComposioAuthorization = async (toolkit: string) => {
+  /** Starts a Composio authorization for `owner`'s connections (the caller, or the account for the team's) whose browser
+   * return lands on the signed `/v1/mcp/composio/callback`. */
+  const startComposioAuthorization = async (owner: string, toolkit: string) => {
     const state = crypto.randomUUID();
     const accountApiKey = await vault.getProviderSecret('composio');
     const callback = new URL('/v1/mcp/composio/callback', origin);
-    callback.searchParams.set('principal', principalId);
+    callback.searchParams.set('principal', owner);
     callback.searchParams.set('gitspace_state', state);
-    callback.searchParams.set('signature', await signComposioState(env, principalId, state, accountApiKey));
-    const authorization = await new ComposioPluginGateway(env, accountApiKey).authorize(principalId, toolkit, callback.toString());
+    callback.searchParams.set('signature', await signComposioState(env, owner, state, accountApiKey));
+    const authorization = await new ComposioPluginGateway(env, accountApiKey).authorize(owner, toolkit, callback.toString());
     return { ...authorization, state, expiresAt: new Date(Date.now() + 600_000).toISOString() };
   };
   const authorize = server.implement(authorizeComposioPluginContract).handler(async ({ input, errors }) => {
     try {
       const toolkit = input.toolkit.trim().toLowerCase(); const label = input.label.trim(); if (!toolkit || !label) throw new McpConnectionValidationError('toolkit', 'Choose a plugin and provide an account label');
-      const authorization = await startComposioAuthorization(toolkit);
-      const saved = await connections.createComposio(principalId, { id: `composio-${toolkit.slice(0, 80)}-${crypto.randomUUID().slice(0, 8)}`, label, toolkit, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt });
+      const { owner, store } = owned(input.scope);
+      const authorization = await startComposioAuthorization(owner, toolkit);
+      const saved = await store.createComposio(owner, input.scope, { id: `composio-${toolkit.slice(0, 80)}-${crypto.randomUUID().slice(0, 8)}`, label, toolkit, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt });
       return ok({ connection: mcpConnectionView(saved), redirectUrl: authorization.redirectUrl });
     } catch (error) {
       if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
@@ -515,9 +532,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const reconnect = server.implement(reconnectComposioPluginContract).handler(async ({ input, errors }) => {
     try {
-      const current = await composioConnection(input.connectionId);
-      const authorization = await startComposioAuthorization(current.transport.toolkit);
-      const saved = await connections.startComposioReconnect(principalId, { connectionId: current.id, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt });
+      const current = await composioConnection(input.scope, input.connectionId);
+      const authorization = await startComposioAuthorization(current.principalId, current.transport.toolkit);
+      const saved = await owned(input.scope).store.startComposioReconnect(current.principalId, { connectionId: current.id, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt });
       return ok({ connection: mcpConnectionView(saved), redirectUrl: authorization.redirectUrl });
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError) return err(errors.McpNotFound({ resource: 'connection', id: error.connectionId }));
@@ -526,7 +543,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const refresh = server.implement(refreshComposioPluginContract).handler(async ({ input, errors }) => {
     try {
-      const current = await composioConnection(input.connectionId); const status = await (await gateway()).status(current.transport.connectedAccountId); return ok(mcpConnectionView(await connections.updateComposioStatus(principalId, input.connectionId, status.status, status.message)));
+      const current = await composioConnection(input.scope, input.connectionId); const status = await (await gateway()).status(current.transport.connectedAccountId); return ok(mcpConnectionView(await owned(input.scope).store.updateComposioStatus(current.principalId, input.connectionId, status.status, status.message)));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       return err(errors.OperationFailed({ operation: 'refresh', message: error instanceof Error ? error.message : String(error) }));
@@ -534,7 +551,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const tools = server.implement(listComposioPluginToolsContract).handler(async ({ input, errors }) => {
     try {
-      const current = await composioConnection(input.connectionId); return ok(await (await gateway()).tools(current.transport.toolkit));
+      const current = await composioConnection(input.scope, input.connectionId); return ok(await (await gateway()).tools(current.transport.toolkit));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       return err(errors.OperationFailed({ operation: 'tools', message: error instanceof Error ? error.message : String(error) }));
@@ -542,9 +559,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const updateTools = server.implement(updateComposioPluginToolsContract).handler(async ({ input, errors }) => {
     try {
-      const current = await composioConnection(input.connectionId);
+      const current = await composioConnection(input.scope, input.connectionId);
       const toolPolicy = validateComposioToolPolicy(input.toolPolicy, await (await gateway()).tools(current.transport.toolkit));
-      return ok(mcpConnectionView(await connections.updateComposioTools(principalId, input.connectionId, input.expectedRevision, toolPolicy)));
+      return ok(mcpConnectionView(await owned(input.scope).store.updateComposioTools(current.principalId, input.connectionId, input.expectedRevision, toolPolicy)));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
@@ -554,7 +571,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const disconnect = server.implement(disconnectComposioPluginContract).handler(async ({ input, errors }) => {
     try {
-      const current = await composioConnection(input.connectionId); if (current.revision !== input.expectedRevision) throw new McpConnectionRevisionConflictError(input.connectionId, input.expectedRevision, current.revision); await (await gateway()).disconnect(current.transport.connectedAccountId); return ok({ connectionId: input.connectionId, deleted: await connections.delete(principalId, input.connectionId, input.expectedRevision) });
+      const current = await composioConnection(input.scope, input.connectionId); if (current.revision !== input.expectedRevision) throw new McpConnectionRevisionConflictError(input.connectionId, input.expectedRevision, current.revision); await (await gateway()).disconnect(current.transport.connectedAccountId); return ok({ connectionId: input.connectionId, deleted: await owned(input.scope).store.delete(current.principalId, input.connectionId, input.expectedRevision) });
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));

@@ -106,6 +106,13 @@ export type McpTransport = z.infer<typeof mcpTransportSchema>;
 export const mcpConnectionStatusSchema = z.enum(['disabled', 'connecting', 'ready', 'offline', 'failed', 'sign-in-required', 'expired']);
 export type McpConnectionStatus = z.infer<typeof mcpConnectionStatusSchema>;
 
+/** Whose connection it is: the team's, kept in the account's store and managed by Owners and Admins
+ * (`account.connections`), or the person's (or bot's) own. The account's store holds the team's and the first Owner's
+ * own; every other principal's store holds only their own. */
+export const MCP_CONNECTION_SCOPES = ['team', 'personal'] as const;
+export const mcpConnectionScopeSchema = z.enum(MCP_CONNECTION_SCOPES);
+export type McpConnectionScope = z.infer<typeof mcpConnectionScopeSchema>;
+
 export const mcpConnectionDraftSchema = z.object({
   id: identifierSchema,
   label: labelSchema,
@@ -211,6 +218,7 @@ export type ComposioMcpMaterialization = z.infer<typeof composioMcpMaterializati
 
 export const mcpConnectionSchema = z.object({
   principalId: identifierSchema,
+  scope: mcpConnectionScopeSchema,
   label: labelSchema,
   enabled: z.boolean(),
   target: mcpExecutionTargetSchema,
@@ -312,8 +320,10 @@ export const McpConnectionDraftCodec = wire.object({
   transport: McpCustomTransportCodec,
   timeoutMs: wire.number,
 });
+export const McpConnectionScopeCodec = wire.enum(MCP_CONNECTION_SCOPES);
 export const McpConnectionViewCodec = wire.object({
   principalId: wire.string,
+  scope: McpConnectionScopeCodec,
   id: wire.string,
   label: wire.string,
   enabled: wire.boolean,

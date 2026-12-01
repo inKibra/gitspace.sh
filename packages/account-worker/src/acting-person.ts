@@ -57,13 +57,18 @@ export async function actingFor(storage: DurableObjectStorage, conversationId: s
   return { ...actor, system: actor.principalId === SYSTEM_ACTOR };
 }
 
+/** The handle holders of `workspaceId`, oldest hold first; none for a workspace the project index does not place. */
+export async function workspaceHolders(env: Env, workspaceId: string): Promise<string[]> {
+  return (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders ?? [];
+}
+
 /** Whose personal skills, default machines and plugin connections a conversation acting as `actor` in `workspaceId`
  * uses (TEAMS-DESIGN §7), first preferred: the actor, then the workspace's other handle holders, oldest hold first.
- * None for the system, which uses team resources only. The team's are the account id's, which are also the Owner's. */
+ * None for the system, which uses team resources only. The team's are the account id's, which are also the Owner's,
+ * except plugin connections: the account's store marks each one the team's or the first Owner's own (`scope`). */
 export async function personalPrincipals(env: Env, workspaceId: string, actor: ActingPerson): Promise<string[]> {
   if (actor.system) return [];
-  const handle = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' });
-  return [...new Set([actor.principalId, ...handle?.holders ?? []])];
+  return [...new Set([actor.principalId, ...await workspaceHolders(env, workspaceId)])];
 }
 
 /** How long a workspace object pays with the holders it last read (Q-P2): a holder who let go stops paying within it. */
@@ -76,7 +81,7 @@ export function holdersOf(env: Env, workspaceId: string): () => Promise<readonly
   return () => {
     const now = Date.now();
     if (read === null || now - read.at >= HOLDERS_TTL_MS) {
-      const holders = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }).then(handle => handle?.holders ?? []);
+      const holders = workspaceHolders(env, workspaceId);
       const current = { at: now, holders };
       read = current;
       holders.catch(() => { if (read === current) read = null; });

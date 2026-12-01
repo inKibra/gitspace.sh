@@ -45,6 +45,7 @@ import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 import { SkillsPage } from './SkillsPage.js';
 import { PluginsPage } from './PluginsPage.js';
+import { whyAccount } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
@@ -631,6 +632,17 @@ function GitSpaceProduct() {
   const route = productRouteFromLocation(location);
   const queryRuntime = useResultRuntime();
   const [draft, setDraft] = useState<UserSettings | null>(null);
+  const machineViewer = useViewer();
+  // Whom Settings › Machines can give a machine to: the account's active people and bots.
+  const [machinePeople, setMachinePeople] = useState<readonly { principalId: string; name: string }[]>([]);
+  useEffect(() => {
+    if (route !== 'settings') return;
+    let current = true;
+    void rpcClient.people.list({}).then((listed) => {
+      if (current && listed.status === 'ok') setMachinePeople(listed.value.filter((person) => person.status === 'active').map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId })));
+    });
+    return () => { current = false; };
+  }, [route]);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   // Preview the draft's scheme immediately; saving persists it for every machine.
   useEffect(() => { if (draft) applyAppearance(draft.defaults.appearance); }, [draft?.defaults.appearance]);
@@ -689,6 +701,7 @@ function GitSpaceProduct() {
   const resumeMachine = useResultMutation(rpcClient.machine.resume);
   const destroyMachine = useResultMutation(rpcClient.machine.destroy);
   const removePairedMachine = useResultMutation(rpcClient.machine.remove);
+  const giveMachine = useResultMutation(rpcClient.machine.setOwner);
   const devicesQuery = useResultQuery(rpcClient.devices.list, {});
   const devicesValue = useRetainedQueryValue(devicesQuery, 'devices');
   const revokeDevice = useResultMutation(rpcClient.devices.revoke);
@@ -883,6 +896,11 @@ function GitSpaceProduct() {
     setSettingsError(null);
     const result = await removePairedMachine.mutateAsync({ machineId });
     if (result.status === 'error') { setSettingsError(rpcErrorMessage(result.error, 'Remove machine')); throw result.error; }
+    await machinesQuery.refetch();
+  };
+  const setMachineOwner = async (machineId: string, owner: string | null): Promise<void> => {
+    const result = await giveMachine.mutateAsync({ machineId, owner });
+    if (result.status === 'error') throw result.error;
     await machinesQuery.refetch();
   };
   const backToDefault = async (): Promise<void> => {
@@ -1140,6 +1158,9 @@ function GitSpaceProduct() {
     onControlMachine: controlMachine,
     onDestroyMachine: destroyCloudMachine,
     onRemoveMachine: removeMachine,
+    machineViewer,
+    machinePeople,
+    onSetMachineOwner: setMachineOwner,
     deployment: settingsDeploymentValue ?? null,
     onBackToDefault: backToDefault,
     onCheckCanonical: checkCanonical,
@@ -1554,6 +1575,7 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const catalog = useResultQuery(rpcClient.mcp.composio.catalog, {});
   const machines = useAccountMachines();
+  const viewer = useViewer();
   const connectionRead = useRetainedRead(connections, 'connections');
   const catalogRead = useRetainedRead(catalog, 'composio-catalog');
   const machineValues = useRetainedQueryValue(machines, 'machines');
@@ -1582,6 +1604,7 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     projects={projects}
     browsers={browsers}
     connections={connectionRead.value ?? []}
+    teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
     grants={grants.filter((grant) => projects.some((project) => project.id === grant.projectId))}
     machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline' }))}
     composioCatalog={catalogRead.value ?? { configured: false, toolkits: [] }}
@@ -1590,10 +1613,10 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
     catalogError={catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : undefined}
     assignmentsLoading={grantsLoading || grantError !== null}
     error={errors || undefined}
-    onCreate={async (connection, clientSecret) => { await configurationResult(rpcClient.mcp.connections.create({ connection, ...(clientSecret === undefined ? {} : { clientSecret }) })); await refresh(); }}
-    onUpdate={async (connectionId, expectedRevision, connection) => { await configurationResult(rpcClient.mcp.connections.update({ connectionId, expectedRevision, connection })); await refresh(); }}
-    onDelete={async (connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.connections.delete({ connectionId, expectedRevision })); await refresh(); }}
-    onSignIn={async (connectionId) => (await configurationResult(rpcClient.mcp.connections.signIn({ connectionId }))).authorizationUrl}
+    onCreate={async (scope, connection, clientSecret) => { await configurationResult(rpcClient.mcp.connections.create({ scope, connection, ...(clientSecret === undefined ? {} : { clientSecret }) })); await refresh(); }}
+    onUpdate={async (scope, connectionId, expectedRevision, connection) => { await configurationResult(rpcClient.mcp.connections.update({ scope, connectionId, expectedRevision, connection })); await refresh(); }}
+    onDelete={async (scope, connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.connections.delete({ scope, connectionId, expectedRevision })); await refresh(); }}
+    onSignIn={async (scope, connectionId) => (await configurationResult(rpcClient.mcp.connections.signIn({ scope, connectionId }))).authorizationUrl}
     onSetGrant={async (projectId, connectionId, projectSpaceEnabled, workspacesEnabled, expectedRevision) => {
       const updated = await configurationResult(rpcClient.mcp.grants.put({ projectId, connectionId, projectSpaceEnabled, workspacesEnabled, enabled: projectSpaceEnabled || workspacesEnabled, expectedRevision }));
       setGrants((current) => [...current.filter((grant) => grant.projectId !== projectId || grant.connectionId !== connectionId), updated]);
@@ -1602,16 +1625,16 @@ function AccountPlugins({ projects, providers }: { projects: readonly Configurat
       await configurationResult(rpcClient.mcp.grants.delete({ projectId, connectionId, expectedRevision }));
       setGrants((current) => current.filter((grant) => grant.projectId !== projectId || grant.connectionId !== connectionId));
     }}
-    onAuthorizeComposio={async (toolkit, label) => {
-      const result = await configurationResult(rpcClient.mcp.composio.authorize({ toolkit, label }));
+    onAuthorizeComposio={async (scope, toolkit, label) => {
+      const result = await configurationResult(rpcClient.mcp.composio.authorize({ scope, toolkit, label }));
       await connections.refetch();
       return result.redirectUrl;
     }}
-    onReconnectComposio={async (connectionId) => (await configurationResult(rpcClient.mcp.composio.reconnect({ connectionId }))).redirectUrl}
-    onRefreshComposio={async (connectionId) => { await configurationResult(rpcClient.mcp.composio.refresh({ connectionId })); await refresh(); }}
-    onLoadComposioTools={(connectionId) => configurationResult(rpcClient.mcp.composio.tools({ connectionId }))}
-    onUpdateComposioTools={async (connectionId, expectedRevision, toolPolicy) => { await configurationResult(rpcClient.mcp.composio.updateTools({ connectionId, expectedRevision, toolPolicy })); await refresh(); }}
-    onDisconnectComposio={async (connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.composio.disconnect({ connectionId, expectedRevision })); await refresh(); }}
+    onReconnectComposio={async (scope, connectionId) => (await configurationResult(rpcClient.mcp.composio.reconnect({ scope, connectionId }))).redirectUrl}
+    onRefreshComposio={async (scope, connectionId) => { await configurationResult(rpcClient.mcp.composio.refresh({ scope, connectionId })); await refresh(); }}
+    onLoadComposioTools={(scope, connectionId) => configurationResult(rpcClient.mcp.composio.tools({ scope, connectionId }))}
+    onUpdateComposioTools={async (scope, connectionId, expectedRevision, toolPolicy) => { await configurationResult(rpcClient.mcp.composio.updateTools({ scope, connectionId, expectedRevision, toolPolicy })); await refresh(); }}
+    onDisconnectComposio={async (scope, connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.composio.disconnect({ scope, connectionId, expectedRevision })); await refresh(); }}
     onRefresh={refresh}
     onDiscover={(projectId) => configurationResult(rpcClient.mcp.discover({ projectId, requestId: crypto.randomUUID() }))}
   />;

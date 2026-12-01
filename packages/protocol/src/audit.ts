@@ -131,6 +131,7 @@ export const PROCEDURE_AUDIT = {
   'machine.resume': resource,
   'machine.destroy': resource,
   'machine.remove': resource,
+  'machine.setOwner': resource,
   'machine.image.list': null,
   'machine.image.set': resource,
   'machine.image.retry': resource,

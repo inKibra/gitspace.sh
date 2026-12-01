@@ -48,6 +48,7 @@ describe('MCP protocol records', () => {
   it('accepts Composio only as an authority-created canonical connection', () => {
     const composio = {
       principalId: 'principal-a',
+      scope: 'personal',
       id: 'composio-github-a',
       label: 'Work GitHub',
       enabled: true,
@@ -70,6 +71,7 @@ describe('MCP protocol records', () => {
   it('round-trips canonical connection and independent grant records', () => {
     const record = mcpConnectionSchema.parse({
       principalId: 'principal-a',
+      scope: 'team',
       id: 'remote-http',
       label: 'Remote HTTP',
       enabled: true,

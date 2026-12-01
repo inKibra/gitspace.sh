@@ -168,7 +168,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
       if (why) throw new Error(why);
       await principal(input.principalId);
-      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId)]);
+      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId, 'personal')]);
       const signedIn = new Set(await vault.mcpSignedIn(plugins.filter((plugin) => plugin.transport.type === 'http' || plugin.transport.type === 'sse').map((plugin) => plugin.id)));
       return ok({ ...held, pluginSignIns: plugins.flatMap((plugin) => {
         const via: 'composio' | 'oauth' | null = plugin.transport.type === 'composio' ? 'composio' : signedIn.has(plugin.id) ? 'oauth' : null;
@@ -177,8 +177,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'read connections', message: message(error) })); }
   });
   /** The vault decides and revokes a device, passkey or MCP client. A plugin sign-in lives in the person's connection
-   * store: once the vault allows it, a Composio plugin is disconnected and removed, and an OAuth plugin forgets its
-   * sign-in; then the vault records it. */
+   * store, and only their own plugins' are theirs (the team's, in the first Owner's store too, are not): once the vault
+   * allows it, a Composio plugin is disconnected and removed, and an OAuth plugin forgets its sign-in; then the vault
+   * records it. */
   const revokeCredential = server.implement(revokePersonCredentialContract).handler(async ({ input, errors }) => {
     try {
       if (input.kind !== 'plugin') {
@@ -190,7 +191,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const store = principalObject(env.USER_MCP_CONNECTIONS, input.principalId);
       const plugin = await store.get(input.principalId, input.id);
       const missing = new Error('No such plugin sign-in is connected for this person');
-      if (!plugin) throw missing;
+      if (plugin?.scope !== 'personal') throw missing;
       if (plugin.transport.type === 'composio') {
         await new ComposioPluginGateway(env, await vault.getProviderSecret('composio')).disconnect(plugin.transport.connectedAccountId);
         await store.delete(input.principalId, input.id, plugin.revision);

@@ -46,7 +46,7 @@ import { fetchInternalService, isHostedServiceHostname } from './service-access.
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { principalRefusal, turnCommitCredits } from './turn-starters.js';
-import { actingFor, lifecycleRequester, personalPrincipals } from './acting-person.js';
+import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
@@ -319,12 +319,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   /** The named machine; else the account default machine when online and permitted; else any online permitted machine
    * offering `needs`: its tools and platform (`machineCapabilities`). Its attachment is requested without waiting for
    * setup, and the conversation hears when it is ready. A machine agents may not attach becomes a question to the user
-   * instead. */
+   * instead. A person's or bot's own machine joins only a workspace its owner holds (TEAMS-DESIGN §7, P5). */
   async function attachMachine(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
     const [machines, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]);
     const fleet = machines.filter(machine => machine.desiredState !== 'removed');
+    const holders = fleet.some(machine => machine.owner !== undefined) ? await workspaceHolders(env, identity.workspaceId) : [];
+    const joins = (machine: FleetMachineDefinition) => machine.owner === undefined || holders.includes(machine.owner);
     // The workspace's repository layout is a need of every attachment to it.
     const layout = layoutNeeds(runtime.cloudFiles.repositories());
     const needs = [...request.needs ?? [], ...layout];
@@ -344,6 +346,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const capabilities = offered(chosen.id);
       const missing = layout.filter(need => !capabilities.has(need));
       if (missing.length) throw new Error(`${chosen.label} does not offer ${missing.join(', ')}, which this workspace's repository layout needs. Update GitSpace on ${chosen.label} or attach another machine.`);
+      if (!joins(chosen)) throw new Error(`${chosen.label} is someone's own machine: it joins only workspaces its owner holds. Attach a team machine, or ask its owner to hold this workspace.`);
     } else {
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
@@ -352,7 +355,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const people = [...new Set([...await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId)), env.ACCOUNT_ID])];
       const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
-      const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => preference(left.id) - preference(right.id));
+      const online = fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)).sort((left, right) => preference(left.id) - preference(right.id));
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
         if (needs.length && fleet.some(machine => machine.state === 'online')) {
