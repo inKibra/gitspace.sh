@@ -546,7 +546,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
 
   /** Release acknowledgements are history; only catalog members remain in the current fleet. */
   async status(userId: string, platformWorker: WorkerVersion, requestingMachineId?: string): Promise<DeploymentStatus> {
-    const fleet = await catalog.get(catalog.idFromName(userId)).listMachines();
+    const fleet = await accountObject(this.env.FLEET_CATALOG, userId).listMachines();
     const cutover = await this.inferenceCutover();
     const currentIds = new Set<string>();
     for (const machine of fleet) {
