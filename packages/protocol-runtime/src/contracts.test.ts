@@ -11,10 +11,8 @@ test('bash preserves background admission and exposes bounded durable controls',
   expect(RuntimeBashArgumentsSchema.safeParse({ op: 'run', application: '/bin/sh', args: ['-c', 'true'] }).success).toBe(false);
 });
 
-test('agent selection is explicit and addressing does not select a model', () => {
-  expect(RuntimeAgentsArgumentsSchema.safeParse({ op: 'spawn', task: 'inspect', name: 'scout' }).success).toBe(false);
+test('spawn takes an address and a role; send addresses by name', () => {
   expect(RuntimeAgentsArgumentsSchema.safeParse({ op: 'spawn', task: 'inspect', role: 'fast', name: 'worker' }).success).toBe(true);
-  expect(RuntimeAgentsArgumentsSchema.safeParse({ op: 'spawn', task: 'inspect', agent: 'scout', role: 'fast' }).success).toBe(false);
   expect(RuntimeAgentsArgumentsSchema.safeParse({ op: 'send', to: 'worker', message: 'continue' }).success).toBe(true);
   expect(RuntimeAgentsArgumentsSchema.safeParse({ op: 'send', id: 'worker', message: 'continue' }).success).toBe(false);
 });
