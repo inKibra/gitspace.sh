@@ -72,7 +72,7 @@ import { composeInWorkspace, finishGhostRequest, summonGhost, useGhostRequest, u
 import { QuestionCardsContext } from './QuestionCards.js';
 import { RemoteReachPanel, rememberGitHubInstall } from './GitHubAccess.js';
 import { rpcClient } from './rpc-client.js';
-import { navigateProductUrl, setProductRoute } from './routes.js';
+import { navigateProductUrl, settingsUrl, type SettingsPageId } from './routes.js';
 
 /**
  * Where a space lives right now. A cloud runtime workspace lives in the cloud and reports its own status (machines are
@@ -225,8 +225,8 @@ export interface GitSpaceShellProps {
   onDeleteProject?: (projectId: string, expectedRevision: number) => void | Promise<void>;
   onDeleteWorkspace?: (workspaceId: string) => void | Promise<void>;
   terminals?: WorkspaceTerminalsProps;
-  /** `section` deep-links a settings tab (the Source pill opens `source`, repository access opens `github`). */
-  onOpenSettings?: (section?: 'source' | 'github') => void;
+  /** Opens Settings on `page` (the Source pill opens `source`, repository access opens `github`). */
+  onOpenSettings?: (page?: SettingsPageId) => void;
   onNavigateView?: (view: AppView) => void;
   skills?: readonly SkillView[];
   /** `guideSection`: open the Change Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
@@ -603,10 +603,8 @@ export function CreateProjectDialog({ open, onOpenChange, onSubmit, pending, err
   const reachable = checked !== null && (checked.access.state === 'ready' || checked.access.state === 'needs-machine' || checked.access.state === 'awaits-copy' || viaMachine);
   const canCreate = typed === '' || (reachable && branch !== '');
   const openGitHubSettings = () => {
-    const url = setProductRoute(new URL(window.location.href), 'settings');
-    url.searchParams.set('section', 'github');
     onOpenChange(false);
-    navigateProductUrl(url);
+    navigateProductUrl(settingsUrl('github'));
   };
   return <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next); }}>
     <DialogContent>

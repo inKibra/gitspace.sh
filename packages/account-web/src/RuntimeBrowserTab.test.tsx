@@ -228,8 +228,8 @@ it('links to pairing when no Chrome is confirmed on the account', async () => {
   overview = { ...overview, chromes: [] };
   await render();
   await act(async () => button('Pair a Chrome').click());
-  expect(window.location.pathname).toBe('/plugins');
-  expect(new URL(window.location.href).searchParams.get('pair')).toBe('project');
+  const opened = new URL(window.location.href);
+  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('pair')]).toEqual(['/settings', 'plugins', 'project']);
 });
 
 it('shows each tab with who opened it and its preview, or why there is none, and no recovery section without records', async () => {

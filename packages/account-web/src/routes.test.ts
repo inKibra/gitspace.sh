@@ -1,20 +1,16 @@
-import { describe, expect, it } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, productPath, productRouteFromLocation, setProductRoute } from './routes.js';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
     expect(productPath('agent')).toBe('/');
     expect(productPath('board')).toBe('/board');
     expect(productPath('projects')).toBe('/projects');
-    expect(productPath('inference')).toBe('/inference');
-    expect(productPath('plugins')).toBe('/plugins');
-    expect(productPath('skills')).toBe('/skills');
     expect(productPath('automations')).toBe('/automations');
-    expect(productPath('secrets')).toBe('/secrets');
     expect(productPath('monitoring')).toBe('/monitoring');
     expect(productPath('settings')).toBe('/settings');
-    expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('plugins');
-    expect(productRouteFromLocation({ pathname: '/inference', search: '?profile=client-a' })).toBe('inference');
+    expect(productRouteFromLocation({ pathname: '/automations/', search: '?for=project-a' })).toBe('automations');
   });
 
   it('leaves workspace selection behind when opening a global destination', () => {
@@ -46,10 +42,84 @@ describe('stable product routes', () => {
     expect(url.pathname).toBe('/');
     expect(url.searchParams.get('project')).toBe('project-b');
     expect(url.searchParams.get('workspace')).toBe('space-b');
+    expect(productRouteFromLocation({ pathname: '/unknown', search: '' })).toBe('agent');
+  });
+});
+
+describe('Settings addresses', () => {
+  const canonical = (href: string): string | null => canonicalSettingsUrl(new URL(href, 'https://gitspace.test'))?.href.replace('https://gitspace.test', '') ?? null;
+
+  it('opens a page from its own address, Profile for none or an unknown one', () => {
+    expect(productRouteFromLocation({ pathname: '/settings', search: '?page=machines' })).toBe('settings');
+    expect(settingsPageFromLocation({ pathname: '/settings', search: '?page=machines' })).toBe('machines');
+    expect(canonical('/settings?page=machines')).toBeNull();
+    expect(settingsPageFromLocation({ pathname: '/settings', search: '' })).toBe('profile');
+    expect(canonical('/settings?page=nothing')).toBe('/settings?page=profile');
   });
 
-  it('keeps the legacy settings query as an inbound compatibility path', () => {
-    expect(productRouteFromLocation({ pathname: '/', search: '?view=settings' })).toBe('settings');
-    expect(productRouteFromLocation({ pathname: '/unknown', search: '' })).toBe('agent');
+  it('lands the old Inference, Plugins, Skills and Secrets addresses on their Settings page, with what they named', () => {
+    expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('settings');
+    expect(canonical('/inference?profile=client-a')).toBe('/settings?profile=client-a&page=inference');
+    expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?profile=client-a&tab=providers&page=inference');
+    expect(canonical('/plugins?tab=browsers&manage=pairing-a')).toBe('/settings?tab=browsers&manage=pairing-a&page=plugins');
+    expect(canonical('/plugins/?project=project-a&workspace=space-a')).toBe('/settings?page=plugins');
+    expect(canonical('/skills')).toBe('/settings?page=skills');
+    expect(canonical('/secrets')).toBe('/settings?page=secrets');
+  });
+
+  it('opens the page an old Settings tab named, with GitHub’s callback outcome', () => {
+    expect(canonical('/settings?section=github&github=installed')).toBe('/settings?github=installed&page=github');
+    expect(canonical('/settings?section=connections')).toBe('/settings?page=passkeys');
+    expect(canonical('/settings?section=hostnames')).toBe('/settings?page=domains');
+    // Onboarding's inference step is no Settings page.
+    expect(canonical('/settings?section=runtime-providers')).toBe('/settings?page=profile');
+    expect(canonical('/?view=settings&machine=machine-a')).toBe('/settings?machine=machine-a&page=profile');
+    expect(canonical('/board?group=phase')).toBeNull();
+  });
+
+  it('leaves a page’s own parameters behind on another page, and keeps them on the same one', () => {
+    const plugins = new URL('https://gitspace.test/settings?page=plugins&tab=browsers&pair=project-a&machine=machine-a');
+    expect(settingsUrl('plugins', new URL(plugins)).href).toBe(plugins.href);
+    expect(settingsUrl('inference', new URL(plugins)).href).toBe('https://gitspace.test/settings?page=inference&machine=machine-a');
+    expect(setProductRoute(new URL(plugins), 'board').href).toBe('https://gitspace.test/board?machine=machine-a');
+  });
+});
+
+describe('Back to work', () => {
+  afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+
+  /** A tall scrolling board column, as the work screen draws it. */
+  const column = (): HTMLElement => {
+    const element = document.createElement('div');
+    element.setAttribute('data-return-scroll', 'board:needs-you');
+    document.body.append(element);
+    return element;
+  };
+
+  it('returns to the exact address Settings was opened from, across Settings pages, scrolled as it was', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    const work = `${window.location.origin}/board?project=project-a&workspace=space-a&group=phase&projects=project-a%2Cproject-b`;
+    window.history.replaceState(null, '', work);
+    column().scrollTop = 640;
+    navigateProductUrl(settingsUrl('inference'));
+    expect(window.location.pathname).toBe('/settings');
+    expect(window.location.search).toBe('?page=inference');
+    // The work screen is gone while Settings shows; it draws its column again, unscrolled, on the way back.
+    document.body.replaceChildren();
+    navigateProductUrl(settingsUrl('github'));
+    const github = new URL(window.location.href);
+    github.searchParams.delete('github');
+    navigateProductUrl(github, 'replace');
+    leaveSettings();
+    expect(window.location.href).toBe(work);
+    const redrawn = column();
+    await vi.waitFor(() => expect(redrawn.scrollTop).toBe(640));
+  });
+
+  it('opens the board when Settings was opened directly', () => {
+    window.history.replaceState(null, '', '/settings?page=machines&machine=machine-a');
+    leaveSettings();
+    expect(window.location.href).toBe(`${window.location.origin}/board?machine=machine-a`);
   });
 });

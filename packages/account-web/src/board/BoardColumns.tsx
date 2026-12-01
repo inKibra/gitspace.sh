@@ -173,7 +173,7 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
     window.addEventListener('pointerup', up);
   } : null;
   const dropPhase = PHASES.find((phase) => phase === drag?.over) ?? null;
-  return <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-2 pb-2" data-board="">
+  return <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-2 pb-2" data-board="" data-return-scroll="board">
     {columns.map(({ group, count, sections }) => {
       const inbox = inboxed && groupBy === 'state' && group.key === 'needs-you';
       const waiting = !inboxed ? null : groupBy === 'state' && (group.key === 'needs-you' || group.key === 'failed') ? 'rows' : 'line';
@@ -196,7 +196,7 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
           <div className="min-w-0 flex-1">{inbox ? <InboxHeading tone={group.tone} scope={scope} fold={fold} /> : <GroupHeading tone={group.tone} count={count} fold={fold}>{group.label}</GroupHeading>}</div>
           {groupBy === 'project' && onNewWorkspace ? <Tooltip content="New workspace" side="top"><button type="button" aria-label={`New workspace in ${group.label}`} onClick={() => onNewWorkspace(group.key)} className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"><Plus width={14} height={14} strokeWidth={1.5} /></button></Tooltip> : null}
         </div>
-        <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full">
+        <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full" data-return-scroll={`board:${group.key}`}>
           <div className="flex flex-col gap-2 px-1 pb-24 pt-1">
             {inbox ? <AccountRows scope={scope} onOpen={(projectId, workspaceId) => { const target = projects.find((project) => project.id === projectId)?.items.find((item) => item.id === workspaceId); if (target) onOpen(target); }} /> : null}
             {sections.map(({ project, runs, count: projectCount }) => <div key={project.id} className="flex flex-col gap-2">

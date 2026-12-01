@@ -9,7 +9,7 @@ import { CreateProjectDialog, CreateWorkspaceDialog, EmptyState, PageCanvas, Pag
 import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
 import type { Directory } from './useAccountDirectory.js';
 import { glyph } from './glyph.js';
-import { browserPluginsUrl, navigateProductUrl, setProductRoute } from './routes.js';
+import { browserPluginsUrl, navigateProductUrl, setProductRoute, settingsUrl } from './routes.js';
 import { useInference } from './InferenceContext.js';
 import { ProjectInferenceSelector } from './InferencePage.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
@@ -338,11 +338,6 @@ function ProjectRepositories({ project, operations, onSetBaseBranch, machines, o
     });
     return () => { current = false; };
   }, [project.id, project.repositoryReference, reads]);
-  const openGitHubSettings = () => {
-    const url = setProductRoute(new URL(window.location.href), 'settings');
-    url.searchParams.set('section', 'github');
-    navigateProductUrl(url);
-  };
   return <section aria-label="Repositories" className="flex flex-col">
     <h3 className="border-b border-border pb-2 text-body font-semibold text-foreground">Repositories</h3>
     {error ? <p role="alert" className="py-3 text-caption text-destructive">{error}</p> : repositories === null ? <p className="py-3 text-caption text-muted-foreground">Loading repositories…</p> : null}
@@ -364,7 +359,7 @@ function ProjectRepositories({ project, operations, onSetBaseBranch, machines, o
                 : <span className="flex items-center gap-2"><Badge variant="dot" size="compact" color="amber">Needs a machine</Badge><span className="text-caption text-muted-foreground">Attach a machine with your account SSH key to sync its origin</span></span>}
           actions={!walled && !bridged && access.state === 'needs-machine' ? <Button variant="ghost" size="compact" onClick={onAttachMachine}>Attach a machine</Button> : null} />}
         {walled ? <div className="py-3"><RepositoryAccessCard access={walled} copy={{ machines, onCopy: async (machineId, progress) => { await copyProjectInAndAttach(project.id, machineId, progress); setReads((count) => count + 1); } }}
-          onInstall={() => startProjectGitHubInstall(project.id)} onOpenSettings={openGitHubSettings} onAttachMachine={onAttachMachine} /></div> : null}
+          onInstall={() => startProjectGitHubInstall(project.id)} onOpenSettings={() => navigateProductUrl(settingsUrl('github'))} onAttachMachine={onAttachMachine} /></div> : null}
         <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
         <ProjectOriginCheckRow project={project} />
       </div>;

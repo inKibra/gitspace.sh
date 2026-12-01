@@ -50,6 +50,8 @@ import { BrowserPlugins, PairChromeDialog, type BrowserPluginsState, type PairCh
 import { useToasts } from './toasts.js';
 
 export interface PluginsPageProps {
+  /** The plugin providers' account setup (Composio's API key), shown under the header. */
+  providers?: ReactNode;
   connections: readonly McpConnectionRpcView[];
   grants: readonly ProjectMcpGrantRpcView[];
   projects: readonly { id: string; name: string }[];
@@ -274,6 +276,7 @@ export function PluginsPage(props: PluginsPageProps) {
   useToasts([error && expandedConnection === null && connectedToolkit === null && !creatingCustom ? { key: `plugins:${error}`, tone: 'error', message: error, onDismiss: () => setActionError(null) } : null]);
   return <PageCanvas>
     <PageHeader kicker="Account configuration" title="Plugins" description="Manage account connections, then explicitly grant each project access. Runtime diagnostics are separate and never required for management." />
+    {props.providers ? <div className="flex flex-col gap-3 pb-6">{props.providers}</div> : null}
 
     <div className="flex flex-wrap items-center gap-3 pb-4">
       <TabsSubtle selectedIndex={tab} onSelect={setTab} idPrefix="plugins-source" aria-label="Plugin source">
@@ -304,7 +307,7 @@ export function PluginsPage(props: PluginsPageProps) {
       <section className="flex flex-col gap-3" aria-labelledby="available-composio-plugins">
         <div><h2 id="available-composio-plugins" className="text-subtitle font-medium text-foreground">Available plugins</h2><p className="text-body text-muted-foreground">Composio manages authentication and credential refresh. GitSpace controls every project and tool grant.</p></div>
         {props.catalogLoading ? <EmptyState title="Loading plugin catalog…" /> : props.catalogError ? <EmptyState title="Plugin catalog unavailable" description={props.catalogError} /> : !props.composioCatalog.configured
-          ? <EmptyState icon={<Cloud01 width={22} height={22} strokeWidth={1.5} />} title="Set up Composio to connect plugins" description="Add your Composio API key once in Settings. GitSpace validates and encrypts it for this account." action={<Button variant="primary" asChild><a href="/settings?section=connections&amp;setup=composio">Set up Composio</a></Button>} />
+          ? <EmptyState icon={<Cloud01 width={22} height={22} strokeWidth={1.5} />} title="Set up Composio to connect plugins" description="Add your Composio API key once under Plugin providers. GitSpace validates and encrypts it for this account." action={<Button variant="primary" asChild><a href="/settings?page=plugins&amp;setup=composio">Set up Composio</a></Button>} />
           : visibleToolkits.length ? <CardGroup orientation="inline" border="outlined" separated>{visibleToolkits.map((toolkit) => <Card size="compact" key={toolkit.slug}>
             <CardMedia icon={CloudGlyph} />
             <CardHeader><CardTitle>{toolkit.name}</CardTitle><CardDescription>{toolkit.description ?? `Connect ${toolkit.name} through Composio.`}</CardDescription><span className="text-caption tabular-nums text-muted-foreground">{toolkit.toolsCount} available tools</span></CardHeader>

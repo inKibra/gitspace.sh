@@ -19,14 +19,15 @@ import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
 import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
-import { SettingsPage, type GitHubAction } from './SettingsPage.js';
+import { ComposioSettings, OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
+import { SettingsPage } from './settings/pages.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, isGlobalView, navigateProductUrl, productRouteFromLocation, selectInspection, setProductRoute, type AppView, type ProductRoute } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, canonicalSettingsUrl, isGlobalView, leaveSettings, navigateProductUrl, productRouteFromLocation, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type SettingsPageId } from './routes.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
@@ -459,9 +460,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const settingsValue = useRetainedQueryValue(settings, 'account-settings');
   const machines = useAccountMachines();
   const machineValues = useRetainedQueryValue(machines, 'account-machines');
-  useEffect(() => {
-    if (isConfigurationView(route) && settings.state === 'success') applyAppearance(settings.value.defaults.appearance);
-  }, [route, settings.state, settings.state === 'success' ? settings.value.defaults.appearance : null]);
   const [runtimeSidebar, setRuntimeSidebar] = useState<AppSidebarProps | null>(null);
   const [sidebarActionError, setSidebarActionError] = useState<string | null>(null);
   const [releasePendingSpaceId, setReleasePendingSpaceId] = useState<string | null>(null);
@@ -526,12 +524,9 @@ function AccountFrame({ children }: { children: ReactNode }) {
     try { return await operation(); }
     catch (cause) { setSidebarActionError(rpcErrorMessage(cause, 'Workspace action')); return undefined; }
   };
-  const navigate = (view: ProductRoute, section?: 'source' | 'github'): void => {
-    const url = setProductRoute(new URL(window.location.href), view);
-    if (section) url.searchParams.set('section', section);
-    else url.searchParams.delete('section');
-    navigateProductUrl(url);
-  };
+  const navigate = (view: AppView): void => navigateProductUrl(setProductRoute(new URL(window.location.href), view));
+  // Settings is a full page in place of the sidebar; first-run setup keeps the frame.
+  const fullPage = route === 'settings' && location.searchParams.get('mode') !== 'onboarding' && settingsValue?.onboardingComplete !== false;
   const projectsError = projects.state === 'failure' ? rpcErrorMessage(projects.error, 'Load project directory') : null;
   useToasts([
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
@@ -539,9 +534,9 @@ function AccountFrame({ children }: { children: ReactNode }) {
   ]);
   return <AccountWorkActionsContext.Provider value={actions}><ProjectSettingsContext.Provider value={projectSettings}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><InboxProvider><StackToasts>
     {graphReaders}
-    <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
+    {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenSettings={(section) => navigate('settings', section)} user={settingsValue ? { name: settingsValue.profile.displayName, handle: settingsValue.profile.handle } : undefined}
+      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} user={settingsValue ? { name: settingsValue.profile.displayName, handle: settingsValue.profile.handle } : undefined}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;
@@ -578,11 +573,11 @@ function AccountFrame({ children }: { children: ReactNode }) {
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
-    </SidebarProvider>
+    </SidebarProvider>}
   </StackToasts></InboxProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></ProjectSettingsContext.Provider></AccountWorkActionsContext.Provider>;
 }
 
-type LiveWorkspaceProps = { onOpenSettings: (section?: 'source' | 'github') => void };
+type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
 
 function LiveWorkspace(props: LiveWorkspaceProps) {
   const location = useProductLocation();
@@ -640,7 +635,8 @@ function GitSpaceProduct() {
   const productProjectsValue = useRetainedQueryValue(productProjectsQuery, 'projects');
   const selectedProjectId = location.searchParams.get('project') ?? '';
   const inference = useInference()!;
-  const profileId = route === 'inference'
+  const settingsPage = route === 'settings' ? settingsPageFromLocation(location) : null;
+  const profileId = settingsPage === 'inference'
     ? location.searchParams.get('profile') ?? DEFAULT_INFERENCE_PROFILE_ID
     : !settingsValue?.onboardingComplete || forceOnboarding
       ? DEFAULT_INFERENCE_PROFILE_ID
@@ -650,7 +646,7 @@ function GitSpaceProduct() {
   providerScope.current = profileId;
   const workspaceAvailability = useResultQuery(rpcClient.inspector.availability, { projectId: selectedProjectId, workspaceId: optionalQueryParameter('workspace') }, { enabled: selectedProjectId.length > 0 });
   const workspaceAvailabilityValue = useRetainedQueryValue(workspaceAvailability, JSON.stringify([selectedProjectId, optionalQueryParameter('workspace')]));
-  const runtimeMetadataEnabled = route === 'settings' || route === 'inference' || forceOnboarding || (settingsValue !== undefined && !settingsValue.onboardingComplete) || workspaceAvailabilityValue?.runtimeAvailable === true;
+  const runtimeMetadataEnabled = route === 'settings' || forceOnboarding || (settingsValue !== undefined && !settingsValue.onboardingComplete) || workspaceAvailabilityValue?.runtimeAvailable === true;
   const machinesQuery = useAccountMachines();
   const machinesValue = useRetainedQueryValue(machinesQuery, 'machines');
   const cloudImagesQuery = useAccountCloudImages();
@@ -778,12 +774,6 @@ function GitSpaceProduct() {
     if (settingsQuery.state !== 'success') return;
     setDraft((current) => current?.revision === settingsQuery.value.revision ? current : { ...settingsQuery.value });
   }, [settingsQuery.state, settingsQuery.state === 'success' ? settingsQuery.value.revision : null]);
-  const navigateProduct = (next: ProductRoute, mode: 'push' | 'replace' = 'push', section: 'source' | 'github' | null = null): void => {
-    const url = setProductRoute(new URL(window.location.href), next);
-    if (section) url.searchParams.set('section', section);
-    else url.searchParams.delete('section');
-    navigateProductUrl(url, mode);
-  };
   const saveSettings = async (next: UserSettings): Promise<void> => {
     if (settingsQuery.state !== 'success') throw new Error('Cloud settings are unavailable');
     setSettingsError(null);
@@ -1080,7 +1070,7 @@ function GitSpaceProduct() {
   const profileModels = { models: modelsValue?.models ?? [], imageModels: modelsValue?.imageModels ?? [], decisionModels: modelsValue?.decisionModels ?? [], modelsReady: modelsValue !== undefined, modelsError: modelsQuery.state === 'failure' ? rpcErrorMessage(modelsQuery.error, 'providers.models') : null };
   const inferencePage = (onboarding = false) => <InferencePage
     inference={inference} selectedProfileId={profileId} onSelectProfile={(id) => {
-      const url = setProductRoute(new URL(window.location.href), 'inference');
+      const url = settingsUrl('inference');
       url.searchParams.set('profile', id);
       navigateProductUrl(url);
     }}
@@ -1090,13 +1080,13 @@ function GitSpaceProduct() {
     onRefreshSchema={() => { void modelsQuery.refetch(); }}
     {...profileModels} modelsLoading={modelsQuery.state === 'pending'}
     providers={providersSection} onboarding={onboarding}
-    initialTab={onboarding || location.searchParams.get('section') === 'providers' ? 'Providers' : undefined}
+    initialTab={onboarding || location.searchParams.get('tab') === 'providers' ? 'Providers' : undefined}
   />;
   // Account/machine metadata refreshes are not navigation away from an open workspace. A workspace link opens the
   // workspace without waiting for settings; settings that arrive saying setup is unfinished still show setup.
   const onboarded = draft?.onboardingComplete ?? settingsValue?.onboardingComplete;
-  const workspaceOpen = route !== 'inference' && !forceOnboarding && route !== 'settings' && (onboarded ?? (route === 'agent' && selectedProjectId.length > 0));
-  const settingsOpen = route !== 'inference' && !workspaceOpen && !!settingsValue && !!draft;
+  const workspaceOpen = !forceOnboarding && route !== 'settings' && (onboarded ?? (route === 'agent' && selectedProjectId.length > 0));
+  const settingsOpen = !workspaceOpen && !!settingsValue && !!draft;
   const reads = [
     ['Account settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Git identity', gitIdentityQuery], ['Machines', machinesQuery],
     ['Devices', devicesQuery], ['Source', settingsDeploymentQuery], ['Composio setup', composioSetupQuery], ['GitHub', githubQuery],
@@ -1108,80 +1098,82 @@ function GitSpaceProduct() {
     workspaceOpen && settingsQuery.state === 'failure' && !appUpdate.current() ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Account settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
     ...reads.map(([label, query]): Toast | null => settingsOpen && query.state === 'failure' ? { key: `settings-read:${label}:${rpcErrorMessage(query.error, label)}`, tone: 'error', persistent: true, message: `${label}: ${rpcErrorMessage(query.error, label)}`, action: { label: 'Retry', onClick: () => void query.refetch() } } : null),
   ]);
-  if (route === 'inference') return inferencePage();
-  if (workspaceOpen) return <LiveWorkspace onOpenSettings={(section) => navigateProduct('settings', 'push', section ?? null)} />;
+  if (workspaceOpen) return <LiveWorkspace onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} />;
   if (!settingsValue && settingsQuery.state === 'failure') {
     return <PageCanvas><EmptyState title="GitSpace setup is unavailable" description={rpcErrorMessage(settingsQuery.error, 'settings.get')} action={<Button variant="ghost" onClick={() => void settingsQuery.refetch()}>Retry</Button>} /></PageCanvas>;
   }
   if (!settingsValue || !draft) {
     return <PageCanvas><EmptyState icon={<ThinkingIndicator />} title="Opening your GitSpace account…" description="Loading cloud settings." /></PageCanvas>;
   }
-  const page = (mode: 'settings' | 'onboarding') => <>
-    <SettingsPage
-    mode={mode}
-    settings={draft}
-    machines={machinesValue ?? []}
-    runtimeSettings={settingsRuntimeValue.schema}
-    inferenceSetup={inferencePage(true)}
-    inferenceReady={onboardingInferenceGate({ profile: activeProfile, ...profileModels, providers: providersSection }) === 'ready'}
-    runtimeGeneration={settingsRuntimeValue.document.generation}
-    runtimeSync={settingsRuntimeValue.sync}
-    gitIdentity={settingsGitIdentityValue}
-    onChange={(next) => {
+  const props: SettingsPageProps = {
+    settings: draft,
+    machines: machinesValue ?? [],
+    runtimeSettings: settingsRuntimeValue.schema,
+    inferenceSetup: inferencePage(true),
+    inferenceReady: onboardingInferenceGate({ profile: activeProfile, ...profileModels, providers: providersSection }) === 'ready',
+    runtimeGeneration: settingsRuntimeValue.document.generation,
+    runtimeSync: settingsRuntimeValue.sync,
+    gitIdentity: settingsGitIdentityValue,
+    onChange: (next) => {
       setDraft(next);
       // Appearance is a toggle, not a form field: previewing without saving
       // would snap back on reload, so it persists as soon as it changes.
       if (draft && next.defaults.appearance !== draft.defaults.appearance) void saveSettings(next).catch(() => undefined);
-    }}
-    onSave={saveSettings}
-    onSetRuntimeSetting={updateRuntime}
-    onUpdateMachine={saveMachineNotes}
-    onSetMachineAgentAttach={setMachineAgentAttach}
-    onCreateSandbox={createSandbox}
-    cloudImages={cloudImagesValue ?? []}
-    cloudImageDefault={imageDefaultValue ?? null}
-    cloudImageError={cloudImagesQuery.state === 'failure' ? rpcErrorMessage(cloudImagesQuery.error, 'machine.image.list') : imageDefaultQuery.state === 'failure' ? rpcErrorMessage(imageDefaultQuery.error, 'machine.image.defaults.get') : null}
-    onChangeCloudImage={changeCloudImage}
-    onRecoverCloudImage={recoverCloudImage}
-    onSetCloudImageDefault={saveCloudImageDefault}
-    onControlMachine={controlMachine}
-    onDestroyMachine={destroyCloudMachine}
-    onRemoveMachine={removeMachine}
-    deployment={settingsDeploymentValue ?? null}
-    onBackToDefault={backToDefault}
-    onCheckCanonical={checkCanonical}
-    github={githubValue ?? null}
-    onStartGitHubApp={createGitHubApp}
-    onStartGitHubInstall={installGitHubApp}
-    onRotateGitHubKey={replaceGitHubKey}
-    onGitHubAction={runGitHubAction}
-    devices={devicesValue ?? null}
-    onRevokeDevice={revokeDeviceAndRefresh}
-    onSignOut={signOutThisBrowser}
-    onCreateApiClient={mintApiClient}
-    canManageMcp={canManageMcp}
-    canCreateMcp={canManageMcp && Boolean(browserDevice?.canDelegate)}
-    onMcpStatus={() => requestMcpAccess({ operation: 'status' })}
-    onMcpCreate={(expectedRevision, draft) => requestMcpAccess({ operation: 'create', expectedRevision, draft })}
-    onMcpRotate={(expectedRevision, connectionId) => requestMcpAccess({ operation: 'rotate', expectedRevision, connectionId })}
-    onMcpDisable={(expectedRevision, connectionId) => requestMcpAccess({ operation: 'disable', expectedRevision, connectionId })}
-    canConnectBrowser={canConnectBrowser(browserDevice, currentBrowserView)}
-    onPrepareBrowserInvitation={() => prepareBrowserInvitation(new URL(window.location.origin), currentBrowserView)}
-    onCreateBrowserInvitation={(prepared, stepUpProof) => createBrowserInvitation(new URL(window.location.origin), prepared, stepUpProof)}
-    onBrowserInvitationStatus={browserInvitationStatus}
-    onCancelBrowserInvitation={cancelBrowserInvitation}
-    onBrowserConnected={async () => { await devicesQuery.refetch(); }}
-    composioSetup={composioSetupValue ?? null}
-    onPutComposioSetup={saveComposioSetup}
-    onDeleteComposioSetup={removeComposioSetup}
-    projects={(productProjectsValue ?? []).map((project) => ({ id: project.id, name: project.name }))}
-    onBack={() => navigateProduct(optionalQueryParameter('project') ? 'agent' : 'projects', 'replace')}
-    onComplete={completeOnboarding}
-    saving={ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending' || removePairedMachine.state === 'pending'}
-    error={settingsError}
-  /></>;
-  if (!draft.onboardingComplete || forceOnboarding) return page('onboarding');
-  return page('settings');
+    },
+    onSave: saveSettings,
+    onSetRuntimeSetting: updateRuntime,
+    onUpdateMachine: saveMachineNotes,
+    onSetMachineAgentAttach: setMachineAgentAttach,
+    onCreateSandbox: createSandbox,
+    cloudImages: cloudImagesValue ?? [],
+    cloudImageDefault: imageDefaultValue ?? null,
+    cloudImageError: cloudImagesQuery.state === 'failure' ? rpcErrorMessage(cloudImagesQuery.error, 'machine.image.list') : imageDefaultQuery.state === 'failure' ? rpcErrorMessage(imageDefaultQuery.error, 'machine.image.defaults.get') : null,
+    onChangeCloudImage: changeCloudImage,
+    onRecoverCloudImage: recoverCloudImage,
+    onSetCloudImageDefault: saveCloudImageDefault,
+    onControlMachine: controlMachine,
+    onDestroyMachine: destroyCloudMachine,
+    onRemoveMachine: removeMachine,
+    deployment: settingsDeploymentValue ?? null,
+    onBackToDefault: backToDefault,
+    onCheckCanonical: checkCanonical,
+    github: githubValue ?? null,
+    onStartGitHubApp: createGitHubApp,
+    onStartGitHubInstall: installGitHubApp,
+    onRotateGitHubKey: replaceGitHubKey,
+    onGitHubAction: runGitHubAction,
+    devices: devicesValue ?? null,
+    onRevokeDevice: revokeDeviceAndRefresh,
+    onSignOut: signOutThisBrowser,
+    onCreateApiClient: mintApiClient,
+    canManageMcp,
+    canCreateMcp: canManageMcp && Boolean(browserDevice?.canDelegate),
+    onMcpStatus: () => requestMcpAccess({ operation: 'status' }),
+    onMcpCreate: (expectedRevision, draft) => requestMcpAccess({ operation: 'create', expectedRevision, draft }),
+    onMcpRotate: (expectedRevision, connectionId) => requestMcpAccess({ operation: 'rotate', expectedRevision, connectionId }),
+    onMcpDisable: (expectedRevision, connectionId) => requestMcpAccess({ operation: 'disable', expectedRevision, connectionId }),
+    canConnectBrowser: canConnectBrowser(browserDevice, currentBrowserView),
+    onPrepareBrowserInvitation: () => prepareBrowserInvitation(new URL(window.location.origin), currentBrowserView),
+    onCreateBrowserInvitation: (prepared, stepUpProof) => createBrowserInvitation(new URL(window.location.origin), prepared, stepUpProof),
+    onBrowserInvitationStatus: browserInvitationStatus,
+    onCancelBrowserInvitation: cancelBrowserInvitation,
+    onBrowserConnected: async () => { await devicesQuery.refetch(); },
+    composioSetup: composioSetupValue ?? null,
+    onPutComposioSetup: saveComposioSetup,
+    onDeleteComposioSetup: removeComposioSetup,
+    projects: (productProjectsValue ?? []).map((project) => ({ id: project.id, name: project.name })),
+    onComplete: completeOnboarding,
+    saving: ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending' || removePairedMachine.state === 'pending',
+    error: settingsError,
+  };
+  if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
+  const surfaces = {
+    inference: inferencePage(),
+    plugins: <AccountConfiguration view="plugins" providers={<ComposioSettings {...props} />} />,
+    skills: <AccountConfiguration view="skills" />,
+    secrets: <AccountConfiguration view="secrets" />,
+  };
+  return <SettingsPage {...props} page={settingsPage ?? 'profile'} surfaces={surfaces} onOpenPage={(page) => navigateProductUrl(settingsUrl(page))} onBack={leaveSettings} />;
 }
 
 type DeviceGateState =
@@ -1304,10 +1296,6 @@ function DeviceGate({ children }: { children: ReactNode }) {
 
 type ConfigurationView = 'skills' | 'plugins' | 'secrets';
 type ConfigurationProject = { id: string; name: string; lifecycle: string };
-
-function isConfigurationView(view: ProductRoute): view is ConfigurationView {
-  return view === 'skills' || view === 'plugins' || view === 'secrets';
-}
 
 async function configurationResult<T>(request: Promise<{ status: 'ok'; value: T } | { status: 'error'; error: Error }>): Promise<T> {
   const result = await request;
@@ -1462,7 +1450,8 @@ function AccountWork() {
     machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} />;
 }
 
-function AccountConfiguration({ view }: { view: ConfigurationView }) {
+/** Plugins, Skills or Secrets in Settings; `providers` is Plugins' provider setup. */
+function AccountConfiguration({ view, providers }: { view: ConfigurationView; providers?: ReactNode }) {
   const projects = useAccountProjects();
   const read = useRetainedRead(projects, 'projects');
   const values = read.value ?? [];
@@ -1473,7 +1462,7 @@ function AccountConfiguration({ view }: { view: ConfigurationView }) {
   ]);
   return <>
     {view === 'skills' ? <AccountSkills projects={values} />
-      : view === 'plugins' ? <AccountPlugins projects={values} />
+      : view === 'plugins' ? <AccountPlugins projects={values} providers={providers} />
         : <ProjectSecretsPage {...accountSecretsApi} projects={values} />}
   </>;
 }
@@ -1484,7 +1473,7 @@ function AccountSkills({ projects }: { projects: readonly ConfigurationProject[]
   return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void skills.refetch()} disabled={read.initialLoading || read.refreshing}>Refresh skills</Button></div><SkillsPage projects={projects} skills={read.value ?? []} loading={read.initialLoading} error={read.error ? rpcErrorMessage(read.error, 'skills.list') : null} update={(skill, changes) => configurationResult(rpcClient.skills.update({ update: { id: skill.id, expectedRevision: skill.revision, ...changes } }))} /></>;
 }
 
-function AccountPlugins({ projects }: { projects: readonly ConfigurationProject[] }) {
+function AccountPlugins({ projects, providers }: { projects: readonly ConfigurationProject[]; providers: ReactNode }) {
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const catalog = useResultQuery(rpcClient.mcp.composio.catalog, {});
   const machines = useAccountMachines();
@@ -1512,6 +1501,7 @@ function AccountPlugins({ projects }: { projects: readonly ConfigurationProject[
   const browsers = useBrowserPlugins(projects);
   const errors = [connections.state === 'failure' ? rpcErrorMessage(connections.error, 'mcp.connections.list') : null, catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : null, grantError, machines.state === 'failure' ? `Machine directory: ${rpcErrorMessage(machines.error, 'machine.list')}` : null].filter(Boolean).join(' · ');
   return <PluginsPage
+    providers={providers}
     projects={projects}
     browsers={browsers}
     connections={connectionRead.value ?? []}
@@ -1572,12 +1562,12 @@ function AccountProductRoute() {
   const route = productRouteFromLocation(location);
   const updated = useSyncExternalStore(appUpdate.subscribe, appUpdate.current);
   useEffect(() => {
-    if (isGlobalView(route) && (location.searchParams.has('project') || location.searchParams.has('workspace'))) {
-      navigateProductUrl(setProductRoute(new URL(location), route), 'replace');
-    }
+    // An old Settings address (`/inference`, `?section=`) becomes `/settings?page=`; a global page drops the selection.
+    const canonical = canonicalSettingsUrl(new URL(location))
+      ?? (isGlobalView(route) && (location.searchParams.has('project') || location.searchParams.has('workspace')) ? setProductRoute(new URL(location), route) : null);
+    if (canonical) navigateProductUrl(canonical, 'replace');
   }, [location.href, route]);
-  const page = isConfigurationView(route) ? <AccountConfiguration view={route} />
-    : route === 'projects' ? <AccountWork />
+  const page = route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />

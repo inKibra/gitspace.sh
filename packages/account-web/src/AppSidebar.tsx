@@ -38,7 +38,7 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, type 
 import { glyph } from './glyph.js';
 import { GHOST, GhostGlyph } from './ghost/ghost-parts.js';
 import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
-import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute } from './routes.js';
+import { PRODUCT_ROUTE_LABELS, SETTINGS_PAGE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { ProjectAgentVolume, StripVolume } from './chatter/ChatterVolume.js';
@@ -55,13 +55,14 @@ import { InboxSourcesContext } from './inbox/index.js';
 import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
 import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readPicked, setBoard, storePicked } from './board/location.js';
 
-const NAV: Array<{ view: Exclude<AppView, 'agent'>; icon: IconComponent }> = [
+/** The rail. Inference, Plugins, Skills and Secrets are Settings pages; their icons open them there. */
+const NAV: Array<{ icon: IconComponent } & ({ view: Exclude<AppView, 'agent' | 'board'>; page?: undefined } | { page: SettingsPageId; view?: undefined })> = [
   { view: 'projects', icon: glyph(FolderClosed) },
-  { view: 'inference', icon: glyph(Stars01) },
-  { view: 'plugins', icon: glyph(PuzzlePiece01) },
-  { view: 'skills', icon: glyph(BookOpen01) },
+  { page: 'inference', icon: glyph(Stars01) },
+  { page: 'plugins', icon: glyph(PuzzlePiece01) },
+  { page: 'skills', icon: glyph(BookOpen01) },
   { view: 'automations', icon: glyph(Zap) },
-  { view: 'secrets', icon: glyph(Key01) },
+  { page: 'secrets', icon: glyph(Key01) },
   { view: 'monitoring', icon: glyph(Activity) },
 ];
 
@@ -206,8 +207,8 @@ export interface AppSidebarProps {
   /** Automation runs that failed today across every project; the Automations item shows it. */
   failedAutomationRuns?: number;
   onNewProject?(): void;
-  /** `section` deep-links a settings tab, e.g. `source` from the pill. */
-  onOpenSettings?(section?: 'source' | 'github'): void;
+  /** Opens Settings on `page` (Profile when absent), e.g. `source` from the pill. */
+  onOpenSettings?(page?: SettingsPageId): void;
   /** The signed-in user; the footer identity row. */
   user?: { name: string; handle?: string | null };
   /** Null or absent when this install has no deployment status (not a GitSpace tenant). */
@@ -927,13 +928,18 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
         <div className={columns ? 'relative w-[264px] shrink-0' : 'relative'}>
           <nav aria-label="Navigate" aria-hidden={mode ? true : undefined} className={`flex items-center justify-between gap-1 px-0.5 transition-opacity duration-200 ${mode ? 'pointer-events-none opacity-0' : ''}`}>
             {inboxed ? <InboxBoardRailButton active={board} onClick={toBoard} /> : <BoardRailButton needs={everyItem.filter((item) => item.state === 'needs-you').length} active={board} onClick={toBoard} />}
-            {NAV.map((item) => <Tooltip key={item.view} content={item.view === 'automations' && failedAutomationRuns > 0 ? `${PRODUCT_ROUTE_LABELS[item.view]} · ${failedAutomationRuns} ${failedAutomationRuns === 1 ? 'run' : 'runs'} failed today` : PRODUCT_ROUTE_LABELS[item.view]} side="bottom">
-              <button type="button" aria-label={PRODUCT_ROUTE_LABELS[item.view]} aria-current={view === item.view ? 'page' : undefined} onClick={() => onView(item.view)}
-                className={`relative flex size-7 items-center justify-center rounded-lg hover:bg-hover hover:text-foreground ${view === item.view ? 'bg-active text-foreground' : 'text-muted-foreground'}`}>
-                <item.icon size={16} strokeWidth={1.5} />
-                {item.view === 'automations' && failedAutomationRuns > 0 ? <span className="absolute right-1 top-1 size-1.5 rounded-full" style={{ background: STATUS_COLOR.red }} /> : null}
-              </button>
-            </Tooltip>)}
+            {NAV.map((item) => {
+              const label = item.view ? PRODUCT_ROUTE_LABELS[item.view] : SETTINGS_PAGE_LABELS[item.page];
+              const active = item.view !== undefined && view === item.view;
+              const failed = item.view === 'automations' && failedAutomationRuns > 0;
+              return <Tooltip key={label} content={failed ? `${label} · ${failedAutomationRuns} ${failedAutomationRuns === 1 ? 'run' : 'runs'} failed today` : label} side="bottom">
+                <button type="button" aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => item.view ? onView(item.view) : onOpenSettings?.(item.page)}
+                  className={`relative flex size-7 items-center justify-center rounded-lg hover:bg-hover hover:text-foreground ${active ? 'bg-active text-foreground' : 'text-muted-foreground'}`}>
+                  <item.icon size={16} strokeWidth={1.5} />
+                  {failed ? <span className="absolute right-1 top-1 size-1.5 rounded-full" style={{ background: STATUS_COLOR.red }} /> : null}
+                </button>
+              </Tooltip>;
+            })}
           </nav>
           <AnimatePresence initial={false}>
             {mode && source ? <PickerBar mode={mode} source={source} items={modeItems} hover={pickHover} onCancel={leave} onDone={done}
@@ -953,7 +959,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       collapsed={foldedGroups} onToggleGroup={toggleGroup}
       onMove={boardMove} onNewWorkspace={onNewWorkspace} onSetRelations={edit ? (item, after) => edit(item, after, `${item.name}'s relations changed`) : null} />
       : <>
-        <SidebarContent>
+        <SidebarContent data-return-scroll="sidebar">
           {filters}
           <SidebarGroup collapsible>
             <SidebarGroupLabel>Projects</SidebarGroupLabel>

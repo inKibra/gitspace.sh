@@ -1,37 +1,61 @@
-export type AppView = 'agent' | 'board' | 'projects' | 'inference' | 'plugins' | 'skills' | 'automations' | 'secrets' | 'monitoring';
-export type ProductRoute = AppView | 'settings';
+import { z } from 'zod';
+
+const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'automations', 'monitoring', 'settings'] as const;
+export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
+export type AppView = Exclude<ProductRoute, 'settings'>;
 
 export const PRODUCT_ROUTE_LABELS: Record<ProductRoute, string> = {
   agent: 'Workspace',
   board: 'Board',
   projects: 'Projects',
-  inference: 'Inference',
-  plugins: 'Plugins',
-  skills: 'Skills',
   automations: 'Automations',
-  secrets: 'Secrets & values',
   monitoring: 'Monitoring',
-  settings: 'Account settings',
+  settings: 'Settings',
 };
 
-/** A page that leaves the workspace selection behind. The board keeps it: the workspace opens beside it. */
-export function isGlobalView(route: ProductRoute): route is Exclude<AppView, 'agent' | 'board'> {
-  return route !== 'agent' && route !== 'board' && route !== 'settings';
+/** A page that leaves the workspace selection behind. The board keeps it: the workspace opens beside it. Settings
+ * leaves it too; Back to work returns to the address it was opened from. */
+export function isGlobalView(route: ProductRoute): route is Exclude<ProductRoute, 'agent' | 'board'> {
+  return route !== 'agent' && route !== 'board';
 }
 
 const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   agent: '/',
   board: '/board',
   projects: '/projects',
-  inference: '/inference',
-  plugins: '/plugins',
-  skills: '/skills',
   automations: '/automations',
-  secrets: '/secrets',
   monitoring: '/monitoring',
   settings: '/settings',
 };
-const ROUTE_BY_PATH: Record<string, ProductRoute> = Object.fromEntries(Object.entries(PATH_BY_ROUTE).map(([route, path]) => [path, route as ProductRoute]));
+
+/** Settings' pages, in the order its nav lists them. `/settings?page=<id>` opens one. */
+export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'passkeys', 'mcp', 'inference', 'plugins', 'skills', 'secrets', 'machines', 'runtime', 'domains', 'source', 'github'] as const;
+export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
+export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
+  profile: 'Profile',
+  git: 'Git identity',
+  defaults: 'Defaults',
+  passkeys: 'Passkeys and devices',
+  mcp: 'MCP clients',
+  inference: 'Inference',
+  plugins: 'Plugins',
+  skills: 'Skills',
+  secrets: 'Secrets & values',
+  machines: 'Machines',
+  runtime: 'Runtime',
+  domains: 'Domains',
+  source: 'Source',
+  github: 'GitHub',
+};
+/** The Settings page the URL shows. */
+export const SETTINGS_PAGE_PARAM = 'page';
+/** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. Plugins: `tab`,
+ * `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome. */
+const SETTINGS_PAGE_STATE = ['profile', 'tab', 'pair', 'resume', 'manage', 'setup', 'github', 'message'] as const;
+/** The paths these pages had before Settings held them. They open the page in Settings. */
+const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
+/** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
+const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
 
 /** The project chosen on the Automations page; absent, it shows every project. */
 export const AUTOMATIONS_PROJECT_PARAM = 'for';
@@ -44,22 +68,41 @@ export const BOARD_PROJECTS_PARAM = 'projects';
 /** `graph`: the board shows the account's workspace graph in place of its columns. */
 export const BOARD_VIEW_PARAM = 'show';
 
+function trimmedPath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+}
+
+function isSettingsPageId(value: string | null): value is SettingsPageId {
+  return SETTINGS_PAGE_IDS.some((id) => id === value);
+}
+
 export function productRouteFromLocation(location: Pick<Location, 'pathname' | 'search'>): ProductRoute {
-  const pathname = location.pathname.length > 1 ? location.pathname.replace(/\/+$/, '') : location.pathname;
+  const pathname = trimmedPath(location.pathname);
   const params = new URLSearchParams(location.search);
   if (pathname === '/' && (params.get('view') === 'settings' || params.get('gallery') === 'settings')) return 'settings';
-  const stableRoute = ROUTE_BY_PATH[pathname];
-  if (stableRoute !== undefined) return stableRoute;
-  return 'agent';
+  if (Object.hasOwn(LEGACY_PAGE_PATHS, pathname)) return 'settings';
+  return PRODUCT_ROUTES.find((route) => PATH_BY_ROUTE[route] === pathname) ?? 'agent';
+}
+
+/** The Settings page a Settings address opens: `?page=`, an old `?section=` tab, or an old path; Profile otherwise. */
+export function settingsPageFromLocation(location: Pick<Location, 'pathname' | 'search'>): SettingsPageId {
+  const legacyPath = LEGACY_PAGE_PATHS[trimmedPath(location.pathname)];
+  if (legacyPath) return legacyPath;
+  const params = new URLSearchParams(location.search);
+  const page = params.get(SETTINGS_PAGE_PARAM);
+  if (isSettingsPageId(page)) return page;
+  const section = params.get('section');
+  if (section !== null && Object.hasOwn(LEGACY_SECTION_PAGES, section)) return LEGACY_SECTION_PAGES[section]!;
+  return isSettingsPageId(section) ? section : 'profile';
 }
 
 export function setProductRoute(url: URL, route: ProductRoute): URL {
   url.pathname = PATH_BY_ROUTE[route];
   url.searchParams.delete('view');
   url.searchParams.delete('gallery');
-  if (route !== 'settings') url.searchParams.delete('mode');
-  if (route !== 'inference') url.searchParams.delete('profile');
-  if (route !== 'plugins') { url.searchParams.delete('tab'); url.searchParams.delete('pair'); url.searchParams.delete('manage'); }
+  if (route !== 'settings') {
+    for (const name of [SETTINGS_PAGE_PARAM, 'section', 'mode', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
+  }
   if (route !== 'automations') { url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM); url.searchParams.delete(AUTOMATIONS_RUN_PARAM); }
   if (route !== 'board') { url.searchParams.delete(BOARD_GROUP_PARAM); url.searchParams.delete(BOARD_PROJECTS_PARAM); url.searchParams.delete(BOARD_VIEW_PARAM); }
   if (isGlobalView(route)) {
@@ -69,10 +112,31 @@ export function setProductRoute(url: URL, route: ProductRoute): URL {
   return url;
 }
 
+/** `page` in Settings, from the address `url` shows. Another page's own parameters leave; the same page keeps them. */
+export function settingsUrl(page: SettingsPageId, url: URL = new URL(window.location.href)): URL {
+  const samePage = productRouteFromLocation(url) === 'settings' && settingsPageFromLocation(url) === page;
+  const inferenceTab = trimmedPath(url.pathname) === '/inference' ? url.searchParams.get('section') : null;
+  setProductRoute(url, 'settings');
+  url.searchParams.delete('section');
+  if (!samePage) for (const name of SETTINGS_PAGE_STATE) url.searchParams.delete(name);
+  // `/inference?section=providers` opened Inference on Providers.
+  if (inferenceTab === 'providers') url.searchParams.set('tab', 'providers');
+  url.searchParams.set(SETTINGS_PAGE_PARAM, page);
+  return url;
+}
+
+/** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`);
+ * null when `url` is not Settings or already has that form. */
+export function canonicalSettingsUrl(url: URL): URL | null {
+  if (productRouteFromLocation(url) !== 'settings') return null;
+  if (url.pathname === PATH_BY_ROUTE.settings && isSettingsPageId(url.searchParams.get(SETTINGS_PAGE_PARAM)) && !url.searchParams.has('section')) return null;
+  return settingsUrl(settingsPageFromLocation(url), new URL(url));
+}
+
 /** Plugins → Browsers, where Chromes are paired and approved per project; `pairFor` opens the pairing dialog with
  * that project chosen. */
 export function browserPluginsUrl(pairFor?: string): URL {
-  const url = setProductRoute(new URL(window.location.href), 'plugins');
+  const url = settingsUrl('plugins');
   url.searchParams.set('tab', 'browsers');
   if (pairFor) url.searchParams.set('pair', pairFor);
   return url;
@@ -92,11 +156,72 @@ export function productPath(route: ProductRoute): string {
   return PATH_BY_ROUTE[route];
 }
 
+/** A scrolling region of the work screen that Back to work scrolls back, by its `data-return-scroll` key: the element
+ * itself, the viewport of a ScrollArea it is, or the ScrollArea viewport it sits in. */
+const RETURN_SCROLL_ATTRIBUTE = 'data-return-scroll';
+/** How many frames Back to work waits for the work screen to lay its regions out again. */
+const RETURN_SCROLL_FRAMES = 60;
+const ScrollPositionSchema = z.object({ top: z.number(), left: z.number() });
+/** A Settings entry's `history.state`: the address Back to work returns to, and where its scrolling regions were. */
+const SettingsReturnSchema = z.object({ settingsReturn: z.string(), settingsScroll: z.record(z.string(), ScrollPositionSchema) });
+type SettingsReturn = z.infer<typeof SettingsReturnSchema>;
+
+function returnScroller(element: Element): Element {
+  return element.querySelector(':scope > [data-slot="scroll-area-viewport"]') ?? element.closest('[data-slot="scroll-area-viewport"]') ?? element;
+}
+
+function scrollPositions(): SettingsReturn['settingsScroll'] {
+  const positions: SettingsReturn['settingsScroll'] = {};
+  for (const element of document.querySelectorAll(`[${RETURN_SCROLL_ATTRIBUTE}]`)) {
+    const scroller = returnScroller(element);
+    if (scroller.scrollTop || scroller.scrollLeft) positions[element.getAttribute(RETURN_SCROLL_ATTRIBUTE) ?? ''] = { top: scroller.scrollTop, left: scroller.scrollLeft };
+  }
+  return positions;
+}
+
+/** Scrolls each region back once it is on screen with room for the position, for up to `RETURN_SCROLL_FRAMES` frames. */
+function restoreScroll(positions: SettingsReturn['settingsScroll']): void {
+  const pending = new Map(Object.entries(positions));
+  const attempt = (frame: number): void => {
+    for (const [key, position] of pending) {
+      const element = document.querySelector(`[${RETURN_SCROLL_ATTRIBUTE}="${CSS.escape(key)}"]`);
+      if (!element) continue;
+      const scroller = returnScroller(element);
+      if (scroller.scrollHeight - scroller.clientHeight < position.top || scroller.scrollWidth - scroller.clientWidth < position.left) continue;
+      scroller.scrollTop = position.top;
+      scroller.scrollLeft = position.left;
+      pending.delete(key);
+    }
+    if (pending.size && frame < RETURN_SCROLL_FRAMES) window.requestAnimationFrame(() => attempt(frame + 1));
+  };
+  window.requestAnimationFrame(() => attempt(0));
+}
+
+function heldSettingsReturn(): SettingsReturn | null {
+  const parsed = SettingsReturnSchema.safeParse(window.history.state);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The `history.state` of an entry for `next`: entering Settings holds the address it left and its scroll, moving
+ * between Settings pages carries that on, and any other entry holds nothing. */
+function entryState(next: URL): SettingsReturn | null {
+  if (productRouteFromLocation(next) !== 'settings') return null;
+  if (productRouteFromLocation(window.location) === 'settings') return heldSettingsReturn();
+  return { settingsReturn: window.location.href, settingsScroll: scrollPositions() };
+}
+
 /** Same-document navigation; subscribers also handle the browser's Back/Forward. */
 export function navigateProductUrl(url: URL, mode: 'push' | 'replace' = 'push'): void {
   if (mode === 'push' && url.href === window.location.href) return;
-  window.history[mode === 'push' ? 'pushState' : 'replaceState'](null, '', url);
+  window.history[mode === 'push' ? 'pushState' : 'replaceState'](entryState(url), '', url);
   window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+/** Back to work: the address Settings was opened from, scrolled as it was; the board when Settings was opened directly. */
+export function leaveSettings(): void {
+  const held = heldSettingsReturn();
+  navigateProductUrl(held ? new URL(held.settingsReturn) : setProductRoute(new URL(window.location.href), 'board'));
+  if (held) restoreScroll(held.settingsScroll);
 }
 
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */

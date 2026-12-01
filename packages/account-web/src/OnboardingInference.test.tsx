@@ -7,7 +7,7 @@ import { DEFAULT_INFERENCE_PROFILE_ID, INFERENCE_PROFILE_VERSION, inferenceSetti
 import type { InferenceController } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import type { ProvidersSectionProps } from './ProvidersSection.js';
-import { SettingsPage } from './SettingsPage.js';
+import { OnboardingPage } from './SettingsPage.js';
 import { Toasts } from './toasts.js';
 
 vi.mock('./rpc-client.js', () => ({ rpcClient: {} }));
@@ -28,8 +28,8 @@ function Onboarding({ providers, models, modelsReady, defaultModel }: Scenario) 
   const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: noop, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
   const section: ProvidersSectionProps = { providers, usage: null, usageStatus: 'idle', onShow: () => undefined, onRefreshUsage: noop, onSignIn: noop, onDisableAccount: noop, onEnableAccount: noop, onRemoveAccount: noop, onSetApiKey: noop, login: { flow: null, respond: noop, cancel: noop } };
   const gate = onboardingInferenceGate({ profile: current, models, modelsReady, modelsError: null, providers: section });
-  return <Toasts><SettingsPage
-    mode="onboarding" settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
+  return <Toasts><OnboardingPage
+    settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
     inferenceSetup={<InferencePage onboarding initialTab="Providers" inference={inference} selectedProfileId={DEFAULT_INFERENCE_PROFILE_ID} onSelectProfile={() => undefined} projects={[]} schema={schema} schemaLoading={false} schemaError={null} onRefreshSchema={() => undefined} models={models} imageModels={[]} decisionModels={[]} modelsReady={modelsReady} modelsLoading={!modelsReady} modelsError={null} providers={section} />}
     inferenceReady={gate === 'ready'}
     gitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
@@ -38,7 +38,7 @@ function Onboarding({ providers, models, modelsReady, defaultModel }: Scenario) 
     composioSetup={null} onPutComposioSetup={noop} onDeleteComposioSetup={noop}
     canManageMcp={false} canCreateMcp={false} onMcpStatus={unused} onMcpCreate={unused} onMcpRotate={unused} onMcpDisable={unused}
     canConnectBrowser={false} onPrepareBrowserInvitation={unused} onCreateBrowserInvitation={unused} onBrowserInvitationStatus={unused} onCancelBrowserInvitation={unused} onBrowserConnected={noop}
-    projects={[]} onBack={() => undefined} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} error={null}
+    projects={[]} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} error={null}
     github={null} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused}
   /></Toasts>;
 }

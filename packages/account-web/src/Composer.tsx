@@ -15,7 +15,7 @@ import type { AgentScopeView, GitSpaceShellProps, ProviderAuthView, SessionContr
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { SessionTreeExplorer } from './SessionTreeExplorer.js';
 import { ModelCombobox, modelOptions } from './ModelCombobox.js';
-import { automationsUrl, navigateProductUrl, setProductRoute } from './routes.js';
+import { automationsUrl, navigateProductUrl, settingsUrl } from './routes.js';
 import { useInference } from './InferenceContext.js';
 import type { WorkspaceDraftBinding } from './workspace-draft.js';
 import { uploadArtifactFile, uploadRejection, type ArtifactUploadClient } from './inspector/artifact-upload.js';
@@ -391,7 +391,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     } : null,
     selectedProvider && !selectedProvider.hasAuth ? {
       key: `provider-auth:${selectedProvider.id}`, tone: 'warning', persistent: true, message: `${selectedProvider.name} isn’t connected in this inference profile`,
-      action: { label: 'Connect', onClick: () => { const url = setProductRoute(new URL(window.location.href), 'inference'); url.searchParams.set('section', 'providers'); if (profile) url.searchParams.set('profile', profile.id); navigateProductUrl(url); } },
+      action: { label: 'Connect', onClick: () => { const url = settingsUrl('inference'); url.searchParams.set('tab', 'providers'); if (profile) url.searchParams.set('profile', profile.id); navigateProductUrl(url); } },
     } : null,
   ]);
 

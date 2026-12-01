@@ -51,7 +51,7 @@ import {
   useShape,
   type IconComponent,
 } from '@gitspace/ui';
-import { ArrowLeft, Check, CpuChip01, GitBranch01, GitPullRequest, Globe02, Key01, LinkExternal01, Monitor01, Rocket02, Server01, Settings02, Terminal, User01, VolumeMax, Zap } from '@untitledui/icons';
+import { Check, GitBranch01, GitPullRequest, Globe02, Key01, LinkExternal01, Monitor01, Rocket02, Server01, Terminal, Zap } from '@untitledui/icons';
 import { glyph } from './glyph.js';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProvidersSection, type ProvidersSectionProps } from './ProvidersSection.js';
@@ -67,8 +67,9 @@ import { listPasskeys, PasskeyError, passkeysSupported, preparePasskeyEnrollment
 import { MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useRenewing, useStepUp } from './StepUpPrompt.js';
 
-// Onboarding embeds the same Default profile surface used by Inference.
-type Section = 'profile' | 'runtime' | 'runtime-providers' | 'voice' | 'git' | 'github' | 'machines' | 'connections' | 'hostnames' | 'source' | 'defaults';
+// Onboarding's steps; Settings' pages are in settings/pages.tsx. Onboarding embeds the same Default profile surface used
+// by Inference.
+type OnboardingSection = 'profile' | 'runtime' | 'runtime-providers' | 'voice' | 'git' | 'machines' | 'defaults';
 const SETTINGS_TABS = ['Models', 'Providers', 'Services', 'Advanced'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 export interface SettingsMachineView { id: string; label: string; state: 'provisioning' | 'online' | 'sleeping' | 'offline' | 'resuming' | 'deleting' | 'error'; kind: 'physical' | 'sandbox'; provider: 'physical' | 'cloudflare-sandbox'; notes: string; desiredState: 'online' | 'offline' | 'removed'; lifecycleRevision: number; operationId: string | null; error: string | null; agentsMayAttach?: boolean }
@@ -85,7 +86,6 @@ export interface RuntimeSettingView {
   credential: boolean;
 }
 export interface SettingsPageProps extends BrowserConnectionActions, McpAccessActions {
-  mode: 'settings' | 'onboarding';
   settings: UserSettings;
   machines: readonly SettingsMachineView[];
   runtimeSettings: readonly RuntimeSettingView[];
@@ -122,7 +122,6 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onDeleteComposioSetup: () => Promise<void>;
   /** Projects this account can scope an API client to. */
   projects: ReadonlyArray<{ id: string; name: string }>;
-  onBack: () => void;
   onComplete: (settings: UserSettings) => Promise<void>;
   runtimeSync: { status: 'connecting' | 'synced' | 'offline' | 'conflict' | 'error'; message: string | null };
   /** What GitSpace runs here and across the fleet; null until the home machine answers. */
@@ -145,7 +144,7 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   error: string | null;
 }
 
-const ICONS = { user: glyph(User01), bot: glyph(Zap), cpu: glyph(CpuChip01), voice: glyph(VolumeMax), git: glyph(GitBranch01), github: glyph(GitPullRequest), server: glyph(Server01), monitor: glyph(Monitor01), globe: glyph(Globe02), settings: glyph(Settings02), key: glyph(Key01), rocket: glyph(Rocket02) };
+const ICONS = { git: glyph(GitBranch01), github: glyph(GitPullRequest), server: glyph(Server01), monitor: glyph(Monitor01), globe: glyph(Globe02) };
 
 // ── Composition helpers ──
 // A settings list is an inline, outlined, separated CardGroup; each row is a
@@ -181,7 +180,7 @@ function subtleTabs(items: readonly string[], value: string, onChange: (value: s
 function replace<T extends keyof UserSettings>(settings: UserSettings, key: T, value: UserSettings[T]): UserSettings { return { ...settings, [key]: value }; }
 function icon(Icon: typeof Check, size = 16): ReactNode { return <Icon width={size} height={size} strokeWidth={1.5} />; }
 
-function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
+export function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
   const update = (field: keyof UserSettings['profile'], value: string | null) => onChange(replace(settings, 'profile', { ...settings.profile, [field]: value }));
   return <Group title="Identity"><SettingRows>
     <SettingRow title="Display name" description="Shown on your machines and shared work."><TextField label="Display name" value={settings.profile.displayName} placeholder="Your name" onChange={(value) => update('displayName', value)} /></SettingRow>
@@ -443,11 +442,11 @@ export function RuntimeSettingsEditor({ runtimeSettings, runtimeGeneration, onSe
     <TabsSubtlePanel index={tabIndex} selectedIndex={tabIndex} idPrefix="omp-tabs" className="flex flex-col gap-8">{content}</TabsSubtlePanel>
   </>;
 }
-function RuntimeSyncBadge({ runtimeSync }: Pick<SettingsPageProps, 'runtimeSync'>) {
+export function RuntimeSyncBadge({ runtimeSync }: Pick<SettingsPageProps, 'runtimeSync'>) {
   return <Badge color={runtimeSync.status === 'synced' ? 'green' : runtimeSync.status === 'offline' || runtimeSync.status === 'connecting' ? 'gray' : 'amber'}>{runtimeSync.status === 'synced' ? <>Synced</> : runtimeSync.message ?? runtimeSync.status}</Badge>;
 }
 
-function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPageProps, 'settings' | 'gitIdentity' | 'onChange'>) {
+export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPageProps, 'settings' | 'gitIdentity' | 'onChange'>) {
   const update = (field: keyof UserSettings['git'], value: string) => onChange(replace(settings, 'git', { ...settings.git, [field]: value }));
   return <>
     <Group title="Commit identity"><SettingRows>
@@ -845,26 +844,28 @@ export function PasskeySettings({ devices }: Pick<SettingsPageProps, 'devices'>)
   </Group>;
 }
 
-function ConnectionsSettings({
+/** Composio, the plugin provider: its account API key, set up from Plugins; `?setup=composio` opens its dialog. */
+export function ComposioSettings({ composioSetup, onPutComposioSetup, onDeleteComposioSetup }: Pick<SettingsPageProps, 'composioSetup' | 'onPutComposioSetup' | 'onDeleteComposioSetup'>) {
+  const [composioOpen, setComposioOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('setup') === 'composio');
+  return <Group title="Plugin providers">
+    <SettingRows>
+      <SettingRow title="Composio" description={composioSetup?.source === 'account' ? <>Encrypted account credential · updated {composioSetup.updatedAt?.toLocaleString() ?? 'recently'}</> : composioSetup?.source === 'platform' ? 'Provided by this GitSpace deployment' : 'Connect hosted apps without copying OAuth credentials into workspaces.'}>
+        <Badge color={composioSetup?.configured ? 'green' : 'gray'}>{composioSetup?.configured ? 'Configured' : 'Not configured'}</Badge>
+        <Button variant="secondary" size="compact" onClick={() => setComposioOpen(true)}>{composioSetup?.source === 'account' ? 'Replace key' : 'Set up'}</Button>
+      </SettingRow>
+    </SettingRows>
+    <ComposioSetupDialog open={composioOpen} onOpenChange={setComposioOpen} setup={composioSetup} onPut={onPutComposioSetup} onDelete={onDeleteComposioSetup} />
+  </Group>;
+}
+
+/** Passkeys, connected browsers and API clients. */
+export function PasskeysAndDevicesSettings({
   devices, onRevokeDevice, onSignOut, onCreateApiClient, projects,
-  canManageMcp, canCreateMcp, onMcpStatus, onMcpCreate, onMcpRotate, onMcpDisable,
-  composioSetup, onPutComposioSetup, onDeleteComposioSetup,
   canConnectBrowser, onPrepareBrowserInvitation, onCreateBrowserInvitation, onBrowserInvitationStatus, onCancelBrowserInvitation, onBrowserConnected,
-}: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut' | 'onCreateApiClient' | 'projects' | 'composioSetup' | 'onPutComposioSetup' | 'onDeleteComposioSetup'> & BrowserConnectionActions & McpAccessActions) {
+}: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut' | 'onCreateApiClient' | 'projects'> & BrowserConnectionActions) {
   const [apiClientOpen, setApiClientOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [composioOpen, setComposioOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('setup') === 'composio');
   return <>
-    <McpAccessSettings projects={projects} canManageMcp={canManageMcp} canCreateMcp={canCreateMcp} onMcpStatus={onMcpStatus} onMcpCreate={onMcpCreate} onMcpRotate={onMcpRotate} onMcpDisable={onMcpDisable} />
-    <Group title="Plugin providers">
-      <SettingRows>
-        <SettingRow title="Composio" description={composioSetup?.source === 'account' ? <>Encrypted account credential · updated {composioSetup.updatedAt?.toLocaleString() ?? 'recently'}</> : composioSetup?.source === 'platform' ? 'Provided by this GitSpace deployment' : 'Connect hosted apps without copying OAuth credentials into workspaces.'}>
-          <Badge color={composioSetup?.configured ? 'green' : 'gray'}>{composioSetup?.configured ? 'Configured' : 'Not configured'}</Badge>
-          <Button variant="secondary" size="compact" onClick={() => setComposioOpen(true)}>{composioSetup?.source === 'account' ? 'Replace key' : 'Set up'}</Button>
-        </SettingRow>
-      </SettingRows>
-      <ComposioSetupDialog open={composioOpen} onOpenChange={setComposioOpen} setup={composioSetup} onPut={onPutComposioSetup} onDelete={onDeleteComposioSetup} />
-    </Group>
     <PasskeySettings devices={devices} />
     <Group title="Browsers">
       <DeviceRows devices={devices} kind="browser" onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
@@ -1039,7 +1040,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
       : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button><Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button></div>}
   </>;
 }
-function HostnameSettings({ settings }: Pick<SettingsPageProps, 'settings'>) {
+export function HostnameSettings({ settings }: Pick<SettingsPageProps, 'settings'>) {
   return <Group title="Account hostname">{settings.profile.handle
     ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{settings.profile.handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your cloud account</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
     : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`Choose a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
@@ -1146,7 +1147,7 @@ const GITHUB_CALLBACK_OUTCOMES: Record<string, string> = {
 function githubCallbackOutcome(search: string): { error: boolean; text: string } | null {
   const params = new URLSearchParams(search);
   const outcome = params.get('github');
-  if (params.get('section') !== 'github' || outcome === null) return null;
+  if (outcome === null) return null;
   if (outcome === 'error') return { error: true, text: params.get('message') || 'GitHub did not finish the request.' };
   return Object.hasOwn(GITHUB_CALLBACK_OUTCOMES, outcome) ? { error: false, text: GITHUB_CALLBACK_OUTCOMES[outcome] } : null;
 }
@@ -1506,7 +1507,7 @@ export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall,
     </Dialog>
   </>;
 }
-function DefaultsSettings({ settings, machines, onChange }: Pick<SettingsPageProps, 'settings' | 'machines' | 'onChange'>) {
+export function DefaultsSettings({ settings, machines, onChange }: Pick<SettingsPageProps, 'settings' | 'machines' | 'onChange'>) {
   const update = (value: Partial<UserSettings['defaults']>) => onChange(replace(settings, 'defaults', { ...settings.defaults, ...value }));
   return <>
     <Group title="Placement"><SettingRows><SettingRow title="Default machine" description="New spaces open here when available."><Select value={settings.defaults.machineId ?? ''} onValueChange={(value) => update({ machineId: value || null })}><SelectTrigger aria-label="Default machine" />{selectOptions([{ value: '', label: 'Automatic' }, ...machines.map((machine) => ({ value: machine.id, label: machine.label }))])}</Select></SettingRow></SettingRows></Group>
@@ -1514,79 +1515,56 @@ function DefaultsSettings({ settings, machines, onChange }: Pick<SettingsPagePro
   </>;
 }
 
-const sectionInfo: Array<{ id: Section; label: string; icon: (typeof ICONS)[keyof typeof ICONS]; kicker: string; title: string; description: string }> = [
-  { id: 'profile', label: 'Profile', icon: ICONS.user, kicker: 'Account', title: 'Your GitSpace profile', description: 'Cloud-owned identity and namespace shared by every machine.' },
-  { id: 'runtime', label: 'Runtime', icon: ICONS.bot, kicker: 'Runtime', title: 'Shared Advanced settings', description: 'Shared runtime configuration for every inference profile. Manage Models, Agents, and Providers under Navigate → Inference.' },
-  { id: 'runtime-providers', label: 'Inference', icon: ICONS.cpu, kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Navigate → Inference after setup.' },
-  { id: 'voice', label: 'Voice', icon: ICONS.voice, kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
-  { id: 'git', label: 'Git', icon: ICONS.git, kicker: 'Git', title: 'Shared Git identity', description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.' },
-  { id: 'github', label: 'GitHub', icon: ICONS.github, kicker: 'GitHub', title: 'Your GitHub App', description: 'An App of your own that GitHub installs on your repositories; it links your projects and sends their webhooks here.' },
-  { id: 'machines', label: 'Machines', icon: ICONS.server, kicker: 'Machines', title: 'Machines', description: 'Live fleet state and placement notes from GitSpace Cloud.' },
-  { id: 'connections', label: 'Connections', icon: ICONS.key, kicker: 'Connections', title: 'Connections', description: 'Plugin providers, passkeys, browser control, and enrolled devices for this account and machine.' },
-  { id: 'hostnames', label: 'Domains', icon: ICONS.globe, kicker: 'Domains', title: 'Hostname', description: 'Your globally reserved GitSpace namespace.' },
-  { id: 'source', label: 'Source', icon: ICONS.rocket, kicker: 'Source', title: 'What GitSpace runs', description: 'The account-owned worker, machine runtime, and frontend. Launch any target independently from the GitSpace project; return to stable here.' },
-  { id: 'defaults', label: 'Defaults', icon: ICONS.settings, kicker: 'Defaults', title: 'Workspace defaults', description: 'Cloud-owned defaults for new work.' },
-];
-// The settings tab strip; the providers and voice steps only exist as onboarding steps (Inference edits both after setup).
-const settingsTabs = sectionInfo.filter((item) => item.id !== 'runtime-providers' && item.id !== 'voice');
-export function requestedSettingsSection(search: string): { section: Section } {
-  const requested = new URLSearchParams(search).get('section');
-  const section = settingsTabs.find((item) => item.id === requested)?.id ?? 'profile';
-  return { section };
-}
-function SaveState({ saving, error }: Pick<SettingsPageProps, 'saving' | 'error'>) {
+const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string; description: string }> = {
+  profile: { kicker: 'Account', title: 'Your GitSpace profile', description: 'Cloud-owned identity and namespace shared by every machine.' },
+  machines: { kicker: 'Machines', title: 'Machines', description: 'Live fleet state and placement notes from GitSpace Cloud.' },
+  'runtime-providers': { kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Settings → Inference after setup.' },
+  voice: { kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
+  runtime: { kicker: 'Runtime', title: 'Shared Advanced settings', description: 'Shared runtime configuration for every inference profile. Manage Models, Agents, and Providers under Settings → Inference.' },
+  git: { kicker: 'Git', title: 'Shared Git identity', description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.' },
+  defaults: { kicker: 'Defaults', title: 'Workspace defaults', description: 'Cloud-owned defaults for new work.' },
+};
+export function SaveState({ saving, error }: Pick<SettingsPageProps, 'saving' | 'error'>) {
   if (error) return <span role="alert" className="text-caption text-destructive">{error}</span>;
   return saving ? <span className="text-caption text-muted-foreground">Saving…</span> : null;
 }
-function SettingsContent({ section, ...props }: { section: Section } & SettingsPageProps) {
+/** Saves the settings draft that Profile, Git identity, Defaults and Machines edit. */
+export function SaveChanges(props: Pick<SettingsPageProps, 'saving' | 'error' | 'settings' | 'onSave'>) {
+  return <><SaveState {...props} /><Button variant="primary" disabled={props.saving} onClick={() => settle(props.onSave(props.settings))}>{props.saving ? 'Saving' : 'Save changes'}</Button></>;
+}
+function OnboardingContent({ section, ...props }: { section: OnboardingSection } & SettingsPageProps) {
   if (section === 'runtime') return <RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" />;
   if (section === 'runtime-providers') return <>{props.inferenceSetup}</>;
   if (section === 'voice') return <VoiceSetup />;
   if (section === 'git') return <GitSettings {...props} />;
-  if (section === 'github') return <GitHubSettings {...props} />;
   if (section === 'machines') return <MachineSettings {...props} />;
-  if (section === 'connections') return <ConnectionsSettings {...props} />;
-  if (section === 'hostnames') return <HostnameSettings settings={props.settings} />;
-  if (section === 'source') return <SourceSettings {...props} />;
   if (section === 'defaults') return <DefaultsSettings {...props} />;
   return <ProfileSettings {...props} />;
 }
-function SectionHeader({ section, actions, ...props }: { section: Section; actions?: ReactNode } & Pick<SettingsPageProps, 'runtimeSync'>) {
-  const info = sectionInfo.find((item) => item.id === section) ?? sectionInfo[0]!;
-  return <PageHeader kicker={info.kicker} title={info.title} description={info.description} actions={<>{section === 'runtime' ? <RuntimeSyncBadge runtimeSync={props.runtimeSync} /> : null}{actions}</>} />;
-}
-function SettingsShell(props: SettingsPageProps) {
-  const [requested] = useState(() => requestedSettingsSection(typeof window === 'undefined' ? '' : window.location.search));
-  const [section, setSection] = useState<Section>(requested.section);
-  const selectedIndex = settingsTabs.findIndex((item) => item.id === section);
-  return <PageCanvas>
-    <div className="pb-4"><Button variant="ghost" size="compact" aria-label="Back to workspace" onClick={props.onBack} leadingIcon={glyph(ArrowLeft)}>Back to workspace</Button></div>
-    <SectionHeader section={section} runtimeSync={props.runtimeSync} actions={<><SaveState {...props} /><Button variant="primary" disabled={props.saving} onClick={() => settle(props.onSave(props.settings))}>{props.saving ? 'Saving' : 'Save changes'}</Button></>} />
-    <div className="pb-6"><TabsSubtle selectedIndex={selectedIndex} idPrefix="settings-section" onSelect={(index) => setSection(settingsTabs[index]?.id ?? 'profile')}>{settingsTabs.map(({ id, label, icon: Icon }, index) => <TabsSubtleItem key={id} index={index} label={label} icon={Icon} />)}</TabsSubtle></div>
-    <TabsSubtlePanel index={selectedIndex} selectedIndex={selectedIndex} idPrefix="settings-section" className="flex flex-col gap-8"><SettingsContent section={section} {...props} /></TabsSubtlePanel>
-  </PageCanvas>;
-}
-function OnboardingShell(props: SettingsPageProps) {
+/** First-run setup: profile, machine, inference, voice, runtime, Git and defaults, one step at a time. */
+export function OnboardingPage(props: SettingsPageProps) {
   const [step, setStep] = useState(0);
-  const steps: Array<{ label: string; section: Section }> = [{ label: 'Profile', section: 'profile' }, { label: 'Machine', section: 'machines' }, { label: 'Inference', section: 'runtime-providers' }, { label: 'Voice', section: 'voice' }, { label: 'Advanced', section: 'runtime' }, { label: 'Git', section: 'git' }, { label: 'Defaults', section: 'defaults' }];
+  const steps: Array<{ label: string; section: OnboardingSection }> = [{ label: 'Profile', section: 'profile' }, { label: 'Machine', section: 'machines' }, { label: 'Inference', section: 'runtime-providers' }, { label: 'Voice', section: 'voice' }, { label: 'Advanced', section: 'runtime' }, { label: 'Git', section: 'git' }, { label: 'Defaults', section: 'defaults' }];
   const current = steps[step]!;
+  const info = onboardingInfo[current.section];
   const last = step === steps.length - 1;
   const profileIncomplete = step === 0 && (!props.settings.profile.displayName.trim() || !props.settings.profile.handle);
   const inferenceIncomplete = current.section === 'runtime-providers' && !props.inferenceReady;
   const advance = async () => { if (last) await props.onComplete({ ...props.settings, onboardingComplete: true }); else { await props.onSave(props.settings); setStep((value) => value + 1); } };
-  return <PageCanvas>
+  return <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground"><PageCanvas>
     <div className="flex items-center justify-between gap-4 pb-4">
       <span className="flex items-center gap-2 text-body font-semibold text-foreground">{icon(Zap)}GitSpace</span>
       <span className="flex items-center gap-3"><SaveState {...props} /><Badge color="gray"><span className="tabular-nums">{step + 1} of {steps.length}</span></Badge></span>
     </div>
-    <SectionHeader section={current.section} runtimeSync={props.runtimeSync} actions={<span aria-hidden className="flex items-center gap-1.5">{steps.map(({ label }, index) => <i key={label} className={`h-1.5 w-1.5 rounded-full ${index === step ? 'bg-foreground' : 'bg-border'}`} />)}</span>} />
-    <div className="flex flex-col gap-8"><SettingsContent section={current.section} {...props} /></div>
+    <PageHeader kicker={info.kicker} title={info.title} description={info.description} actions={<>
+      {current.section === 'runtime' ? <RuntimeSyncBadge runtimeSync={props.runtimeSync} /> : null}
+      <span aria-hidden className="flex items-center gap-1.5">{steps.map(({ label }, index) => <i key={label} className={`h-1.5 w-1.5 rounded-full ${index === step ? 'bg-foreground' : 'bg-border'}`} />)}</span>
+    </>} />
+    <div className="flex flex-col gap-8"><OnboardingContent section={current.section} {...props} /></div>
     {last ? <Group title="Your GitSpace source"><SettingRows><SettingRow title="GitSpace is included" description="Your account always includes the GitSpace source project. Open it on a machine when you are ready to make changes; setup does not need a running machine or GitHub authorization."><Badge color="green">Included</Badge></SettingRow></SettingRows></Group> : null}
     <footer className="mt-10 flex items-center justify-between gap-4 border-t border-border pt-6">
       <Button variant="secondary" disabled={step === 0 || props.saving} onClick={() => setStep((value) => value - 1)}>Back</Button>
       <Button variant="primary" disabled={profileIncomplete || inferenceIncomplete || props.saving} onClick={() => settle(advance())}>{last ? props.saving ? 'Finishing setup…' : 'Open GitSpace' : 'Continue'}</Button>
     </footer>
-  </PageCanvas>;
+  </PageCanvas></div>;
 }
-// The account frame owns navigation; this column contains the scrolling settings pane.
-export function SettingsPage(props: SettingsPageProps) { return <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">{props.mode === 'onboarding' ? <OnboardingShell {...props} /> : <SettingsShell {...props} />}</div>; }

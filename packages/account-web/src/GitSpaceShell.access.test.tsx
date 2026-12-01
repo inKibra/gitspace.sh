@@ -201,7 +201,8 @@ it('reports a disconnected provider as a toast whose Connect opens Inference →
   const toast = toasts().find((item) => item.textContent?.includes('Anthropic isn’t connected in this inference profile'));
   expect(toast?.getAttribute('data-tone')).toBe('warning');
   await act(() => toastButton(toast, 'Connect').click());
-  expect(new URL(window.location.href).searchParams.get('section')).toBe('providers');
+  const opened = new URL(window.location.href);
+  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('tab')]).toEqual(['/settings', 'inference', 'providers']);
   await act(() => root.render(<GitSpaceShell {...verticalSliceFixture} sessionControls={sessionControls} providers={[{ id: 'anthropic', name: 'Anthropic', hasAuth: true }]} />));
   expect(toasts().some((item) => item.textContent?.includes('isn’t connected'))).toBe(false);
 });
