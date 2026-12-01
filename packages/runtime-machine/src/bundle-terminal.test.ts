@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
-import { checkoutTerminalEnvironment, executeMachineTool, type MachineToolOptions } from './tools.js';
+import { checkoutTerminalEnvironment, runBashCommand, type MachineToolOptions } from './tools.js';
 
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
@@ -38,7 +38,7 @@ async function checkout(bundle: string | null) {
 async function bash(rootPath: string, command: string) {
   const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'attachment', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['bash'], updatedAt: new Date().toISOString() });
   const dispatch = RuntimeToolDispatchSchema.parse({ conversationKind: 'main', version: 1, conversationId: 'conversation', taskId: 'task', attachmentId: 'attachment', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, requestId: 'request', attemptId: 'attempt', tool: 'bash', args: { command }, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: 'unsafe' });
-  const content = await executeMachineTool(dispatch, { attachment, rootPath, executionSecret: 'unused', prerequisitesComplete: true }, new AbortController().signal, options);
+  const content = await runBashCommand(dispatch, { attachment, rootPath, executionSecret: 'unused', prerequisitesComplete: true }, new AbortController().signal, options);
   return content.flatMap(item => item.type === 'text' ? [item.text] : []).join('');
 }
 

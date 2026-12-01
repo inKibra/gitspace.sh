@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { RuntimeAttachmentSchema, RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
 import { MachineExecutor } from './executor.js';
 import { ExecutorJournal } from './journal.js';
+import { runBashCommand, type MachineToolOptions } from './tools.js';
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true }))); });
@@ -27,14 +28,15 @@ async function fixture() {
   const release = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   // Like the supervisor's runner, a command stops when its signal is cancelled.
-  const executor = new MachineExecutor({ machineId: 'machine-a', journal, environmentRevision: async () => null, runCommand: async command => {
+  const tools: MachineToolOptions = { environmentRevision: async () => null, runCommand: async command => {
     runs += 1;
     started.resolve();
     const cancelled = Promise.withResolvers<never>();
     command.signal.addEventListener('abort', () => cancelled.reject(new Error('Command canceled; process tree stopped')), { once: true });
     await Promise.race([release.promise, cancelled.promise]);
     return { exitCode: 0, output: `run ${runs}` };
-  } });
+  } };
+  const executor = new MachineExecutor({ ...tools, machineId: 'machine-a', journal, operations: { bash: (dispatch, local, signal) => runBashCommand(dispatch, local, signal, tools) } });
   const dispatch = (attemptId: string, command: string, workspace = 'a') => JSON.stringify({
     version: 1, projectId: 'project-a', workspaceId: `workspace-${workspace}`, machineId: 'machine-a', attachmentId: `attachment-${workspace}`, generation: 1,
     conversationId: 'conversation-a', conversationKind: 'main', taskId: 'task-a', requestId: 'request-a', attemptId,

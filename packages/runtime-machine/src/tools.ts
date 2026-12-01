@@ -89,6 +89,25 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
   return terminalEnvironment({ checkoutRoot: root, home: home ?? '', inherited, bundle: { ...bundle, path } });
 }
 
+/** What the machine's `bash` operation adds to a command: `environment` turns the checkout's command environment (its
+ * argument) into the command's; `redact` rewrites its output before it is returned. */
+export type BashCommandOptions = Pick<MachineToolOptions, 'runCommand' | 'environmentRevision'> & { environment?: (checkout: Record<string, string>) => Promise<Record<string, string>>; redact?: (output: string) => string };
+
+/** Runs a bash `{ command }` dispatch in its checkout's supervisor, as sequence 0 of its attempt (background job controls
+ * find it by that name). Its `cwd` is relative to the workspace root or an absolute path inside the machine's /tmp. The
+ * command environment is the checkout's (`checkoutTerminalEnvironment`) with `GITSPACE_PROJECT_ID` and
+ * `GITSPACE_WORKSPACE_ID`. Answers `Exit code: N` and the output on the lines after it. */
+export async function runBashCommand(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: BashCommandOptions): Promise<ExecutorContent> {
+  const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
+  const checkout = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+  const env = options.environment ? await options.environment(checkout) : checkout;
+  const cwd = args.cwd ? await machineFilePath(local.rootPath, args.cwd) : local.rootPath;
+  const result = await options.runCommand({ application: '/bin/bash', args: ['-c', args.command], cwd, project: local.rootPath, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, env, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
+  return [{ type: 'text', text: `Exit code: ${result.exitCode}\n${options.redact ? options.redact(result.output) : result.output}` }];
+}
+
+/** Runs a file or search tool on the checkout; every other tool, `bash` among them, is the machine's operation of that
+ * name (`options.operations`). */
 export async function executeMachineTool(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: MachineToolOptions): Promise<ExecutorContent> {
   const env = new NodeExecutionEnv({ cwd: local.rootPath });
   const context = withAbortSignal(signal, BACKGROUND_CONTEXT);
@@ -144,17 +163,6 @@ export async function executeMachineTool(dispatch: RuntimeToolDispatch, local: L
         if (change.after === null || change.destination) await rm(await checkoutPath(local.rootPath, change.path));
       }
       return text(changes.map(change => `${change.after === null ? 'Deleted' : change.before === null ? 'Added' : 'Updated'} ${change.destination ?? change.path}`).join('\n'));
-    }
-    case 'bash': {
-      if (dispatch.args && typeof dispatch.args === 'object' && !Array.isArray(dispatch.args) && 'op' in dispatch.args) {
-        const operation = options.operations?.bash;
-        if (!operation) throw new Error('Background command controls are unavailable');
-        return operation(dispatch, local, signal);
-      }
-      const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
-      const env = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
-      const result = await command('/bin/bash', ['-c', args.command], args.cwd ? await machineFilePath(local.rootPath, args.cwd) : local.rootPath, env);
-      return text(`Exit code: ${result.exitCode}\n${result.output}`);
     }
     case 'grep': {
       const args = RuntimeGrepArgumentsSchema.parse(dispatch.args);

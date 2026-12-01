@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { daemonClientForProject, type DaemonBrokerClient, type DaemonRequest } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
-import { checkoutPath, checkoutTerminalEnvironment, checkpointRepositories, checkpointRepository, extraRepoId, inheritedCommandEnvironment, runSupervisorCommand, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutPath, checkpointRepositories, extraRepoId, runBashCommand, runSupervisorCommand, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import type { LocalHttpService, WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, runningHttpService } from './cache-services.js';
@@ -113,18 +113,19 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         RuntimeBashCommandArgumentsSchema,
         z.object({ op: z.enum(['logs', 'cancel']), attemptId: z.string().min(1), lines: z.number().int().positive().max(10_000).optional(), head: z.boolean().optional(), cursor: z.number().int().nonnegative().optional() }).strict(),
       ]).parse(dispatch.args);
-      if ('command' in args) {
-        const checkout = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
-        const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
-        if (github) delivered.add(github.token);
-        // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
-        // never their values), so the next command starts without them.
-        const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};
-        for (const value of Object.values(shell)) delivered.add(value);
-        const env = commitAttributionEnvironment(dispatch, { ...github ? personGitHubEnvironment(checkout, github) : checkout, ...shell }, options.commitHooks);
-        const result = await runSupervisorCommand({ application: '/bin/bash', args: ['-c', args.command], cwd: args.cwd ? await checkoutPath(local.rootPath, args.cwd) : local.rootPath, env, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
-        return [{ type: 'text', text: JSON.stringify({ ...result, output: redactKnown(result.output, delivered) }) }];
-      }
+      if ('command' in args) return runBashCommand(dispatch, local, signal, {
+        runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
+        environment: async checkout => {
+          const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
+          if (github) delivered.add(github.token);
+          // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
+          // never their values), so the next command starts without them.
+          const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};
+          for (const value of Object.values(shell)) delivered.add(value);
+          return commitAttributionEnvironment(dispatch, { ...github ? personGitHubEnvironment(checkout, github) : checkout, ...shell }, options.commitHooks);
+        },
+        redact: output => redactKnown(output, delivered),
+      });
       const client = await daemonClientForProject(local.rootPath);
       const name = `exec-${createHash('sha256').update(`${args.attemptId}:0`).digest('hex').slice(0, 40)}`;
       const described = await client.request({ op: 'describe', name }, signal);

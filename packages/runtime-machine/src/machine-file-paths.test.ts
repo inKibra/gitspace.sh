@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
-import { executeMachineTool, type MachineToolOptions } from './tools.js';
+import { executeMachineTool, runBashCommand, type MachineToolOptions } from './tools.js';
 
 const roots: string[] = [];
 const options: MachineToolOptions = { environmentRevision: async () => null, runCommand: command => {
@@ -13,7 +13,7 @@ const options: MachineToolOptions = { environmentRevision: async () => null, run
     resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, output: stdout + stderr });
   });
   return promise;
-} };
+}, operations: { bash: (dispatch, local, signal) => runBashCommand(dispatch, local, signal, options) } };
 
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 

@@ -9,19 +9,15 @@ import { z } from 'zod';
 /** A finished command: `cut` says the output held is only part of what it wrote; `id` names the job or process. */
 export interface FinishedRun { id: string; command: string; cwd: string | null; exitCode: number; durationMs: number; output: string; cut: boolean }
 
-const CommandOutputSchema = z.object({ exitCode: z.number().int(), output: z.string() });
 /** The line a machine adds where it dropped the end of a command's output (runtime-machine commands.ts). */
 const OUTPUT_CUT = /^\[Output cut: /mu;
 
-/** A command result's exit code and output: "Exit code: N\n<output>" from a machine's bash, or the JSON
- * { exitCode, output } its command operation answers; null for neither. */
+/** A machine bash result's exit code and output ("Exit code: N\n<output>"); null for any other text. */
 export function commandResult(text: string): { exitCode: number; output: string; cut: boolean } | null {
-  let json: unknown = null;
-  try { json = JSON.parse(text); } catch { /* The plain form. */ }
-  const parsed = CommandOutputSchema.safeParse(json);
   const plain = /^Exit code: (-?\d+)\n/u.exec(text);
-  const result = parsed.success ? parsed.data : plain ? { exitCode: Number(plain[1]), output: text.slice(plain[0].length) } : null;
-  return result && { ...result, cut: OUTPUT_CUT.test(result.output) };
+  if (!plain) return null;
+  const output = text.slice(plain[0].length);
+  return { exitCode: Number(plain[1]), output, cut: OUTPUT_CUT.test(output) };
 }
 
 /** Process logs a TestReport or CommandRun reads: the most the supervisor returns in one request. */

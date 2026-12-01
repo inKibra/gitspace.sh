@@ -101,7 +101,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
       version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation-7', conversationKind: 'main',
       taskId: 't', requestId: attemptId, attemptId, ...credits, tool: 'bash', args: { command: `echo ${attemptId} > ${attemptId}.txt && git add ${attemptId}.txt && git commit -qm 'Hold the slot'` }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
     });
-    expect(await operations.bash!(dispatch, local, new AbortController().signal)).toEqual([{ type: 'text', text: expect.stringContaining('"exitCode":0') }]);
+    expect(await operations.bash!(dispatch, local, new AbortController().signal)).toEqual([{ type: 'text', text: expect.stringMatching(/^Exit code: 0\n/u) }]);
     return { header: git(repo, env, 'log', '-1', '--format=%an <%ae>|%cn <%ce>'), message: git(repo, env, 'log', '-1', '--format=%B') };
   };
   try {
@@ -151,26 +151,26 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
       deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
     });
     const [result] = await operations.bash!(dispatch, local, new AbortController().signal);
-    return result?.type === 'text' ? JSON.parse(result.text) : null;
+    return result?.type === 'text' ? result.text : '';
   };
   try {
     const person = await run('as-person', { principal: turn.principal, github: { mode: 'person' } });
-    expect(person).toMatchObject({ exitCode: 0 });
+    expect(person).toStartWith('Exit code: 0\n');
     // The command saw the delivered token; its output carries it redacted.
-    expect(JSON.stringify(person)).toContain('token=[redacted]');
-    expect(JSON.stringify(person)).not.toContain('github_pat_person');
+    expect(person).toContain('token=[redacted]');
+    expect(person).not.toContain('github_pat_person');
     // Only the person's helper answers, and git names the repository to it.
-    expect(JSON.stringify(person)).toContain('path seen acme-labs/widgets.git');
-    expect(JSON.stringify(person)).toContain('password=person-token');
-    expect(JSON.stringify(person)).not.toContain('installation-token');
+    expect(person).toContain('path seen acme-labs/widgets.git');
+    expect(person).toContain('password=person-token');
+    expect(person).not.toContain('installation-token');
     expect(asked).toEqual(['cache:1:as-person']);
     // A dispatch without `github` keeps the checkout's helper and sets no GH_TOKEN.
-    const plain = JSON.stringify(await run('plain', { principal: turn.principal }));
+    const plain = await run('plain', { principal: turn.principal });
     expect(plain).toContain('token=none');
     expect(plain).toContain('password=installation-token');
     expect(asked).toEqual(['cache:1:as-person']);
     // A dispatch with `github` the account answered no token for runs as one without it.
-    const uncovered = JSON.stringify(await run('uncovered', { github: { mode: 'person' } }));
+    const uncovered = await run('uncovered', { github: { mode: 'person' } });
     expect(uncovered).toContain('token=none');
     expect(uncovered).toContain('password=installation-token');
     expect(asked).toEqual(['cache:1:as-person', 'cache:1:uncovered']);

@@ -1,10 +1,13 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHmac, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
 import type { LifecycleRun, LifecycleRunRequest } from '@gitspace/protocol-environment';
+import { ExecutorJournal, MachineExecutor, runSupervisorCommand } from '@gitspace/runtime-machine';
 import { machineOperationalTools } from '../src/runtime-operations.js';
+import { installCommitHooks } from '../src/commit-attribution.js';
 import { ArtifactsGitRemote, type ArtifactsRepositoryBinding } from '../src/artifacts-git-remote.js';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import { daemonClientForProject } from '@gitspace/supervisor';
@@ -301,6 +304,51 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
     expect(logs).toContain('seen=[redacted]');
     expect(logs).not.toContain(secret);
   } finally {
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('a bash command sent to the machine runs through its bash operation: GitHub, cleared shells, commit attribution and redaction', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'machine-bash-dispatch-'));
+  const repo = join(root, 'repo');
+  git(root, 'init', '-q', '-b', 'main', repo);
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  mkdirSync(join(repo, 'sub'));
+  // Delivered values are made per run.
+  const token = `person-${randomUUID()}`, shellValue = `shell-${randomUUID()}`;
+  const journal = new ExecutorJournal(join(root, 'journal.sqlite'));
+  const executionSecret = Buffer.from(randomUUID()).toString('base64url');
+  journal.installAttachment({
+    attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['bash'], updatedAt: new Date().toISOString() }),
+    rootPath: repo, executionSecret, prerequisitesComplete: true,
+  });
+  const environmentRevision = async () => ({ n: 1, terminal: { env: { REVISION_MODE: 'revision' } } });
+  // Wired as `createMachineExecutor` wires the machine's operations.
+  const executor = new MachineExecutor({
+    machineId: 'machine', journal, runCommand: runSupervisorCommand, environmentRevision,
+    operations: machineOperationalTools({
+      get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision,
+      get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); },
+      commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
+      github: { async attempt() { return { helper: '!f() { echo username=x-access-token; echo password=unused; }; f', token }; } },
+      async shells() { return { SHELL_TOKEN: shellValue }; },
+    }),
+  });
+  const body = JSON.stringify({
+    version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation-9', conversationKind: 'main',
+    taskId: 't', requestId: 'request', attemptId: 'attempt', tool: 'bash', replay: 'unsafe', deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+    principal: { principalId: 'ada', git: { name: 'Ada Lane', email: 'ada@example.invalid' } }, coAuthors: [{ principalId: 'bo', git: { name: 'Bo Ruiz', email: 'bo@example.invalid' } }],
+    github: { mode: 'person' }, shells: ['shell-1'],
+    args: { cwd: 'sub', command: 'echo "gh=$GH_TOKEN shell=$SHELL_TOKEN mode=$REVISION_MODE workspace=$GITSPACE_WORKSPACE_ID dir=${PWD##*/}"; echo change > f.txt && git add f.txt && git commit -qm change && git log -1 --format="%an <%ae>|%(trailers:key=Co-authored-by,valueonly)"' },
+  });
+  try {
+    const response = await executor.fetch(new Request('http://machine/runtime/execute', { method: 'POST', body, headers: { 'x-gitspace-execution-signature': createHmac('sha256', Buffer.from(executionSecret, 'base64url')).update(body).digest('base64url') } }));
+    const result = RuntimeToolResultSchema.parse(await response.json());
+    const text = result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('');
+    expect(text).toBe('Exit code: 0\ngh=[redacted] shell=[redacted] mode=revision workspace=workspace dir=sub\nAda Lane <ada@example.invalid>|Bo Ruiz <bo@example.invalid>\n\n');
+  } finally {
+    journal.close();
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
   }
