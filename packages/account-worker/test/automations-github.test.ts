@@ -834,11 +834,22 @@ describe('watch automations', () => {
     tag_name: tag, name: tag, html_url: `https://github.com/${repository}/releases/tag/${tag}`, body: `Notes for ${tag}`,
     published_at: '2026-10-29T00:00:00Z', prerelease, draft: false, author: { login: 'bradleat' },
   });
-  /** Makes every watch of `automations` due and wakes it; the check itself runs in the alarm. */
-  const checkNow = (automations: DurableObjectStub<ProjectAutomationsDO>) => runInDurableObject(automations, async (_instance, state) => {
-    state.storage.sql.exec('UPDATE automation_watches SET next_check_at=0');
-    await state.storage.setAlarm(Date.now());
-  });
+  /**
+   * Makes every watch of `automations` due, wakes it, and waits until each was checked: the check moves its watch's
+   * next check an interval on after recording its runs. It runs in whichever alarm comes first, the platform's or
+   * `work`'s, and asks GitHub before evaluating anything, so a count of GitHub requests is reached before its runs exist.
+   */
+  const checkNow = async (automations: DurableObjectStub<ProjectAutomationsDO>, work: () => Promise<void>) => {
+    const due = Date.now();
+    await runInDurableObject(automations, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE automation_watches SET next_check_at=?', due);
+      await state.storage.setAlarm(due);
+    });
+    await vi.waitFor(async () => {
+      await work();
+      expect(await runInDurableObject(automations, (_instance, state) => state.storage.sql.exec<{ next: number }>('SELECT MIN(next_check_at) AS next FROM automation_watches').one().next)).toBeGreaterThan(due);
+    });
+  };
 
   it('runs once on each release published after it was set up, whether a check or the webhook sees it first, and never on what came before', async () => {
     const { projectId, searchId, automations, send, work, runs, submitted } = await installed(['bradleat']);
@@ -857,14 +868,14 @@ describe('watch automations', () => {
     // The webhook sees v1.1.0 first; the check after it finds nothing new.
     published = [release('inKibra/pantry', 'v1.1.0'), ...published];
     await send('release', { action: 'published', sender: { login: 'bradleat' }, release: release('inKibra/pantry', 'v1.1.0') });
-    await checkNow(automations);
-    await vi.waitFor(async () => { await work(); expect(checks).toBe(2); });
+    await checkNow(automations, work);
+    expect(checks).toBe(2);
     expect((await watched()).map(run => run.event)).toEqual(['release.published']);
 
     // A check sees a prerelease and v1.2.0 first, oldest first; the webhook after it changes nothing.
     published = [release('inKibra/pantry', 'v1.2.0'), release('inKibra/pantry', 'v1.2.0-rc.1', true), ...published];
-    await checkNow(automations);
-    await vi.waitFor(async () => { await work(); expect(checks).toBe(3); });
+    await checkNow(automations, work);
+    expect(checks).toBe(3);
     await send('release', { action: 'published', sender: { login: 'bradleat' }, release: release('inKibra/pantry', 'v1.2.0') });
     const [stable, candidate, first] = await watched();
     expect(await watched()).toHaveLength(3);
