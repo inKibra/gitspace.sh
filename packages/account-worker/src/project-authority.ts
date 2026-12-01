@@ -31,6 +31,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, PROJECT_PERMISSIONS, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
+import type { ProjectRoleView } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -113,6 +114,8 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
  * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
  * name, is told they are not in it. */
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+/** One membership row of a project, with its role's name. */
+export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string }
 const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this account';
 
 const PROJECT_ACTIONS: ReadonlySet<string> = new Set(PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action)));
@@ -603,6 +606,79 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
     return true;
+  }
+
+  /** A project's membership rows, oldest first, with each role's name. Owners have none. */
+  projectMembers(projectId: string): ProjectMembership[] {
+    return this.ctx.storage.sql.exec<{ principal_id: string; role_id: string; joined_via: string; added_by: string; added_at: string }>(
+      'SELECT principal_id,role_id,joined_via,added_by,added_at FROM project_members WHERE project_id=? ORDER BY added_at,principal_id', projectId,
+    ).toArray().map((row) => ({
+      principalId: row.principal_id, roleId: row.role_id, role: this.projectRole(row.role_id).name,
+      joinedVia: row.joined_via === 'join' ? 'join' : 'direct', addedBy: row.added_by, addedAt: row.added_at,
+    }));
+  }
+
+  /** The projects a principal has a row in, by name, with their role in each. */
+  principalProjects(principalId: string): { projectId: string; project: string; roleId: string; role: string; joinedVia: 'direct' | 'join' }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; role_id: string; joined_via: string }>(
+      'SELECT m.project_id,p.name,m.role_id,m.joined_via FROM project_members m JOIN user_projects p ON p.project_id=m.project_id WHERE m.principal_id=? ORDER BY p.name', principalId,
+    ).toArray().map((row) => ({ projectId: row.project_id, project: row.name, roleId: row.role_id, role: this.projectRole(row.role_id).name, joinedVia: row.joined_via === 'join' ? 'join' : 'direct' }));
+  }
+
+  /** Every project role: Lead, the defaults with their edits, then custom roles by name, each with how many
+   * memberships hold it. */
+  projectRoles(): ProjectRoleView[] {
+    const held = new Map(this.ctx.storage.sql.exec<{ role_id: string; holders: number }>('SELECT role_id,COUNT(*) AS holders FROM project_members GROUP BY role_id').toArray()
+      .map((row) => [row.role_id, row.holders]));
+    const custom = this.ctx.storage.sql.exec<{ role_id: string }>('SELECT role_id FROM project_roles WHERE custom=1 ORDER BY name').toArray().map((row) => row.role_id);
+    return [...DEFAULT_ROLES.keys(), ...custom].map((roleId) => {
+      const { id, allowed, ...role } = this.projectRole(roleId);
+      return { roleId: id, ...role, allowed: [...allowed], holders: held.get(id) ?? 0 };
+    });
+  }
+
+  /** A custom role, `custom-<uuid>`. */
+  createProjectRole(input: { name: string; description: string; allowed: readonly string[] }): ProjectRoleView {
+    const roleId = `custom-${crypto.randomUUID()}`;
+    const role = this.projectRoleFields(roleId, input);
+    this.ctx.storage.sql.exec('INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES(?,?,?,1,?)', roleId, role.name, role.description, JSON.stringify(role.allowed));
+    return this.roleView(roleId);
+  }
+
+  /** Edits a default role (stored as its edit) or a custom one; every holder's actions change with it. Lead is fixed. */
+  updateProjectRole(input: { roleId: string; name: string; description: string; allowed: readonly string[] }): ProjectRoleView {
+    if (input.roleId === DEFAULT_PROJECT_ROLES.lead.id) throw new Error('Lead is fixed: it has every permission');
+    const custom = !DEFAULT_ROLES.has(input.roleId);
+    if (custom && !this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', input.roleId).toArray().length) throw new Error(`Project role ${input.roleId} does not exist`);
+    const role = this.projectRoleFields(input.roleId, input);
+    this.ctx.storage.sql.exec(`INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES(?,?,?,?,?)
+      ON CONFLICT(role_id) DO UPDATE SET name=excluded.name,description=excluded.description,allowed_json=excluded.allowed_json`, input.roleId, role.name, role.description, custom ? 1 : 0, JSON.stringify(role.allowed));
+    return this.roleView(input.roleId);
+  }
+
+  /** Deletes a custom role no membership holds; the defaults stay. */
+  deleteProjectRole(roleId: string): void {
+    if (DEFAULT_ROLES.has(roleId)) throw new Error('The default project roles can’t be deleted');
+    if (!this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', roleId).toArray().length) throw new Error(`Project role ${roleId} does not exist`);
+    const role = this.roleView(roleId);
+    if (role.holders > 0) throw new Error(`${role.name} is held by ${role.holders} ${role.holders === 1 ? 'member' : 'members'}: give them another project role first`);
+    this.ctx.storage.sql.exec('DELETE FROM project_roles WHERE role_id=?', roleId);
+  }
+
+  private roleView(roleId: string): ProjectRoleView {
+    const { id, allowed, ...role } = this.projectRole(roleId);
+    const holders = this.ctx.storage.sql.exec<{ holders: number }>('SELECT COUNT(*) AS holders FROM project_members WHERE role_id=?', roleId).one().holders;
+    return { roleId: id, ...role, allowed: [...allowed], holders };
+  }
+
+  /** A role's edited fields, checked: a name no other role has, and known project actions. */
+  private projectRoleFields(roleId: string, input: { name: string; description: string; allowed: readonly string[] }): { name: string; description: string; allowed: ProjectAction[] } {
+    const name = input.name.trim();
+    if (!name) throw new Error('A project role needs a name');
+    if (this.projectRoles().some((role) => role.roleId !== roleId && role.name.toLowerCase() === name.toLowerCase())) throw new Error(`A project role named ${name} already exists`);
+    const unknown = input.allowed.filter((action) => !isProjectAction(action));
+    if (unknown.length) throw new Error(`Unknown project actions: ${unknown.join(', ')}`);
+    return { name, description: input.description.trim(), allowed: [...new Set(input.allowed.filter(isProjectAction))] };
   }
 
   /** After a principal's projects change, each of their open tabs is told of every project it no longer sees (the

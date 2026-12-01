@@ -51,30 +51,25 @@ describe('vault principals', () => {
   });
 
   it('publishes a principal\'s role and status in the snapshot', async () => {
-    const { vault } = await bootstrapped();
+    const { userId, vault } = await bootstrapped();
     const member = await insertPrincipal(vault, 'member', 'active');
     expect((await vault.deviceRegistrySnapshot())?.principals).toContainEqual({ principalId: member, kind: 'person', displayName: 'Robin Meadowlark', createdAt: expect.any(Number), accountRole: 'member', status: 'active' });
-    expect(await vault.removePrincipal({ principalId: member })).toEqual({ status: 'ok', value: { principalId: member } });
+    expect(await vault.removePrincipal({ principalId: member, actor: { principalId: userId, deviceId: crypto.randomUUID(), stepUp: null } })).toEqual({ status: 'ok', value: { principalId: member, revokedDevices: 0, revokedPasskeys: 0 } });
     expect((await vault.deviceRegistrySnapshot())?.principals).toContainEqual(expect.objectContaining({ principalId: member, status: 'removed' }));
   });
 
-  it('refuses to demote or remove the last active Owner, and allows it once another Owner is active', async () => {
+  it('refuses to demote or remove the last active Owner before asking for a step-up, and asks for one once another Owner is active', async () => {
     const { userId, vault } = await bootstrapped();
+    const actor = { principalId: userId, deviceId: crypto.randomUUID(), stepUp: null };
     const lastOwner = { status: 'error', error: { code: 'LAST_OWNER', message: expect.any(String) } };
-    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin' })).toEqual(lastOwner);
-    expect(await vault.removePrincipal({ principalId: userId })).toEqual(lastOwner);
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin', actor })).toEqual(lastOwner);
+    expect(await vault.removePrincipal({ principalId: userId, actor })).toEqual(lastOwner);
     // An invited or removed Owner is no active Owner.
     await insertPrincipal(vault, 'owner', 'invited');
     await insertPrincipal(vault, 'owner', 'removed');
-    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'member' })).toEqual(lastOwner);
-    const admin = await insertPrincipal(vault, 'admin');
-    expect(await vault.setPrincipalAccountRole({ principalId: admin, accountRole: 'owner' })).toEqual({ status: 'ok', value: { principalId: admin, accountRole: 'owner' } });
-    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin' })).toEqual({ status: 'ok', value: { principalId: userId, accountRole: 'admin' } });
-    // The promoted principal is now the last Owner.
-    expect(await vault.removePrincipal({ principalId: admin })).toEqual(lastOwner);
-    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'owner' })).toMatchObject({ status: 'ok' });
-    expect(await vault.removePrincipal({ principalId: admin })).toEqual({ status: 'ok', value: { principalId: admin } });
-    expect(await vault.removePrincipal({ principalId: admin })).toMatchObject({ status: 'error', error: { code: 'PRINCIPAL_NOT_FOUND' } });
-    expect(await vault.removePrincipal({ principalId: userId })).toEqual(lastOwner);
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'member', actor })).toEqual(lastOwner);
+    await insertPrincipal(vault, 'owner', 'active');
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin', actor })).toMatchObject({ status: 'error', error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
+    expect(await vault.removePrincipal({ principalId: userId, actor })).toMatchObject({ status: 'error', error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
   });
 });

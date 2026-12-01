@@ -144,7 +144,8 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { isAccountRole, lastOwnerRefusal, type AccountRole } from '@gitspace/protocol/teams';
+import { accountChangeNeedsStepUp, allowedDomainRefusal, isAccountRole, lastOwnerRefusal, whyChangeAccountRole, type AccountRole } from '@gitspace/protocol/teams';
+import type { AllowedDomain, PersonView } from '@gitspace/protocol/rpc-contract';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
@@ -326,6 +327,24 @@ interface PrincipalRow extends Record<string, SqlStorageValue> {
   account_role: string | null;
   /** Null means active. */
   status: string | null;
+}
+
+/** Who makes a team change: the principal the signed device acts as, the device (step-ups are issued to it), and the
+ * step-up it presented (`x-gitspace-step-up`), if any. */
+export interface TeamActor {
+  principalId: string;
+  deviceId: string;
+  stepUp: string | null;
+}
+
+/** One team change, as `account_audit` records it. `subject`: the person it changed, when it changed one. */
+export interface AccountAuditEntry {
+  actor: string;
+  kind: 'person.role' | 'person.remove' | 'domain.add' | 'domain.remove'
+    | 'project.member.add' | 'project.member.role' | 'project.member.remove' | 'project.member.join'
+    | 'project-role.create' | 'project-role.update' | 'project-role.delete';
+  subject: string | null;
+  detail: Readonly<Record<string, string | readonly string[] | null>>;
 }
 
 interface MachineRow extends Record<string, SqlStorageValue> {
@@ -659,17 +678,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         );
         CREATE TABLE IF NOT EXISTS principals (
           principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL,
-          account_role TEXT CHECK (account_role IN ('owner','admin','member')), status TEXT CHECK (status IN ('invited','active','removed'))
+          account_role TEXT CHECK (account_role IN ('owner','admin','member')), status TEXT CHECK (status IN ('invited','active','removed')), email TEXT
         );
         CREATE TABLE IF NOT EXISTS device_principal (device_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
+        -- The email domains team invitations may go to.
+        CREATE TABLE IF NOT EXISTS allowed_domains (domain TEXT PRIMARY KEY, added_by TEXT NOT NULL, added_at TEXT NOT NULL);
+        -- Append-only: one row per team change (people, project members, project roles, allowed domains). Narrow on
+        -- purpose; the account audit log (Teams step 4) keeps or moves it.
+        CREATE TABLE IF NOT EXISTS account_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor_principal TEXT NOT NULL, kind TEXT NOT NULL,
+          subject_principal TEXT, detail_json TEXT NOT NULL
+        );
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
-      // Principals gained an account role and a status; a null role reads as owner, a null status as active.
+      // Principals gained an account role, a status and an email; a null role reads as owner, a null status as active.
       const principalColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principals)').toArray();
       if (!principalColumns.some(column => column.name === 'account_role')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN account_role TEXT CHECK (account_role IN ('owner','admin','member'))");
       if (!principalColumns.some(column => column.name === 'status')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN status TEXT CHECK (status IN ('invited','active','removed'))");
+      if (!principalColumns.some(column => column.name === 'email')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN email TEXT');
       this.seedOwnerPrincipal();
       // Passkeys and browser invitations name the principal they were registered for; older rows read as the owner.
       for (const table of ['passkeys', 'browser_invitations']) {
@@ -1059,37 +1087,134 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }));
   }
 
-  /** Changes a principal's account role. Refuses to leave the account without an active Owner. */
-  setPrincipalAccountRole(input: { principalId: string; accountRole: AccountRole }): CredentialVaultResult<{ principalId: string; accountRole: AccountRole }> {
-    const changed = this.changePrincipal(input.principalId, input.accountRole);
-    return changed.status === 'ok' ? { status: 'ok', value: { principalId: input.principalId, accountRole: input.accountRole } } : changed;
+  /** The people of the account, oldest first, with their active passkeys and last passkey use. */
+  teamPeople(): PersonView[] {
+    return this.personRows(null);
   }
 
-  /** Marks a principal removed, so its requests are refused. Refuses to remove the last active Owner. */
-  removePrincipal(input: { principalId: string }): CredentialVaultResult<{ principalId: string }> {
-    const changed = this.changePrincipal(input.principalId, 'removed');
-    return changed.status === 'ok' ? { status: 'ok', value: { principalId: input.principalId } } : changed;
+  private personRows(principalId: string | null): PersonView[] {
+    const config = this.config();
+    if (!config) return [];
+    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null }>(`
+      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.email,
+        (SELECT COUNT(*) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id AND k.revoked_at IS NULL) AS passkeys,
+        (SELECT MAX(k.last_used_at) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id) AS last_use
+      FROM principals p WHERE p.kind = 'person' AND (? IS NULL OR p.principal_id = ?) ORDER BY p.created_at, p.principal_id
+    `, config.user_id, config.user_id, principalId, principalId).toArray();
+    return rows.map((row) => ({
+      principalId: row.principal_id, displayName: row.display_name, email: row.email,
+      accountRole: isAccountRole(row.account_role) ? row.account_role : 'owner',
+      status: row.status === null ? 'active' : z.enum(['invited', 'active', 'removed']).parse(row.status),
+      createdAt: new Date(row.created_at).toISOString(), passkeys: row.passkeys, lastPasskeyUse: row.last_use === null ? null : new Date(row.last_use).toISOString(),
+    }));
   }
 
-  /** The last-owner check and the write run in one transaction, so two changes cannot each leave the other Owner last. */
-  private changePrincipal(principalId: string, next: AccountRole | 'removed'): CredentialVaultResult<null> {
+  /** Changes a principal's account role as `actor`; see `changePrincipal`. */
+  setPrincipalAccountRole(input: { principalId: string; accountRole: AccountRole; actor: TeamActor }): CredentialVaultResult<PersonView> {
+    const changed = this.changePrincipal(input.principalId, input.accountRole, input.actor);
+    if (changed.status === 'error') return changed;
+    const [person] = this.personRows(input.principalId);
+    return person ? { status: 'ok', value: person } : publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
+  }
+
+  /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
+   * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked.
+   * The row stays, so history keeps their name. */
+  async removePrincipal(input: { principalId: string; actor: TeamActor }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
+    const changed = this.changePrincipal(input.principalId, 'removed', input.actor);
+    if (changed.status === 'error') return changed;
+    const verifier = this.verifier();
+    const devices = this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === input.principalId);
+    for (const record of devices) {
+      const revoked = await this.revokeDeviceGrant(record.binding.deviceId);
+      if (revoked.status === 'error') return revoked;
+    }
+    return { status: 'ok', value: { principalId: input.principalId, revokedDevices: devices.length, revokedPasskeys: changed.value.revokedPasskeys } };
+  }
+
+  /**
+   * One account-role change or removal, decided and written in one transaction, so two changes cannot each leave the
+   * other Owner last: the actor's role (read here) must allow it (`whyChangeAccountRole`), the last active Owner stays,
+   * a promotion or any Owner's change spends the actor's step-up, and the change is audited. Setting the role a person
+   * already holds changes nothing.
+   */
+  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor): CredentialVaultResult<{ revokedPasskeys: number }> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const { sql } = this.ctx.storage;
-    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
-      const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
+    const select = 'SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?';
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
+      const row = sql.exec<PrincipalRow>(select, principalId).toArray()[0];
       if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
+      const acting = sql.exec<PrincipalRow>(select, actor.principalId).toArray()[0];
+      if (!acting || (acting.status !== null && acting.status !== 'active')) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not a user of this account');
       const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
+      const forbidden = whyChangeAccountRole({ actor: isAccountRole(acting.account_role) ? acting.account_role : 'owner', current, next });
+      if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      if (next === current) return { status: 'ok', value: { revokedPasskeys: 0 } };
       // Only an active principal counts toward the account's Owners, so only its change can remove the last one.
       if (row.status === null || row.status === 'active') {
         const activeOwners = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM principals WHERE COALESCE(account_role, 'owner') = 'owner' AND COALESCE(status, 'active') = 'active'").one().count;
         const refusal = lastOwnerRefusal({ activeOwners, current, next });
         if (refusal) return publicError('LAST_OWNER', refusal);
       }
-      if (next === 'removed') sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
-      else sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
-      return { status: 'ok', value: null };
+      if (accountChangeNeedsStepUp({ current, next })) {
+        const stepped = this.passkeys.consumeStepUp({
+          deviceId: actor.deviceId, proof: actor.stepUp,
+          action: next === 'removed' ? { purpose: 'team.person.remove', targets: [principalId] } : { purpose: 'team.account-role.set', targets: [principalId, next] },
+        });
+        if (stepped.status === 'error') return stepped;
+      }
+      let revokedPasskeys = 0;
+      if (next === 'removed') {
+        sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
+        revokedPasskeys = sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId).rowsWritten;
+        sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
+      } else {
+        sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
+      }
+      this.audit({ actor: actor.principalId, kind: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next } });
+      return { status: 'ok', value: { revokedPasskeys } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
     return result;
+  }
+
+  private audit(entry: AccountAuditEntry): void {
+    this.ctx.storage.sql.exec('INSERT INTO account_audit(at, actor_principal, kind, subject_principal, detail_json) VALUES (?, ?, ?, ?, ?)',
+      Date.now(), entry.actor, entry.kind, entry.subject, JSON.stringify(entry.detail));
+  }
+
+  /** Records a team change made in another object (project members and roles, in the project index), after it. */
+  appendAccountAudit(entry: AccountAuditEntry): void {
+    this.audit(entry);
+  }
+
+  allowedDomains(): AllowedDomain[] {
+    return this.ctx.storage.sql.exec<{ domain: string; added_by: string; added_at: string }>('SELECT domain, added_by, added_at FROM allowed_domains ORDER BY domain').toArray()
+      .map((row) => ({ domain: row.domain, addedBy: row.added_by, addedAt: row.added_at }));
+  }
+
+  /** Allows invitations to `domain` (an address's part after the @, any case), unless `allowedDomainRefusal` refuses it. */
+  addAllowedDomain(input: { domain: string; actor: string }): CredentialVaultResult<AllowedDomain> {
+    const domain = input.domain.trim().toLowerCase().replace(/^@/u, '');
+    return this.ctx.storage.transactionSync((): CredentialVaultResult<AllowedDomain> => {
+      const refusal = allowedDomainRefusal(domain, this.allowedDomains().map((entry) => entry.domain));
+      if (refusal) return publicError('DOMAIN_REFUSED', refusal);
+      const added = { domain, addedBy: input.actor, addedAt: new Date().toISOString() };
+      this.ctx.storage.sql.exec('INSERT INTO allowed_domains(domain, added_by, added_at) VALUES (?, ?, ?)', added.domain, added.addedBy, added.addedAt);
+      this.audit({ actor: input.actor, kind: 'domain.add', subject: null, detail: { domain } });
+      return { status: 'ok', value: added };
+    });
+  }
+
+  removeAllowedDomain(input: { domain: string; actor: string }): CredentialVaultResult<{ domain: string }> {
+    const domain = input.domain.trim().toLowerCase().replace(/^@/u, '');
+    return this.ctx.storage.transactionSync((): CredentialVaultResult<{ domain: string }> => {
+      if (this.ctx.storage.sql.exec('DELETE FROM allowed_domains WHERE domain = ?', domain).rowsWritten === 0) return publicError('DOMAIN_NOT_FOUND', `@${domain} is not an allowed domain`);
+      this.audit({ actor: input.actor, kind: 'domain.remove', subject: null, detail: { domain } });
+      return { status: 'ok', value: { domain } };
+    });
   }
 
   /** The one read per-request authentication makes: each isolate caches it (`device-authority.ts`). */

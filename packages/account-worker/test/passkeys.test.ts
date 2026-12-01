@@ -332,11 +332,14 @@ describe('passkeys per principal', () => {
     expect(ids(ownerRegistration.registration.excludeCredentials)).toEqual([ownerKey.credentialId]);
   });
 
-  it('refuses every request from a removed principal\'s browser', async () => {
+  it('refuses every request from a removed principal\'s browser, even one whose grant was not revoked', async () => {
     await browser();
     const member = await person('member');
     expect((await post(member, 'list', {})).status).toBe(200);
-    expect(await vault().removePrincipal({ principalId: member.principalId })).toMatchObject({ status: 'ok' });
+    // `people.remove` also revokes the person's devices; a browser it missed is refused by its principal alone.
+    await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => {
+      state.storage.sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", member.principalId);
+    });
     expect(await post(member, 'list', {})).toMatchObject({ json: { error: { code: 'PRINCIPAL_REMOVED' } } });
   });
 });

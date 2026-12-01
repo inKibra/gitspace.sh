@@ -181,6 +181,32 @@ export function whyChangeMemberRole(change: { actor: AccountRole; target: Accoun
   return null;
 }
 
+const ACCOUNT_RANK: Readonly<Record<AccountRole, number>> = { member: 0, admin: 1, owner: 2 };
+
+/** Who may change a person's account role or remove them: an Owner or Admin (Manage the team), and only an Owner when
+ * the person is, or would become, an Owner (Change Owners). */
+export function whyChangeAccountRole(change: { actor: AccountRole; current: AccountRole; next: AccountRole | 'removed' }): string | null {
+  return whyAccount(change.actor, change.current === 'owner' || change.next === 'owner' ? 'account.owners' : 'account.team');
+}
+
+/** A promotion, and any change to an Owner (a demotion or removal), takes the actor's passkey. */
+export function accountChangeNeedsStepUp(change: { current: AccountRole; next: AccountRole | 'removed' }): boolean {
+  if (change.current === 'owner') return true;
+  return change.next !== 'removed' && ACCOUNT_RANK[change.next] > ACCOUNT_RANK[change.current];
+}
+
+/** Free email providers: allowing one would let anyone with a free address be invited. */
+export const PUBLIC_EMAIL_DOMAINS: readonly string[] = ['gmail.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'icloud.com', 'proton.me'];
+const DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/u;
+
+/** Null when `domain` (lowercase, without the @) may be added to the allowed email domains `allowed`, else why not. */
+export function allowedDomainRefusal(domain: string, allowed: readonly string[]): string | null {
+  if (!DOMAIN.test(domain)) return `“${domain}” isn’t a domain: use the part after the @, like studio.crumbco.example`;
+  if (allowed.includes(domain)) return `@${domain} is already allowed`;
+  if (PUBLIC_EMAIL_DOMAINS.includes(domain)) return `@${domain} is a public email provider: allowing it would let anyone with a free address be invited`;
+  return null;
+}
+
 /** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
  * in the procedure's project, or `'visible'` (membership only). An empty policy is personal or self-scoped: any
  * principal, with the handler scoping data to the caller (devices, settings, personal connections). */
@@ -453,6 +479,23 @@ export const PROCEDURE_POLICY = {
   'terminals.read': resources,
   'terminals.send': resources,
   'terminals.stop': resources,
+  'people.list': view,
+  'people.get': personal,
+  'people.setAccountRole': { account: 'account.team' },
+  'people.remove': { account: 'account.team' },
+  // Leads manage members, and Owners and Admins in projects they are in: the handler applies `whyMembers`.
+  'projects.members.list': visible,
+  'projects.members.add': visible,
+  'projects.members.setRole': visible,
+  'projects.members.remove': visible,
+  'projects.members.join': { account: 'account.team' },
+  'projectRoles.list': view,
+  'projectRoles.create': { account: 'account.roles' },
+  'projectRoles.update': { account: 'account.roles' },
+  'projectRoles.delete': { account: 'account.roles' },
+  'team.domains.list': view,
+  'team.domains.add': { account: 'account.team' },
+  'team.domains.remove': { account: 'account.team' },
   'incidents.record': personal,
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
 

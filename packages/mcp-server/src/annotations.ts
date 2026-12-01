@@ -126,6 +126,22 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "people.list": { "readOnlyHint": true, "openWorldHint": false },
+  "people.get": { "readOnlyHint": true, "openWorldHint": false },
+  "people.setAccountRole": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "people.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "projects.members.list": { "readOnlyHint": true, "openWorldHint": false },
+  "projects.members.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "projects.members.setRole": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "projects.members.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "projects.members.join": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "projectRoles.list": { "readOnlyHint": true, "openWorldHint": false },
+  "projectRoles.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "projectRoles.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "projectRoles.delete": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "team.domains.list": { "readOnlyHint": true, "openWorldHint": false },
+  "team.domains.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "team.domains.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "deployment.status": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -48,6 +48,8 @@ import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
 import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 import { projectRefusal } from './runtime-access.js';
+import { teamCloudProcedures } from './account-team-rpc.js';
+import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
 const MAX_BATCH_ITEMS = 32;
@@ -88,8 +90,9 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 
 
 /** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for
- * unmapped devices), and `accountRole` that principal's account role. Projects the principal is not in read as absent. */
-function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string) {
+ * unmapped devices), and `accountRole` that principal's account role. Projects the principal is not in read as absent.
+ * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team change it names. */
+function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string, stepUp: string | null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -482,6 +485,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
+    ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
@@ -640,7 +644,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     return reject(403, 'RPC_FORBIDDEN', 'Deciding as the person requires the operator.decide permission');
   }
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER)), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));

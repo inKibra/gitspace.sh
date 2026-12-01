@@ -421,6 +421,10 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'mcp-oauth.grant',
   /** Create a token MCP connection with powerful permissions in Settings; target: its client invitation id. */
   'mcp-token.create',
+  /** Change a person's account role (a promotion, or any Owner's change); targets: their principal id, the new role. */
+  'team.account-role.set',
+  /** Remove an Owner from the account; target: their principal id. */
+  'team.person.remove',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;
@@ -570,7 +574,9 @@ export function deviceCanAdminister(device: { kind: DeviceKind; scope: DeviceSco
 export function requiredAdministrativeCapability(path: string, input?: unknown): 'account.admin' | 'lifecycle.control' | null {
   if (['providers.apiKey.set', 'providers.logout', 'providers.account.disable', 'providers.account.enable', 'providers.account.remove', 'providers.login.start', 'providers.login.events', 'providers.login.respond', 'providers.login.cancel', 'inference.create', 'inference.update', 'inference.delete', 'inference.assign', 'inspector.workflow.waiveGate', 'inspector.guide.setApproval', 'inspector.rubric.appendJudgment',
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
-    'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect'].includes(path)) return 'account.admin';
+    'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
+    'people.setAccountRole', 'people.remove', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
   return null;

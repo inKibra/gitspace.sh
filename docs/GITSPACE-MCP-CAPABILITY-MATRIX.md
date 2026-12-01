@@ -224,6 +224,25 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `devices.list` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. Owners and Admins see every person's devices; anyone else sees only their own. |
 | `devices.revoke` | `devices.manage` | F | T | T | F | Tool | Revokes access, potentially including delegated descendants. Require devices.manage and explicit target. Anyone revokes their own devices; another person's needs an Owner or Admin, and an Owner's needs an Owner. |
 
+### people, project members, project roles and team domains
+
+Every change here appends a row to the vault's account audit table. Account-scoped API clients need `account.admin` for each mutation, beside the caller's account role (TEAMS-DESIGN §3).
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `people.list` | `rpc.read` | T | - | - | F | Tool | Every person of the account with account role, status, email and passkey count; no credential material. |
+| `people.get` | `rpc.read` | T | - | - | F | Tool | One person and the projects they are in that the caller sees. A Member reads only themself. |
+| `people.setAccountRole` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Owner or Admin; an Owner's change, or making an Owner, needs an Owner. A promotion and any Owner's change need a passkey step-up (`team.account-role.set`), which only a browser can give. The last active Owner cannot be demoted. |
+| `people.remove` | `rpc.write` + `account.admin` for clients | F | T | F | F | Tool | Owner or Admin; revokes the person's devices and passkeys and cancels their pending invitations, keeping their row. Removing an Owner needs an Owner and a `team.person.remove` step-up; the last active Owner cannot be removed. |
+| `projects.members.list` | `rpc.read` | T | - | - | F | Tool | Members of a project the caller is in; Owners are listed as its implicit Leads. |
+| `projects.members.add`<br>`projects.members.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Manage members in the project, or an Owner or Admin who is in it; an Admin outside it joins first. A Lead cannot change an Admin or an Owner; Owners are never added. Remove is destructive. |
+| `projects.members.setRole` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | As `add`, for an existing member. |
+| `projects.members.join` | `rpc.write` + `account.admin` for clients | F | F | F | F | Tool | An Admin joins a project they are not in, as Lead. |
+| `projectRoles.list` | `rpc.read` | T | - | - | F | Tool | Lead, the defaults with their edits, and custom roles, each with its holders. |
+| `projectRoles.create`<br>`projectRoles.update`<br>`projectRoles.delete` | `rpc.write` + `account.admin` for clients | F | F/T/T | F/T/F | F | Tool | Owner or Admin. Lead is fixed; defaults may be edited, not deleted; a custom role is deleted only while no membership holds it. |
+| `team.domains.list` | `rpc.read` | T | - | - | F | Tool | The email domains invitations may go to. |
+| `team.domains.add`<br>`team.domains.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Owner or Admin. Public email providers and duplicates are refused. |
+
 ### deployment
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |

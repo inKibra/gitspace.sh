@@ -1,0 +1,189 @@
+// Team management (TEAMS-DESIGN §3–§4): people and their account roles, project members and project roles, and the
+// email domains invitations may go to. People, roles and domains live in the credential vault; memberships and
+// project roles in the project index. The procedure policy has already checked each call's account action; the
+// handlers apply the rules that depend on the person changed. Every change appends to the vault's `account_audit`.
+import { err, ok } from 'result-rpc';
+import { serverRpc } from 'result-rpc/server';
+import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import {
+  listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract,
+  listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
+  listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
+  listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
+  type PersonView, type ProjectMember,
+} from '@gitspace/protocol/rpc-contract';
+import { DEFAULT_PROJECT_ROLES, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
+import { accountObject } from './account-objects.js';
+import type { CredentialVaultResult, TeamActor } from './application.js';
+import type { ProjectViewer } from './project-authority.js';
+
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+function unwrap<T>(result: CredentialVaultResult<T>): T {
+  if (result.status === 'error') throw new Error(result.error.message);
+  return result.value;
+}
+
+/** `actor`: the signed device, the principal it acts as and the step-up the request carried. */
+export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor & { accountRole: AccountRole }) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const vault = accountObject(env.CREDENTIALS, userId);
+  const index = accountObject(env.USER_PROJECTS, userId);
+  const viewer: ProjectViewer = { principalId: actor.principalId, accountRole: actor.accountRole };
+  const vaultActor: TeamActor = { principalId: actor.principalId, deviceId: actor.deviceId, stepUp: actor.stepUp };
+
+  /** A person still on the account. */
+  const person = async (principalId: string): Promise<PersonView> => {
+    const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status !== 'removed');
+    if (!found) throw new Error('No such person is on this account');
+    return found;
+  };
+  const nameOf = (target: PersonView) => target.displayName ?? target.email ?? target.principalId;
+
+  /** The project's name when the caller may change `target`'s place in it: they manage its members (`whyMembers`) and
+   * outrank the target (`whyChangeMemberRole`). Owners lead every project and hold no membership. */
+  const manageable = async (projectId: string, target: PersonView): Promise<string> => {
+    const access = await index.projectAccess(viewer, projectId);
+    if (access.status === 'refused') throw new Error(access.reason);
+    const why = whyMembers({ accountRole: actor.accountRole, projectRole: { ...access.role, allowed: new Set(access.role.allowed) } }, access.project)
+      ?? whyChangeMemberRole({ actor: actor.accountRole, target: target.accountRole, targetName: nameOf(target) });
+    if (why) throw new Error(why);
+    if (target.accountRole === 'owner') throw new Error(`${nameOf(target)} is an Owner: Owners lead every project`);
+    return access.project;
+  };
+
+  const memberRow = async (projectId: string, principalId: string): Promise<ProjectMember> => {
+    const [row, target] = await Promise.all([index.projectMembers(projectId).then((rows) => rows.find((candidate) => candidate.principalId === principalId)), person(principalId)]);
+    if (!row) throw new Error(`${nameOf(target)} isn’t a member of this project`);
+    return { ...row, displayName: target.displayName, accountRole: target.accountRole };
+  };
+
+  const list = server.implement(listPeopleContract).handler(async ({ errors }) => {
+    try { return ok(await vault.teamPeople()); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'list people', message: message(error) })); }
+  });
+  /** Anyone reads themself; another person takes Manage the team. Their projects are those the caller sees. */
+  const get = server.implement(getPersonContract).handler(async ({ input, errors }) => {
+    try {
+      const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
+      if (why) throw new Error(why);
+      const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === input.principalId);
+      if (!found) throw new Error('No such person is on this account');
+      const [projects, visible] = await Promise.all([index.principalProjects(input.principalId), actor.accountRole === 'owner' ? null : index.visibleProjects(viewer)]);
+      const seen = visible === null ? null : new Set(visible.map((project) => project.id));
+      return ok({ person: found, projects: projects.filter((project) => seen === null || seen.has(project.projectId)) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read person', message: message(error) })); }
+  });
+  const setAccountRole = server.implement(setPersonAccountRoleContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'change account role', message: message(error) })); }
+  });
+  const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
+  });
+
+  /** The project's members, its Owners first as its implicit Leads; people removed from the account are left out. */
+  const members = server.implement(listProjectMembersContract).handler(async ({ input, errors }) => {
+    try {
+      const access = await index.projectAccess(viewer, input.projectId);
+      if (access.status === 'refused') throw new Error(access.reason);
+      const [rows, people] = await Promise.all([index.projectMembers(input.projectId), vault.teamPeople()]);
+      const current = new Map(people.filter((entry) => entry.status !== 'removed').map((entry) => [entry.principalId, entry]));
+      const owners: ProjectMember[] = [...current.values()].filter((entry) => entry.accountRole === 'owner').map((entry) => ({
+        principalId: entry.principalId, displayName: entry.displayName, accountRole: entry.accountRole, roleId: DEFAULT_PROJECT_ROLES.lead.id, role: DEFAULT_PROJECT_ROLES.lead.name, joinedVia: 'owner', addedBy: null, addedAt: null,
+      }));
+      return ok([...owners, ...rows.flatMap((row) => {
+        const entry = current.get(row.principalId);
+        return entry ? [{ ...row, displayName: entry.displayName, accountRole: entry.accountRole }] : [];
+      })]);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'list project members', message: message(error) })); }
+  });
+  const add = server.implement(addProjectMemberContract).handler(async ({ input, errors }) => {
+    try {
+      const target = await person(input.principalId);
+      const project = await manageable(input.projectId, target);
+      if ((await index.projectMembers(input.projectId)).some((row) => row.principalId === input.principalId)) throw new Error(`${nameOf(target)} is already in ${project}: change their project role instead`);
+      await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: 'direct', addedBy: actor.principalId });
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.add', subject: input.principalId, detail: { projectId: input.projectId, roleId: input.roleId } });
+      return ok(await memberRow(input.projectId, input.principalId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'add project member', message: message(error) })); }
+  });
+  const setRole = server.implement(setProjectMemberRoleContract).handler(async ({ input, errors }) => {
+    try {
+      const target = await person(input.principalId);
+      const project = await manageable(input.projectId, target);
+      const held = (await index.projectMembers(input.projectId)).find((row) => row.principalId === input.principalId);
+      if (!held) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
+      await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy });
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.role', subject: input.principalId, detail: { projectId: input.projectId, from: held.roleId, to: input.roleId } });
+      return ok(await memberRow(input.projectId, input.principalId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'change project role', message: message(error) })); }
+  });
+  const removeMember = server.implement(removeProjectMemberContract).handler(async ({ input, errors }) => {
+    try {
+      const target = await person(input.principalId);
+      const project = await manageable(input.projectId, target);
+      if (!await index.removeProjectMember(input.projectId, input.principalId)) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.remove', subject: input.principalId, detail: { projectId: input.projectId } });
+      return ok({ projectId: input.projectId, principalId: input.principalId });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'remove project member', message: message(error) })); }
+  });
+  /** An Admin joins a project they are not in, as Lead (design question 13). */
+  const join = server.implement(joinProjectContract).handler(async ({ input, errors }) => {
+    try {
+      if (actor.accountRole === 'owner') throw new Error('Owners lead every project without joining');
+      const access = await index.projectAccess(viewer, input.projectId);
+      if (access.status === 'member') throw new Error(`You’re already in ${access.project}`);
+      await index.putProjectMember({ projectId: input.projectId, principalId: actor.principalId, roleId: DEFAULT_PROJECT_ROLES.lead.id, joinedVia: 'join', addedBy: actor.principalId });
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project.member.join', subject: actor.principalId, detail: { projectId: input.projectId, roleId: DEFAULT_PROJECT_ROLES.lead.id } });
+      return ok(await memberRow(input.projectId, actor.principalId));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'join project', message: message(error) })); }
+  });
+
+  const roles = server.implement(listProjectRolesContract).handler(async ({ errors }) => {
+    try { return ok(await index.projectRoles()); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'list project roles', message: message(error) })); }
+  });
+  const createRole = server.implement(createProjectRoleContract).handler(async ({ input, errors }) => {
+    try {
+      const role = await index.createProjectRole(input);
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.create', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
+      return ok(role);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'create project role', message: message(error) })); }
+  });
+  const updateRole = server.implement(updateProjectRoleContract).handler(async ({ input, errors }) => {
+    try {
+      const role = await index.updateProjectRole(input);
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.update', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
+      return ok(role);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'update project role', message: message(error) })); }
+  });
+  const deleteRole = server.implement(deleteProjectRoleContract).handler(async ({ input, errors }) => {
+    try {
+      await index.deleteProjectRole(input.roleId);
+      await vault.appendAccountAudit({ actor: actor.principalId, kind: 'project-role.delete', subject: null, detail: { roleId: input.roleId } });
+      return ok({ roleId: input.roleId });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'delete project role', message: message(error) })); }
+  });
+
+  const domains = server.implement(listAllowedDomainsContract).handler(async ({ errors }) => {
+    try { return ok(await vault.allowedDomains()); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'list allowed domains', message: message(error) })); }
+  });
+  const addDomain = server.implement(addAllowedDomainContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.addAllowedDomain({ domain: input.domain, actor: actor.principalId }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'allow domain', message: message(error) })); }
+  });
+  const removeDomain = server.implement(removeAllowedDomainContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.removeAllowedDomain({ domain: input.domain, actor: actor.principalId }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'stop allowing domain', message: message(error) })); }
+  });
+
+  return {
+    people: { list, get, setAccountRole, remove },
+    projects: { members: { list: members, add, setRole, remove: removeMember, join } },
+    projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
+    team: { domains: { list: domains, add: addDomain, remove: removeDomain } },
+  };
+}

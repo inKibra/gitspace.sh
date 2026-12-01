@@ -1715,6 +1715,156 @@ export const revokeDeviceContract = gitspaceRpc
   .output(wire.object({ deviceId: wire.string, revokedAt: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+
+const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
+/** A person of the account (TEAMS-DESIGN §3). `email`: null for the owner, who has none until they add one.
+ * `passkeys`: their active passkeys, and `lastPasskeyUse` when one last confirmed anything. */
+export const PersonViewCodec = wire.object({
+  principalId: wire.string,
+  displayName: wire.nullable(wire.string),
+  email: wire.nullable(wire.string),
+  accountRole: AccountRoleCodec,
+  status: wire.enum(['invited', 'active', 'removed']),
+  createdAt: wire.string,
+  passkeys: wire.integer({ min: 0 }),
+  lastPasskeyUse: wire.nullable(wire.string),
+});
+export type PersonView = InputOf<typeof PersonViewCodec>;
+/** One project a person is in, with their project role there. */
+export const PersonProjectCodec = wire.object({ projectId: wire.string, project: wire.string, roleId: wire.string, role: wire.string, joinedVia: wire.enum(['direct', 'join']) });
+export const listPeopleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(PersonViewCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** A person and the projects they are in that the caller sees. A Member reads only themself. */
+export const getPersonContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ person: PersonViewCodec, projects: wire.array(PersonProjectCodec) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** A promotion, and any Owner's change, takes a passkey step-up (`team.account-role.set`, targets: the principal id
+ * and the new role) in the request's `x-gitspace-step-up` header. */
+export const setPersonAccountRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, accountRole: AccountRoleCodec }))
+  .output(PersonViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Revokes the person's devices and passkeys and cancels their pending invitations; their row stays, so history keeps
+ * their name. Removing an Owner takes a `team.person.remove` step-up naming them. */
+export const removePersonContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A person's place in a project. Owners lead every project without a row: `joinedVia: 'owner'`, no `addedBy`. */
+export const ProjectMemberCodec = wire.object({
+  principalId: wire.string,
+  displayName: wire.nullable(wire.string),
+  accountRole: AccountRoleCodec,
+  roleId: wire.string,
+  role: wire.string,
+  joinedVia: wire.enum(['direct', 'join', 'owner']),
+  addedBy: wire.nullable(wire.string),
+  addedAt: wire.nullable(wire.string),
+});
+export type ProjectMember = InputOf<typeof ProjectMemberCodec>;
+export const listProjectMembersContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.array(ProjectMemberCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+const ProjectMemberInputCodec = wire.object({ projectId: wire.string, principalId: wire.string, roleId: wire.string });
+export const addProjectMemberContract = gitspaceRpc
+  .procedure()
+  .input(ProjectMemberInputCodec)
+  .output(ProjectMemberCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const setProjectMemberRoleContract = gitspaceRpc
+  .procedure()
+  .input(ProjectMemberInputCodec)
+  .output(ProjectMemberCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const removeProjectMemberContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, principalId: wire.string }))
+  .output(wire.object({ projectId: wire.string, principalId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** An Admin joins a project they are not in, as Lead. */
+export const joinProjectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(ProjectMemberCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A project role: a default (its edit, if any), or a custom one (`custom-<uuid>`). `holders`: memberships holding it. */
+export const ProjectRoleViewCodec = wire.object({
+  roleId: wire.string,
+  name: wire.string,
+  description: wire.string,
+  fixed: wire.boolean,
+  custom: wire.boolean,
+  allowed: wire.array(wire.string),
+  holders: wire.integer({ min: 0 }),
+});
+export type ProjectRoleView = InputOf<typeof ProjectRoleViewCodec>;
+const ProjectRoleFields = { name: wire.string, description: wire.string, allowed: wire.array(wire.string) };
+export const listProjectRolesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(ProjectRoleViewCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const createProjectRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(ProjectRoleFields))
+  .output(ProjectRoleViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Edits a default or custom role; Lead is fixed. */
+export const updateProjectRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ roleId: wire.string, ...ProjectRoleFields }))
+  .output(ProjectRoleViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Deletes a custom role no membership holds. */
+export const deleteProjectRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ roleId: wire.string }))
+  .output(wire.object({ roleId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** An email domain invitations may go to. */
+export const AllowedDomainCodec = wire.object({ domain: wire.string, addedBy: wire.string, addedAt: wire.string });
+export type AllowedDomain = InputOf<typeof AllowedDomainCodec>;
+export const listAllowedDomainsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(AllowedDomainCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Refuses a public email provider and a domain already allowed. */
+export const addAllowedDomainContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ domain: wire.string }))
+  .output(AllowedDomainCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+export const removeAllowedDomainContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ domain: wire.string }))
+  .output(wire.object({ domain: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** `models`: the profile's chat models; `imageModels`: its image models and `decisionModels` its classifier models
  * (both `contextWindow` null; `images`: takes input images). */
 export const listAvailableModelsContract = gitspaceRpc
@@ -2860,6 +3010,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     models: listAvailableModelsContract,
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
+  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract },
+  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
+  projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
+  team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
   deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract },
   secrets: {
     list: listProjectSecretsContract,

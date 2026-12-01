@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, DEVICE_SOCKET_PROTOCOL, encodeApiKey, signDeviceInvite, signRpcRequest, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
+import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeStepUpProof, passkeyChallengePayload, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directory';
 import { createGitSpaceClient } from '@gitspace/protocol/client';
@@ -31,6 +31,7 @@ import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
+import { passkeyChallenge } from './fixtures/passkeys.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 afterEach(() => vi.restoreAllMocks());
@@ -2115,5 +2116,188 @@ describe('project actions by project role', () => {
     const destroy = { spaceId, machineId: 'no-such-machine', runId: 'destroy', phase: 'cloud/destroy', rerun: null };
     expect((await call(contributor, 'environment.runPhase', destroy)).text).toContain('Resource destruction requires lifecycle control authorization');
     for (const fixture of [engineer, owner]) expect((await call(fixture, 'environment.runPhase', destroy)).text).not.toContain('Resource destruction requires lifecycle control authorization');
+  });
+});
+
+describe('team management', () => {
+  const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'fleet.control', 'devices.manage'];
+  interface Caller { deviceId: string; signingPrivateKey: Uint8Array; request(envelope: unknown): Request }
+  /** A browser of a person with `accountRole`, mapped in the vault as an accepted invite will map it. */
+  async function person(accountRole: 'admin' | 'member') {
+    const fixture = await account(capabilities);
+    const principalId = `p-${accountRole}-${crypto.randomUUID()}`;
+    await actAs(fixture.deviceId, principalId, accountRole);
+    return { ...fixture, principalId };
+  }
+  const call = async (caller: Caller, path: string, input: unknown = {}, stepUp: string | null = null) => {
+    const request = caller.request(single(path, input));
+    if (stepUp) request.headers.set(STEP_UP_HEADER, stepUp);
+    const response = await SELF.fetch(request);
+    return { status: response.status, text: await response.text() };
+  };
+  const answered = z.object({ status: z.literal('ok'), value: z.unknown() });
+  const value = async (caller: Caller, path: string, input: unknown = {}, stepUp: string | null = null) => {
+    const { text } = await call(caller, path, input, stepUp);
+    const parsed = answered.safeParse(parse(text));
+    if (!parsed.success) throw new Error(`${path}: ${text}`);
+    return parsed.data.value;
+  };
+  /** A step-up issued to `caller`'s browser for one action, signed with the account's recovery key. */
+  const stepUp = async (caller: Caller, purpose: string, targets: string[]) => {
+    const view = await passkeyChallenge({ deviceId: caller.deviceId, key: caller.signingPrivateKey }, purpose, targets);
+    if (!view.required) throw new Error('Step-up expected');
+    return encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } });
+  };
+  /** The audit rows appended after this call, as [kind, actor, subject]. */
+  const auditFrom = async () => {
+    const rows = () => runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => state.storage.sql
+      .exec<{ kind: string; actor_principal: string; subject_principal: string | null }>('SELECT kind, actor_principal, subject_principal FROM account_audit ORDER BY id').toArray()
+      .map((row) => [row.kind, row.actor_principal, row.subject_principal]));
+    const before = (await rows()).length;
+    return async () => (await rows()).slice(before);
+  };
+  const PeopleSchema = z.array(z.object({ principalId: z.string(), accountRole: z.string(), status: z.string() }));
+
+  it('changes account roles for Owners and Admins only, Owners alone touching Owners, with a passkey for promotions and Owner changes, never demoting the last Owner', async () => {
+    const owner = await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member');
+    const audit = await auditFrom();
+    const owners = env.ACCOUNT_ID;
+
+    expect(PeopleSchema.parse(await value(member, 'people.list')).map((entry) => [entry.principalId, entry.accountRole])).toEqual(expect.arrayContaining([[owners, 'owner'], [admin.principalId, 'admin'], [member.principalId, 'member']]));
+    expect((await call(member, 'people.get', { principalId: admin.principalId })).text).toContain('Your account role (Member) can\'t manage the team');
+    expect(await value(member, 'people.get', { principalId: member.principalId })).toMatchObject({ person: { principalId: member.principalId, accountRole: 'member' }, projects: [] });
+
+    const setRole = (caller: Caller, principalId: string, accountRole: string, proof: string | null = null) => call(caller, 'people.setAccountRole', { principalId, accountRole }, proof);
+    expect(await setRole(member, admin.principalId, 'member')).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect((await setRole(admin, member.principalId, 'owner')).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await setRole(admin, owners, 'member')).text).toContain('Your account role (Admin) can\'t change Owners');
+    // A promotion takes a passkey, for exactly that change.
+    expect((await setRole(admin, member.principalId, 'admin')).text).toContain('use your recovery key, to confirm this');
+    expect((await setRole(admin, member.principalId, 'admin', await stepUp(admin, 'team.account-role.set', [admin.principalId, 'admin']))).text).toContain('issued for another action');
+    expect(await value(admin, 'people.setAccountRole', { principalId: member.principalId, accountRole: 'admin' }, await stepUp(admin, 'team.account-role.set', [member.principalId, 'admin']))).toMatchObject({ principalId: member.principalId, accountRole: 'admin' });
+    // A demotion of someone who is not an Owner does not.
+    expect(await value(admin, 'people.setAccountRole', { principalId: member.principalId, accountRole: 'member' })).toMatchObject({ accountRole: 'member' });
+
+    expect((await setRole(owner, owners, 'admin')).text).toContain('The last Owner can’t be demoted');
+    expect(await value(owner, 'people.setAccountRole', { principalId: admin.principalId, accountRole: 'owner' }, await stepUp(owner, 'team.account-role.set', [admin.principalId, 'owner']))).toMatchObject({ accountRole: 'owner' });
+    expect((await setRole(owner, owners, 'admin')).text).toContain('use your recovery key, to confirm this');
+    expect(await value(owner, 'people.setAccountRole', { principalId: owners, accountRole: 'admin' }, await stepUp(owner, 'team.account-role.set', [owners, 'admin']))).toMatchObject({ principalId: owners, accountRole: 'admin' });
+
+    expect(await audit()).toEqual([
+      ['person.role', admin.principalId, member.principalId],
+      ['person.role', admin.principalId, member.principalId],
+      ['person.role', owners, admin.principalId],
+      ['person.role', owners, owners],
+    ]);
+  });
+
+  it('removes a person with their devices, keeping their row; an Admin never removes an Owner', async () => {
+    const owner = await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member');
+    const audit = await auditFrom();
+    expect(await call(member, 'people.remove', { principalId: admin.principalId })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect((await call(admin, 'people.remove', { principalId: env.ACCOUNT_ID })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await call(owner, 'people.remove', { principalId: env.ACCOUNT_ID })).text).toContain('The last Owner can’t be removed');
+    expect(await value(admin, 'people.remove', { principalId: member.principalId })).toEqual({ principalId: member.principalId, revokedDevices: 1, revokedPasskeys: 0 });
+    expect((await call(member, 'people.list')).status).toBe(401);
+    expect(z.array(z.object({ deviceId: z.string(), revokedAt: z.string().nullable() })).parse(await value(owner, 'devices.list')).find((device) => device.deviceId === member.deviceId)?.revokedAt).toEqual(expect.any(String));
+    expect(PeopleSchema.parse(await value(owner, 'people.list'))).toContainEqual(expect.objectContaining({ principalId: member.principalId, status: 'removed' }));
+    expect((await call(admin, 'people.remove', { principalId: member.principalId })).text).toContain('No such person is on this account');
+    expect(await audit()).toEqual([['person.remove', admin.principalId, member.principalId]]);
+  });
+
+  it('lets a Lead manage members below Admin, an Admin only once joined, and lists Owners as the project\'s Leads', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const project = `Saved inspection ${projectId}`;
+    const [admin, lead, viewer, outsider] = await Promise.all([person('admin'), person('member'), person('member'), person('member')]);
+    const audit = await auditFrom();
+    const member = (principalId: string, roleId: string) => ({ projectId, principalId, roleId });
+
+    await value(owner, 'projects.members.add', member(lead.principalId, 'lead'));
+    expect((await call(admin, 'projects.members.add', member(outsider.principalId, 'viewer'))).text).toContain(`a member of ${project}: join it first`);
+    expect(await call(viewer, 'projects.members.join', { projectId })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect((await call(owner, 'projects.members.join', { projectId })).text).toContain('Owners lead every project without joining');
+    expect(await value(admin, 'projects.members.join', { projectId })).toMatchObject({ principalId: admin.principalId, roleId: 'lead', joinedVia: 'join' });
+    expect(await value(lead, 'projects.members.add', member(viewer.principalId, 'viewer'))).toMatchObject({ principalId: viewer.principalId, roleId: 'viewer', role: 'Viewer', joinedVia: 'direct', addedBy: lead.principalId });
+    expect((await call(lead, 'projects.members.add', member(viewer.principalId, 'engineer'))).text).toContain('is already in');
+    expect((await call(viewer, 'projects.members.add', member(outsider.principalId, 'viewer'))).text).toContain(`Your project role in ${project} (Viewer) can't manage members`);
+    expect((await call(lead, 'projects.members.setRole', member(admin.principalId, 'engineer'))).text).toContain('is an Admin: a Lead can\'t change an Admin');
+    expect((await call(lead, 'projects.members.add', member(env.ACCOUNT_ID, 'viewer'))).text).toContain('is an Owner: only an Owner');
+    expect((await call(owner, 'projects.members.add', member(env.ACCOUNT_ID, 'viewer'))).text).toContain('is an Owner: Owners lead every project');
+    expect(await value(admin, 'projects.members.setRole', member(viewer.principalId, 'engineer'))).toMatchObject({ roleId: 'engineer', role: 'Engineer' });
+    expect((await call(outsider, 'projects.members.list', { projectId })).text).toContain('Project does not belong to this account');
+
+    const listed = z.array(z.object({ principalId: z.string(), roleId: z.string(), joinedVia: z.string() })).parse(await value(viewer, 'projects.members.list', { projectId }));
+    expect(listed[0]).toEqual({ principalId: env.ACCOUNT_ID, roleId: 'lead', joinedVia: 'owner' });
+    expect(listed.slice(1).map((entry) => [entry.principalId, entry.roleId, entry.joinedVia]).sort()).toEqual([
+      [lead.principalId, 'lead', 'direct'], [admin.principalId, 'lead', 'join'], [viewer.principalId, 'engineer', 'direct'],
+    ].sort());
+
+    expect(await value(lead, 'projects.members.remove', { projectId, principalId: viewer.principalId })).toEqual({ projectId, principalId: viewer.principalId });
+    expect((await call(lead, 'projects.members.remove', { projectId, principalId: viewer.principalId })).text).toContain(`isn’t a member of ${project}`);
+    expect(await audit()).toEqual([
+      ['project.member.add', env.ACCOUNT_ID, lead.principalId],
+      ['project.member.join', admin.principalId, admin.principalId],
+      ['project.member.add', lead.principalId, viewer.principalId],
+      ['project.member.role', admin.principalId, viewer.principalId],
+      ['project.member.remove', lead.principalId, viewer.principalId],
+    ]);
+  });
+
+  it('lets Owners and Admins edit project roles, keeping Lead fixed, the defaults undeletable, and a custom role while anyone holds it', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin');
+    const member = await person('member');
+    const audit = await auditFrom();
+    const reviewer = { name: 'Reviewer', description: 'Reviews and posts', allowed: ['phase.review', 'chatter.post'] };
+    expect(await call(member, 'projectRoles.create', reviewer)).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t edit project roles') });
+    const created = z.object({ roleId: z.string(), custom: z.boolean(), holders: z.number() }).parse(await value(admin, 'projectRoles.create', reviewer));
+    expect(created).toEqual({ roleId: expect.stringMatching(/^custom-/u), custom: true, holders: 0 });
+    expect((await call(admin, 'projectRoles.create', { ...reviewer, name: 'reviewer' })).text).toContain('A project role named reviewer already exists');
+    expect((await call(admin, 'projectRoles.create', { ...reviewer, name: 'Deployer', allowed: ['deploy.everything'] })).text).toContain('Unknown project actions: deploy.everything');
+    expect((await call(admin, 'projectRoles.update', { roleId: 'lead', ...reviewer, name: 'Lead' })).text).toContain('Lead is fixed');
+    expect(await value(admin, 'projectRoles.update', { roleId: 'engineer', name: 'Engineer', description: 'Builds', allowed: ['phase.code'] })).toMatchObject({ roleId: 'engineer', custom: false, allowed: ['phase.code'] });
+
+    await value(owner, 'projects.members.add', { projectId, principalId: member.principalId, roleId: created.roleId });
+    expect((await call(admin, 'projectRoles.delete', { roleId: created.roleId })).text).toContain('Reviewer is held by 1 member: give them another project role first');
+    expect((await call(admin, 'projectRoles.delete', { roleId: 'viewer' })).text).toContain('The default project roles can');
+    expect(z.array(z.object({ roleId: z.string(), holders: z.number() })).parse(await value(member, 'projectRoles.list')).find((role) => role.roleId === created.roleId)).toEqual({ roleId: created.roleId, holders: 1 });
+    await value(owner, 'projects.members.setRole', { projectId, principalId: member.principalId, roleId: 'viewer' });
+    expect(await value(admin, 'projectRoles.delete', { roleId: created.roleId })).toEqual({ roleId: created.roleId });
+
+    expect(await audit()).toEqual([
+      ['project-role.create', admin.principalId, null],
+      ['project-role.update', admin.principalId, null],
+      ['project.member.add', env.ACCOUNT_ID, member.principalId],
+      ['project.member.role', env.ACCOUNT_ID, member.principalId],
+      ['project-role.delete', admin.principalId, null],
+    ]);
+  });
+
+  it('allows email domains for Owners and Admins, refusing public providers, duplicates and non-domains', async () => {
+    const owner = await account(capabilities);
+    const admin = await person('admin');
+    const member = await person('member');
+    const audit = await auditFrom();
+    expect(await value(owner, 'team.domains.list')).toEqual([]);
+    expect(await value(admin, 'team.domains.add', { domain: '@Studio.Crumbco.example' })).toMatchObject({ domain: 'studio.crumbco.example', addedBy: admin.principalId });
+    expect((await call(owner, 'team.domains.add', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is already allowed');
+    expect((await call(admin, 'team.domains.add', { domain: 'gmail.com' })).text).toContain('@gmail.com is a public email provider');
+    expect((await call(admin, 'team.domains.add', { domain: 'not a domain' })).text).toContain('use the part after the @');
+    expect(await call(member, 'team.domains.add', { domain: 'other.example' })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect(await value(member, 'team.domains.list')).toMatchObject([{ domain: 'studio.crumbco.example' }]);
+    expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example' });
+    expect((await call(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is not an allowed domain');
+    expect(await audit()).toEqual([['domain.add', admin.principalId, null], ['domain.remove', env.ACCOUNT_ID, null]]);
+  });
+
+  it('refuses an Owner\'s API client team changes without account.admin', async () => {
+    const client = await account(['rpc.read', 'rpc.write'], 'client');
+    expect(await call(client, 'team.domains.add', { domain: 'studio.crumbco.example' })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'team.domains.add requires account-scoped account.admin' } }) });
   });
 });
