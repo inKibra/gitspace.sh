@@ -59,11 +59,9 @@ export const deploymentStatusFixture: DeploymentStatusView = {
     artifacts: {
       worker: { key: 'releases/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0/worker.mjs', hash: `sha256:${'1'.repeat(64)}`, size: 1024 },
       machine: { key: 'releases/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0/machine.js', hash: `sha256:${'2'.repeat(64)}`, size: 2048 },
-      omp: { key: 'releases/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0/omp.js', hash: `sha256:${'4'.repeat(64)}`, size: 8192 },
       frontend: { key: 'releases/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0/frontend', hash: `sha256:${'3'.repeat(64)}`, size: 4096 },
     },
-    omp: { upstreamVersion: '18.1.10', bunVersion: '1.4.0', packages: { '@oh-my-pi/pi-coding-agent': '18.1.10' }, patches: [] },
-    status: { worker: 'applied', frontend: 'applied', machines: { studio: 'applied' }, omps: { studio: 'applied' } },
+    status: { worker: 'applied', frontend: 'applied', machines: { studio: 'applied' } },
     error: null,
   }],
   launch: {

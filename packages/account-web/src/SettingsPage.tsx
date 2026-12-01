@@ -1046,7 +1046,6 @@ function RunningBadge({ sha, generation }: { sha: string | null; generation: str
 }
 function ReleaseRow({ release, desired, index }: { release: ReleaseRecordView; desired: boolean; index?: number }) {
   const machines = machineRollup(release);
-  const omp = ompRollup(release);
   return <Card size="compact" index={index}>
     <CardHeader>
       <CardTitle>{release.label}{desired ? <Badge color="blue">Desired</Badge> : null}</CardTitle>
@@ -1057,7 +1056,6 @@ function ReleaseRow({ release, desired, index }: { release: ReleaseRecordView; d
     <CardFooter>
       {release.artifacts.worker ? <Badge variant="dot" color={RELEASE_STATUS_COLOR[release.status.worker]}>{RELEASE_TARGET_LABEL.worker} · {release.status.worker}</Badge> : null}
       {release.artifacts.machine ? <Badge variant="dot" color={RELEASE_STATUS_COLOR[machines.status]}>{machines.text}</Badge> : null}
-      {release.artifacts.omp ? <Badge variant="dot" color={RELEASE_STATUS_COLOR[omp.status]}>{omp.text} · {release.omp?.upstreamVersion ?? 'unknown'}</Badge> : null}
       {release.artifacts.frontend ? <Badge variant="dot" color={RELEASE_STATUS_COLOR[release.status.frontend]}>{RELEASE_TARGET_LABEL.frontend} · {release.status.frontend}</Badge> : null}
     </CardFooter>
   </Card>;

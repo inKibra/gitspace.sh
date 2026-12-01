@@ -97,6 +97,43 @@ describe('release sources migration', () => {
   });
 });
 
+describe('releases recorded with the OMP runtime', () => {
+  it('reads a stored release without its OMP fields, rewrites it without them, and drops the OMP selection columns', async () => {
+    const sha = 'e'.repeat(40);
+    const omp = { key: `releases/${sha}/omp.manifest.json`, hash: HASH, size: 512 };
+    const legacy = {
+      ...stageInput(sha), builtBy: 'desktop', createdAt: '2026-09-01T00:00:00.000Z', error: null,
+      artifacts: { ...stageInput(sha).artifacts, omp },
+      omp: { upstreamVersion: '18.2.11', bunVersion: '1.3.0', packages: {}, patches: [] },
+      status: { worker: 'pending', frontend: 'applied', machines: { home: 'applied' }, omps: { home: 'applied' } },
+    };
+    await runInDurableObject(env.TENANT_RELEASES.getByName(`omp-${crypto.randomUUID()}`), async (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE release_selection; DROP TABLE machines');
+      state.storage.sql.exec('CREATE TABLE release_selection (id INTEGER PRIMARY KEY CHECK (id = 1), worker_sha TEXT, machine_sha TEXT, omp_sha TEXT, frontend_sha TEXT, updated_at TEXT NOT NULL)');
+      state.storage.sql.exec('CREATE TABLE machines (machine_id TEXT PRIMARY KEY, sha TEXT, omp_sha TEXT, generation TEXT, updated_at TEXT NOT NULL)');
+      state.storage.sql.exec('INSERT INTO release_selection VALUES (1, ?, ?, ?, ?, ?)', sha, sha, sha, sha, legacy.createdAt);
+      state.storage.sql.exec('INSERT INTO machines VALUES (?, ?, ?, ?, ?)', 'home', sha, sha, 'generation-a', legacy.createdAt);
+      state.storage.sql.exec('INSERT INTO releases(sha, created_at, record_json) VALUES (?, ?, ?)', sha, legacy.createdAt, JSON.stringify(legacy));
+      // A new instance runs the constructor over what an older release stored.
+      const releases = new TenantReleasesDO(state, env);
+      const columns = (table: string) => state.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().map(column => column.name);
+      expect(columns('release_selection')).toEqual(['id', 'worker_sha', 'machine_sha', 'frontend_sha', 'updated_at']);
+      expect(columns('machines')).toEqual(['machine_id', 'sha', 'generation', 'updated_at']);
+      expect(state.storage.sql.exec('SELECT machine_sha, frontend_sha FROM release_selection').toArray()).toEqual([{ machine_sha: sha, frontend_sha: sha }]);
+
+      const read = await releases.setWorkerStatus(sha, { status: 'failed', error: 'upload refused', startupTimeMs: null });
+      expect(read?.artifacts).toEqual(stageInput(sha).artifacts);
+      expect(read?.status).toEqual({ worker: 'failed', frontend: 'applied', machines: { home: 'applied' } });
+      expect(read).not.toHaveProperty('omp');
+      const stored: unknown = JSON.parse(state.storage.sql.exec<{ record_json: string }>('SELECT record_json FROM releases WHERE sha = ?', sha).one().record_json);
+      expect(stored).not.toHaveProperty('omp');
+      expect(stored).toMatchObject({ error: 'upload refused' });
+      expect(stored).toHaveProperty('artifacts', stageInput(sha).artifacts);
+      expect(stored).toHaveProperty('status', { worker: 'failed', frontend: 'applied', machines: { home: 'applied' } });
+    });
+  });
+});
+
 async function tenant() {
   const userId = env.ACCOUNT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
@@ -328,17 +365,6 @@ describe('tenant releases', () => {
     expect(deploymentStatusSchema.parse(await control('deploy.status', {})).launch).toMatchObject({ status: 'failed', error: 'Discarded: no machine was reporting this launch.' });
     await control('deploy.launchProgress', { ...running, phase: 'build', message: 'building frontend', updatedAt: new Date(Date.now() + 60_000).toISOString() });
     expect(deploymentStatusSchema.parse(await control('deploy.status', {})).launch).toMatchObject({ status: 'running', phase: 'build' });
-  });
-
-  it('rejects retired OMP staging, activation, and acknowledgements without changing the release', async () => {
-    const { control } = await tenant();
-    const input = stageInput('retired-target');
-    await control('deploy.stage', input);
-    const before = await control('deploy.status', {});
-    await expect(control('deploy.stage', { ...input, omp: null })).rejects.toThrow();
-    await expect(control('deploy.stage', { ...input, artifacts: { ...input.artifacts, omp: input.artifacts.machine } })).rejects.toThrow();
-    await expect(control('deploy.launch', { sha: input.sha, targets: ['omp'] })).rejects.toThrow();
-    expect(await control('deploy.status', {})).toEqual(before);
   });
 
   it('does not let a compatible machine-only rebuild certify retained legacy Worker and frontend artifacts', async () => {

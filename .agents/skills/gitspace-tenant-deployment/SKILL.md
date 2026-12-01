@@ -16,7 +16,7 @@ GitSpace can build itself from a workspace and launch the result into the accoun
 
 ## Choose the targets
 
-The release targets are `worker`, `frontend`, and `machine`. Pi inference is part of `worker`; historical OMP release records are not active launch targets. Inspect the complete selected checkout, including pending changes, rather than assuming a build contains only the latest fix.
+The release targets are `worker`, `frontend`, and `machine`. Pi inference is part of `worker`. Inspect the complete selected checkout, including pending changes, rather than assuming a build contains only the latest fix.
 
 - Frontend-only changes can target `frontend`; machine implementation changes can target `machine` when their contracts remain compatible.
 - A `machine` release replaces the complete machine application, including host activation code. Its temporary updater drains the old application, checkpoints state, starts and checks the replacement, then exits. Failed activation restores the predecessor. Expect a short disconnect.
@@ -48,7 +48,7 @@ Use the authenticated browser if no suitable API integration is available. Do no
 
 1. Record the `launchId`, source `workspaceId`, build `machineId`, targets, and resulting release `sha`. Follow that launch, not another concurrent launch on a different machine.
 2. Inspect build/launch failures and per-target release status. An accepted request or uploaded bundle does not prove activation.
-3. Compare `desired` selections with `current` worker and fleet machine state, plus `thisMachine` state. Account for each active target independently. Historical `ompSha` and `ompDraining` fields are not activation gates. Report machines still converging rather than declaring fleet-wide success.
+3. Compare `desired` selections with `current` worker and fleet machine state, plus `thisMachine` state. Account for each active target independently. Report machines still converging rather than declaring fleet-wide success.
    Machine status must follow the committed complete host, not just the first machine child started during an old-host upgrade. The updater must finish before the release counts as applied.
 4. For frontend changes, verify the served build and reload the browser after activation. Reloading unchanged assets does not fix a wire mismatch. Exercise the changed behavior on the deployed surface.
 5. Report the tenant, source workspace, release SHA, selected targets, observed activation result, and remaining convergence or failure. Distinguish locally verified code from deployed code.

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { publishDistribution } from '../src/release.js';
 import { createDefaultNativeArtifact } from '../src/default-native.js';
+import { executableArtifactManifestSchema, executableManifestBytes } from '../src/executable-manifest.js';
 import { distributionManifestSchema } from '../src/distribution.js';
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -189,15 +190,16 @@ test('publishes the verified native follower graph before making the distributio
   const executable = {
     version: 1, target: 'machine', inferenceVersion: 1, entrypoint: 'machine.js',
     compatibility: { platform: 'linux', arch: 'x64', bunVersion: '1.4.0', protocolVersion: 1, nativeAbi: { platform: 'linux', arch: 'x64', minimumVersion: '2.35' } },
-    treeHash: hash, files: [{ path: 'machine.js', hash, size: bytes.byteLength, mode: 420, chunks: [{ key: `objects/sha256/${hash.slice(7)}`, hash, size: bytes.byteLength }] }], omp: null,
+    treeHash: hash, files: [{ path: 'machine.js', hash, size: bytes.byteLength, mode: 420, chunks: [{ key: `objects/sha256/${hash.slice(7)}`, hash, size: bytes.byteLength }] }],
   };
   const native = createDefaultNativeArtifact(commit, 'publisher-fixture', 'linux-x64', executable);
+  const executableBytes = Buffer.from(executableManifestBytes(executableArtifactManifestSchema.parse(executable)));
   const provenance = Buffer.from(JSON.stringify({ sourceRevision: commit, platform: 'linux-x64', machine: { treeHash: hash } }));
   const manifest = distributionManifestSchema.parse({ ...JSON.parse(f.manifestBytes.toString('utf8')), machine: native, provenance: { sha256: createHash('sha256').update(provenance).digest('hex'), size: provenance.byteLength } });
   const manifestBytes = Buffer.from(JSON.stringify(manifest));
   await mkdir(join(f.directory, 'machine/objects/sha256'), { recursive: true });
   await Promise.all([
-    writeFile(join(f.directory, 'machine/manifest.json'), JSON.stringify(executable)),
+    writeFile(join(f.directory, 'machine/manifest.json'), executableBytes),
     writeFile(join(f.directory, `machine/objects/sha256/${hash.slice(7)}`), bytes),
     writeFile(join(f.directory, 'native-default.json'), JSON.stringify(native)),
     writeFile(join(f.directory, 'provenance.json'), provenance),
@@ -206,7 +208,7 @@ test('publishes the verified native follower graph before making the distributio
   ]);
   await publishDistribution(f.directory, false, { client: f.client, bucket: 'fixture' });
   expect(f.objects.get(native.chunks[0]!.key)).toEqual(bytes);
-  expect(f.objects.get(native.artifact.key)).toEqual(Buffer.from(JSON.stringify(executable)));
+  expect(f.objects.get(native.artifact.key)).toEqual(executableBytes);
   expect(f.objects.has(`distribution/v1/generations/${hash.slice(7)}.json`)).toBe(true);
   expect(f.mutations.at(-1)).toBe(`${f.prefix}manifest.json`);
   f.mutations.length = 0;

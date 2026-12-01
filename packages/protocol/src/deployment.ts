@@ -104,15 +104,6 @@ export const workerReleaseMetadataSchema = z.object({
   }
 });
 
-/** Reproducibility envelope for the account-owned OMP pin and patch set. */
-export const ompReleaseMetadataSchema = z.object({
-  upstreamVersion: z.string().min(1).max(80),
-  bunVersion: z.string().min(1).max(80),
-  packages: z.record(z.string(), z.string().min(1).max(160)),
-  patches: z.array(z.object({ path: z.string().min(1).max(512), hash: hashSchema })).max(64),
-});
-export type OmpReleaseMetadata = z.infer<typeof ompReleaseMetadataSchema>;
-
 const executableFilePathSchema = z.string().min(1).max(2_048).refine(
   (path) => !/[\\:\0]/u.test(path) && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..'),
   'Executable artifact paths must be relative POSIX paths without traversal',
@@ -129,13 +120,13 @@ export const nativeAbiSchema = z.object({
 }).strict();
 export type NativeAbi = z.infer<typeof nativeAbiSchema>;
 
-/** Authenticated host-specific payload: complete machine files or an OMP runtime recipe. */
+/** Authenticated host-specific payload: the complete machine files. */
 export const executableArtifactManifestSchema = z.object({
   version: z.literal(1),
-  target: z.enum(['machine', 'omp']),
+  target: z.literal('machine'),
   /** Absent on legacy artifacts, which cannot execute profile-managed inference. */
   inferenceVersion: z.literal(1).optional(),
-  entrypoint: z.enum(['machine.js', 'omp.js']),
+  entrypoint: z.literal('machine.js'),
   compatibility: z.object({
     platform: z.enum(['linux', 'darwin', 'win32']),
     arch: z.enum(['x64', 'arm64']),
@@ -156,7 +147,6 @@ export const executableArtifactManifestSchema = z.object({
       size: z.number().int().nonnegative().max(EXECUTABLE_CHUNK_BYTES),
     })).min(1),
   })).min(1),
-  omp: ompReleaseMetadataSchema.nullable(),
 }).superRefine((manifest, context) => {
   const paths = new Set<string>();
   for (const file of manifest.files) {
@@ -175,14 +165,8 @@ export const executableArtifactManifestSchema = z.object({
       }
     }
   }
-  if (manifest.entrypoint !== `${manifest.target}.js` || !paths.has(manifest.entrypoint)) {
+  if (!paths.has(manifest.entrypoint)) {
     context.addIssue({ code: 'custom', message: 'Executable manifest must contain its target entrypoint' });
-  }
-  if (manifest.target === 'omp' ? manifest.omp === null : manifest.omp !== null) {
-    context.addIssue({ code: 'custom', message: 'Only OMP executable manifests contain OMP metadata' });
-  }
-  if (manifest.omp && manifest.omp.bunVersion !== manifest.compatibility.bunVersion) {
-    context.addIssue({ code: 'custom', message: 'OMP metadata and executable Bun versions differ' });
   }
 });
 export type ExecutableArtifactManifest = z.infer<typeof executableArtifactManifestSchema>;
@@ -230,21 +214,16 @@ export const releaseRecordSchema = z.object({
   artifacts: z.object({
     worker: releaseArtifactSchema.nullable(),
     machine: releaseArtifactSchema.nullable(),
-    /** Read-only history from releases built before the cloud runtime cutover. */
-    omp: releaseArtifactSchema.nullable().optional(),
     frontend: releaseArtifactSchema.nullable(),
     /** The portable machine release built with the machine (`portable.manifest.json`, see `machine-release`); absent
      * on releases built before it and from source trees that cannot build one. */
     portable: releaseArtifactSchema.optional(),
   }),
   worker: workerReleaseMetadataSchema.nullable(),
-  /** Read-only history; new releases cannot stage an OMP runtime. */
-  omp: ompReleaseMetadataSchema.nullable().optional(),
   status: z.object({
     worker: releaseStatusSchema,
     frontend: releaseStatusSchema,
     machines: z.record(idSchema, releaseStatusSchema),
-    omps: z.record(idSchema, releaseStatusSchema).optional(),
   }),
   /** Why the release itself failed (staging, the Worker); a machine's failure is its own, in `machineErrors`. */
   error: z.string().max(4_096).nullable(),
@@ -273,7 +252,7 @@ export function workerStartupWarning(startupTimeMs: number | null): string | nul
 }
 
 export const stageReleaseInputSchema = releaseRecordSchema.pick({ sha: true, label: true, source: true, worker: true, inferenceVersion: true }).extend({
-  artifacts: releaseRecordSchema.shape.artifacts.omit({ omp: true }).strict(),
+  artifacts: releaseRecordSchema.shape.artifacts.strict(),
 }).strict();
 export type StageReleaseInput = z.infer<typeof stageReleaseInputSchema>;
 

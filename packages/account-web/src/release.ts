@@ -55,11 +55,6 @@ export function machineRollup(record: ReleaseRecordView): { status: ReleaseStatu
   return fleetRollup('Machines', Object.values(record.status.machines));
 }
 
-/** Historical OMP outcomes are never part of active release convergence. */
-export function ompRollup(record: ReleaseRecordView): { status: ReleaseStatus; text: string } {
-  return fleetRollup('OMP (historical)', Object.values(record.status.omps ?? {}));
-}
-
 /**
  * Whether the fleet is still moving toward `desired`: a launched target has
  * not applied yet, or a current fleet member that reported in still runs another

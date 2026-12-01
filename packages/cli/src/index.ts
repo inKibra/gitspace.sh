@@ -137,7 +137,7 @@ function gitLfsStatus(): string | null {
 }
 function requireSystemTools(): void {
   const missing = ['git', 'ssh', 'ssh-agent', 'ssh-add', 'ssh-keygen'].filter(tool => !Bun.which(tool));
-  if (missing.length) throw new Error(`Install Git and the OpenSSH client before linking this machine. Missing: ${missing.join(', ')}. Bun and OMP are included by GitSpace.`);
+  if (missing.length) throw new Error(`Install Git and the OpenSSH client before linking this machine. Missing: ${missing.join(', ')}. Bun is included by GitSpace.`);
   const lfs = gitLfsStatus();
   if (lfs) throw new Error(lfs);
 }
@@ -460,7 +460,6 @@ program.command('doctor').description('Check this machine installation and accou
     checks.push(['bun', existsSync(bun) ? 'ok' : 'fail', bun]);
     const native = join(await selectedMachineRoot(selection.path), 'machine-native.json');
     checks.push(['native selection', existsSync(native) ? 'ok' : 'warn', existsSync(native) ? native : 'Legacy bootstrap: recover the tenant machine from source before upgrading its host']);
-    checks.push(['omp', existsSync(join(selection.path, 'omp', 'omp.js')) ? 'ok' : 'fail', 'Account-managed packaged OMP']);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     checks.push(['runtime', 'warn', 'Not installed yet; machine setup/start downloads it']);

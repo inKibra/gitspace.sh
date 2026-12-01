@@ -105,6 +105,13 @@ export async function* readExecutableFile(path: string): AsyncGenerator<Uint8Arr
   }
 }
 
+/** The bytes a release publishes for `manifest`. Machines on releases built before the OMP runtime was removed from
+ * the schema (v0.2.0-rc.81 and earlier) require an `omp` key (null) when they parse a release's manifest to follow it;
+ * the current schema strips it. */
+export function executableManifestBytes(manifest: ExecutableArtifactManifest): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ ...manifest, omp: null }));
+}
+
 export async function createExecutableArtifactManifest(
   path: string,
   target: 'machine',
@@ -138,9 +145,8 @@ export async function createExecutableArtifactManifest(
     compatibility: { ...executableArtifactCompatibility(), ...(nativeAbi ? { nativeAbi } : {}) },
     treeHash: `sha256:${tree.digest('hex')}`,
     files,
-    omp: null,
   });
-  const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const bytes = executableManifestBytes(manifest);
   await writeFile(executableManifestPath(path), bytes);
   return { manifest, manifestHash: sha256(bytes) };
 }

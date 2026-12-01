@@ -98,7 +98,7 @@ describe('replacement environment host routes', () => {
     expect(await (await fetch(`${environment.hostUrl}/index.html`)).text()).toBe('<html>release 1</html>');
   });
 
-  it('rejects retired release targets without changing the running machine', async () => {
+  it('rejects a target the host does not run without changing the running machine', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-environment-machine-'));
     roots.push(root);
     const environment = new ReplacementEnvironment({
@@ -132,13 +132,13 @@ describe('replacement environment host routes', () => {
     expect(environment.status()).toMatchObject({ machineHash: hash, machineReleaseSha: 'machine-rel-1' });
 
     for (const request of [
-      { target: 'omp', applies: ['machine'] },
-      { target: 'machine', applies: ['machine', 'omp'] },
+      { target: 'worker', applies: ['machine'] },
+      { target: 'machine', applies: ['machine', 'worker'] },
     ]) {
       const rejected = await fetch(`${environment.hostUrl}/__environment/launch`, {
         method: 'POST',
         headers: { authorization: 'Bearer control-token', 'content-type': 'application/json' },
-        body: JSON.stringify({ entrypoint: 'machine-daemon', ...request, path: candidate, hash, sha: 'omp-rel-2' }),
+        body: JSON.stringify({ entrypoint: 'machine-daemon', ...request, path: candidate, hash, sha: 'worker-rel-2' }),
       });
       expect(rejected.status).toBe(400);
       expect(environment.status()).toMatchObject({
@@ -209,10 +209,10 @@ describe('replacement environment host routes', () => {
       machineHash: null,
       lastLaunch: { sha: null, target: 'frontend', status: 'applied' },
     });
-    const rejectedOmp = await fetch(`${environment.hostUrl}/__environment/channel`, {
-      method: 'POST', headers, body: JSON.stringify({ target: 'omp' }),
+    const rejectedWorker = await fetch(`${environment.hostUrl}/__environment/channel`, {
+      method: 'POST', headers, body: JSON.stringify({ target: 'worker' }),
     });
-    expect(rejectedOmp.status).toBe(400);
+    expect(rejectedWorker.status).toBe(400);
   });
 
   it('restarts identical machine bytes with channel identity and no inherited custom release or storage key', async () => {

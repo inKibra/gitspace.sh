@@ -121,7 +121,6 @@ function migrateReleaseSources(storage: DurableObjectStorage): void {
 export class TenantReleasesDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // Keep legacy OMP columns as history; active selection and acknowledgements never read or write them.
     ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS releases (
         sha TEXT PRIMARY KEY,
@@ -132,14 +131,12 @@ export class TenantReleasesDO extends BudgetedDurableObject {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         worker_sha TEXT,
         machine_sha TEXT,
-        omp_sha TEXT,
         frontend_sha TEXT,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS machines (
         machine_id TEXT PRIMARY KEY,
         sha TEXT,
-        omp_sha TEXT,
         generation TEXT,
         updated_at TEXT NOT NULL
       );
@@ -162,6 +159,12 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       );
       DROP TABLE IF EXISTS latest_revert;
     `);
+    // Selections and machine acknowledgements recorded before the cloud runtime cutover carried an OMP release.
+    for (const table of ['release_selection', 'machines']) {
+      if (ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(column => column.name === 'omp_sha')) {
+        ctx.storage.sql.exec(`ALTER TABLE ${table} DROP COLUMN omp_sha`);
+      }
+    }
     migrateReleaseSources(ctx.storage);
     this.certifyOwnLaunch(WORKER_VERSION ?? null);
     this.announceVersion(WORKER_VERSION ?? null);
@@ -330,12 +333,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       artifacts: {
         worker: input.artifacts.worker ?? previous?.artifacts.worker ?? null,
         machine: input.artifacts.machine ?? previous?.artifacts.machine ?? null,
-        ...(previous?.artifacts.omp === undefined ? {} : { omp: previous.artifacts.omp }),
         frontend: input.artifacts.frontend ?? previous?.artifacts.frontend ?? null,
         portable: input.artifacts.portable ?? previous?.artifacts.portable,
       },
       worker: input.worker ?? previous?.worker ?? null,
-      ...(previous?.omp === undefined ? {} : { omp: previous.omp }),
       builtBy: previous?.builtBy ?? builtBy,
       createdAt: previous?.createdAt ?? new Date().toISOString(),
       status: previous?.status ?? { worker: 'pending', frontend: 'pending', machines: {} },

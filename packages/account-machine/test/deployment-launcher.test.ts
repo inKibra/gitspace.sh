@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildWorkspaceTarget, DeploymentLauncher, deploymentSource } from '../src/deployment-launcher.js';
 import { ExecutorJournal, type LocalAttachment } from '@gitspace/runtime-machine';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
-import { releaseRecordSchema, releaseTargetSchema, type DeploymentStatus, type LaunchProgress, type ReleaseRecord } from '@gitspace/protocol';
+import { releaseRecordSchema, type DeploymentStatus, type LaunchProgress, type ReleaseRecord } from '@gitspace/protocol';
 
 /** The account's deployment status, holding `releases`. */
 function accountStatus(releases: ReleaseRecord[]): DeploymentStatus {
@@ -43,11 +43,6 @@ describe('workspace release pipeline', () => {
     expect(await readFile(join(next.path, 'index.html'), 'utf8')).toBe('edited source page');
     expect(next.hash).not.toBe(first.hash);
   });
-
-  it('rejects a retired OMP target at the release input boundary', () => {
-    expect(() => releaseTargetSchema.parse('omp')).toThrow();
-  });
-
 });
 
 describe('canonical cache deployment sources', () => {

@@ -1,7 +1,7 @@
 import type { DeploymentStatusView } from '@gitspace/protocol';
 import { describe, expect, it } from 'vitest';
 import { deploymentStatusFixture } from './App.js';
-import { converging, machineConvergence, machineRollup, ompRollup } from './release.js';
+import { converging, machineConvergence, machineRollup } from './release.js';
 
 function splitReleaseStatus(): DeploymentStatusView {
   const record = deploymentStatusFixture.releases[0]!;
@@ -10,15 +10,15 @@ function splitReleaseStatus(): DeploymentStatusView {
     desired: { worker: null, frontend: null, machine: 'machine-release', updatedAt: record.createdAt },
     current: { worker: { sha: null, version: 'channel' }, machines: { home: { sha: 'machine-release', generation: 'generation-a' } } },
     releases: [
-      { ...record, sha: 'machine-release', status: { ...record.status, machines: { home: 'applied' }, omps: {} } },
-      { ...record, sha: 'omp-release', status: { ...record.status, machines: {}, omps: { home: 'failed' } } },
+      { ...record, sha: 'machine-release', status: { ...record.status, machines: { home: 'applied' } } },
+      { ...record, sha: 'other-release', status: { ...record.status, machines: {} } },
     ],
     launch: null,
   };
 }
 
 describe('independent target convergence', () => {
-  it('requires the selected complete machine generation and ignores historical OMP outcomes', () => {
+  it('requires the selected complete machine generation', () => {
     let status = splitReleaseStatus();
     expect(converging(status)).toBe(false);
     expect(machineConvergence(status)).toEqual({ applied: 1, total: 1 });
@@ -74,6 +74,5 @@ describe('independent target convergence', () => {
     expect(converging(status)).toBe(false);
     expect(machineConvergence(status)).toEqual({ applied: 1, total: 1 });
     expect(machineRollup(status.releases[0]!).status).toBe('pending');
-    expect(ompRollup(status.releases[1]!).status).toBe('failed');
   });
 });

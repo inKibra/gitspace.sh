@@ -2597,12 +2597,6 @@ export type SpacePlacementView = InputOf<typeof SpacePlacementViewCodec>;
 export const ReleaseStatusWireCodec = wire.enum(['pending', 'applied', 'failed', 'skipped']);
 export const ReleaseTargetWireCodec = wire.enum(['worker', 'machine', 'frontend']);
 export const ReleaseArtifactWireCodec = wire.object({ key: wire.string, hash: wire.string, size: wire.number });
-export const OmpReleaseMetadataWireCodec = wire.object({
-  upstreamVersion: wire.string,
-  bunVersion: wire.string,
-  packages: wire.record(wire.string),
-  patches: wire.array(wire.object({ path: wire.string, hash: wire.string })),
-});
 export const ReleaseSourceWireCodec = wire.union([
   wire.object({ kind: wire.literal('workspace'), workspaceId: wire.string, commit: wire.string, uncommittedFiles: wire.nullable(wire.number) }),
   wire.object({ kind: wire.literal('canonical'), repository: wire.string, branch: wire.nullable(wire.string), commit: wire.string }),
@@ -2622,9 +2616,8 @@ export const ReleaseRecordWireCodec = wire.object({
   builtBy: wire.string,
   createdAt: wire.string,
   inferenceVersion: wire.optional(wire.literal(1)),
-  artifacts: wire.object({ worker: wire.nullable(ReleaseArtifactWireCodec), machine: wire.nullable(ReleaseArtifactWireCodec), omp: wire.optional(wire.nullable(ReleaseArtifactWireCodec)), frontend: wire.nullable(ReleaseArtifactWireCodec), portable: wire.optional(ReleaseArtifactWireCodec) }),
-  omp: wire.optional(wire.nullable(OmpReleaseMetadataWireCodec)),
-  status: wire.object({ worker: ReleaseStatusWireCodec, frontend: ReleaseStatusWireCodec, machines: wire.record(ReleaseStatusWireCodec), omps: wire.optional(wire.record(ReleaseStatusWireCodec)) }),
+  artifacts: wire.object({ worker: wire.nullable(ReleaseArtifactWireCodec), machine: wire.nullable(ReleaseArtifactWireCodec), frontend: wire.nullable(ReleaseArtifactWireCodec), portable: wire.optional(ReleaseArtifactWireCodec) }),
+  status: wire.object({ worker: ReleaseStatusWireCodec, frontend: ReleaseStatusWireCodec, machines: wire.record(ReleaseStatusWireCodec) }),
   error: wire.nullable(wire.string),
   machineErrors: wire.optional(wire.record(wire.string)),
   machineLaunchedAt: wire.optional(wire.string),

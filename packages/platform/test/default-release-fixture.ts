@@ -19,7 +19,7 @@ export async function publishDefaultFixture(bucket: R2Bucket) {
   const artifact = await object(`${nativeRoot}manifest.json`, JSON.stringify({
     version: 1, target: 'machine', inferenceVersion: 1, entrypoint: 'machine.js',
     compatibility: { platform: 'linux', arch: 'x64', bunVersion: '1.4.0', protocolVersion: 1, nativeAbi: { platform: 'linux', arch: 'x64', minimumVersion: '2.35' } },
-    treeHash: generation, files: [{ path: 'machine.js', hash: generation, size: chunk.size, mode: 420, chunks: [{ key: `objects/sha256/${chunk.sha256}`, hash: generation, size: chunk.size }] }], omp: null,
+    treeHash: generation, files: [{ path: 'machine.js', hash: generation, size: chunk.size, mode: 420, chunks: [{ key: `objects/sha256/${chunk.sha256}`, hash: generation, size: chunk.size }] }],
   }));
   const image = `registry.example/tenant/default@sha256:${'d'.repeat(64)}`;
   const worker: WorkerModule = { name: 'worker.mjs', type: 'esm', content: new TextEncoder().encode('export default {};') };

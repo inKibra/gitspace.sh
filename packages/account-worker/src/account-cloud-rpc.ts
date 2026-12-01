@@ -266,7 +266,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, origin: strin
   // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
     desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, launch: status.launch, canonical: status.canonical,
-    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
+    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
     try { return ok(deploymentView(await readTenantDeployment(env, userId))); }
