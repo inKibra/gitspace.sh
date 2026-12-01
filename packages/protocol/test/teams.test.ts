@@ -7,6 +7,9 @@ import {
   HANDLE_SEED_WINDOW_MS,
   PROCEDURE_POLICY,
   PROCEDURE_STEP_UP,
+  BOT_MANAGED_PROCEDURES,
+  isBotManagedProcedure,
+  isGitSpaceProcedurePath,
   procedureStepUp,
   SECRET_RULE_POLICY,
   isProjectAction,
@@ -198,6 +201,20 @@ describe('procedure policy', () => {
     expect(procedureStepUp('secrets.rule.set', { scope: 'project', name: 'DEPLOY_KEY', change: { kind: 'rule' } })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     expect(procedureStepUp('project.restore', project)).toBeNull();
     expect(procedureStepUp('secrets.rule.get', { scope: 'team', name: 'SHARED' })).toBeNull();
+  });
+
+  it('lets a manager call only a bot’s own personal procedures for it, none of which spends a passkey', () => {
+    for (const path of Object.keys(BOT_MANAGED_PROCEDURES)) {
+      expect(isGitSpaceProcedurePath(path)).toBe(true);
+      if (!isGitSpaceProcedurePath(path)) continue;
+      expect(PROCEDURE_POLICY[path]).toEqual({});
+      expect(procedureStepUp(path, {})).toBeNull();
+    }
+    expect(isBotManagedProcedure('settings.update')).toBe(true);
+    expect(isBotManagedProcedure('github.person.token.set')).toBe(true);
+    for (const never of ['github.person.signIn', 'github.person.connect', 'personal.providers.login.start', 'devices.revoke', 'people.revoke', 'secrets.rule.set', 'mcp.grants.put']) {
+      expect(isBotManagedProcedure(never)).toBe(false);
+    }
   });
 });
 

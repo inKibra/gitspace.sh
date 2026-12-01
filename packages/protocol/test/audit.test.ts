@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { ACCOUNT_RPC_AUTHORITY } from '../src/account-rpc.js';
 import { gitspaceContract } from '../src/rpc-contract.js';
-import { PROCEDURE_AUDIT, auditEntry, auditGroup, auditSentence, isAuditAction, type AuditChange, type AuditNames } from '@gitspace/protocol/audit';
+import { PROCEDURE_AUDIT, auditEntry, auditGroup, auditSentence, isAuditAction, type AuditAction, type AuditChange, type AuditNames } from '@gitspace/protocol/audit';
 
 const names: AuditNames = {
   person: (id) => ({ maya: 'Maya Chen', theo: 'Theo Park', rina: 'Rina Ortiz' })[id] ?? id,
@@ -60,9 +60,32 @@ describe('auditSentence', () => {
       { actor: 'Maya Chen via Claude Code', text: 'Claimed the handle of a workspace in Crumb' }],
     ['a release', { actor: 'theo', action: 'workspace.handle.release', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: {} },
       { actor: 'Theo Park', text: 'Let go of the handle of a workspace in Crumb' }],
+    ['a bot created with its sponsor and roles', { actor: 'theo', action: 'bot.create', subject: 'release-bot', detail: { sponsor: 'theo', projects: ['crumb:engineer', 'ledger:engineer'] }, confirmedWith: 'cred-1' },
+      { actor: 'Theo Park', text: 'Created release-bot (sponsored by Theo Park) · Engineer in Crumb · Engineer in Ledger · confirmed with Theo Park’s passkey' }],
+    ['a bot taken over while blocked', { actor: 'maya', action: 'bot.reassign', subject: 'release-bot', detail: { from: null, to: 'maya' } },
+      { actor: 'Maya Chen', text: 'Took over release-bot as sponsor · its sign-ins work again' }],
+    ['a bot reassigned to someone else', { actor: 'maya', action: 'bot.reassign', subject: 'release-bot', detail: { from: 'theo', to: 'rina' } },
+      { actor: 'Maya Chen', text: 'Reassigned release-bot to Rina Ortiz as sponsor' }],
+    ['a bot blocked when its sponsor lost Admin', { actor: 'system', action: 'bot.block', subject: 'release-bot', detail: { from: 'theo', reason: 'lost Admin' } },
+      { actor: 'GitSpace', text: 'Blocked release-bot’s sign-ins: its sponsor Theo Park lost Admin' }],
+    ['a bot blocked when its sponsor left', { actor: 'system', action: 'bot.block', subject: 'release-bot', detail: { from: 'theo', reason: 'left' } },
+      { actor: 'GitSpace', text: 'Blocked release-bot’s sign-ins: its sponsor Theo Park left the team' }],
+    ['a client secret', { actor: 'theo', action: 'bot.client-secret.create', subject: 'release-bot', detail: { label: 'release-ci' } },
+      { actor: 'Theo Park', text: 'Created client secret release-ci for release-bot' }],
+    ['a sponsor approval', { actor: 'theo', action: 'secret.sponsor.approve', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
+      { actor: 'Theo Park', text: 'Approved release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
+    ['a sponsor denial', { actor: 'theo', action: 'secret.sponsor.deny', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
+      { actor: 'Theo Park', text: 'Denied release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);
+  });
+
+  it('files bots’ changes and sponsor approvals under the bot kind', () => {
+    const actions: readonly AuditAction[] = ['bot.create', 'bot.update', 'bot.reassign', 'bot.block', 'bot.client-secret.create', 'bot.client-secret.rotate', 'secret.sponsor.approve', 'secret.sponsor.deny'];
+    for (const action of actions) {
+      expect(auditGroup(action)).toBe('bot');
+    }
   });
 
   it('takes the project from a team change’s detail', () => {

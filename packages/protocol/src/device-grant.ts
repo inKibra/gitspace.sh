@@ -442,6 +442,13 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'project.delete',
   /** Confirm a change an MCP or API client asked for (`pending_confirmations`); target: the confirmation id. */
   'confirm.action',
+  /** Create a bot, which the creating Admin or Owner sponsors; target: its handle. */
+  'bot.create',
+  /** Create, widen or rotate a bot's client secret (narrowing and revoking need none); targets: the bot's principal
+   * id, the client secret's id. */
+  'bot.client-secret',
+  /** A sponsor approves one use of their bot's own secret, for one run; target: the sponsor request id. */
+  'secret.sponsor.approve',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;

@@ -7,7 +7,8 @@ import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace'
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { accountRoleName, isAccountRole } from './teams.js';
 
-/** The log's kinds. `agent` (per-person MCP grants) and `bot` have no actions until bots exist (TEAMS-DESIGN step 9, 10). */
+/** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
+ * changes and their sponsors' approvals (step 10). */
 export const AUDIT_GROUPS = ['team', 'prompt', 'comment', 'handle', 'phase', 'approval', 'resource', 'setting', 'agent', 'bot'] as const;
 export type AuditGroup = typeof AUDIT_GROUPS[number];
 const AUDIT_GROUP_SET: ReadonlySet<string> = new Set(AUDIT_GROUPS);
@@ -72,6 +73,17 @@ const DIRECT_ACTIONS = {
   'secret.shell.open': 'resource',
   'secret.shell.drop': 'resource',
   'secret.autofill': 'resource',
+  /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
+   * sponsor left or lost Admin. */
+  'bot.create': 'bot',
+  'bot.update': 'bot',
+  'bot.reassign': 'bot',
+  'bot.block': 'bot',
+  'bot.client-secret.create': 'bot',
+  'bot.client-secret.rotate': 'bot',
+  /** A sponsor's answer to their bot's request to use its own secret in one run. */
+  'secret.sponsor.approve': 'bot',
+  'secret.sponsor.deny': 'bot',
 } as const satisfies Readonly<Record<string, AuditGroup>>;
 export type DirectAuditAction = keyof typeof DIRECT_ACTIONS;
 
@@ -580,6 +592,23 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
     case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;
+    case 'bot.create': {
+      const projects = projectsOf(detail.projects);
+      said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;
+      namesProject = projects.length > 0;
+      break;
+    }
+    case 'bot.update': said = `Edited ${subject}`; break;
+    case 'bot.reassign': {
+      const to = text(detail, 'to');
+      said = `${to === entry.actor ? `Took over ${subject} as sponsor` : `Reassigned ${subject} to ${names.person(to)} as sponsor`}${text(detail, 'from') ? '' : ' · its sign-ins work again'}`;
+      break;
+    }
+    case 'bot.block': said = `Blocked ${possessive(subject)} sign-ins: its sponsor ${names.person(text(detail, 'from'))} ${text(detail, 'reason') === 'left' ? 'left the team' : 'lost Admin'}`; break;
+    case 'bot.client-secret.create': said = `Created client secret ${text(detail, 'label')} for ${subject}`; break;
+    case 'bot.client-secret.rotate': said = `Rotated ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
+    case 'secret.sponsor.approve': said = `Approved ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
     case 'handle.release': said = `Let go of ${possessive(subject)} handle of ${text(detail, 'workspace') || 'a workspace'}: removed from ${text(detail, 'removedFrom') === 'account' ? 'the team' : 'its project'}`; break;

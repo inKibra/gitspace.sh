@@ -55,6 +55,7 @@
     "./machine-release": "./src/machine-release.ts",
     "./workspace-repositories": "./src/workspace-repositories.ts",
     "./teams": "./src/teams.ts",
+    "./bots": "./src/bots.ts",
     "./confirmations": "./src/confirmations.ts",
     "./audit": "./src/audit.ts"
   },

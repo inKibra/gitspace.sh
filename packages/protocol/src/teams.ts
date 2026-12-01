@@ -729,6 +729,49 @@ export function isGitSpaceProcedurePath(path: string): path is GitSpaceProcedure
   return Object.hasOwn(POLICY_PATHS, path);
 }
 
+/** The procedures an Owner or Admin may call for a bot they manage (`whyManageBot`), from the bot's settings pages
+ * ("Settings for"): the call runs as the bot, with account role Member. Never for a bot: anything that spends a passkey,
+ * signing in to GitHub or a subscription as a human, devices and people. */
+export const BOT_MANAGED_PROCEDURES = {
+  'settings.get': true,
+  'settings.git.get': true,
+  'settings.update': true,
+  'personal.providers.list': true,
+  'personal.providers.account.disable': true,
+  'personal.providers.account.enable': true,
+  'personal.providers.account.remove': true,
+  'personal.providers.apiKey.set': true,
+  'personal.providers.usage': true,
+  'secrets.personal.list': true,
+  'secrets.personal.set': true,
+  'secrets.personal.delete': true,
+  'secrets.personal.rule.set': true,
+  'mcp.connections.list': true,
+  'mcp.connections.create': true,
+  'mcp.connections.update': true,
+  'mcp.connections.delete': true,
+  'mcp.connections.status': true,
+  'mcp.connections.signIn': true,
+  'mcp.composio.catalog': true,
+  'mcp.composio.authorize': true,
+  'mcp.composio.reconnect': true,
+  'mcp.composio.refresh': true,
+  'mcp.composio.tools': true,
+  'mcp.composio.updateTools': true,
+  'mcp.composio.disconnect': true,
+  'mcp.discover': true,
+  'skills.list': true,
+  'skills.update': true,
+  'github.person.get': true,
+  'github.person.token.set': true,
+  'github.person.disconnect': true,
+} as const satisfies Partial<Record<GitSpaceProcedurePath, true>>;
+const BOT_MANAGED_PATHS: Readonly<Record<string, true>> = BOT_MANAGED_PROCEDURES;
+/** Whether a manager may call `path` for a bot. */
+export function isBotManagedProcedure(path: string): boolean {
+  return Object.hasOwn(BOT_MANAGED_PATHS, path);
+}
+
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
 const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
