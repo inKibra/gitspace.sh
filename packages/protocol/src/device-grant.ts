@@ -12,7 +12,8 @@ import { createServerClock, sendSigned } from './server-clock.js';
  *   root key  ──signs──▶  invite (one-time, capabilities + scope + TTL)
  *   device key ──signs──▶ binding (invite id + device public key)
  *
- * An invite's issuer is the root key, a delegating device, or a passkey. A passkey's registration is signed by the
+ * An invite's issuer is the root key, a delegating device, a passkey, or a principal (a bot's client, signed by a
+ * browser and anchored on the principal). A passkey's registration is signed by the
  * browser that enrolled it, and the passkey signs an invite with a WebAuthn assertion over the invite's hash; both
  * travel inside the invite, so every verifier checks them offline (docs/PASSKEYS-DESIGN.md).
  *
@@ -114,9 +115,12 @@ export const signedPasskeyRegistrationSchema = z.object({
 });
 export type SignedPasskeyRegistration = z.infer<typeof signedPasskeyRegistrationSchema>;
 
-/** Who signed an invite: the root key, a device whose grant allows delegation, or a registered passkey. A passkey's
- * issuer carries its registration and the assertion's authenticator and client data; the invite's `signature` is the
- * assertion signature, base64url. */
+/** Who signed an invite: the root key, a device whose grant allows delegation, a registered passkey, or a principal's
+ * anchor. A passkey's issuer carries its registration and the assertion's authenticator and client data; the invite's
+ * `signature` is the assertion signature, base64url. A `principal` invite certifies a client that acts as that
+ * principal (a bot, TEAMS-DESIGN §10) and is anchored on the principal's registry row rather than on a device: its
+ * `signer` browser is judged as of the invite's `issuedAt`, so the signer's later revocation leaves the grant. The
+ * account verifier also requires the principal to be an active bot with a sponsor. */
 export const deviceInviteIssuerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('root') }),
   z.object({ kind: z.literal('device'), deviceId: z.uuid() }),
@@ -127,6 +131,7 @@ export const deviceInviteIssuerSchema = z.discriminatedUnion('kind', [
     authenticatorData: webAuthnAssertionSchema.shape.authenticatorData,
     clientDataJSON: webAuthnAssertionSchema.shape.clientDataJSON,
   }),
+  z.object({ kind: z.literal('principal'), principalId: idSchema, signer: z.object({ kind: z.literal('device'), deviceId: z.uuid() }) }),
 ]);
 export type DeviceInviteIssuer = z.infer<typeof deviceInviteIssuerSchema>;
 
@@ -357,6 +362,17 @@ export function verifyDeviceGrantRecord(record: DeviceGrantRecord, rootSigningPu
       if (!scopeContains(verifiedIssuer.scope, parsed.data.invite.invite.scope)) return null;
       if (!parsed.data.invite.invite.capabilities.every((capability) => deviceHasCapability(verifiedIssuer, capability))) return null;
       issuerKey = verifiedIssuer.signingPublicKey;
+    } else if (issuer.kind === 'principal') {
+      // Anchored on its principal, not on the signer: the signer is judged as of `issuedAt` (an account-wide browser
+      // that could delegate this grant then), so revoking it later leaves the grant. The grant can't delegate, since
+      // only the account verifier checks the principal it is anchored on.
+      const candidate = parsed.data.invite.invite;
+      const signerRecord = resolveIssuer?.(issuer.signer.deviceId) ?? null;
+      const signer = signerRecord?.invite.invite.userId === candidate.userId ? verifyDeviceGrantRecord(signerRecord, rootSigningPublicKey, candidate.issuedAt, resolveIssuer, depth + 1) : null;
+      if (!signer || signer.deviceId !== issuer.signer.deviceId || signer.kind !== 'browser' || signer.scope.kind !== 'user' || !signer.canDelegate
+        || signer.boundAt > candidate.issuedAt || candidate.kind !== 'client' || candidate.canDelegate) return null;
+      if (!candidate.capabilities.every((capability) => deviceHasCapability(signer, capability))) return null;
+      issuerKey = signer.signingPublicKey;
     }
     invite = verifyDeviceInvite(parsed.data.invite, issuerKey);
   }
@@ -406,10 +422,13 @@ export function verifyPasskeyRegistration(input: SignedPasskeyRegistration, root
   }
 }
 
-/** The other record a grant's verification reads: its delegating device, or the browser that enrolled its passkey. */
+/** The other record a grant's verification reads: its delegating device, the browser that enrolled its passkey, or the
+ * browser that signed its principal anchor. */
 export function deviceGrantDependency(record: DeviceGrantRecord): string | null {
   const { issuer } = record.invite;
-  return issuer.kind === 'device' ? issuer.deviceId : issuer.kind === 'passkey' ? issuer.registration.signer.deviceId : null;
+  if (issuer.kind === 'device') return issuer.deviceId;
+  if (issuer.kind === 'passkey') return issuer.registration.signer.deviceId;
+  return issuer.kind === 'principal' ? issuer.signer.deviceId : null;
 }
 
 /**

@@ -1289,10 +1289,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (inserted || backfilled) this.deviceCredentialsChanged();
   }
 
-  /** `joinPending`: the principal joined through an invitation whose projects and onboarding are not applied yet. */
+  /** `joinPending`: the principal joined through an invitation whose projects and onboarding are not applied yet.
+   * `sponsor`: a bot's sponsor, null while it is blocked. */
   private principalRecords(): PrincipalRecord[] {
-    return this.ctx.storage.sql.exec<PrincipalRow & { join_pending: number }>(`
-      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status,
+    return this.ctx.storage.sql.exec<PrincipalRow & { join_pending: number; sponsor_principal: string | null }>(`
+      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.sponsor_principal,
         EXISTS (SELECT 1 FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
           WHERE b.principal_id = p.principal_id AND b.status = 'redeemed' AND t.memberships_applied = 0) AS join_pending
       FROM principals p
@@ -1304,6 +1305,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       ...(isAccountRole(row.account_role) ? { accountRole: row.account_role } : {}),
       ...(row.status === null ? {} : { status: z.enum(['invited', 'active', 'removed']).parse(row.status) }),
       ...(row.join_pending ? { joinPending: true } : {}),
+      ...(row.kind === 'bot' ? { sponsor: row.sponsor_principal } : {}),
     }));
   }
 

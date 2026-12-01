@@ -35,11 +35,13 @@ export class DeviceRegistry {
     this.invalidations += 1;
   }
 
-  /** Verified, current grant for a device; refetches an invalidated listing, or an unknown device (fresh enrollment) at most every 5s. */
+  /** Verified, current grant for a device; refetches an invalidated listing, or an unknown device (fresh enrollment) at
+   * most every 5s. A grant anchored on a principal (a bot's client) is refused: whether its bot is active and sponsored
+   * is known only to the account, and a bot acts only over MCP through it. */
   async lookup(deviceId: string): Promise<VerifiedDevice | null> {
     if (this.fetchedAt === null || (!this.grants.has(deviceId) && Date.now() - this.fetchedAt >= UNKNOWN_DEVICE_REFRESH_MS)) await this.refresh();
     const record = this.grants.get(deviceId);
-    return record ? verifyDeviceGrantRecord(record, this.options.rootSigningPublicKey, Date.now(), (issuer) => this.grants.get(issuer) ?? null) : null;
+    return record && record.invite.issuer.kind !== 'principal' ? verifyDeviceGrantRecord(record, this.options.rootSigningPublicKey, Date.now(), (issuer) => this.grants.get(issuer) ?? null) : null;
   }
 
   /** Concurrent first requests share one fetch; a failed fetch keeps the last good listing. A listing read while an

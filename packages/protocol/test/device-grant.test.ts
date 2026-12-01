@@ -4,6 +4,7 @@ import {
   createDeviceBinding,
   decodeDeviceInviteToken,
   decodeSignedRpcHeader,
+  deviceGrantDependency,
   deviceProtocolBase64,
   encodeDeviceInviteToken,
   inputWithinScope,
@@ -165,6 +166,31 @@ describe('device grants', () => {
     expect(verifyDeviceGrantRecord(mint(['rpc.read']), rootPublic, NOW + 2, resolve(nonDelegating))).toBeNull();
     // A browser hands a client several projects.
     expect(verifyDeviceGrantRecord(mint(['rpc.read'], { kind: 'projects', projectIds: ['p1', 'p2'] }), rootPublic, NOW + 2, resolve(browser))).toMatchObject({ scope: { kind: 'projects', projectIds: ['p1', 'p2'] } });
+  });
+
+  it('verifies a principal-anchored client through its signer as of issue, so the signer’s later revocation leaves it', () => {
+    const browser = record();
+    const clientPrivate = new Uint8Array(32).fill(12);
+    const mint = (overrides: Partial<{ canDelegate: boolean; capabilities: DeviceCapability[]; issuedAt: number }> = {}): DeviceGrantRecord => {
+      const invite = signDeviceInvite({
+        version: 1, userId: 'user-a', inviteId: '55555555-5555-4555-8555-555555555555', kind: 'client', label: 'Claude Code', scope: { kind: 'user' },
+        capabilities: overrides.capabilities ?? ['rpc.read'], canDelegate: overrides.canDelegate ?? false, issuedAt: overrides.issuedAt ?? NOW + 10,
+        expiresAt: NOW + 60_000, grantTtlMs: null, enrollUrl: 'https://control.example',
+      }, devicePrivate, { kind: 'principal', principalId: 'release-bot', signer: { kind: 'device', deviceId: browser.binding.deviceId } });
+      const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: '66666666-6666-4666-8666-666666666666', signingPublicKey: deviceProtocolBase64.encode(ed25519.getPublicKey(clientPrivate)), label: 'Claude Code', boundAt: NOW + 20, signingPrivateKey: clientPrivate });
+      return { invite, binding, generation: 1, revokedAt: null };
+    };
+    const resolve = (issuer: DeviceGrantRecord) => (deviceId: string) => (deviceId === issuer.binding.deviceId ? issuer : null);
+    expect(verifyDeviceGrantRecord(mint(), rootPublic, NOW + 1_000, resolve(browser))).toMatchObject({ kind: 'client', capabilities: ['rpc.read'], canDelegate: false });
+    expect(deviceGrantDependency(mint())).toBe(browser.binding.deviceId);
+    // Revoked after the client was issued: the client stands. Revoked by then: it never did.
+    expect(verifyDeviceGrantRecord(mint(), rootPublic, NOW + 1_000, resolve({ ...browser, revokedAt: NOW + 500 }))).not.toBeNull();
+    expect(verifyDeviceGrantRecord(mint(), rootPublic, NOW + 1_000, resolve({ ...browser, revokedAt: NOW + 5 }))).toBeNull();
+    // No signer, a signer bound after issue, a delegating client, and a capability the signer lacks all fail.
+    expect(verifyDeviceGrantRecord(mint(), rootPublic, NOW + 1_000, () => null)).toBeNull();
+    expect(verifyDeviceGrantRecord(mint({ issuedAt: NOW - 1 }), rootPublic, NOW + 1_000, resolve(browser))).toBeNull();
+    expect(verifyDeviceGrantRecord(mint({ canDelegate: true }), rootPublic, NOW + 1_000, resolve(browser))).toBeNull();
+    expect(verifyDeviceGrantRecord(mint({ capabilities: ['rpc.read', 'fleet.control'] }), rootPublic, NOW + 1_000, resolve(browser))).toBeNull();
   });
 
   it('contains delegated scopes', () => {

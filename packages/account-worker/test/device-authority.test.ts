@@ -253,3 +253,59 @@ describe('request principal', () => {
     expect(await principalOf(registry([parent, child]), child.binding.deviceId, childKey)).toBe(userId);
   });
 });
+
+describe('bot-anchored clients', () => {
+  const signerKey = ed25519.utils.randomSecretKey();
+  const signerInvite = signDeviceInvite({ ...invite.invite, inviteId: crypto.randomUUID(), canDelegate: true }, rootKey);
+  const signer: DeviceGrantRecord = {
+    invite: signerInvite, generation: 1, revokedAt: null,
+    binding: createDeviceBinding({
+      inviteId: signerInvite.invite.inviteId, deviceId: crypto.randomUUID(), label: 'Theo’s browser', boundAt: Date.now() - 1_000,
+      signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signerKey)), signingPrivateKey: signerKey,
+    }),
+  };
+  const issuedAt = Date.now();
+  const clientKey = ed25519.utils.randomSecretKey();
+  const clientInvite = signDeviceInvite({ ...invite.invite, inviteId: crypto.randomUUID(), kind: 'client', issuedAt }, signerKey, { kind: 'principal', principalId: 'release-bot', signer: { kind: 'device', deviceId: signer.binding.deviceId } });
+  const client: DeviceGrantRecord = {
+    invite: clientInvite, generation: 1, revokedAt: null,
+    binding: createDeviceBinding({
+      inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), label: 'Claude Code', boundAt: issuedAt,
+      signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), signingPrivateKey: clientKey,
+    }),
+  };
+  const theo: PrincipalRecord = { principalId: userId, kind: 'person', displayName: 'Theo', createdAt: 1, accountRole: 'owner' };
+  const bot: PrincipalRecord = { principalId: 'release-bot', kind: 'bot', displayName: 'Release bot', createdAt: 2, accountRole: 'member', sponsor: userId };
+  const people = (principals: PrincipalRecord[]) => ({ principals, devicePrincipals: [] });
+
+  async function admitted(value: DeviceRegistrySnapshot) {
+    const view = await new DeviceAuthorityCache(async () => snapshot(value)).current();
+    const body = new TextEncoder().encode('{"v":1}');
+    const now = Date.now();
+    const authorized = view?.authorizeRequest({
+      header: signRpcRequest({ deviceId: client.binding.deviceId, signingPrivateKey: clientKey, method: 'POST', path: '/rpc', body, timestamp: now }),
+      method: 'POST', target: '/rpc', body, capabilities: ['rpc.read'], accountScope: true,
+    }, now);
+    if (!authorized) throw new Error('No view loaded');
+    return authorized.status === 'ok' ? { principalId: authorized.value.principalId, accountRole: authorized.value.accountRole } : authorized.error;
+  }
+
+  it('acts as its active, sponsored bot and survives the revocation of the browser that signed it', async () => {
+    expect(await admitted(registry([signer, client], [machine], people([theo, bot])))).toEqual({ principalId: 'release-bot', accountRole: 'member' });
+    const revoked = { ...signer, revokedAt: issuedAt + 1 };
+    expect(await admitted(registry([revoked, client], [machine], people([theo, bot])))).toEqual({ principalId: 'release-bot', accountRole: 'member' });
+  });
+
+  it('refuses a blocked bot’s client, naming why', async () => {
+    expect(await admitted(registry([signer, client], [machine], people([theo, { ...bot, sponsor: null }])))).toEqual({
+      code: 'BOT_BLOCKED', message: 'Release bot’s sign-ins are blocked until an Admin or Owner takes it over',
+    });
+  });
+
+  it('refuses a client anchored on an unknown bot, a removed bot or a person', async () => {
+    expect(await admitted(registry([signer, client], [machine], people([theo])))).toMatchObject({ code: 'PRINCIPAL_UNKNOWN' });
+    expect(await admitted(registry([signer, client], [machine], people([theo, { ...bot, status: 'removed' }])))).toMatchObject({ code: 'PRINCIPAL_UNKNOWN' });
+    expect(await admitted(registry([signer, client], [machine], people([theo, { ...bot, kind: 'person' }])))).toMatchObject({ code: 'PRINCIPAL_UNKNOWN' });
+    expect(await admitted(registry([signer, client]))).toMatchObject({ code: 'PRINCIPAL_UNKNOWN' });
+  });
+});

@@ -22,6 +22,7 @@ import {
   type SignedCredentialAuthorityGrant,
   type VerifiedDevice,
 } from '@gitspace/protocol';
+import { botSignInRefusal } from '@gitspace/protocol/bots';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { AccountAuthorization, AccountRecord } from './account-state.js';
 import type { CredentialVaultResult } from './application.js';
@@ -68,6 +69,8 @@ export interface PrincipalRecord {
   status?: PrincipalStatus;
   /** The principal joined through a team invitation whose projects and onboarding are not applied yet. */
   joinPending?: true;
+  /** A bot's sponsor; null while the bot is blocked (its sponsor left or lost Admin). Absent for people and systems. */
+  sponsor?: string | null;
 }
 
 export type PrincipalStatus = 'invited' | 'active' | 'removed';
@@ -180,11 +183,12 @@ export class DeviceVerifier {
     return valid ? row : null;
   }
 
-  /** A browser or client grant that verifies now, through its whole issuer chain. */
+  /** A browser or client grant that verifies now, through its whole issuer chain; one anchored on a principal also needs
+   * that principal to be an active bot with a sponsor (`anchorRefusal`). */
   device(deviceId: string, now: number): VerifiedDevice | null {
     const rootKey = this.rootKey;
     const record = this.resolve(deviceId);
-    if (!record || !rootKey) return null;
+    if (!record || !rootKey || this.anchorRefusal(record)) return null;
     const chain = this.chain(deviceId);
     return this.remember(this.memo?.devices, chain.key, now, () => {
       const verified = verifyDeviceGrantRecord(record, rootKey, now, this.resolve);
@@ -193,16 +197,32 @@ export class DeviceVerifier {
   }
 
   /**
-   * The principal a verified device acts as: the nearest device in its issuer chain
-   * with a `device_principal` row, else the owner (the account ID). Read from the
-   * registry on every request, never memoized: a mapping change does not change the chain key.
+   * Why a grant anchored on a principal (issuer `principal`) is refused now, or null: the principal must be an active bot
+   * of this account with a sponsor. A blocked bot keeps its grants, refused until it is taken over. Read from the
+   * registry on every request, never memoized: a sponsor change does not change the chain key.
+   */
+  private anchorRefusal(record: DeviceGrantRecord): { code: string; message: string } | null {
+    const { issuer } = record.invite;
+    if (issuer.kind !== 'principal') return null;
+    const bot = this.registry?.principals?.find((principal) => principal.principalId === issuer.principalId);
+    if (!bot || bot.kind !== 'bot' || (bot.status ?? 'active') !== 'active') return { code: 'PRINCIPAL_UNKNOWN', message: 'Device acts for no bot of this account' };
+    const sponsor = bot.sponsor ? this.registry?.principals?.find((principal) => principal.principalId === bot.sponsor) : undefined;
+    const refusal = botSignInRefusal({ name: bot.displayName ?? bot.principalId, sponsor: sponsor ? { principalId: sponsor.principalId, name: sponsor.displayName ?? sponsor.principalId } : null });
+    return refusal === null ? null : { code: 'BOT_BLOCKED', message: refusal };
+  }
+
+  /**
+   * The principal a verified device acts as: a grant anchored on a principal acts as it; otherwise the nearest device in
+   * its issuer chain with a `device_principal` row, else the owner (the account ID). Read from the registry on every
+   * request, never memoized: a mapping change does not change the chain key.
    */
   private principal(registry: DeviceRegistry, deviceId: string): string {
     let current: string | null = deviceId;
     for (let depth = 0; current !== null && depth <= MAX_DELEGATION_DEPTH; depth++) {
+      const record = this.resolve(current);
+      if (record?.invite.issuer.kind === 'principal') return record.invite.issuer.principalId;
       const mapped = registry.devicePrincipal(current);
       if (mapped !== null) return mapped;
-      const record = this.resolve(current);
       current = record?.invite.issuer.kind === 'device' ? record.invite.issuer.deviceId : null;
     }
     return registry.userId;
@@ -274,6 +294,9 @@ export class DeviceVerifier {
     if (!this.registry) return reject('RPC_FORBIDDEN', 'Account credential authority does not own this tenant', true);
     const header = input.header ? decodeSignedRpcHeader(input.header) : null;
     if (!header) return reject('RPC_UNAUTHORIZED', 'Device signature is missing or invalid');
+    const record = this.resolve(header.deviceId);
+    const anchor = record ? this.anchorRefusal(record) : null;
+    if (anchor) return reject(anchor.code, anchor.message);
     const device = this.device(header.deviceId, now);
     // Every method names a missing grant, so a browser holding a revoked key drops it on its first request.
     if (!device) return reject('RPC_DEVICE_UNKNOWN', 'Device grant is unknown, expired or revoked', this.resolve(header.deviceId) === null);
