@@ -11,7 +11,7 @@ import { controlFleetMachine, ownedWorkspaceScopes } from './application.js';
 import { listMachineAttachments } from './runtime-machine-loss.js';
 import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
 import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
-import { machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
+import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { BudgetedDurableObject } from './storage-quarantine.js';
@@ -637,7 +637,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       'SELECT w.project_id,w.workspace_id,a.workspace_id IS NOT NULL AS recorded,a.record_json FROM machine_workspaces w LEFT JOIN machine_assignments a ON a.machine_id=w.machine_id AND a.workspace_id=w.workspace_id WHERE w.machine_id=? ORDER BY w.workspace_id',
       machineId,
     ).toArray();
-    const offered = machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null);
+    const offered = machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineReports())[machineId]);
     const vault = accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID);
     const unavailable: string[] = [];
     const listed: Array<MachineWorkspaceAssignments['attachments'][number] & Pick<MachineWorkspaceAssignments, 'source' | 'checkpoint'>> = [];
@@ -646,6 +646,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       if (!row.recorded) this.requestAssignments(machineId, workspace, true);
       if (row.record_json === null) { unavailable.push(row.workspace_id); continue; }
       const { attachments, source, checkpoint } = MachineWorkspaceAssignmentsSchema.parse(JSON.parse(row.record_json));
+      // A workspace whose layout this machine cannot check out assigns it nothing.
+      if (source?.repositories && !layoutNeeds(source.repositories).every(need => offered.includes(need))) continue;
       let outdated = false;
       for (const { attachment, sealedSecret } of attachments) {
         const capabilities = assignedCapabilities(offered, attachment.capabilities);

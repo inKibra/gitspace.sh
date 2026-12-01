@@ -47,7 +47,7 @@ import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
-import { machineCapabilities } from './runtime-attachments.js';
+import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { QuestionsDoc, postQuestion } from '@gitspace/runtime-core';
@@ -291,14 +291,17 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   async function attachMachine(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
-    const [machines, platforms] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machinePlatforms()]);
+    const [machines, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]);
     const fleet = machines.filter(machine => machine.desiredState !== 'removed');
+    // The workspace's repository layout is a need of every attachment to it.
+    const layout = layoutNeeds(runtime.cloudFiles.repositories());
+    const needs = [...request.needs ?? [], ...layout];
     // An attachment here may have learned more, such as a paired browser.
-    const offers = (machineId: string) => {
+    const offered = (machineId: string) => {
       const known = attachments.filter(item => item.machineId === machineId).sort((left, right) => right.generation - left.generation)[0];
-      const offered = new Set([...known?.capabilities ?? [], ...machineCapabilities(platforms[machineId] ?? null)]);
-      return (request.needs ?? []).every(need => offered.has(need));
+      return new Set([...known?.capabilities ?? [], ...machineCapabilities(reports[machineId])]);
     };
+    const offers = (machineId: string) => needs.every(need => offered(machineId).has(need));
     let chosen: FleetMachineDefinition | undefined;
     if (request.machine !== undefined) {
       const named = fleet.filter(machine => machine.id === request.machine || machine.label === request.machine);
@@ -306,6 +309,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       chosen = named[0];
       if (!chosen) throw new Error(`No machine is named ${request.machine}. This account's machines: ${fleet.map(machine => machine.label).sort().join(', ') || 'none'}.`);
       if (chosen.state !== 'online') throw new Error(`${chosen.label} is offline. Start GitSpace on ${chosen.label} or attach another machine.`);
+      const capabilities = offered(chosen.id);
+      const missing = layout.filter(need => !capabilities.has(need));
+      if (missing.length) throw new Error(`${chosen.label} does not offer ${missing.join(', ')}, which this workspace's repository layout needs. Update GitSpace on ${chosen.label} or attach another machine.`);
     } else {
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
@@ -315,9 +321,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => Number(right.id === defaultId) - Number(left.id === defaultId));
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
-        if (request.needs?.length && fleet.some(machine => machine.state === 'online')) {
-          const online = fleet.filter(machine => machine.state === 'online').map(machine => `${machine.label} (${platforms[machine.id] ?? 'platform not reported'})`).sort();
-          throw new Error(`No online machine offers ${request.needs.join(', ')}. Online: ${online.join(', ')}.`);
+        if (needs.length && fleet.some(machine => machine.state === 'online')) {
+          const online = fleet.filter(machine => machine.state === 'online').map(machine => `${machine.label} (${reports[machine.id]?.platform ?? 'platform not reported'})`).sort();
+          throw new Error(`No online machine offers ${needs.join(', ')}. Online: ${online.join(', ')}.`);
         }
         const known = fleet.find(machine => machine.id === defaultId) ?? fleet.find(machine => machine.kind === 'physical') ?? fleet[0];
         throw new Error(known ? `No machine is online. Start GitSpace on ${known.label} or attach a machine.` : 'No machine is online. Add a machine in Settings → Machines.');
@@ -864,12 +870,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         }
         // Every machine of the account, with this workspace's attachment of it; one whose heartbeat lapsed is reported offline first.
         await confirmMachinePresence(env, options.runtime().attachments.list().filter(item => isAttachmentOnline(item)).map(item => item.machineId));
-        const [machines, platforms] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machinePlatforms()]);
+        const [machines, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]);
         const attachments = options.runtime().attachments.list().filter(item => item.state !== 'detached');
         return completed(input, machines.filter(machine => machine.desiredState !== 'removed').map(machine => {
           const attachment = attachments.filter(item => item.machineId === machine.id).sort((left, right) => right.generation - left.generation)[0];
           return {
-            id: machine.id, label: machine.label, state: machine.state, kind: machine.kind, platform: platforms[machine.id] ?? null, notes: machine.notes,
+            id: machine.id, label: machine.label, state: machine.state, kind: machine.kind, platform: reports[machine.id]?.platform ?? null, notes: machine.notes,
             agentsMayAttach: machine.agentsMayAttach !== false,
             attachment: attachment ? { attachmentId: attachment.attachmentId, generation: attachment.generation, state: attachment.state, online: isAttachmentOnline(attachment) } : null,
           };

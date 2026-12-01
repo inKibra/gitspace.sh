@@ -134,7 +134,7 @@ export class CheckpointMetadata extends DurableObject {
   attachMachineWorkspace() { return { connected: true }; }
   detachMachineWorkspace() {}
   getMachine() { return { id: 'machine', desiredState: 'online' }; }
-  machinePlatforms() { return {}; }
+  machineReports() { return {}; }
   async fetch(request: Request) {
     const attachment = RuntimeAttachmentSchema.parse(await request.json());
     await this.ctx.storage.put('attachment', attachment);

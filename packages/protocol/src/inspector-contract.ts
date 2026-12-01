@@ -916,6 +916,7 @@ export const RuntimeWorkspaceCreateArgumentsSchema = RuntimeDispatchSelectionSch
   phase: WorkspacePhaseSchema.default('plan').describe('Its first phase: plan (the default), code, review or ship.'),
   sourceKind: z.enum(['base', 'branch', 'workspace', 'pull-request']).describe('What it starts from: the project base, a branch, another workspace or a pull request.'), sourceRef: z.string().describe('Which one: the branch name, workspace id or pull request number; the base branch for base.'),
   dependsOn: z.array(z.string().min(1)).optional().describe('Workspaces it waits on: planning labels that never block anything.'),
+  repositories: z.array(z.string().min(1)).optional().describe('The project repositories it checks out, by id, fixed at creation; every project repository when omitted.'),
   goal: goalAgentDraftSchema.optional().describe('Its first goal.'), workflow: workflowAgentDraftSchema.optional().describe('Its first workflow.'), rubric: rubricAgentDraftSchema.optional().describe('Its first rubric.'),
 }).strict();
 export const RuntimeWorkspaceMutationArgumentsSchema = z.discriminatedUnion('method', [

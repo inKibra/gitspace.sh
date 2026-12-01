@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { checkoutRootOf, locate, workspacePathOf, workspaceRepositories, WorkspaceRepositoryPathError } from '../src/workspace-repositories.js';
+import { checkoutRootOf, locate, workspaceLayoutOf, workspacePathOf, workspaceRepositories, WorkspaceRepositoryPathError } from '../src/workspace-repositories.js';
 
 /** A small seeded generator, so a failure names its seed. */
 function randomPaths(seed: number, count: number): string[] {
@@ -62,5 +62,35 @@ describe('workspace repositories', () => {
       [{ repoId: 'a', path: 'x/.git' }],
     ]) expect(() => workspaceRepositories({ repositories })).toThrow(WorkspaceRepositoryPathError);
     expect(workspaceRepositories({ repositories: [{ repoId: 'a', path: 'apps/web' }, { repoId: 'b', path: 'apps/webby' }] })).toHaveLength(2);
+  });
+});
+
+describe('new workspace layout', () => {
+  const project = [
+    { id: 'origin', url: 'https://github.com/acme/api.git', path: '.' },
+    { id: 'web', url: 'git@github.com:acme/web.git', path: '.' },
+    { id: 'docs', url: 'https://github.com/other/api', path: '.' },
+    { id: 'scratch', url: null, path: '.' },
+  ];
+
+  it('puts one repository at ., the default for a one-repository project and any single choice', () => {
+    expect(workspaceLayoutOf([project[0]!])).toEqual([{ repoId: 'origin', path: '.' }]);
+    expect(workspaceLayoutOf(project, ['web'])).toEqual([{ repoId: 'web', path: '.' }]);
+  });
+
+  it('puts several each in a one-segment subfolder, in project order, recorded paths first and names deduplicated', () => {
+    expect(workspaceLayoutOf(project, ['scratch', 'docs', 'origin', 'web'])).toEqual([
+      { repoId: 'origin', path: 'api' }, { repoId: 'web', path: 'web' }, { repoId: 'docs', path: 'api-2' }, { repoId: 'scratch', path: 'scratch' },
+    ]);
+    expect(workspaceLayoutOf(project.slice(0, 3), ['origin', 'docs'])).toEqual([{ repoId: 'origin', path: 'api' }, { repoId: 'docs', path: 'api-2' }]);
+    expect(workspaceLayoutOf([{ id: 'a', url: null, path: 'server' }, { id: 'b', url: null, path: 'server' }])).toEqual([{ repoId: 'a', path: 'server' }, { repoId: 'b', path: 'server-2' }]);
+  });
+
+  it('refuses an empty, unknown or repeated choice, and a folder that is not one segment or is .git', () => {
+    expect(() => workspaceLayoutOf(project, [])).toThrow('at least one repository');
+    expect(() => workspaceLayoutOf(project, ['origin', 'nobody'])).toThrow('nobody is not a repository of the project');
+    expect(() => workspaceLayoutOf(project, ['web', 'web'])).toThrow('each repository once');
+    expect(() => workspaceLayoutOf([project[0]!, { id: 'b', url: null, path: 'apps/web' }])).toThrow(WorkspaceRepositoryPathError);
+    expect(() => workspaceLayoutOf([project[0]!, { id: 'b', url: null, path: '.git' }])).toThrow(WorkspaceRepositoryPathError);
   });
 });

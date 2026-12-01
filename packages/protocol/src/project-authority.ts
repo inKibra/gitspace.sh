@@ -129,10 +129,10 @@ export const projectRepositorySchema = z.object({
 });
 export type ProjectRepository = z.infer<typeof projectRepositorySchema>;
 
-/** A project's repositories. Every project has one, at `.`, built from its `repositoryReference` and `baseBranch`;
- * no list is stored. */
-export function projectRepositories(project: { repositoryReference: string | null; baseBranch: string }): ProjectRepository[] {
-  return [{ id: 'origin', url: project.repositoryReference, path: '.', baseBranch: project.baseBranch }];
+/** A project's repositories: its `repositories` when the summary carries them, else its one repository at `.`, built
+ * from its `repositoryReference` and `baseBranch`. The project row stores no list; summaries derive it here. */
+export function projectRepositories(project: { repositoryReference: string | null; baseBranch: string; repositories?: readonly ProjectRepository[] }): ProjectRepository[] {
+  return project.repositories ? [...project.repositories] : [{ id: 'origin', url: project.repositoryReference, path: '.', baseBranch: project.baseBranch }];
 }
 
 export const cloudProjectSummarySchema = z.object({

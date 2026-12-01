@@ -33,7 +33,7 @@ import { ensureGuideCommits, importRefThroughBaseMachine } from './runtime-ref-i
 import { RuntimeGitCheckpointSchema, RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeHeartbeatInputSchema, RuntimeDetachInputSchema } from '@gitspace/protocol-runtime/machine-controls';
-import { CheckoutSourceFactsSchema, RuntimeAttachmentController, checkoutSource, machineCapabilities, type CheckoutSourceServices, type MachineWorkspaceAssignments, type RuntimeAttachmentControllerOptions } from './runtime-attachments.js';
+import { CheckoutSourceFactsSchema, RuntimeAttachmentController, checkoutSource, layoutNeeds, machineCapabilities, type CheckoutSourceServices, type MachineWorkspaceAssignments, type RuntimeAttachmentControllerOptions } from './runtime-attachments.js';
 import { confirmMachinePresence, notifyLifecycleHolders, notifyMachines } from './machine-notices.js';
 import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environment.js';
 import { committedBrowserOrigins } from './committed-browser-origins.js';
@@ -1248,7 +1248,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         const machine = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId);
         if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
       },
-      capabilities: async machineId => machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null),
+      capabilities: async machineId => machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineReports())[machineId]),
     });
   }
 
@@ -1316,12 +1316,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeCacheAttachmentRequest(raw: unknown) {
     const input = RuntimeCacheAttachmentRequestInputSchema.parse(raw);
     const workspace = await this.runtimeAccess(input, true);
+    const capabilities = machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineReports())[input.machineId]);
+    const missing = layoutNeeds(workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {})).filter(need => !capabilities.includes(need));
+    if (missing.length) throw new Error(`Machine ${input.machineId} does not offer ${missing.join(', ')}, which this workspace's repository layout needs; update GitSpace on it`);
     // Indexed before the attachment exists, so a machine-wide assignment read never misses it.
     const { connected } = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).attachMachineWorkspace(input.machineId, { projectId: input.projectId, workspaceId: input.workspaceId });
     const runtime = await this.getRuntime(input);
     await runtime.cloudFiles.initializeSnapshot();
-    const platform = (await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[input.machineId] ?? null;
-    const result = await runtime.attachments.requestCache({ ...input, checkout: { kind: 'shared', branch: workspace.branch }, capabilities: machineCapabilities(platform) }, connected);
+    const result = await runtime.attachments.requestCache({ ...input, checkout: { kind: 'shared', branch: workspace.branch }, capabilities }, connected);
     runtime.publish();
     // Written before the machine is told, so its machine-wide read finds the new attachment.
     await this.publishMachineAssignments();

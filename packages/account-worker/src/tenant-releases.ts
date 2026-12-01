@@ -32,6 +32,9 @@ import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.
 import type { WorkerSwap } from './tenant-platform.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 
+/** What a machine last reported about itself in `machineProtocol`: its platform and its features. */
+export type MachineReport = { platform: string | null; features: string[] };
+
 /** The builder name of a launch the account runs itself (Back to default, a published release): no machine builds it. */
 export const ACCOUNT_LAUNCHER = 'account';
 const ALL_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
@@ -471,14 +474,15 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     return this.machineExecutionAdmission(machineId);
   }
 
-  /** Each machine's platform (`darwin-arm64`, `linux-x64`, …) as it last reported it, on connecting or starting. */
-  async machinePlatforms(): Promise<Record<string, string>> {
-    const platforms: Record<string, string> = {};
+  /** Each machine's platform (`darwin-arm64`, `linux-x64`, …) and features as it last reported them, on connecting or
+   * starting. A machine that reported neither is absent. */
+  async machineReports(): Promise<Record<string, MachineReport>> {
+    const reports: Record<string, MachineReport> = {};
     for (const [key, value] of await this.ctx.storage.list({ prefix: 'machine-protocol:' })) {
-      const platform = machineProtocolInputSchema.catch({ version: null }).parse(value).platform;
-      if (platform) platforms[key.slice('machine-protocol:'.length)] = platform;
+      const { platform = null, features = [] } = machineProtocolInputSchema.catch({ version: null }).parse(value);
+      if (platform || features.length) reports[key.slice('machine-protocol:'.length)] = { platform, features };
     }
-    return platforms;
+    return reports;
   }
 
   /** The default release, when machines can follow it (a machine build or portable files). */

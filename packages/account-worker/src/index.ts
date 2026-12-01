@@ -815,8 +815,11 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (machineGrant) {
       const rejected = await currentMachineAuthority(this.env, machineGrant, 'space.control');
       if (rejected || authorizedUntil <= Date.now()) return rejected ?? jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant has expired');
-      const version = new URL(request.url).searchParams.get('machineProtocol');
-      await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineProtocol(machineGrant.grant.machineId, machineProtocolInputSchema.parse({ version: version === null ? null : Number(version), platform: new URL(request.url).searchParams.get('machinePlatform') }));
+      const query = new URL(request.url).searchParams;
+      const version = query.get('machineProtocol');
+      // `machineFeatures`: comma-separated; absent from machines that predate the report.
+      const features = query.get('machineFeatures');
+      await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineProtocol(machineGrant.grant.machineId, machineProtocolInputSchema.parse({ version: version === null ? null : Number(version), platform: query.get('machinePlatform'), ...(features === null ? {} : { features: features.split(',').filter(Boolean) }) }));
     }
 
     const tag = endpointTag(parsed.data);

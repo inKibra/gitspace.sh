@@ -1,6 +1,7 @@
 import { RuntimeAssignmentSchema, RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import type { RuntimeAttachment, RuntimeSnapshotCommitInput } from '@gitspace/protocol-runtime';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import type { MachineReport } from './tenant-releases.js';
 import { artifactsWorkspaceRepository, type AttachmentStore, type ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
@@ -22,11 +23,17 @@ export const executorCapabilities = ['read', 'write', 'edit', 'apply_patch', 'ba
 const OS_CAPABILITIES: Record<string, readonly string[]> = { darwin: ['darwin', 'macos'], linux: ['linux'] };
 
 /** What a machine offers to `needs`: every executor's tools, then its platform as it reported it (`darwin-arm64`), its
- * operating system (`darwin`, `macos`) and its architecture (`arm64`). */
-export function machineCapabilities(platform: string | null): string[] {
-  if (platform === null) return [...executorCapabilities];
-  const [os = '', arch = ''] = platform.split('-');
-  return [...executorCapabilities, platform, ...(OS_CAPABILITIES[os] ?? [os]), arch];
+ * operating system (`darwin`, `macos`) and its architecture (`arm64`), then the features it reported (`repositories`). */
+export function machineCapabilities(report: MachineReport | undefined): string[] {
+  if (!report?.platform) return [...executorCapabilities, ...report?.features ?? []];
+  const [os = '', arch = ''] = report.platform.split('-');
+  return [...executorCapabilities, report.platform, ...(OS_CAPABILITIES[os] ?? [os]), arch, ...report.features];
+}
+
+/** What a machine must offer to check out a workspace of these repositories: `repositories` unless the workspace is one
+ * repository at `.`, the layout every machine checks out. */
+export function layoutNeeds(list: readonly WorkspaceRepository[]): string[] {
+  return list.length === 1 && list[0]?.path === '.' ? [] : ['repositories'];
 }
 
 export type RuntimeAttachmentControllerOptions = {
@@ -82,7 +89,10 @@ export class RuntimeAttachmentController {
   async assignments(raw: unknown) {
     const input = RuntimeAssignmentsInputSchema.parse(raw);
     await this.options.authorizeMachine(input.machineId);
-    const assigned = await this.options.attachments.assignments(input.machineId, await this.options.capabilities(input.machineId));
+    const capabilities = await this.options.capabilities(input.machineId);
+    // A machine that cannot check out this workspace's layout is assigned nothing here.
+    if (!layoutNeeds(this.options.repositories()).every(need => capabilities.includes(need))) return { assignments: [] };
+    const assigned = await this.options.attachments.assignments(input.machineId, capabilities);
     const assignments = await Promise.all(assigned.map(async ({ grant }) => {
       const checkpoint = await this.options.snapshot();
       return { grant, source: checkpoint ? await checkoutSource(this.options, grant.attachment, checkpoint) : null, checkpoint };

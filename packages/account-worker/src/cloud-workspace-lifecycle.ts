@@ -1,9 +1,9 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl } from '@gitspace/protocol';
+import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import type { RuntimeGitCheckpoint, RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName } from '@gitspace/runtime-workspace-do';
@@ -46,6 +46,8 @@ export interface CloudWorkspaceRequest {
   sourceRef: string;
   /** Workspaces it waits on (planning labels); a `workspace` source becomes `stackedOn`. */
   dependsOn?: readonly string[];
+  /** The project repositories it checks out, by id (`workspaceLayoutOf`); every project repository when omitted. */
+  repositories?: readonly string[];
 }
 
 interface ResolvedSource {
@@ -329,6 +331,10 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   if (!isSupportedBranchName(input.branch)) throw new Error(`${input.branch} is not a valid branch name: use letters, digits, ".", "_", "-" and "/", without "..", "//", a component starting or ending with ".", or a ".lock" ending.`);
   const phase = WorkspacePhaseSchema.parse(input.phase ?? 'plan');
   const project = await requireActiveProject(authority, input.projectId);
+  const available = projectRepositories(project);
+  const repositories = workspaceLayoutOf(available, input.repositories);
+  // Creation forks and seeds the project's first repository only, at `.`.
+  if (repositories.length > 1 || repositories[0]?.repoId !== available[0]?.id) throw new Error(`A workspace with ${repositories.map(repo => repo.repoId).join(', ')} cannot be created yet: GitSpace creates workspaces of the project's first repository (${available[0]?.id}) only, until creating and checking out the others is built.`);
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);
@@ -343,7 +349,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const definition = await authority.putWorkspace({
     id: workspaceId, projectId: project.id, kind: 'worktree', name, branch: input.branch, phase,
     sourceKind: input.sourceKind, sourceRef, sourceCommit: null,
-    lifecycle: 'provisioning', goalId: null, repositories: workspaceRepositories({}), expectedRevision: 0,
+    lifecycle: 'provisioning', goalId: null, repositories, expectedRevision: 0,
   });
   await accountObject(env.USER_PROJECTS, userId).putWorkspaceLocation(workspaceId, project.id);
   if (dependsOn.length > 0 || sourceWorkspace) {

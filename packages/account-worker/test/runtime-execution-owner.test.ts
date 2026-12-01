@@ -22,6 +22,7 @@ import { decodeJwt } from 'jose';
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';
 import { GhostDO, type GhostAgentReply, type GhostAgentRequest } from '../src/ghost.js';
 import type { ChatterAuthor, ChatterPost } from '@gitspace/protocol/chatter-contract';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 
@@ -535,8 +536,9 @@ async function withFleet(machines: Array<{ label: string; online?: boolean; agen
 }
 const machineId = (ids: Record<string, string>, label: string) => { const id = ids[label]; if (!id) throw new Error(`No fixture machine ${label}`); return id; };
 
-/** One agent `machines attach` call in a fresh workspace; `earlier` attachments are this workspace's history. */
-async function attachInFreshWorkspace(args: { machine?: string; needs?: string[] }, earlier: Array<{ machineId: string; capabilities: string[] }> = []) {
+/** One agent `machines attach` call in a fresh workspace; `earlier` attachments are this workspace's history and
+ * `repositories` its repository list (one at `.` when omitted). */
+async function attachInFreshWorkspace(args: { machine?: string; needs?: string[] }, earlier: Array<{ machineId: string; capabilities: string[] }> = [], repositories?: WorkspaceRepository[]) {
   let outcome: unknown;
   let error: string | null = null;
   let requested: string[] = [];
@@ -544,6 +546,7 @@ async function attachInFreshWorkspace(args: { machine?: string; needs?: string[]
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-attach:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const fixture = await ownerFixture(ctx);
     try {
+      if (repositories) vi.spyOn(fixture.runtime.cloudFiles, 'repositories').mockReturnValue(repositories);
       for (const [index, item] of earlier.entries()) {
         const record = RuntimeAttachmentSchema.parse({ ...fixture.identity, attachmentId: `earlier-${index}`, machineId: item.machineId, generation: index, state: 'detached', checkout: { kind: 'shared', branch: 'main' }, capabilities: item.capabilities, updatedAt: new Date().toISOString() });
         ctx.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', record.attachmentId, JSON.stringify(record), 'fixture');
@@ -584,6 +587,23 @@ test('machines attach finds a machine by its platform, and a miss names what the
     }
     expect(await attachInFreshWorkspace({ needs: ['ios'] })).toMatchObject({ error: 'No online machine offers ios. Online: Desktop (linux-x64), MacBook-Pro-2.local (darwin-arm64).', requested: [] });
     expect(await attachInFreshWorkspace({ machine: 'MacBook' })).toMatchObject({ error: 'No machine is named MacBook. This account\'s machines: Desktop, MacBook-Pro-2.local.', requested: [] });
+  });
+});
+
+test('machines attach puts a workspace of subfolder repositories only on a machine reporting repositories, and names it when the named one lacks it', async () => {
+  await withFleet([{ label: 'Old' }, { label: 'New' }], 'Old', async ids => {
+    const releases = env.TENANT_RELEASES.getByName(env.ACCOUNT_ID);
+    const old = machineId(ids, 'Old'), current = machineId(ids, 'New');
+    await releases.machineProtocol(old, { version: null, platform: 'linux-x64' });
+    await releases.machineProtocol(current, { version: null, platform: 'linux-x64', features: ['repositories'] });
+    const layouts: WorkspaceRepository[][] = [[{ repoId: 'api', path: 'api' }, { repoId: 'web', path: 'web' }], [{ repoId: 'origin', path: 'api' }]];
+    for (const repositories of layouts) {
+      expect(await attachInFreshWorkspace({}, [], repositories)).toMatchObject({ outcome: { state: 'attaching', machineId: current }, requested: [current] });
+      expect(await attachInFreshWorkspace({ machine: 'Old' }, [], repositories)).toMatchObject({ error: 'Old does not offer repositories, which this workspace\'s repository layout needs. Update GitSpace on Old or attach another machine.', requested: [] });
+    }
+    // One repository at `.` attaches anywhere: the default, Old, and Old by name.
+    expect(await attachInFreshWorkspace({})).toMatchObject({ outcome: { state: 'attaching', machineId: old }, requested: [old] });
+    expect(await attachInFreshWorkspace({ machine: 'Old' }, [], [{ repoId: 'origin', path: '.' }])).toMatchObject({ outcome: { state: 'attaching', machineId: old }, requested: [old] });
   });
 });
 

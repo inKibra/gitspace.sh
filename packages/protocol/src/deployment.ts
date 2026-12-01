@@ -271,11 +271,18 @@ export type TenantDesired = z.infer<typeof tenantDesiredSchema>;
 /** Native executor protocol, independent of relay framing and cloud inference. */
 export const MACHINE_EXECUTION_PROTOCOL_VERSION = 1;
 export const machineNativePlatformSchema = z.enum(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']);
+/** `features`: what the machine's executor supports beyond the protocol version, such as `repositories` (it checks out
+ * workspaces whose repositories sit in subfolders). Free strings, so a cloud older than a feature keeps parsing the
+ * report. Absent from machines that predate it. */
 export const machineProtocolInputSchema = z.object({
   version: z.number().int().positive().nullable(),
   blocker: z.string().max(4_096).nullable().optional(),
   platform: machineNativePlatformSchema.nullable().optional(),
+  features: z.array(z.string().min(1).max(64)).max(32).optional(),
 });
+/** What this build of the machine reports in `features`. `repositories` joins when its acquisition checks out each
+ * repository in its subfolder, so a machine never reports a layout it would refuse. */
+export const MACHINE_FEATURES: readonly string[] = [];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

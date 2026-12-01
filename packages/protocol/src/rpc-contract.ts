@@ -877,6 +877,8 @@ export const createWorkspaceContract = gitspaceRpc
     sourceRef: wire.string,
     /** Extra dependencies beyond the implicit one on a `workspace` source. */
     dependsOn: wire.optional(wire.array(wire.string)),
+    /** The project repositories it checks out, by id, fixed at creation; every project repository when omitted. */
+    repositories: wire.optional(wire.array(wire.string)),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })

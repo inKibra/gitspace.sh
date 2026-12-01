@@ -16,7 +16,7 @@ import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { readWorkspaceMetadata } from '../src/workspace-metadata.js';
 import { GitHubAppDO } from '../src/github-app.js';
-import { UserProjectIndexDO } from '../src/project-authority.js';
+import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
@@ -267,6 +267,34 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await ready(create({ sourceKind: 'branch', sourceRef: 'refs/remotes/origin/main' }))).toMatchObject({ workspace: { branch: 'refused' }, operation: { state: 'succeeded' } });
     expect(await ready(create({ name: 'From commit', branch: 'from-commit', sourceKind: 'commit', sourceRef: commit('1') }))).toMatchObject({ operation: { state: 'succeeded' } });
     expect(await ready(create({ name: 'Base by name', branch: 'base-by-name', sourceKind: 'base', sourceRef: 'origin/main' }))).toMatchObject({ operation: { state: 'succeeded' } });
+  });
+
+  it('creates a workspace of the first repository from a project of three, and refuses any other selection before anything enters the catalog', async () => {
+    const { userId, client, project, authority, ready } = await cloudProject('Repository selection');
+    const getProject = ProjectAuthorityDO.prototype.getProject;
+    vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
+      const stored = getProject.call(this);
+      return stored && { ...stored, repositories: [
+        { id: 'origin', url: stored.repositoryReference, path: '.', baseBranch: stored.baseBranch },
+        { id: 'web', url: 'https://github.com/acme/web.git', path: 'web', baseBranch: 'main' },
+        { id: 'docs', url: 'https://github.com/acme/docs.git', path: 'docs', baseBranch: 'main' },
+      ] };
+    });
+    const create = (change: Partial<Parameters<typeof client.workspace.create>[0]>) => client.workspace.create({ projectId: project.id, name: 'Chosen', branch: 'chosen', sourceKind: 'base', sourceRef: '', ...change });
+    const notYet = { status: 'error', error: { data: { message: expect.stringContaining('cannot be created yet') } } };
+    expect(await create({ repositories: ['origin', 'web'] })).toMatchObject(notYet);
+    expect(await create({ repositories: ['web'] })).toMatchObject(notYet);
+    // Omitted: every project repository.
+    expect(await create({})).toMatchObject(notYet);
+    expect(await create({ repositories: [] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('at least one repository') } } });
+    expect(await create({ repositories: ['origin', 'nobody'] })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('nobody is not a repository of the project') } } });
+    expect((await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree')).toEqual([]);
+
+    const created = await ready(create({ repositories: ['origin'] }));
+    expect(created.operation).toMatchObject({ state: 'succeeded' });
+    const repositories = JSON.stringify([{ repoId: 'origin', path: '.' }]);
+    expect(await runInDurableObject(authority, (_instance, state) => state.storage.sql.exec<{ repositories_json: string | null }>('SELECT repositories_json FROM workspaces WHERE workspace_id=?', created.workspace.id).one().repositories_json)).toBe(repositories);
+    expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${created.workspace.id}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
   });
 
   it('imports a branch a private origin refuses through a machine holding the base checkout, and says so when none is ready', async () => {

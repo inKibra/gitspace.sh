@@ -13,7 +13,7 @@ import {
 import { assembleMachineGeneration } from '@gitspace/deployment/machine-assembly';
 import { nativeMirrorKey, portableFileKey, portableManifestSchema } from '@gitspace/protocol/machine-release';
 import type { DeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace/protocol';
-import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
+import { MACHINE_EXECUTION_PROTOCOL_VERSION, MACHINE_FEATURES, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { environmentLaunchResponseSchema, environmentStatusSchema, type EnvironmentLaunchRequest, type EnvironmentStatus } from './replacement-environment.js';
 import { machineUpdateFailureSchema, machineUpdatePending, readJson, requestMachineUpdate } from './machine-update.js';
@@ -112,6 +112,7 @@ export class ReleaseFollower {
     const protocol = await this.options.authority.machineProtocol({
       version: MACHINE_EXECUTION_PROTOCOL_VERSION,
       platform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`),
+      features: [...MACHINE_FEATURES],
       blocker: !this.options.hostUrl || !this.options.controlToken ? 'This machine has no replacement host. Restart it using the installed GitSpace launcher to enable automatic updates.' : null,
     });
     const status = await this.options.authority.deploymentStatus();

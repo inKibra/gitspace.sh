@@ -80,6 +80,31 @@ export function checkoutRootOf(list: readonly WorkspaceRepository[], root: strin
   return parts.length ? `${root.replace(/\/+$/u, '')}/${parts.join('/')}` : root;
 }
 
+/** A new workspace's repositories: `selected` (project repository ids; every project repository when omitted), in the
+ * project's order. One repository sits at `.`; several each sit in a one-segment subfolder: the entry's `path` when the
+ * project recorded one, else the repository's name (the last segment of its URL, without `.git`; its id when it has no
+ * URL), with `-2`, `-3`, … on a collision. */
+export function workspaceLayoutOf(project: readonly { id: string; url: string | null; path: string }[], selected?: readonly string[]): WorkspaceRepository[] {
+  if (selected) {
+    if (!selected.length) throw new Error('Choose at least one repository for the workspace');
+    const unknown = selected.filter(id => !project.some(entry => entry.id === id));
+    if (unknown.length) throw new Error(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not a repository of the project; it has ${project.map(entry => entry.id).join(', ')}`);
+    if (new Set(selected).size !== selected.length) throw new Error('Choose each repository once');
+  }
+  const chosen = selected ? project.filter(entry => selected.includes(entry.id)) : [...project];
+  if (chosen.length === 1) return workspaceRepositories({ repositories: [{ repoId: chosen[0]!.id, path: '.' }] });
+  const taken = new Set<string>();
+  const list = chosen.map(entry => {
+    const name = entry.path !== '.' ? entry.path : entry.url?.replace(/\/+$/u, '').replace(/\.git$/u, '').split(/[/:]/u).pop() || entry.id;
+    if (segments(name).length !== 1) throw new WorkspaceRepositoryPathError(name, 'is not one folder name');
+    let path = name;
+    for (let suffix = 2; taken.has(path); suffix += 1) path = `${name}-${suffix}`;
+    taken.add(path);
+    return { repoId: entry.id, path };
+  });
+  return workspaceRepositories({ repositories: list });
+}
+
 /** Hex digits of an extra repository's name: a 128-bit SHA-256 prefix. `repo-` and 32 digits make 37 characters,
  * within the 63 Artifacts allows a namespace name (its documented limits give no separate bound for repository names). */
 const EXTRA_REPOSITORY_DIGITS = 32;
