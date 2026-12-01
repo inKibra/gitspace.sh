@@ -32,7 +32,7 @@ const done = (onClose: () => void) => <Button variant="primary" onClick={onClose
  * Sends one change, with a step-up first when `action` is non-null: `confirm()` runs the passkey from the click, and
  * the recovery key goes through `prompt`. A refusal is kept in `error` and spends the challenge, so it is renewed.
  */
-function useConfirmedChange(action: StepUpAction | null, send: (proof: string | null) => Promise<string | null>) {
+export function useConfirmedChange(action: StepUpAction | null, send: (proof: string | null) => Promise<string | null>) {
   const stepUp = useStepUp(action);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

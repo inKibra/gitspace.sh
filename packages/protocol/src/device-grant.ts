@@ -429,6 +429,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'team.invite.create',
   /** Revoke a person's device or passkey from their page; targets: their principal id, `device` or `passkey`, its id. */
   'team.credential.revoke',
+  /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
+   * project id and its name. */
+  'secret.rule.set',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;

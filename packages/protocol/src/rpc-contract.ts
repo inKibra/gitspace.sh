@@ -414,6 +414,39 @@ export const AccountSecretMetadataCodec = wire.object({
   grants: wire.array(wire.object({ projectId: wire.string, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean })),
 });
 export type AccountSecretMetadata = InputOf<typeof AccountSecretMetadataCodec>;
+/** A secret's rule (`@gitspace/protocol/secret-rules` `SecretRule`); the cloud checks it with `SecretRuleSchema`. */
+export const SecretRuleCodec = wire.object({
+  accountRoles: wire.array(wire.enum(['owner', 'admin', 'member'])),
+  projectRoles: wire.array(wire.object({
+    projectId: wire.string,
+    roles: wire.array(wire.string),
+    applies: wire.optional(wire.object({ base: wire.boolean, workspaces: wire.boolean })),
+  })),
+  whileHolding: wire.boolean,
+  delivery: wire.union([
+    wire.object({ kind: wire.literal('scripts') }),
+    wire.object({ kind: wire.literal('shell'), minutes: wire.number }),
+    wire.object({ kind: wire.literal('autofill'), origins: wire.array(wire.string) }),
+    wire.object({ kind: wire.literal('sponsor') }),
+  ]),
+  shellForbidden: wire.boolean,
+});
+/** A secret's rule as stored, or today's behaviour (`legacyRule`) while none is (`stored` false). `revision`: 0 until
+ * the first set. */
+export const SecretRuleViewCodec = wire.object({ rule: SecretRuleCodec, stored: wire.boolean, revision: wire.number });
+export type SecretRuleView = InputOf<typeof SecretRuleViewCodec>;
+export const ListedProjectSecretCodec = wire.object({
+  projectId: wire.string, name: wire.string, revision: wire.number, updatedAt: wire.string, updatedBy: wire.string, rule: SecretRuleViewCodec,
+});
+export type ListedProjectSecret = InputOf<typeof ListedProjectSecretCodec>;
+export const ListedAccountSecretCodec = wire.object({
+  name: wire.string, revision: wire.number, updatedAt: wire.string, updatedBy: wire.string,
+  grants: wire.array(wire.object({ projectId: wire.string, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean })),
+  rule: SecretRuleViewCodec,
+});
+export type ListedAccountSecret = InputOf<typeof ListedAccountSecretCodec>;
+/** The secret a rule is on: a team secret by name, or a project's. */
+const SecretRuleTargetFields = { scope: wire.enum(['team', 'project']), projectId: wire.optional(wire.string), name: wire.string };
 export const EffectiveSecretMetadataCodec = wire.object({
   projectId: wire.string, name: wire.string, revision: wire.number, updatedAt: wire.string, updatedBy: wire.string,
   source: wire.enum(['account', 'project']),
@@ -1044,7 +1077,7 @@ export const getGitIdentityContract = gitspaceRpc
 export const listProjectSecretsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string }))
-  .output(wire.array(ProjectSecretMetadataCodec))
+  .output(wire.array(ListedProjectSecretCodec))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
@@ -1063,7 +1096,7 @@ export const deleteProjectSecretContract = gitspaceRpc
   .mutation();
 
 export const listAccountSecretsContract = gitspaceRpc.procedure().input(wire.object({}))
-  .output(wire.array(AccountSecretMetadataCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+  .output(wire.array(ListedAccountSecretCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putAccountSecretContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string, value: wire.string }))
   .output(AccountSecretMetadataCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const deleteAccountSecretContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string }))
@@ -1073,6 +1106,18 @@ export const grantAccountSecretContract = gitspaceRpc.procedure().input(wire.obj
 })).output(AccountSecretMetadataCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const revokeAccountSecretContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string, projectId: wire.string }))
   .output(AccountSecretMetadataCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** A team or project secret's rule: as stored, or today's behaviour while none is. */
+export const getSecretRuleContract = gitspaceRpc.procedure().input(wire.object(SecretRuleTargetFields))
+  .output(SecretRuleViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Sets a team or project secret's rule (`rule`), or forbids or allows its cleared shell (`shellForbidden`); either
+ * spends a `secret.rule.set` step-up. Forbidding a shell-delivered secret's shell moves it to approved scripts. */
+export const setSecretRuleContract = gitspaceRpc.procedure().input(wire.object({
+  ...SecretRuleTargetFields,
+  change: wire.union([
+    wire.object({ kind: wire.literal('rule'), rule: SecretRuleCodec }),
+    wire.object({ kind: wire.literal('shellForbidden'), forbidden: wire.boolean }),
+  ]),
+})).output(SecretRuleViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const getConfigurationValuesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.optional(wire.string) }))
   .output(ConfigurationValuesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putConfigurationValueContract = gitspaceRpc.procedure().input(wire.object({
@@ -3388,6 +3433,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     put: putProjectSecretContract,
     delete: deleteProjectSecretContract,
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
+    rule: { get: getSecretRuleContract, set: setSecretRuleContract },
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },
   environment: {

@@ -8,7 +8,10 @@ import {
   ruleLine,
   ruleRefusal,
   secretRefusal,
+  secretRuleStepUp,
+  secretRuleSubject,
   startingRule,
+  withShellForbidden,
   type Delivery,
   type DeliveryKind,
   type SecretActor,
@@ -227,5 +230,20 @@ describe('startingRule', () => {
     expect(startingRule(own, true).delivery).toEqual({ kind: 'shell', minutes: 30 });
     expect(ruleLine(own, startingRule(own, true), names)).toBe('Only Rina · only while holding · in a cleared shell for 30 min with a passkey');
     expect(ruleLine(value, startingRule(value, false), names)).toBe('Leads and Engineers in Crumb · only while holding · plain env, not secret');
+  });
+});
+
+describe('rule procedures', () => {
+  it('a stored team or project secret is a `secret`, and its rule change takes a step-up naming it', () => {
+    expect(secretRuleSubject({ scope: 'team', name: 'STRIPE_KEY' })).toEqual(team);
+    expect(secretRuleSubject({ scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY' })).toEqual({ scope: 'project', scopeId: 'crumb', name: 'DEPLOY_KEY', kind: 'secret' });
+    expect(secretRuleStepUp({ scope: 'team', name: 'STRIPE_KEY' })).toEqual({ purpose: 'secret.rule.set', targets: ['team', 'STRIPE_KEY'] });
+    expect(secretRuleStepUp({ scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY' })).toEqual({ purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] });
+  });
+  it('forbidding a shell moves a shell delivery to scripts and keeps any other; allowing changes no delivery', () => {
+    expect(withShellForbidden(rule(DELIVERIES.shell), true)).toEqual(rule(DELIVERIES.scripts, { shellForbidden: true }));
+    expect(withShellForbidden(rule(DELIVERIES.autofill), true)).toEqual(rule(DELIVERIES.autofill, { shellForbidden: true }));
+    expect(withShellForbidden(rule(DELIVERIES.scripts, { shellForbidden: true }), false)).toEqual(rule(DELIVERIES.scripts));
+    for (const kind of DELIVERY_KINDS) expect(ruleRefusal(team, withShellForbidden(rule(DELIVERIES[kind]), true)) ?? '').not.toContain('Shell delivery is forbidden');
   });
 });

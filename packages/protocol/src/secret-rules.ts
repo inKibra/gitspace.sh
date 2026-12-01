@@ -6,6 +6,7 @@
 // renders the same sentences.
 import { z } from 'zod';
 import { accountRoleName, type AccountRole } from './teams.js';
+import type { StepUpAction } from './device-grant.js';
 
 export const SECRET_SCOPES = ['team', 'project', 'personal'] as const;
 /** `team`: scope id ''. `project`: the project id. `personal`: the owner's principal id. */
@@ -64,6 +65,26 @@ export interface SecretNames {
   person(principalId: string): string;
   project(projectId: string): string;
   projectRole(roleId: string): string;
+}
+
+/** A team or project secret, as the rule procedures name it. */
+export type SecretRuleTarget =
+  | { readonly scope: 'team'; readonly name: string }
+  | { readonly scope: 'project'; readonly projectId: string; readonly name: string };
+/** The step-up a change to `target`'s rule spends: `team` and its name, or `project`, the project id and its name. */
+export function secretRuleStepUp(target: SecretRuleTarget): StepUpAction {
+  return { purpose: 'secret.rule.set', targets: target.scope === 'team' ? ['team', target.name] : ['project', target.projectId, target.name] };
+}
+/** The secret `target` names. Team and project secrets are stored without a kind, so each is a `secret`. */
+export function secretRuleSubject(target: SecretRuleTarget): SecretSubject {
+  return { scope: target.scope, scopeId: target.scope === 'team' ? '' : target.projectId, name: target.name, kind: 'secret' };
+}
+
+/** `rule` with its cleared shell forbidden or allowed again: forbidding a secret delivered in a shell moves it to
+ * approved scripts only; allowing it changes no delivery. */
+export function withShellForbidden(rule: SecretRule, forbidden: boolean): SecretRule {
+  if (!forbidden) return { ...rule, shellForbidden: false };
+  return { ...rule, shellForbidden: true, delivery: rule.delivery.kind === 'shell' ? { kind: 'scripts' } : rule.delivery };
 }
 
 /** The roles a team secret starts with: Owners and Admins. A project's: its Leads and Engineers. */

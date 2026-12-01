@@ -456,6 +456,9 @@ export const PROCEDURE_POLICY = {
   'secrets.account.delete': { account: 'account.credentials' },
   'secrets.account.grant': { account: 'account.credentials' },
   'secrets.account.revoke': { account: 'account.credentials' },
+  // By the input's scope and change (`procedurePolicyFor`); a project secret's when the input names none.
+  'secrets.rule.get': SECRET_RULE_POLICY.project.get,
+  'secrets.rule.set': SECRET_RULE_POLICY.project.set,
   'configuration.values.get': visible,
   'configuration.values.put': settings,
   'configuration.values.delete': settings,
@@ -697,6 +700,19 @@ export function isGitSpaceProcedurePath(path: string): path is GitSpaceProcedure
 
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
+const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
+
+/** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
+ * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. */
+export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown): ProcedurePolicy {
+  if (path === 'secrets.rule.get' || path === 'secrets.rule.set') {
+    const parsed = SecretRuleInput.safeParse(input);
+    if (!parsed.success) return PROCEDURE_POLICY[path];
+    if (path === 'secrets.rule.get') return SECRET_RULE_POLICY[parsed.data.scope].get;
+    return parsed.data.change?.kind === 'shellForbidden' ? SECRET_RULE_POLICY.shellForbidden : SECRET_RULE_POLICY[parsed.data.scope].set;
+  }
+  return PROCEDURE_POLICY[path];
+}
 
 /** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's
  * issue state closes it (`chatter.close`); creating a workspace in a phase moves it into that phase. */
@@ -710,6 +726,6 @@ export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): 
     const phase = parsed.success ? parsed.data.phase : undefined;
     return phase === undefined ? ['workspace.create'] : ['workspace.create', `phase.${phase}`];
   }
-  const policy: ProcedurePolicy = PROCEDURE_POLICY[path];
+  const policy = procedurePolicyFor(path, input);
   return policy.project === undefined || policy.project === 'visible' ? [] : [policy.project];
 }

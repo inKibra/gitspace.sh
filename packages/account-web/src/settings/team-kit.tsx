@@ -1,12 +1,13 @@
 // The pieces the team Settings pages draw with: titled sections that say why they read only, outlined rows with their
 // controls at the right, actions a viewer may not take (visible, dimmed, saying why), and the dialog frame their
-// changes run in, with an optional step indicator, an error line and a success panel.
+// changes run in, with an optional step indicator, one-of cards, many-of chips, a summary, an error line and a success
+// panel.
 import {
   Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   InputField, InputGroup, Tooltip,
 } from '@gitspace/ui';
 import { Check, CheckCircle } from '@untitledui/icons';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps, ComponentType, ReactNode } from 'react';
 import { isTaggedError } from 'result-rpc';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -120,4 +121,40 @@ export function Field({ label, value, onChange, error, placeholder, hint, onEnte
       onKeyDown={onEnter ? (event) => { if (event.key === 'Enter') { event.preventDefault(); onEnter(); } } : undefined} /></InputGroup>
     {hint ? <Hint>{hint}</Hint> : null}
   </div>;
+}
+
+export interface Choice { id: string; title: string; detail: ReactNode; icon?: ComponentType<{ width?: number; height?: number; strokeWidth?: number; className?: string }>; disabled?: string | null }
+/** One-of choice cards (a radio group). A disabled card says why. */
+export function ChoiceCards({ label, choices, value, onChange }: { label: string; choices: readonly Choice[]; value: string; onChange(id: string): void }) {
+  return <div role="radiogroup" aria-label={label} className="grid gap-2">
+    {choices.map((choice) => {
+      const selected = choice.id === value;
+      const Icon = choice.icon;
+      return <button key={choice.id} type="button" role="radio" aria-checked={selected} data-choice={choice.id} disabled={Boolean(choice.disabled)} title={choice.disabled ?? undefined}
+        onClick={() => onChange(choice.id)}
+        className={`flex min-w-0 items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${selected ? 'bg-[color-mix(in_oklab,#6B97FF_10%,transparent)] shadow-[inset_0_0_0_1.5px_#6B97FF]' : 'shadow-[inset_0_0_0_1px_var(--border)] hover:bg-hover'}`}>
+        <span aria-hidden className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full ${selected ? 'bg-[#6B97FF]' : 'shadow-[inset_0_0_0_1.5px_var(--border)]'}`}>{selected ? <span className="size-1.5 rounded-full bg-white" /> : null}</span>
+        {Icon ? <Icon width={18} height={18} strokeWidth={1.5} className="mt-0.5 shrink-0 text-muted-foreground" /> : null}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="text-body font-medium text-foreground">{choice.title}</span>
+          <span className="text-caption text-muted-foreground">{choice.disabled ?? choice.detail}</span></span>
+      </button>;
+    })}
+  </div>;
+}
+/** Many-of chips; unpicked ones are struck through. */
+export function ChipPicker({ label, options, picked, onChange }: { label: string; options: ReadonlyArray<{ id: string; label: string }>; picked: ReadonlySet<string>; onChange(next: ReadonlySet<string>): void }) {
+  return <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+    {options.map((option) => {
+      const on = picked.has(option.id);
+      return <button key={option.id} type="button" aria-pressed={on}
+        onClick={() => { const next = new Set(picked); if (on) next.delete(option.id); else next.add(option.id); onChange(next); }}
+        className={`rounded-full px-2.5 py-1 text-caption transition-colors ${on ? 'bg-foreground text-background' : 'text-muted-foreground line-through shadow-[inset_0_0_0_1px_var(--border)] hover:bg-hover hover:text-foreground'}`}>{option.label}</button>;
+    })}
+  </div>;
+}
+/** A key/value summary of a change. */
+export function Summary({ rows }: { rows: ReadonlyArray<readonly [string, ReactNode]> }) {
+  return <dl data-flow-summary="" className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-1.5 rounded-xl px-3 py-2.5 text-body shadow-[inset_0_0_0_1px_var(--border)]">
+    {rows.map(([key, value]) => <div key={key} className="contents"><dt className="text-caption text-muted-foreground">{key}</dt><dd className="min-w-0 break-words text-foreground">{value}</dd></div>)}
+  </dl>;
 }

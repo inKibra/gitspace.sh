@@ -345,6 +345,16 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "secrets.rule.get": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.rule.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "configuration.values.get": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -12,7 +12,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, PageCanvas, PageHeader, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
-import { appUpdate, rpcClient } from './rpc-client.js';
+import { appUpdate, rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
 import { createApiClient, enrollDevice, type ApiClientDraft, type BrowserDevice } from './device.js';
 import { requestMcpAccess } from './mcp-access.js';
@@ -1326,7 +1326,7 @@ async function configurationResult<T>(request: Promise<{ status: 'ok'; value: T 
   return result.value;
 }
 
-const accountSecretsApi: Omit<ProjectSecretsProps, 'projects'> = {
+const accountSecretsApi: Omit<ProjectSecretsProps, 'projects' | 'access'> = {
   listAccount: () => configurationResult(rpcClient.secrets.account.list({})),
   putAccount: (name, value) => configurationResult(rpcClient.secrets.account.put({ name, value })),
   deleteAccount: async (name) => { await configurationResult(rpcClient.secrets.account.delete({ name })); },
@@ -1338,7 +1338,18 @@ const accountSecretsApi: Omit<ProjectSecretsProps, 'projects'> = {
   listValues: (projectId) => configurationResult(rpcClient.configuration.values.get(projectId ? { projectId } : {})),
   putValue: async (target, name, value) => { await configurationResult(rpcClient.configuration.values.put({ ...target, name, value })); },
   deleteValue: async (target, name) => { await configurationResult(rpcClient.configuration.values.delete({ ...target, name })); },
+  listProjectRoles: () => configurationResult(rpcClient.projectRoles.list({})),
+  setRule: (target, change, proof) => configurationResult((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...target, change })),
 };
+
+/** Who looks at a Secrets page: their account role (none known yet reads as a Member's), and the projects whose role,
+ * from the directory, edits secret rules; an Owner leads every project. */
+function useSecretRuleAccess(): ProjectSecretsProps['access'] {
+  const viewer = useViewer();
+  const projects = useAccountDirectorySnapshot().value?.projects;
+  const accountRole = viewer?.accountRole ?? 'member';
+  return { accountRole, editsRulesIn: (projectId) => accountRole === 'owner' || (projects?.find((project) => project.id === projectId)?.viewerRole?.allowed.includes('secrets.rules') ?? false) };
+}
 
 const projectMembersApi: ProjectMembersApi = {
   members: (projectId) => configurationResult(rpcClient.projects.members.list({ projectId })),
@@ -1492,13 +1503,14 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const machines = useRetainedQueryValue(useAccountMachines(), 'account-machines');
   const viewer = useViewer();
   const joinable = useAccountDirectorySnapshot().value?.joinable ?? [];
+  const secretAccess = useSecretRuleAccess();
   if (!account || !actions) throw new Error('Project settings require the account directory and actions');
   const project = account.projects.find((candidate) => candidate.id === projectId);
   const name = project?.name ?? projectId;
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
   const surfaces = {
     plugins: <AccountPlugins projects={scoped} providers={null} />,
-    secrets: <ProjectSecretsPage {...accountSecretsApi} projects={scoped} />,
+    secrets: <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={scoped} />,
     environment: <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />,
     automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
@@ -1516,6 +1528,7 @@ function AccountConfiguration({ view, providers }: { view: ConfigurationView; pr
   const read = useRetainedRead(projects, 'projects');
   const values = read.value ?? [];
   const readError = read.error ? rpcErrorMessage(read.error, 'project.list') : null;
+  const secretAccess = useSecretRuleAccess();
   useToasts([
     read.initialLoading ? { key: 'configuration-projects-loading', tone: 'info', persistent: true, message: 'Loading projects for assignments…' } : null,
     readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,
@@ -1523,7 +1536,7 @@ function AccountConfiguration({ view, providers }: { view: ConfigurationView; pr
   return <>
     {view === 'skills' ? <AccountSkills projects={values} />
       : view === 'plugins' ? <AccountPlugins projects={values} providers={providers} />
-        : <ProjectSecretsPage {...accountSecretsApi} projects={values} />}
+        : <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={values} />}
   </>;
 }
 

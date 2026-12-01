@@ -107,6 +107,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'secrets.account.delete': 'cloud',
   'secrets.account.grant': 'cloud',
   'secrets.account.revoke': 'cloud',
+  'secrets.rule.get': 'cloud',
+  'secrets.rule.set': 'cloud',
   'configuration.values.get': 'cloud',
   'configuration.values.put': 'cloud',
   'configuration.values.delete': 'cloud',

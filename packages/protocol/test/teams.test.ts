@@ -12,6 +12,7 @@ import {
   isAccountRole,
   lastOwnerRefusal,
   projectActionsFor,
+  procedurePolicyFor,
   whyAccount,
   whyChangeMemberRole,
   whyHandle,
@@ -99,6 +100,17 @@ describe('project roles', () => {
     expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', SECRET_RULE_POLICY.project.set.project)).not.toBeNull();
     expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', SECRET_RULE_POLICY.project.get.project)).toBeNull();
     expect(SECRET_RULE_POLICY.personal.set).toEqual({});
+  });
+
+  it('the secrets.rule procedures take their policy from the input’s scope, and forbidding a shell from shellForbidden', () => {
+    const project = { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY' };
+    expect(procedurePolicyFor('secrets.rule.get', { scope: 'team', name: 'SHARED' })).toEqual(SECRET_RULE_POLICY.team.get);
+    expect(procedurePolicyFor('secrets.rule.get', project)).toEqual(SECRET_RULE_POLICY.project.get);
+    expect(procedurePolicyFor('secrets.rule.set', { scope: 'team', name: 'SHARED', change: { kind: 'rule' } })).toEqual({ account: 'account.credentials' });
+    expect(projectActionsFor('secrets.rule.set', { ...project, change: { kind: 'rule' } })).toEqual(['secrets.rules']);
+    expect(procedurePolicyFor('secrets.rule.set', { ...project, change: { kind: 'shellForbidden', forbidden: true } })).toEqual({ account: 'account.credentials' });
+    expect(projectActionsFor('secrets.rule.set', { ...project, change: { kind: 'shellForbidden', forbidden: true } })).toEqual([]);
+    expect(procedurePolicyFor('secrets.list', { projectId: 'crumb' })).toBe(PROCEDURE_POLICY['secrets.list']);
   });
 });
 

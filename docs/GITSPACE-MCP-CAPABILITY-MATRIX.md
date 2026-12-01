@@ -263,10 +263,11 @@ Every change here appends a row to the vault's account audit table. Account-scop
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
-| `secrets.list`<br>`secrets.account.list` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. |
+| `secrets.list`<br>`secrets.account.list`<br>`secrets.rule.get` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. A rule's reader needs its scope's policy (`SECRET_RULE_POLICY`). |
 | `secrets.put`<br>`secrets.account.put` | `rpc.write` | F | T | F | F | Tool | Changes, replaces, or removes saved state/permissions. Revision checks are not a general retry guarantee. Configuration can affect later execution; describe that effect. |
 | `secrets.delete`<br>`secrets.account.delete`<br>`secrets.account.revoke` | `rpc.write` | F | T | T | F | Tool | Changes, replaces, or removes saved state/permissions. Revision checks are not a general retry guarantee. Configuration can affect later execution; describe that effect. |
 | `secrets.account.grant` | `rpc.write` | F | F | T | F | Tool | Lets a project use an existing account secret without disclosing its value. Non-destructive does not mean safe to auto-approve: it widens secret access. |
+| `secrets.rule.set` | `rpc.write` | F | T | T | F | Tool | Sets a team or project secret's rule, or forbids or allows its cleared shell, by its scope's policy (`SECRET_RULE_POLICY`); spends a `secret.rule.set` step-up and records `confirmedWith`. Rules are stored, not yet applied to delivery. |
 
 ### configuration
 

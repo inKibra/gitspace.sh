@@ -2818,6 +2818,79 @@ describe('team management', () => {
     const csv = z.object({ body: z.string() }).parse(await value(owner, 'audit.export', { filter: {}, format: 'csv' }));
     expect(csv.body.split('\r\n').slice(1).toReversed().map((line) => line.split(',')[8])).toEqual(['', 'passkey', 'recovery-key']);
   });
+
+  describe('secret rules', () => {
+    /** A project with a Lead and an Engineer (Members), project secret DEPLOY_KEY and team secret SHARED granted to it. */
+    async function secretsProject() {
+      const owner = await account(capabilities);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      await env.PROJECT_SECRETS.getByName(owner.userId).bootstrap({ userId: owner.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
+      const [lead, engineer] = await Promise.all(['lead', 'engineer'].map(async (roleId) => {
+        const fixture = await person('member');
+        await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: fixture.principalId, roleId, joinedVia: 'direct', addedBy: owner.userId });
+        return fixture;
+      }));
+      await value(owner, 'secrets.put', { projectId, name: 'DEPLOY_KEY', value: 'private-secret-value' });
+      await value(owner, 'secrets.account.put', { name: 'SHARED', value: 'private-secret-value' });
+      await value(owner, 'secrets.account.grant', { name: 'SHARED', projectId, projectSpaceEnabled: true, workspacesEnabled: true });
+      return { owner, projectId, lead: lead!, engineer: engineer! };
+    }
+    const RuleView = z.object({ rule: z.object({ accountRoles: z.array(z.string()), projectRoles: z.array(z.object({ projectId: z.string(), roles: z.array(z.string()) })), whileHolding: z.boolean(), delivery: z.unknown(), shellForbidden: z.boolean() }), stored: z.boolean(), revision: z.number() });
+    /** The `secret.rule.set` rows written after `from`, oldest first. */
+    const ruleRows = async (from: string) => {
+      await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+      const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+      return page.rows.toReversed().filter((row) => row.action === 'secret.rule.set').map((row) => [row.actor, row.projectId, row.detail.name, row.confirmedWith]);
+    };
+
+    it('lets a Lead edit a project secret’s rule and not an Engineer, each change with a step-up recorded as what confirmed it', async () => {
+      const { projectId, lead, engineer } = await secretsProject();
+      const from = new Date().toISOString();
+      const target = { scope: 'project', projectId, name: 'DEPLOY_KEY' };
+      const legacy = RuleView.parse(await value(engineer, 'secrets.rule.get', target));
+      expect(legacy).toMatchObject({ stored: false, revision: 0, rule: { accountRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false } });
+      expect(legacy.rule.projectRoles).toEqual([{ projectId, roles: expect.arrayContaining(['lead', 'engineer', 'viewer']) }]);
+      const leadsOnly = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+      const change = { ...target, change: { kind: 'rule', rule: leadsOnly } };
+      expect(await call(engineer, 'secrets.rule.set', change)).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Engineer) can't edit secret rules` } }) });
+      expect((await call(lead, 'secrets.rule.set', change)).text).toContain('use your recovery key, to confirm this');
+      expect((await call(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'SHARED']))).text).toContain('issued for another action');
+      expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 1 });
+      expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 1 } }]);
+      // A Lead who is not an Admin never forbids the shell, alone or in a whole rule.
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your account role (Member) can\'t manage team secrets');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
+      expect(await ruleRows(from)).toEqual([[lead.principalId, projectId, 'DEPLOY_KEY', 'root']]);
+    });
+
+    it('lets an Admin forbid the shell on any secret, a project’s they are not in too, and keeps team rules to Owners and Admins', async () => {
+      const { owner, projectId, lead } = await secretsProject();
+      const admin = await person('admin');
+      const from = new Date().toISOString();
+      const target = { scope: 'project', projectId, name: 'DEPLOY_KEY' };
+      const shell = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+      await value(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']));
+      const forbid = { ...target, change: { kind: 'shellForbidden', forbidden: true } };
+      expect((await call(admin, 'secrets.rule.set', forbid)).text).toContain('use your recovery key, to confirm this');
+      expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 2 });
+      // The Lead keeps editing the rest of the rule; the shell stays forbidden.
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Shell delivery is forbidden for DEPLOY_KEY');
+
+      const team = { scope: 'team', name: 'SHARED' };
+      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: false, rule: { projectRoles: [{ projectId }] } });
+      const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
+      expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your account role (Member) can\'t manage team secrets' } }) });
+      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 1 });
+      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 2 });
+      expect(await ruleRows(from)).toEqual([
+        [lead.principalId, projectId, 'DEPLOY_KEY', 'root'],
+        [admin.principalId, projectId, 'DEPLOY_KEY', 'root'],
+        [admin.principalId, null, 'SHARED', 'root'],
+        [owner.userId, null, 'SHARED', 'root'],
+      ]);
+    });
+  });
 });
 
 describe('the workspace handle', () => {

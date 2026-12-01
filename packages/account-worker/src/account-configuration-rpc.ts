@@ -10,6 +10,8 @@ import {
   deleteAccountSecretContract,
   grantAccountSecretContract,
   revokeAccountSecretContract,
+  getSecretRuleContract,
+  setSecretRuleContract,
   getConfigurationValuesContract,
   putConfigurationValueContract,
   deleteConfigurationValueContract,
@@ -52,6 +54,10 @@ import {
   listAutomationExceptionsContract,
   setAutomationExceptionContract,
 } from '@gitspace/protocol/rpc-contract';
+import { ruleLine, secretRuleStepUp, secretRuleSubject, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
+import { stepUpConfirmation } from './passkeys.js';
+import { appendAuditBestEffort } from './turn-starters.js';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
@@ -76,7 +82,7 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
  * and automation exception changes name the principal the device acts as. A project the principal is not in reads as
  * absent. */
-export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string) {
+export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string, stepUp: string | null) {
   const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
@@ -88,6 +94,12 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     const access = await projects.projectAccess(viewer, projectId);
     if (access.status === 'refused') throw new Error(access.reason);
     return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
+  };
+  const roleIds = async () => (await projects.projectRoles()).map((role) => role.roleId);
+  const ruleTarget = (input: { scope: 'team' | 'project'; projectId?: string; name: string }): SecretRuleTarget => {
+    if (input.scope === 'team') return { scope: 'team', name: input.name };
+    if (!input.projectId) throw new Error('A project secret’s rule names its project');
+    return { scope: 'project', projectId: input.projectId, name: input.name };
   };
   const values = async (projectId?: string) => ({ global: await projects.getEnvironmentValues(), project: projectId === undefined ? {} : await (await project(projectId)).getEnvironmentValues() });
   const changeValue = async (scope: 'global' | 'project', projectId: string | undefined, name: string, value: string | null) => {
@@ -118,7 +130,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   };
   const listSecrets = server.implement(listProjectSecretsContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.list(input.projectId));
+      await project(input.projectId); return ok(await secrets.list(input.projectId, await roleIds()));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'listSecrets', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -139,7 +151,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const listAccountSecrets = server.implement(listAccountSecretsContract).handler(async ({ errors }) => {
     try {
-      return ok(await secrets.listAccount());
+      return ok(await secrets.listAccount(await roleIds()));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'listAccountSecrets', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -170,6 +182,48 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       await project(input.projectId); return ok(await secrets.revokeAccount(input.name, input.projectId));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'revokeAccountSecret', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const getSecretRule = server.implement(getSecretRuleContract).handler(async ({ input, errors }) => {
+    try {
+      const target = ruleTarget(input);
+      if (target.scope === 'project') await project(target.projectId);
+      return ok(await secrets.resolveRule(target, await roleIds()));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'getSecretRule', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  /** A rule change spends the caller's `secret.rule.set` step-up and is recorded with what confirmed it. Changing
+   * whether the shell is forbidden is Owners' and Admins' (`SECRET_RULE_POLICY.shellForbidden`), in a whole rule too;
+   * forbidding it alone needs no membership of the secret's project. */
+  const setSecretRule = server.implement(setSecretRuleContract).handler(async ({ input, errors }) => {
+    try {
+      const target = ruleTarget(input);
+      const { change } = input;
+      if (target.scope === 'project' && change.kind === 'rule') await project(target.projectId);
+      const [roles, listed] = await Promise.all([projects.projectRoles(), projects.list()]);
+      const ids = roles.map((role) => role.roleId);
+      const current = await secrets.resolveRule(target, ids);
+      const rule = change.kind === 'rule' ? change.rule : withShellForbidden(current.rule, change.forbidden);
+      if (rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
+        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+      }
+      const stepped = await vault.consumeStepUp({ deviceId, action: secretRuleStepUp(target), proof: stepUp });
+      if (stepped.status === 'error') throw new Error(stepped.error.message);
+      const saved = await secrets.setRule({ target, rule, roleIds: ids, updatedBy: principalId });
+      const projectName = new Map(listed.map((entry) => [entry.id, entry.name]));
+      const roleName = new Map(roles.map((role) => [role.roleId, role.name]));
+      const line = ruleLine(secretRuleSubject(target), saved.rule, {
+        person: (id) => id, project: (id) => projectName.get(id) ?? id, projectRole: (id) => roleName.get(id) ?? id,
+      });
+      await appendAuditBestEffort(env, {
+        actor: principalId, action: 'secret.rule.set', subject: null, projectId: target.scope === 'project' ? target.projectId : null,
+        detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · shell delivery forbidden` : line },
+        confirmedWith: stepUpConfirmation(stepped.value),
+      });
+      return ok(saved);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setSecretRule', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const getValues = server.implement(getConfigurationValuesContract).handler(async ({ input, errors }) => {
@@ -604,7 +658,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     }
   });
   return {
-    secrets: { list: listSecrets, put: putSecret, delete: deleteSecret, account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret } },
+    secrets: { list: listSecrets, put: putSecret, delete: deleteSecret, account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret }, rule: { get: getSecretRule, set: setSecretRule } },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException } },

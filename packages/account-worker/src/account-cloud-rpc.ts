@@ -47,7 +47,7 @@ import { readCloudShipPlan } from './cloud-ship-plan.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
+import { PROCEDURE_POLICY, isGitSpaceProcedurePath, procedurePolicyFor, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
@@ -96,7 +96,7 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 
 /** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for
  * unmapped devices), and `accountRole` that principal's account role. Projects the principal is not in read as absent.
- * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team change it names. */
+ * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team or secret-rule change it names. */
 function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string, stepUp: string | null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
@@ -483,7 +483,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     } catch (error) { return err(errors.OperationFailed({ operation: 'assign inference profile', message: message(error) })); }
   });
 
-  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, stepUp);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer),
@@ -516,7 +516,7 @@ const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROC
  * device, then its project actions. One refusal refuses the whole batch. */
 async function procedurePolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   for (const item of items) {
-    const action = policyByPath[item.path]?.account;
+    const action = isGitSpaceProcedurePath(item.path) ? procedurePolicyFor(item.path, item.input).account : undefined;
     const why = action === undefined ? null : whyAccount(caller.accountRole, action);
     if (why !== null) return { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why };
     const administration = requiredAdministrativeCapability(item.path, item.input);

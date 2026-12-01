@@ -192,6 +192,9 @@ export const PROCEDURE_AUDIT = {
   'secrets.account.delete': resource,
   'secrets.account.grant': resource,
   'secrets.account.revoke': resource,
+  'secrets.rule.get': null,
+  // `secret.rule.set`, with the step-up that confirmed it.
+  'secrets.rule.set': handler('resource'),
   'configuration.values.get': null,
   'configuration.values.put': setting,
   'configuration.values.delete': setting,
