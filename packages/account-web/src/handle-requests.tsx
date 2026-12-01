@@ -1,7 +1,9 @@
-// Handle requests (TEAMS-DESIGN §6, Q-H8–Q-H10) in the workspace header's handle menu: someone who does not hold a
-// held workspace asks its holders, with a note; a holder answers each request: Add, Hand over or Decline. Requests are
-// read from `workspace.handle.read` each time the menu opens and after each answer; the holders come on the status row.
+// Handle requests (TEAMS-DESIGN §6, Q-H8–Q-H10, Q11) in the workspace header's handle menu: someone who does not hold
+// a held workspace asks its holders, with a note; a holder answers each request: Add, Hand over or Decline. A bot holder
+// answers no one: its sponsor is asked and answers in its place (`handleDeciders`). Requests are read from
+// `workspace.handle.read` each time the menu opens and after each answer; the holders come on the status row.
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, MenuItem, Tooltip } from '@gitspace/ui';
+import { handleDeciders } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES, whyHandle } from '@gitspace/protocol/teams';
 import { HANDLE_REQUEST_NOTE_MAX, type HandleRequest, type WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { useEffect, useState } from 'react';
@@ -46,11 +48,14 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
   useEffect(read, [workspaceId, holders, held]);
   if (!handle) return <LiveHandleMenu projectId={projectId} projectName={projectName} workspaceId={workspaceId} workspaceName={workspaceName} />;
 
-  const mine = holders.includes(handle.principalId);
-  const holderNames = listed(holders.map((principalId) => handle.nameOf(principalId)));
+  // The holder the viewer answers for: themself, or a bot holder they sponsor; none for anyone else.
+  const place = holders.includes(handle.principalId) ? handle.principalId : holders.find((holder) => handle.sponsors.get(holder) === handle.principalId);
+  const bot = place !== undefined && place !== handle.principalId ? handle.nameOf(place) : null;
+  const deciders = handleDeciders(holders, handle.sponsors);
+  const askedNames = listed((deciders.length ? deciders : holders).map((principalId) => handle.nameOf(principalId)));
   const asked = requests.some((request) => request.requester === handle.principalId);
   // An unknown role (`undefined`) is read as Lead: only the holders refuse here, and the server checks the role.
-  const refusal = asked ? `You asked · waiting on ${holderNames}`
+  const refusal = asked ? `You asked · waiting on ${askedNames}`
     : whyHandle({ change: 'ask', actor: { principalId: handle.principalId, role: role ?? DEFAULT_PROJECT_ROLES.lead }, project: projectName, workspace: workspaceName, holders: holders.map((principalId) => ({ principalId, name: handle.nameOf(principalId) })) });
   /** Runs one call; on success shows `said` and the requests it answered. */
   const run = (call: Promise<{ status: 'ok'; value: WorkspaceHandle } | { status: 'error'; error: Error }>, operation: string, said: string): void => {
@@ -65,8 +70,8 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
 
   const items = <>
     <ReadOnOpen read={read} />
-    {mine ? requests.length ? <MenuItem index={1} label={`Requests (${requests.length})`} onSelect={() => setDialog('decide')} /> : null
-      : holders.length ? <><MenuItem index={1} label={`Ask ${holderNames} for the handle`} disabled={refusal !== null} onSelect={() => { setNote(''); setDialog('ask'); }} />{refusal ? <Refusal why={refusal} /> : null}</> : null}
+    {place !== undefined ? requests.length ? <MenuItem index={1} label={`Requests (${requests.length})`} onSelect={() => setDialog('decide')} /> : null
+      : holders.length ? <><MenuItem index={1} label={`Ask ${askedNames} for the handle`} disabled={refusal !== null} onSelect={() => { setNote(''); setDialog('ask'); }} />{refusal ? <Refusal why={refusal} /> : null}</> : null}
   </>;
 
   return <>
@@ -76,7 +81,7 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Ask for the handle</DialogTitle>
-          <DialogDescription>Ask {holderNames} for {workspaceName}. They’re told; nothing changes until one of them answers. A request no one answers lapses after a day.</DialogDescription>
+          <DialogDescription>Ask {askedNames} for {workspaceName}. They’re told; nothing changes until one of them answers. A request no one answers lapses after a day.</DialogDescription>
         </DialogHeader>
         <label className="flex flex-col gap-1.5 text-caption text-muted-foreground">Note (optional)
           <textarea aria-label="Note" value={note} rows={3} maxLength={HANDLE_REQUEST_NOTE_MAX} placeholder="What you want to do with it" onChange={(event) => setNote(event.currentTarget.value)}
@@ -84,15 +89,15 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
         </label>
         <DialogFooter>
           <Button variant="ghost" onClick={() => setDialog(null)}>Cancel</Button>
-          <Button variant="primary" disabled={pending} onClick={() => run(rpcClient.workspace.handle.ask({ workspaceId, note }), 'Ask for the handle', `Asked ${holderNames} for ${workspaceName} · nothing changes until one of them answers`)}>Ask</Button>
+          <Button variant="primary" disabled={pending} onClick={() => run(rpcClient.workspace.handle.ask({ workspaceId, note }), 'Ask for the handle', `Asked ${askedNames} for ${workspaceName} · nothing changes until one of them answers`)}>Ask</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <Dialog open={dialog === 'decide' && mine} onOpenChange={(open) => { if (!open) setDialog(null); }}>
+    <Dialog open={dialog === 'decide' && place !== undefined} onOpenChange={(open) => { if (!open) setDialog(null); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Requests for {workspaceName}</DialogTitle>
-          <DialogDescription>Add someone to hold it with you, hand it over (you let go), or decline. Whoever asked is told.</DialogDescription>
+          <DialogDescription>{bot === null ? 'Add someone to hold it with you, hand it over (you let go), or decline.' : `You answer for ${bot}, which you sponsor: add someone to hold it with ${bot}, hand it over (${bot} lets go), or decline.`} Whoever asked is told.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
           {requests.map((request) => {
@@ -102,10 +107,10 @@ export function HandleRequestsMenu({ projectId, projectName, workspaceId, worksp
               {request.note ? <p className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed text-muted-foreground">“{request.note}”</p> : null}
               <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
                 <Button variant="ghost" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'decline' }), 'Decline', `Declined · ${from} is told`)}>Decline</Button>
-                <Tooltip content={`You let go; ${from} holds it with anyone else holding it`} side="top">
+                <Tooltip content={`${bot ?? 'You'} let${bot === null ? '' : 's'} go; ${from} holds it with anyone else holding it`} side="top">
                   <Button variant="secondary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'hand-over' }), 'Hand over', `You handed ${workspaceName} to ${from}`)}>Hand over</Button>
                 </Tooltip>
-                <Button variant="primary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'add' }), `Add ${from}`, `You gave ${from} the handle on ${workspaceName} · you hold it together`)}>Add {from}</Button>
+                <Button variant="primary" size="compact" disabled={pending} onClick={() => run(rpcClient.workspace.handle.decide({ workspaceId, requestId: request.requestId, mode: 'add' }), `Add ${from}`, `You gave ${from} the handle on ${workspaceName} · ${bot === null ? 'you hold it together' : `${from} holds it with ${bot}`}`)}>Add {from}</Button>
               </div>
             </div>;
           })}

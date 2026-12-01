@@ -13,11 +13,13 @@ import { useStackToast } from './sidebar/stack-toast.js';
 import { useViewer } from './SynchronizationProvider.js';
 import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.js';
 
-/** The person looking, how holders are named, whether their role in a project may assign holders (true when the
- * directory sends no role: the server alone decides), and the handle's calls; each call resolves to the holders after it. */
+/** The person looking, how holders are named, each bot on the account to its sponsor (null while blocked), whether
+ * their role in a project may assign holders (true when the directory sends no role: the server alone decides), and the
+ * handle's calls; each call resolves to the holders after it. */
 export interface HandleApi {
   principalId: string;
   nameOf(principalId: string): string;
+  sponsors: ReadonlyMap<string, string | null>;
   mayAssign(projectId: string): boolean;
   claim(workspaceId: string): Promise<readonly string[]>;
   release(workspaceId: string): Promise<readonly string[]>;
@@ -33,26 +35,33 @@ async function holdersAfter(request: Promise<{ status: 'ok'; value: { holders: r
   return answer.value.holders.map((holder) => holder.principalId);
 }
 
-/** Gives the account's views the handle: the viewer from settings, names from the account's people (read once). */
+/** Gives the account's views the handle: the viewer from settings, names and bots' sponsors from the account's people
+ * (read once). */
 export function HandleProvider({ children }: { children: ReactNode }) {
   const viewer = useViewer();
   const projects = useAccountDirectorySnapshot().value?.projects;
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [people, setPeople] = useState<{ names: ReadonlyMap<string, string>; sponsors: ReadonlyMap<string, string | null> }>({ names: new Map(), sponsors: new Map() });
   useEffect(() => {
     if (!viewer) return;
     let current = true;
     void rpcClient.people.list({}).then((answer) => {
-      if (current && answer.status === 'ok') setNames(new Map(answer.value.map((person) => [person.principalId, person.displayName ?? person.email ?? 'Someone'])));
+      if (current && answer.status === 'ok') {
+        setPeople({
+          names: new Map(answer.value.map((person) => [person.principalId, person.displayName ?? person.email ?? 'Someone'])),
+          sponsors: new Map(answer.value.flatMap((person): [string, string | null][] => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]])),
+        });
+      }
     });
     return () => { current = false; };
   }, [viewer?.principalId]);
   const api = useMemo((): HandleApi | null => viewer ? {
     principalId: viewer.principalId,
-    nameOf: (principalId) => principalId === viewer.principalId ? 'You' : names.get(principalId) ?? 'Someone',
+    nameOf: (principalId) => principalId === viewer.principalId ? 'You' : people.names.get(principalId) ?? 'Someone',
+    sponsors: people.sponsors,
     mayAssign: (projectId) => projects?.find((project) => project.id === projectId)?.viewerRole?.allowed.includes('workspace.assign') ?? true,
     claim: (workspaceId) => holdersAfter(rpcClient.workspace.handle.claim({ workspaceId })),
     release: (workspaceId) => holdersAfter(rpcClient.workspace.handle.release({ workspaceId })),
-  } : null, [viewer?.principalId, names, projects]);
+  } : null, [viewer?.principalId, people, projects]);
   return <HandleContext.Provider value={api}>{children}</HandleContext.Provider>;
 }
 

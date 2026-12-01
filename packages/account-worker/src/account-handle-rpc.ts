@@ -3,7 +3,8 @@
 // rows. The procedure policy has checked each call's project action; the handlers apply the rules that depend on the
 // holders (`whyHandle`). The audit log records each claim, release, ask, decision, takeover and assignment from the RPC
 // layer (`PROCEDURE_AUDIT`, group `handle`, fail closed). A person who loses or is given the handle by someone else gets
-// a notice. Driving reads the handle in the procedure policy and the session handler (`handleRefusal`).
+// a notice. Driving reads the handle in the procedure policy and the session handler (`handleRefusal`). A bot holder
+// answers no requests: its sponsor is asked and answers in its place (Q11, `handleDeciders`).
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
@@ -11,6 +12,7 @@ import {
   askWorkspaceHandleContract, assignWorkspaceHandleContract, claimWorkspaceHandleContract, decideWorkspaceHandleContract, HANDLE_REQUEST_NOTE_MAX,
   readWorkspaceHandleContract, releaseWorkspaceHandleContract, takeOverWorkspaceHandleContract, type WorkspaceHandle,
 } from '@gitspace/protocol/rpc-contract';
+import { handleDeciders } from '@gitspace/protocol/bots';
 import { whyHandle, type HandleAttempt, type HandleChange, type HandleHolder } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -33,6 +35,9 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
   };
   const workspaceName = async (handle: WorkspaceHandle): Promise<string> =>
     (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
+  /** Each bot on the account to its sponsor, null while it is blocked. */
+  const sponsors = async (): Promise<Map<string, string | null>> =>
+    new Map((await vault.teamPeople()).flatMap((person) => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]]));
   /** The workspace as notices name it. */
   const noticed = async (handle: WorkspaceHandle) => ({ workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId });
   /** A person on the account as `whyHandle` reads a target: their name and their role in the workspace's project. */
@@ -103,24 +108,26 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const asked = await index.askHandle({ workspaceId: input.workspaceId, principalId: viewer.principalId, note });
       if (asked.status === 'already-asked') throw new Error(`You asked already: waiting on ${(await named(asked.handle.holders)).map((holder) => holder.name).join(', ')}`);
       if (asked.status !== 'asked') await refuse('ask', handle, asked.handle.holders);
-      await vault.leaveHandleNotices({
-        to: asked.handle.holders.map((holder) => holder.principalId), actor: viewer.principalId,
-        notice: { kind: 'handle.requested', workspace: await noticed(handle), note },
-      });
+      const deciders = handleDeciders(asked.handle.holders.map((holder) => holder.principalId), await sponsors());
+      await vault.leaveHandleNotices({ to: deciders, actor: viewer.principalId, notice: { kind: 'handle.requested', workspace: await noticed(handle), note } });
       return ok(asked.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
       return err(errors.OperationFailed({ operation: 'ask for the handle', message: message(error) }));
     }
   });
-  /** A holder adds the asker, hands the handle over, or declines (Q-H9, Q-H10); the asker gets a notice. */
+  /** A holder, or the sponsor of a bot holder in the bot's place, adds the asker, hands the handle over, or declines
+   * (Q-H9, Q-H10, Q11); the asker gets a notice. */
   const decide = server.implement(decideWorkspaceHandleContract).handler(async ({ input, errors }) => {
     try {
       const handle = await located(input.workspaceId);
-      const decided = await index.decideHandleRequest({ workspaceId: input.workspaceId, requestId: input.requestId, principalId: viewer.principalId, mode: input.mode });
+      const holders = handle.holders.map((holder) => holder.principalId);
+      const bots = holders.includes(viewer.principalId) ? new Map<string, string | null>() : await sponsors();
+      const holder = holders.includes(viewer.principalId) ? viewer.principalId : holders.find((candidate) => bots.get(candidate) === viewer.principalId) ?? viewer.principalId;
+      const decided = await index.decideHandleRequest({ workspaceId: input.workspaceId, requestId: input.requestId, principalId: viewer.principalId, holder, mode: input.mode });
       const workspace = await noticed(handle);
       if (decided.status !== 'decided') {
-        throw new Error(decided.status === 'missing' ? 'That request is no longer open: it was answered, cancelled or expired' : `You don’t hold ${workspace.name}: only its holders answer requests`);
+        throw new Error(decided.status === 'missing' ? 'That request is no longer open: it was answered, cancelled or expired' : `You don’t hold ${workspace.name}: only its holders, or a bot holder’s sponsor, answer requests`);
       }
       await vault.leaveHandleNotices({
         to: [decided.requester], actor: viewer.principalId,

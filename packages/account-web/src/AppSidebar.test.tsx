@@ -173,7 +173,7 @@ describe('AppSidebar selected status', () => {
     const workspace = (id: string, handleHolders: readonly string[]): SidebarWorkspace => ({ ...row, id, name: id, branch: id, summary: { holder: { kind: 'cloud' }, closedAt: null, status, freshness: 'fresh', preview: `${id} asks`, handleHolders } });
     const workspaces = [workspace('theirs', ['principal-rina', 'principal-theo']), workspace('mine', ['principal-me']), workspace('free', [])];
     const sidebar = (mayAssign: boolean) => {
-      const handle: HandleApi = { principalId: 'principal-me', nameOf: (id) => id === 'principal-me' ? 'You' : names[id] ?? 'Someone', mayAssign: (projectId) => projectId !== 'active' || mayAssign, claim: async () => [], release: async () => [] };
+      const handle: HandleApi = { principalId: 'principal-me', nameOf: (id) => id === 'principal-me' ? 'You' : names[id] ?? 'Someone', sponsors: new Map(), mayAssign: (projectId) => projectId !== 'active' || mayAssign, claim: async () => [], release: async () => [] };
       const html = renderToStaticMarkup(<HandleContext.Provider value={handle}><SidebarProvider persist={false}><AppSidebar
         {...base}
         selected={null}

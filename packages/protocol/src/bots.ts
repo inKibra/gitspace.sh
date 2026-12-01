@@ -183,3 +183,14 @@ export function sponsorApprovalRefusal(input: {
 export function botQuestionAudience(askedAt: number, now: number): ReadonlyArray<'session' | 'sponsor' | 'leads'> {
   return now - askedAt >= BOT_QUESTION_ESCALATION_MS ? ['session', 'sponsor', 'leads'] : ['session', 'sponsor'];
 }
+
+/** Who answers a request for a workspace's handle (Q11): its holders, with a bot holder's sponsor in the bot's place (a
+ * bot acts only over MCP and answers no one). `sponsors`: each bot on the account to its sponsor, null while blocked;
+ * a blocked bot has no one in its place. */
+export function handleDeciders(holders: readonly string[], sponsors: ReadonlyMap<string, string | null>): string[] {
+  return [...new Set(holders.flatMap((holder) => {
+    if (!sponsors.has(holder)) return [holder];
+    const sponsor = sponsors.get(holder);
+    return sponsor ? [sponsor] : [];
+  }))];
+}

@@ -3346,7 +3346,7 @@ describe('the workspace handle', () => {
       expect((await call(engineer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain(`You asked already: waiting on ${designer.principalId}`);
       expect((await call(outsider, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('workspace-not-found');
       expect((await call(designer, 'workspace.handle.ask', { workspaceId: spaceId })).text).toContain('You already hold Review');
-      expect((await call(viewer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('You don’t hold Review: only its holders answer requests');
+      expect((await call(viewer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('You don’t hold Review: only its holders, or a bot holder’s sponsor, answer requests');
       expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).toEqual({ holders: [designer.principalId, engineer.principalId], requests: [] });
       expect(await notices(engineer)).toEqual([{ kind: 'handle.request-accepted', actor: designer.principalId, workspace: 'Review', note: undefined, mode: 'add' }]);
       expect((await call(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('That request is no longer open');
@@ -3373,6 +3373,27 @@ describe('the workspace handle', () => {
       expect(await handle(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'decline' })).toEqual({ holders: [designer.principalId], requests: [] });
       expect(await notices(engineer)).toEqual([{ kind: 'handle.request-declined', actor: designer.principalId, workspace: 'Review', note: undefined, mode: undefined }]);
       expect((await auditRows(spaceId)).at(-1)).toEqual(['workspace.handle.decide', designer.principalId, projectId, 'done']);
+    });
+
+    it('sends a request for a workspace a bot holds to its sponsor, who answers it in the bot’s place', async () => {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      const [sponsor, engineer, designer] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'engineer'), member(projectId, 'designer')]);
+      const bot = `b-release-${crypto.randomUUID()}`;
+      await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => {
+        state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, handle, sponsor_principal) VALUES (?, 'bot', 'Release bot', ?, 'member', 'active', ?, ?)", bot, Date.now(), bot, sponsor.principalId);
+      });
+      const index = env.USER_PROJECTS.getByName(owner.userId);
+      await index.putProjectMember({ projectId, principalId: bot, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+      await index.assignHandle({ workspaceId: spaceId, principalId: bot, by: env.ACCOUNT_ID });
+
+      const requestId = (await handle(engineer, 'workspace.handle.ask', { workspaceId: spaceId, note: 'Release is stuck' })).requests[0]?.requestId ?? '';
+      expect(await notices(sponsor)).toEqual([{ kind: 'handle.requested', actor: engineer.principalId, workspace: 'Review', note: 'Release is stuck', mode: undefined }]);
+      expect(await notices(designer)).toEqual([]);
+      expect((await call(designer, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'add' })).text).toContain('You don’t hold Review');
+      expect(await handle(sponsor, 'workspace.handle.decide', { workspaceId: spaceId, requestId, mode: 'hand-over' })).toEqual({ holders: [engineer.principalId], requests: [] });
+      expect(await notices(engineer)).toEqual([{ kind: 'handle.request-accepted', actor: sponsor.principalId, workspace: 'Review', note: undefined, mode: 'hand-over' }]);
+      expect((await auditRows(spaceId)).at(-1)).toEqual(['workspace.handle.decide', sponsor.principalId, projectId, 'done']);
     });
 
     it('lets a request lapse a day after it was made, after which it cannot be answered and the asker may ask again', async () => {

@@ -35,6 +35,7 @@ function api(principalId: string, calls: Partial<Pick<HandleApi, 'claim' | 'rele
   return {
     principalId,
     nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone',
+    sponsors: new Map(),
     mayAssign: () => true,
     claim: calls.claim ?? (async () => [principalId]),
     release: calls.release ?? (async () => []),

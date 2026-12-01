@@ -44,9 +44,10 @@ afterEach(async () => {
   if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
 });
 
-const NAMES: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor', 'principal-theo': 'Theo Lind' };
-const handleApi = (principalId: string): HandleApi => ({
-  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', mayAssign: () => true, claim: async () => [principalId], release: async () => [],
+const NAMES: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor', 'principal-theo': 'Theo Lind', 'bot-release': 'Release bot' };
+/** `sponsors`: each bot on the account to its sponsor. */
+const handleApi = (principalId: string, sponsors: ReadonlyMap<string, string | null> = new Map()): HandleApi => ({
+  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', sponsors, mayAssign: () => true, claim: async () => [principalId], release: async () => [],
 });
 const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
 const answered = (holders: readonly string[], requests: readonly HandleRequest[]) => ({ status: 'ok' as const, value: { workspaceId: 'w-review', projectId: 'p-crumb', holders: holders.map((principalId) => ({ principalId, since: '2026-12-01T00:00:00.000Z', via: 'claim' as const, by: null })), requests } });
@@ -54,9 +55,9 @@ const theoAsks: HandleRequest = { requestId: 'r-1', requester: 'principal-theo',
 const item = (label: string) => document.querySelector<HTMLElement>(`[role="menuitem"][aria-label="${label}"]`);
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((candidate) => candidate.textContent === label);
 
-async function render(viewer: string, holders: readonly string[]): Promise<void> {
+async function render(viewer: string, holders: readonly string[], sponsors: ReadonlyMap<string, string | null> = new Map()): Promise<void> {
   workspaceStatuses.receive({ type: 'status', projectId: 'p-crumb', workspaceId: 'w-review', status: idle, ...(holders.length ? { holders: [...holders] } : {}) });
-  await act(() => root.render(<HandleContext.Provider value={handleApi(viewer)}><StackToasts>
+  await act(() => root.render(<HandleContext.Provider value={handleApi(viewer, sponsors)}><StackToasts>
     <HandleRequestsMenu projectId="p-crumb" projectName="Crumb" workspaceId="w-review" workspaceName="Review" />
   </StackToasts></HandleContext.Provider>));
   await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
@@ -92,6 +93,23 @@ it('lets a holder add, hand over to, or decline whoever asked', async () => {
   await act(async () => button('Add Theo Lind')!.click());
   expect(calls.decide).toHaveBeenCalledWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
   expect(document.body.textContent).toContain('You gave Theo Lind the handle on Review · you hold it together');
+});
+
+it('asks a bot holder’s sponsor, who answers in the bot’s place', async () => {
+  const sponsors = new Map([['bot-release', 'principal-rina']]);
+  calls.read.mockResolvedValue(answered(['bot-release'], []));
+  await render('principal-me', ['bot-release'], sponsors);
+  expect(item('Ask Rina Okafor for the handle')).not.toBeNull();
+  await act(() => container.querySelector<HTMLElement>('[aria-label="Handle"]')!.click());
+
+  calls.read.mockResolvedValue(answered(['bot-release'], [theoAsks]));
+  calls.decide.mockResolvedValue(answered(['bot-release', 'principal-theo'], []));
+  await render('principal-rina', ['bot-release'], sponsors);
+  await act(async () => item('Requests (1)')!.click());
+  expect(document.body.textContent).toContain('You answer for Release bot, which you sponsor');
+  await act(async () => button('Add Theo Lind')!.click());
+  expect(calls.decide).toHaveBeenCalledWith({ workspaceId: 'w-review', requestId: 'r-1', mode: 'add' });
+  expect(document.body.textContent).toContain('You gave Theo Lind the handle on Review · Theo Lind holds it with Release bot');
 });
 
 it('offers no Ask on a free workspace', async () => {

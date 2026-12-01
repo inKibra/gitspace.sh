@@ -1,19 +1,22 @@
 // Where the Inbox's rows come from in the tab, and what its actions call. One `InboxProvider` reads the sources once for
 // every row, count and badge under it: the status rows the directory socket keeps, the directory, the storage
 // incidents, each live project's Chatter topics and the viewer's Needs-you rows and notices, each read again on its
-// own live notice.
+// own live notice, and the bots' sponsors the handle read.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { rpcClient } from '../rpc-client.js';
+import { useHandle } from '../handle.js';
 import { liveState } from '../live-notices.js';
 import { useAccountDirectorySnapshot, useSynchronizedResource, useViewer } from '../SynchronizationProvider.js';
 import { workspaceStatuses } from '../workspace-statuses.js';
 import type { InboxSources } from './model.js';
 
 export const InboxSourcesContext = createContext<InboxSources | null>(null);
+/** No bots known: before the handle read the account's people, or without a handle. */
+const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
 const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
@@ -62,9 +65,10 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const topics = useSynchronizedResource(resource, topicsSource).value;
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed, readDismissed);
   const viewer = useViewer()?.principalId ?? null;
+  const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer, needsYou: needsYou ?? { items: [], notices: [] },
-  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
+  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou, sponsors]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

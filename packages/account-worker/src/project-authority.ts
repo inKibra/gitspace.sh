@@ -1115,19 +1115,20 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
-  /** A holder answers an open request of a workspace: `add` gives the asker the handle alongside the holders,
-   * `hand-over` lets the decider go and gives it to the asker, `decline` changes no holders. `missing`: no open request
-   * by that id in the workspace (decided, expired or cancelled); `not-holder`: the decider does not hold it. Sends the
-   * status row when the holders changed. */
-  decideHandleRequest(input: { workspaceId: string; requestId: string; principalId: string; mode: 'add' | 'hand-over' | 'decline' }):
+  /** A decider answers an open request of a workspace in the place of `holder`: themself, or a bot holder they sponsor
+   * (the caller has checked that). `add` gives the asker the handle alongside the holders, `hand-over` lets `holder` go
+   * and gives it to the asker, `decline` changes no holders. `missing`: no open request by that id in the workspace
+   * (decided, expired or cancelled); `not-holder`: `holder` does not hold it. Sends the status row when the holders
+   * changed. */
+  decideHandleRequest(input: { workspaceId: string; requestId: string; principalId: string; holder: string; mode: 'add' | 'hand-over' | 'decline' }):
     { status: 'decided'; requester: string; handle: WorkspaceHandle } | { status: 'missing' | 'not-holder'; handle: WorkspaceHandle } {
     const projectId = this.workspaceProject(input.workspaceId);
     const outcome = this.ctx.storage.transactionSync(() => {
       const request = this.handleRequests(input.workspaceId).find((candidate) => candidate.requestId === input.requestId);
       if (request === undefined) return { status: 'missing' as const };
-      if (!this.handleHolders(input.workspaceId).some((holder) => holder.principalId === input.principalId)) return { status: 'not-holder' as const };
+      if (!this.handleHolders(input.workspaceId).some((holder) => holder.principalId === input.holder)) return { status: 'not-holder' as const };
       const now = Date.now();
-      if (input.mode === 'hand-over') this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=?', input.workspaceId, input.principalId);
+      if (input.mode === 'hand-over') this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=? AND principal_id=?', input.workspaceId, input.holder);
       if (input.mode !== 'decline') {
         this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'accept',?) ON CONFLICT(workspace_id,principal_id) DO NOTHING",
           input.workspaceId, projectId, request.requester, now, input.principalId);

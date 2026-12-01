@@ -39,7 +39,7 @@ afterEach(async () => {
 
 const NAMES: Readonly<Record<string, string>> = { 'principal-maya': 'Maya Ito', 'principal-jules': 'Jules Park', 'principal-theo': 'Theo Lind' };
 const handleApi = (principalId: string): HandleApi => ({
-  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', mayAssign: () => true, claim: async () => [principalId], release: async () => [],
+  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [principalId], release: async () => [],
 });
 const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
 const julesNote = (state: WorkspaceNote['state'] = 'open', decidedBy: string | null = null): WorkspaceNote => ({

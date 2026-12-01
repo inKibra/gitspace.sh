@@ -38,7 +38,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, sponsors: new Map(), ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -178,7 +178,7 @@ function heldRow(workspaceId: string, holders: string[] | undefined, title: stri
 
 it('an agent\'s question shows to its workspace\'s holders only, and on a free workspace to the roles that may assign; counts follow', () => {
   const rows = [heldRow('theirs', ['principal-rina'], 'Rina\'s?'), heldRow('mine', ['principal-me', 'principal-rina'], 'Ours?'), heldRow('free', undefined, 'Anyone?')];
-  const asked = (value: InboxSources) => workspaceItems(value, null).map(entry => entry.item.title);
+  const asked = (value: InboxSources) => workspaceItems(value, null, NOW).map(entry => entry.item.title);
   const contributor = asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor);
   expect(asked(contributor)).toEqual(['Ours?']);
   expect(inboxCount(contributor, null, () => false, NOW)).toBe(1);
@@ -200,7 +200,7 @@ it('a new holder inherits the open questions, and the holder who let go no longe
   const rina = (rows: WorkspaceStatusRow[]) => asRole(sources(rows), 'principal-rina', DEFAULT_PROJECT_ROLES.contributor);
   expect(inboxCount(me(before), null, () => false, NOW)).toBe(0);
   expect(inboxCount(rina(before), null, () => false, NOW)).toBe(1);
-  expect(workspaceItems(me(after), null).map(entry => entry.item.title)).toEqual(['Which slot length?']);
+  expect(workspaceItems(me(after), null, NOW).map(entry => entry.item.title)).toEqual(['Which slot length?']);
   expect(inboxCount(rina(after), null, () => false, NOW)).toBe(0);
 });
 
@@ -341,6 +341,28 @@ it('an approval card shows only to a role that may approve environment requests,
 it('a proposed plan shows to its holders only when their role may move into Code', () => {
   const plan: WaitingItem = { kind: 'plan', key: 'q-plan', since: minutesAgo(5), title: 'Plan: stamps', characters: 12, conversation: main, choices: [] };
   const rows = [{ ...row('crumb', 'mine', [plan]), holders: ['principal-me'] }];
-  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor), null).map(entry => entry.item.key)).toEqual(['q-plan']);
-  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.designer), null)).toEqual([]);
+  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor), null, NOW).map(entry => entry.item.key)).toEqual(['q-plan']);
+  expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.designer), null, NOW)).toEqual([]);
+});
+
+it('in a workspace only bots hold, a question shows to the bot’s sponsor at once and to the Leads after 30 minutes, never to a non-member; a plan to any role that may move into Code', () => {
+  const question = (minutes: number): WaitingItem => ({ kind: 'ask', key: 'q', since: minutesAgo(minutes), title: 'Which tag?', characters: 10, conversation: main, choices: [] });
+  const plan: WaitingItem = { kind: 'plan', key: 'q-plan', since: minutesAgo(5), title: 'Plan: release', characters: 13, conversation: main, choices: [] };
+  const sponsors = new Map([['bot-release', 'principal-rina']]);
+  const held = (items: WaitingItem[], holders = ['bot-release']) => sources([{ ...row('crumb', 'release', items), holders }], { sponsors });
+  const keys = (value: InboxSources) => workspaceItems(value, null, NOW).map(entry => entry.item.key);
+
+  expect(keys(asRole(held([question(5)]), 'principal-rina', DEFAULT_PROJECT_ROLES.contributor))).toEqual(['q']);
+  expect(keys(asRole(held([question(29)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual([]);
+  expect(keys(asRole(held([question(30)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual(['q']);
+  expect(inboxCount(asRole(held([question(30)]), 'principal-me', DEFAULT_PROJECT_ROLES.lead), null, () => false, NOW)).toBe(1);
+  expect(keys(asRole(held([question(30)]), 'principal-theo', DEFAULT_PROJECT_ROLES.contributor))).toEqual([]);
+  // A person holding it with the bot is asked instead, as in any held workspace.
+  expect(keys(asRole(held([question(30)], ['bot-release', 'principal-theo']), 'principal-me', DEFAULT_PROJECT_ROLES.lead))).toEqual([]);
+  // The sponsor not in the project: their directory does not list it.
+  const outside = held([question(30)]);
+  expect(keys({ ...outside, viewer: 'principal-rina', directory: { ...outside.directory!, projects: [] } })).toEqual([]);
+
+  expect(keys(asRole(held([plan]), 'principal-theo', DEFAULT_PROJECT_ROLES.contributor))).toEqual(['q-plan']);
+  expect(keys(asRole(held([plan]), 'principal-theo', DEFAULT_PROJECT_ROLES.designer))).toEqual([]);
 });

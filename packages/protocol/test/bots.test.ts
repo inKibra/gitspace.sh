@@ -18,6 +18,7 @@ import {
   clientSecretRefusal,
   defaultBotEmail,
   handleFor,
+  handleDeciders,
   sponsorApprovalRefusal,
   sponsorLapse,
   sponsorRefusal,
@@ -187,5 +188,14 @@ describe('questions in a workspace bots hold', () => {
     expect(BOT_QUESTION_ESCALATION_MS).toBe(30 * 60_000);
     expect(botQuestionAudience(0, BOT_QUESTION_ESCALATION_MS - 1)).toEqual(['session', 'sponsor']);
     expect(botQuestionAudience(0, BOT_QUESTION_ESCALATION_MS)).toEqual(['session', 'sponsor', 'leads']);
+  });
+});
+
+describe('handle requests in a workspace a bot holds', () => {
+  it('go to the bot’s sponsor in its place, once each; a blocked bot’s go to no one', () => {
+    const sponsors = new Map([['bot-release', 'theo'], ['bot-deps', 'theo'], ['bot-blocked', null]]);
+    expect(handleDeciders(['rina', 'bot-release', 'bot-deps'], sponsors)).toEqual(['rina', 'theo']);
+    expect(handleDeciders(['bot-blocked'], sponsors)).toEqual([]);
+    expect(handleDeciders(['rina'], new Map())).toEqual(['rina']);
   });
 });

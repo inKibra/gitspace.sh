@@ -167,7 +167,7 @@ const CARD_KIND: Record<'approval' | 'takeover' | 'secure-input' | 'mcp-elicitat
 export function InboxRows({ projectId, workspaceId, onOpen }: { projectId: string; workspaceId: string; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const held = useHeldActions();
-  const entries = workspaceItems(sources, new Set([projectId])).filter(entry => entry.workspaceId === workspaceId);
+  const entries = workspaceItems(sources, new Set([projectId]), Date.now()).filter(entry => entry.workspaceId === workspaceId);
   const now = useNow(held, entries.map(entry => entry.key));
   const row = sources.rows.find(candidate => candidate.workspaceId === workspaceId);
   const more = row?.waiting?.more ?? 0;

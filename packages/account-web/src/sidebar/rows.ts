@@ -34,7 +34,9 @@ export function rowItem(workspace: SidebarWorkspace, graph: ProjectGraph | undef
   const handleHolders = summary?.handleHolders ?? [];
   const mine = viewer !== null && handleHolders.includes(viewer.principalId);
   const state = STATE_OF[summary ? workspaceStatusColor(summary) : 'dim'];
-  const addressed = viewer === null || mine || (handleHolders.length === 0 && viewer.mayAssign(workspace.projectId));
+  // A bot holder's sponsor is addressed in its place, as the Inbox addresses them.
+  const addressed = viewer === null || mine || (handleHolders.length === 0 && viewer.mayAssign(workspace.projectId))
+    || (handleHolders.every((holder) => viewer.sponsors.has(holder)) && handleHolders.some((holder) => viewer.sponsors.get(holder) === viewer.principalId));
   const waitingOn = state === 'needs-you' && !addressed ? handleHolders : null;
   return {
     id: workspace.id, name: workspace.name, branch: workspace.branch, dependsOn: relations?.dependsOn ?? [], relatedTo: relations?.relatedTo ?? [], stackedOn: relations?.stackedOn ?? null,

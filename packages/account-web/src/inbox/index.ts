@@ -34,7 +34,7 @@ const SUMMARY_KIND: Record<WaitingItem['kind'], 'question' | 'plan' | 'problem' 
 export function useWaitingSummary(workspaceId: string): { text: string; kind: 'question' | 'plan' | 'problem' | 'approval'; count: number } | null {
   const sources = useInboxSources();
   const held = useHeldActions();
-  const open = workspaceItems(sources, null).filter(entry => entry.workspaceId === workspaceId && !held.cleared(entry.key));
+  const open = workspaceItems(sources, null, Date.now()).filter(entry => entry.workspaceId === workspaceId && !held.cleared(entry.key));
   const first = open[0];
   if (!first) return null;
   const title = first.item.title.replace(/\s+/gu, ' ').trim();

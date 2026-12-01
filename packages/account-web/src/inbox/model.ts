@@ -4,7 +4,8 @@
 import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
-import type { ProjectAction } from '@gitspace/protocol/teams';
+import { botQuestionAudience } from '@gitspace/protocol/bots';
+import { DEFAULT_PROJECT_ROLES, type ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
 /** A row waiting longer than this leaves the count; it stays listed. */
@@ -65,6 +66,8 @@ export interface InboxSources {
   viewer: string | null;
   /** The viewer's Needs-you rows and notices not yet cleared, as the server read them. */
   needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
+  /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
+  sponsors: ReadonlyMap<string, string | null>;
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -92,28 +95,37 @@ export function roleAllows(sources: InboxSources, projectId: string, action: Pro
   return !role || role.allowed.includes(action);
 }
 
-/** Whether an open item is addressed to the viewer (TEAMS-DESIGN §6, Q-H11, Q-H13): an approval to every viewer here
- * (`approvalGroups` addresses it by role); any other item to its workspace's holders, a plan only to those whose role
- * may move it to code; on a free workspace to the roles that may assign holders. Addressing reads the live holders, so
- * a new holder inherits the open items. */
-function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem): boolean {
+/** Whether an open item is addressed to the viewer (TEAMS-DESIGN §6, §10, Q-H11, Q-H13, Q12, Q-B5): an approval to
+ * every viewer here (`approvalGroups` addresses it by role); a plan only to those whose role may move it to code; any
+ * other item to its workspace's holders, and on a free workspace to the roles that may assign holders. In a workspace
+ * only bots hold, a plan goes to every member whose role may move it to code, and any other item goes to the bots'
+ * sponsors at once and to the project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too).
+ * Addressing reads the live holders, so a new holder inherits the open items. */
+function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem, now: number): boolean {
   if (item.kind === 'lifecycle-approval' || sources.viewer === null) return true;
   if (item.kind === 'plan' && !roleAllows(sources, row.projectId, 'phase.code')) return false;
-  return row.holders ? row.holders.includes(sources.viewer) : roleAllows(sources, row.projectId, 'workspace.assign');
+  if (!row.holders) return roleAllows(sources, row.projectId, 'workspace.assign');
+  if (row.holders.includes(sources.viewer)) return true;
+  if (row.holders.length === 0 || !row.holders.every(holder => sources.sponsors.has(holder))) return false;
+  if (item.kind === 'plan') return true;
+  if (row.holders.some(holder => sources.sponsors.get(holder) === sources.viewer)) return true;
+  const leads = botQuestionAudience(item.since === null ? now : Date.parse(item.since), now).includes('leads');
+  return leads && sources.directory?.projects.find(project => project.id === row.projectId)?.viewerRole?.id === DEFAULT_PROJECT_ROLES.lead.id;
 }
 
-/** Every open item addressed to the viewer of every live workspace in the scope, oldest first per workspace. */
-export function workspaceItems(sources: InboxSources, scope: Scope): WorkspaceItem[] {
+/** Every open item addressed to the viewer at `now` of every live workspace in the scope, oldest first per workspace. */
+export function workspaceItems(sources: InboxSources, scope: Scope, now: number): WorkspaceItem[] {
   const live = liveProjects(sources);
   return sources.rows.flatMap(row => live && !live.has(row.projectId) || !inScope(scope, row.projectId) ? []
-    : (row.waiting?.items ?? []).filter(item => addressed(sources, row, item)).map(item => ({ key: `${row.workspaceId}:${item.key}`, projectId: row.projectId, workspaceId: row.workspaceId, item })));
+    : (row.waiting?.items ?? []).filter(item => addressed(sources, row, item, now)).map(item => ({ key: `${row.workspaceId}:${item.key}`, projectId: row.projectId, workspaceId: row.workspaceId, item })));
 }
 
 /** The approvals waiting in the scope, one entry per content hash and project, grouped by where they are declared: the
  * base branch (the project's own workspace) when it declares them, otherwise the first workspace that does. */
 export function approvalGroups(sources: InboxSources, scope: Scope): ApprovalGroup[] {
   const entries = new Map<string, { projectId: string; hash: string; label: string; fileName: string | null; phase: string | null; declaredIn: string[]; waiting: { workspaceId: string; questionId: string; since: string | null }[] }>();
-  for (const { projectId, workspaceId, item } of workspaceItems(sources, scope)) {
+  // An approval is addressed whatever the time, so any `now` reads the same ones.
+  for (const { projectId, workspaceId, item } of workspaceItems(sources, scope, Date.now())) {
     if (item.kind !== 'lifecycle-approval' || !roleAllows(sources, projectId, 'environment.approve')) continue;
     for (const script of item.scripts) {
       const key = `approval:${projectId}:${script.hash}`;
@@ -220,7 +232,7 @@ export function issueItems(sources: InboxSources, scope: Scope): IssueItem[] {
  * waiting longer than two days, or cleared in this tab (held for Undo or sent), leaves the count.
  */
 export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: string) => boolean, now: number): number {
-  const items = workspaceItems(sources, scope).filter(entry => entry.item.kind !== 'lifecycle-approval' && fresh(entry.item.since, now) && !cleared(entry.key)).length;
+  const items = workspaceItems(sources, scope, now).filter(entry => entry.item.kind !== 'lifecycle-approval' && fresh(entry.item.since, now) && !cleared(entry.key)).length;
   const approvals = approvalGroups(sources, scope).flatMap(group => group.entries).filter(entry => fresh(entrySince(entry), now) && !cleared(entry.key)).length;
   const account = accountItems(sources, scope, now).filter(item => !item.stale && !cleared(item.key)).length;
   return items + approvals + account;
@@ -228,5 +240,5 @@ export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: s
 
 /** The workspaces with a counted row: Needs you lists these. */
 export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
-  return new Set(workspaceItems(sources, null).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId));
+  return new Set(workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId));
 }
