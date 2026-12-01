@@ -107,7 +107,7 @@ describe('Git intermediate checkpoint', () => {
   it('an unchanged checkout is not published again when the committed snapshot lists LFS keys in another order', async () => {
     const { source } = fixture();
     const location = { origin: 'https://github.com/example/repo.git', endpoint: 'https://github.com/example/repo.git/info/lfs' };
-    const oid = 'a'.repeat(64);
+    const oid = GitLfsObjectSchema.shape.oid.parse('a'.repeat(64));
     const captured = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'lfs-order', revision: 1 });
     // As the cloud returns it (its schema's key order) and as the machine captures it.
     const committed = { ...captured, lfs: { objects: [{ oid, size: 12, source: 'origin' as const, location }], heldBack: [] } };

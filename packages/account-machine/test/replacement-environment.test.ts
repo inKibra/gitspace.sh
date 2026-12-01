@@ -269,7 +269,7 @@ describe('replacement environment host routes', () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-machine-git-lfs-'));
     roots.push(root);
     const environment = new ReplacementEnvironment({
-      id: 'test-machine-git-lfs', root, repositoryRoot: root, rpcPort: 0, webPort: 0, machineId: 'machine-a',
+      id: 'test-machine-git-lfs', root, repositoryRoot: root, rpcPort: 0, webPort: 0, machineId: 'machine-a', controlToken: 'control-token',
       environment: { GITSPACE_RIPGREP_PATH: '/stale/rg' },
     });
     environments.push(environment);

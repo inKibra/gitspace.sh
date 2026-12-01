@@ -32,7 +32,7 @@ function release(sha: string, machine: { key: string; hash: `sha256:${string}`; 
   return {
     sha,
     label: `release ${sha}`,
-    workspaceId: 'workspace-a',
+    source: { kind: 'workspace', workspaceId: 'workspace-a', commit: 'a'.repeat(40), uncommittedFiles: 0 },
     builtBy: 'machine-a',
     createdAt: new Date().toISOString(),
     artifacts: { worker: null, machine, frontend },
@@ -162,7 +162,7 @@ describe('release follower', () => {
     });
     const artifact = built.artifact;
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} }, releases: [],
     };
     const baseAuthority = fakeAuthority(status);
@@ -207,7 +207,7 @@ describe('release follower', () => {
     });
     const fetched: string[] = [];
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -280,7 +280,7 @@ describe('release follower', () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-channel-follower-'));
     roots.push(root);
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [],
     };
@@ -328,7 +328,7 @@ describe('release follower', () => {
     native.set(new TextEncoder().encode('lastEnd'), EXECUTABLE_CHUNK_BYTES);
     const { artifact, manifest, objects } = await executable('chunked', 'machine', { 'machine.js': 'console.log(1)', 'native.node': native });
     const authority = fakeAuthority({
-      launch: null, desired: { worker: null, machine: 'chunked', frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: 'chunked', frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release('chunked', artifact, null)],
     });
@@ -356,7 +356,7 @@ describe('release follower', () => {
     const migration = manifest.files.find((file) => file.path.endsWith('.sql'))!;
     objects[migration.chunks[0]!.key] = new TextEncoder().encode('DROP TABLE t;');
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -385,7 +385,7 @@ describe('release follower', () => {
     built.objects[built.artifact.key] = bytes;
     const artifact = { ...built.artifact, hash: sha256(bytes), size: bytes.byteLength };
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -477,7 +477,7 @@ describe('release follower', () => {
     const sha = 'def456';
     const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'throw new Error("boom")' });
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -519,7 +519,7 @@ describe('release follower', () => {
     roots.push(root);
     const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -582,7 +582,7 @@ describe('release follower', () => {
     const sha = 'def459';
     const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -619,7 +619,7 @@ describe('release follower', () => {
     const sha = 'def457';
     const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, artifact, null)],
     };
@@ -666,7 +666,7 @@ describe('release follower', () => {
     for (const [path, bytes] of Object.entries(files)) await Bun.write(join(expectedRoot, path), bytes);
     const treeHash = await hashArtifactPath(expectedRoot);
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: null, machine: null, frontend: sha, updatedAt: new Date().toISOString() },
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: null, frontend: sha, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} },
       releases: [release(sha, null, { key: keys.frontend, hash: treeHash, size: 0 })],
     };

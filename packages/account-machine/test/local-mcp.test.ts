@@ -10,6 +10,7 @@ import type {
 } from '@gitspace/protocol';
 import { MachineMcpCoordinator, hostMcpCall, testMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeWorkspaceIdSchema } from '@gitspace/protocol-runtime';
 import type { SecretUse } from '../src/cloud-space-authority.js';
 
 function connection(input: Partial<McpConnection> & Pick<McpConnection, 'id' | 'label' | 'target' | 'transport'>): McpConnection {
@@ -154,7 +155,7 @@ describe('hostMcpCall', () => {
     const asked: unknown[] = [];
     const claim = async (input: { projectId: string; workspaceId: string; callId: string; machineId: string }): Promise<RuntimeMcpHostCall> => {
       asked.push(input);
-      return { ...call, owner: 'p-maya', workspaceId: 'workspace-b', holders };
+      return { ...call, owner: 'p-maya', workspaceId: RuntimeWorkspaceIdSchema.parse('workspace-b'), holders };
     };
     return { asked, claim };
   }
@@ -216,7 +217,7 @@ describe('hostMcpCall', () => {
       authority.connections[0]!.transport = { type: 'http', url: `http://127.0.0.1:${server.port}/mcp`, headers: [{ name: 'x-ledger-key', secret: { source: 'project', name: 'LEDGER_KEY' } }] };
       const { claim } = claiming({ operation: 'invoke', args: { connectionId: 'ledger', name: 'pick', arguments: {} } }, []);
       const text = await (await hostMcpCall(request(), { mcp: new MachineMcpCoordinator(authority, 'machine-a'), claim })).text();
-      expect(sent).toBe(key);
+      expect<string | null>(sent).toBe(key);
       expect(text).toContain('picked with');
       expect(text).not.toContain(key);
     } finally { await server.stop(true); }

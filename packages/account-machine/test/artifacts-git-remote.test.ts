@@ -313,7 +313,7 @@ it('materializes and restores a shallow checkpoint, preserves full caches, and c
   const cache = join(f.root, 'cold-cache');
   await acquireCheckout({
     name: 'cold-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, donor: null,
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });

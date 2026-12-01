@@ -64,7 +64,7 @@ test('a compressed, chunked service response passes through the proxy as its own
   const upstream = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(new Blob([gzipped]).stream(), { headers: { 'content-encoding': 'gzip', 'content-type': 'text/html' } }) });
   const hostname = `site--alpha-${new Bun.CryptoHasher('sha256').update('machine').digest('hex').slice(0, 4)}--workspace--test-srv.gssh.dev`;
   try {
-    await manager.registerService({ projectId: 'project', workspaceId: 'workspace', generation: 1, source: 'process', name: 'site', ports: [{ name: 'http', port: upstream.port }] });
+    await manager.registerService({ projectId: 'project', workspaceId: 'workspace', generation: 1, source: 'process', name: 'site', ports: [{ name: 'http', port: Number(upstream.url.port) }] });
     const assertion = await signServiceAssertion({ version: 1, accountId: 'account', hostname, machineId: 'machine', caller: { kind: 'cloud', accountId: 'account', projectId: 'project', workspaceId: 'workspace' }, method: 'GET', target: '/', issuedAt: Date.now(), expiresAt: Date.now() + 30_000, nonce: crypto.randomUUID() }, keys.privateKey);
     const response = await manager.proxy(new Request(`https://${hostname}/`, { headers: { [SERVICE_ASSERTION_HEADER]: assertion, 'accept-encoding': 'gzip' } }));
     expect(response?.headers.get('content-encoding')).toBe('gzip');

@@ -51,7 +51,7 @@ async function countedExecutor() {
   const runtime: MachineExecutorRuntime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new CountingCloud({ baseUrl: 'https://notices.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new ArtifactsGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new ArtifactsGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, originEnvironment: unavailable,
     commitSnapshot: unavailable,
   });
   cleanups.push(async () => {
@@ -104,7 +104,7 @@ test('a release notice nudges the follower to read deployment status once; nothi
   jest.useFakeTimers();
   const statuses: Array<PromiseWithResolvers<DeploymentStatus>> = [];
   const status: DeploymentStatus = {
-    launch: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() },
+    launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() },
     current: { worker: { sha: null, version: null }, machines: {} }, releases: [],
   };
   const follower = new ReleaseFollower({
