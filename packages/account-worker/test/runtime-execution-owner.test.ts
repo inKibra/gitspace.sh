@@ -508,6 +508,49 @@ test('an automation\'s turn moves the phase as the system, after a Designer\'s t
   audited.mockRestore();
 });
 
+test('a bash dispatch credits its turn\'s starter and other prompters by their Git identities, only to a machine that commits with them', async () => {
+  const { identity, people } = await starterProject('starter-commits');
+  const silent = `p-silent-${crypto.randomUUID()}`;
+  for (const [principalId, name] of [[people.designer, 'Dana Designer'], [people.engineer, 'Eli Engineer']] as const) {
+    const settings = env.USER_SETTINGS.getByName(principalId);
+    const current = await settings.get('test');
+    expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
+  }
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-commits:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(ctx, identity);
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
+    const attach = (capabilities: string[]) => {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'commit-cache', machineId: 'commit-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    };
+    const sent = async () => {
+      const result = await invoke('bash', { command: 'git commit -am change' });
+      expect(result.status, text(result)).toBe('completed');
+      const dispatch = machine.mock.calls.at(-1)?.[0];
+      return dispatch && { principal: dispatch.principal, coAuthors: dispatch.coAuthors };
+    };
+    try {
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Build it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, async () => undefined);
+      // The engineer and a person with no Git identity steered the designer's turn; the designer steered it too.
+      for (const [requestId, principalId, at] of [['steer-engineer', people.engineer, 1], ['steer-silent', silent, 2], ['steer-designer', people.designer, 3]] as const) {
+        ctx.storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, NULL, NULL, ?)', requestId, 'turn-designer', principalId, Date.now() + at);
+      }
+      attach(['bash', 'commit-attribution']);
+      expect(await sent()).toEqual({
+        principal: { principalId: people.designer, git: { name: 'Dana Designer', email: `${people.designer}@example.invalid` } },
+        coAuthors: [{ principalId: people.engineer, git: { name: 'Eli Engineer', email: `${people.engineer}@example.invalid` } }, { principalId: silent, git: null }],
+      });
+      // A machine that does not report the feature would refuse the fields: it gets none and commits as before.
+      attach(['bash']);
+      expect(await sent()).toEqual({ principal: undefined, coAuthors: undefined });
+      // An automation's turn credits no one.
+      attach(['bash', 'commit-attribution']);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, async () => undefined);
+      expect(await sent()).toEqual({ principal: undefined, coAuthors: undefined });
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
 test('agents write and edit their own workspace artifacts through drive:// in the cloud', async () => {
   const projectId = 'artifact-project';
   const workspaceId = 'artifact-workspace';

@@ -3,8 +3,9 @@
 // the project agent's, a machine's, or one taken before starters were recorded) is the system's.
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
 import type { ProjectAction } from '@gitspace/protocol/teams';
+import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import { accountObject } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { projectRefusal } from './runtime-access.js';
 
@@ -64,6 +65,30 @@ export async function recordPrompt<T>(
  * there is none. */
 export async function currentTurnStarter(storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>): Promise<TurnActor & { requestId: string | null }> {
   return await recentStarter(storage, runtime, state => state !== 'queued') ?? { ...SYSTEM_TURN_ACTOR, requestId: null };
+}
+
+/** Most co-authors a turn's commits name (`RuntimeToolDispatchSchema`). */
+const CO_AUTHORS = 64;
+
+/**
+ * Who the commits of the turn an agent acts in credit (TEAMS-DESIGN §9): its starter as `principal`, their author, and
+ * the other people who prompted the turn as `coAuthors`, in the order they first prompted, each with their personal Git
+ * identity (`settings.git`). A turn the system started credits no one: its commits keep the checkout's identity.
+ */
+export async function turnCommitCredits(env: Env, storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>): Promise<Pick<RuntimeToolDispatch, 'principal' | 'coAuthors'>> {
+  const starter = await currentTurnStarter(storage, runtime);
+  if (starter.requestId === null || starter.principalId === SYSTEM_ACTOR) return {};
+  const prompters = storage.sql.exec<{ principal_id: string }>(
+    'SELECT principal_id FROM turn_prompts WHERE turn_id=? AND principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(rowid) LIMIT ?',
+    starter.requestId, starter.principalId, SYSTEM_ACTOR, CO_AUTHORS,
+  ).toArray();
+  const person = async (principalId: string): Promise<RuntimeTurnPerson> => {
+    const { git } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');
+    const identity = RuntimeGitIdentitySchema.safeParse({ name: git.authorName, email: git.authorEmail });
+    return { principalId, git: identity.success ? identity.data : null };
+  };
+  const [principal, coAuthors] = await Promise.all([person(starter.principalId), Promise.all(prompters.map(row => person(row.principal_id)))]);
+  return { principal, coAuthors };
 }
 
 /** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, a person off the team

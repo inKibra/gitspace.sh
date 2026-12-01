@@ -16,7 +16,15 @@ export const RuntimeJsonSchema = z.json();
 const identity = { projectId: RuntimeProjectIdSchema, workspaceId: RuntimeWorkspaceIdSchema };
 export const RuntimeIdentitySchema = z.object(identity);
 export const RuntimeContentSchema = z.discriminatedUnion('type', [z.object({ type: z.literal('text'), text: z.string() }), z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() })]);
-export const RuntimeToolDispatchSchema = z.object({ version: z.literal(1), ...identity, machineId: RuntimeMachineIdSchema, attachmentId: z.string().min(1), generation: z.number().int().nonnegative(), conversationId: z.string().min(1), conversationKind: z.enum(['main', 'subagent']), taskId: z.string().min(1), requestId: z.string().min(1), attemptId: z.string().min(1), parentAttemptId: z.string().min(1).optional(), browserAuthorization: RuntimeBrowserAuthorizationSchema.optional(), snapshot: RuntimeGitCheckpointSchema.optional(), tool: z.string().min(1), args: RuntimeJsonSchema, deadlineAt: z.iso.datetime(), replay: z.enum(['safe', 'unsafe']) }).strict();
+/** A personal Git identity (`settings.git`) a commit names; `<`, `>` and line breaks would break its ident line or trailer. */
+export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(/^[^<>\r\n\0]{1,160}$/u), email: z.string().regex(/^[^<>\s\0]{1,254}$/u) });
+/** A person a turn's commits credit; `git` is null when they have no complete personal Git identity. */
+export const RuntimeTurnPersonSchema = z.strictObject({ principalId: z.string().min(1), git: RuntimeGitIdentitySchema.nullable() });
+export type RuntimeTurnPerson = z.infer<typeof RuntimeTurnPersonSchema>;
+/** `principal`: the person who started the dispatch's turn, the author of the commits it makes; `coAuthors`: the other
+ * people who prompted that turn (TEAMS-DESIGN §9). Both are absent for a turn no person started, from a cloud older
+ * than them, and to a machine that does not report `commit-attribution`; its commits keep the checkout's identity. */
+export const RuntimeToolDispatchSchema = z.object({ version: z.literal(1), ...identity, machineId: RuntimeMachineIdSchema, attachmentId: z.string().min(1), generation: z.number().int().nonnegative(), conversationId: z.string().min(1), conversationKind: z.enum(['main', 'subagent']), taskId: z.string().min(1), requestId: z.string().min(1), attemptId: z.string().min(1), parentAttemptId: z.string().min(1).optional(), browserAuthorization: RuntimeBrowserAuthorizationSchema.optional(), snapshot: RuntimeGitCheckpointSchema.optional(), principal: RuntimeTurnPersonSchema.optional(), coAuthors: z.array(RuntimeTurnPersonSchema).max(64).optional(), tool: z.string().min(1), args: RuntimeJsonSchema, deadlineAt: z.iso.datetime(), replay: z.enum(['safe', 'unsafe']) }).strict();
 export const RuntimeBrowserExecutionSchema = z.strictObject({ pairingId: z.string().uuid(), name: z.string().min(1).max(128) });
 export type RuntimeBrowserExecution = z.infer<typeof RuntimeBrowserExecutionSchema>;
 const result = { requestId: z.string().min(1), attemptId: z.string().min(1), content: z.array(RuntimeContentSchema), browser: RuntimeBrowserExecutionSchema.optional() };

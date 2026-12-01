@@ -28,6 +28,7 @@ import { DeploymentLauncher } from './deployment-launcher.js';
 import { atomicJson } from './machine-update.js';
 import { ReleaseFollower } from './release-follower.js';
 import { createCloudGitLfsPublisher, createCloudGitLfsStore } from './cloud-lfs-store.js';
+import { installCommitHooks } from './commit-attribution.js';
 import type { MachineGitLfsAccess } from './git-lfs.js';
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
@@ -119,11 +120,13 @@ export async function startMachineRuntime() {
   const gitIdentity = new SharedGitIdentityCoordinator(
     authority,
     environmentRoot,
-    // Checkouts commit as the account (agents run `git commit` there) and reach their origin the way the account decides.
+    // Checkouts commit as the account unless a command's turn names its people (`commit-attribution.ts`), and reach
+    // their origin the way the account decides.
     () => machineCheckouts().filter(local => local.attachment.state !== 'detached'),
     github,
   );
   await gitIdentity.start();
+  const commitHooks = await installCommitHooks(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
   startup('skills');
@@ -404,7 +407,7 @@ export async function startMachineRuntime() {
     },
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
-      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target) }),
+      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),

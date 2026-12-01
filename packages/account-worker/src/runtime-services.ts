@@ -45,8 +45,9 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { currentTurnStarter, principalRefusal } from './turn-starters.js';
+import { currentTurnStarter, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { COMMIT_ATTRIBUTION_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
@@ -402,7 +403,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const snapshot = await runtime.cloudFiles.initializeSnapshot();
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
-        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, tool, args: input.args, deadlineAt: deadline, replay: input.replay });
+        // A command commits as its turn's people on a machine that can (`COMMIT_ATTRIBUTION_FEATURE`).
+        const credits = tool === 'bash' && selected.capabilities.includes(COMMIT_ATTRIBUTION_FEATURE) && RuntimeBashCommandArgumentsSchema.safeParse(input.args).success ? await turnCommitCredits(env, ctx.storage, runtime) : {};
+        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
