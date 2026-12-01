@@ -33,6 +33,7 @@ describe('fleet machine metadata', () => {
     expect(await catalog.getMachine('machine-a')).toMatchObject({ label: 'Desktop (renamed)', owner: 'p-ada' });
     expect(await catalog.setMachineOwner('machine-a', null)).not.toHaveProperty('owner');
     expect(await catalog.getMachine('machine-a')).not.toHaveProperty('owner');
-    await expect(catalog.setMachineOwner('machine-b', 'p-ada')).rejects.toThrow('Machine does not exist');
+    // A synchronous DO method's rejection reaches `rejects` only through a plain promise, as in sandbox-provisioner.test.ts.
+    await expect(Promise.resolve(catalog.setMachineOwner('machine-b', 'p-ada'))).rejects.toThrow('Machine does not exist');
   });
 });
