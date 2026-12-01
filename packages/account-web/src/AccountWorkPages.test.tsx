@@ -6,6 +6,8 @@ import type { CloudProjectOperation } from '@gitspace/protocol';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { AccountWorkPages, type AccountWorkPagesProps } from './AccountWorkPages.js';
 import { verticalSliceFixture } from './App.js';
+import { InferenceContext } from './InferenceContext.js';
+import { ProjectSettingsPage, type ProjectSettingsPageProps, type ProjectSurfaceId } from './settings/project.js';
 import type { SidebarWorkspace } from './AppSidebar.js';
 import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShell.js';
 import type { Directory } from './useAccountDirectory.js';
@@ -69,6 +71,11 @@ async function click(label: string) {
   const element = document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
   if (!element) throw new Error(`Missing action: ${label}`);
   await act(() => element.click());
+}
+const surfaces: ProjectSettingsPageProps['surfaces'] = { plugins: <p>plugins surface</p>, secrets: <p>secrets surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
+/** Renders `page` of `projectId`'s settings beside the account's `projectList`. */
+function settings(projectId: string, page: ProjectSettingsPageProps['page'], projectList: readonly ProjectLifecycleView[], overrides: Partial<ProjectSettingsPageProps> = {}) {
+  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} operations={[]} machines={[]} surfaces={surfaces} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
 }
 
 it.each([
@@ -137,10 +144,9 @@ it('offers Update base only for a project behind its origin and reports the refu
 it('changes a project base branch from Settings at its current revision, the GitSpace project\'s like any other, and says what its repository means for releases', async () => {
   const setBaseBranch = vi.fn();
   const source: ProjectLifecycleView = { ...projects[0]!, id: 'source', name: 'GitSpace', role: 'gitspace-source', baseBranch: 'develop', repositoryReference: 'https://github.com/inKibra/gitspace.sh.git' };
-  const onSettingsProjectChange = vi.fn();
   const open = (project: ProjectLifecycleView) => {
     rpc.repositoryAccess.mockResolvedValue(reach(project.repositoryReference));
-    return act(() => root.render(<Toasts><AccountWorkPages projects={[...projects, project]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{ onSetProjectBaseBranch: setBaseBranch }} settingsProjectId={project.id} onSettingsProjectChange={onSettingsProjectChange} /></Toasts>));
+    return settings(project.id, 'repositories', [...projects, project], { onSetBaseBranch: setBaseBranch });
   };
   await open(source);
   expect(document.body.textContent).toContain('Published GitSpace releases launch as they are.');
@@ -157,8 +163,6 @@ it('changes a project base branch from Settings at its current revision, the Git
   // A fork of GitSpace gets releases as merges.
   await open({ ...source, repositoryReference: 'https://github.com/someone/gitspace.sh.git' });
   expect(document.body.textContent).toContain('GitSpace releases arrive as merges; launching builds on a machine.');
-  await act(() => [...document.body.querySelectorAll('button')].find((button) => button.textContent === 'Done')!.click());
-  expect(onSettingsProjectChange).toHaveBeenCalledWith(null);
 });
 
 it('checks the origin, updates the base and retries a failed update in project Settings through the machine that alone reads the repository', async () => {
@@ -180,26 +184,26 @@ it('checks the origin, updates the base and retries a failed update in project S
   rpc.seedOperation.mockResolvedValue({ status: 'ok', value: moved });
   rpc.updateBase.mockClear();
   rpc.refresh.mockClear();
-  await act(() => root.render(<Toasts><AccountWorkPages projects={[bridged, projects[1]!]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{}} operations={[failed]} settingsProjectId="alpha" onSettingsProjectChange={vi.fn()} /></Toasts>));
-  const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
-  const press = (label: string) => act(async () => { [...dialog.querySelectorAll('button')].find((button) => button.textContent === label)!.click(); });
+  await settings('alpha', 'repositories', [bridged, projects[1]!], { operations: [failed] });
+  const page = document.body.querySelector<HTMLElement>('[data-settings-page="repositories"]')!;
+  const press = (label: string) => act(async () => { [...page.querySelectorAll('button')].find((button) => button.textContent === label)!.click(); });
 
   await press('Check origin');
   await vi.waitFor(() => expect(rpc.refresh).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', branches: [{ branch: 'main', commit: head }] }));
   expect(rpc.branches).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', machineId: 'laptop', branches: ['main', 'feature/alpha-work'] });
 
   await press('Update base');
-  await vi.waitFor(() => expect(dialog.textContent).toContain('Copying through the machine: fetching from the origin'));
-  expect(dialog.textContent).toContain('Receiving objects:  45% (9/20)');
+  await vi.waitFor(() => expect(page.textContent).toContain('Copying through the machine: fetching from the origin'));
+  expect(page.textContent).toContain('Receiving objects:  45% (9/20)');
   // The page reads the copy every two seconds until it ends; the machine, not the page, asked for Update base.
   await vi.waitFor(() => expect(rpc.seedOperation).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', machineId: 'laptop', operationId: 'copy-1' }), { timeout: 4_000 });
-  await vi.waitFor(() => expect(dialog.textContent).not.toContain('Copying through the machine'));
+  await vi.waitFor(() => expect(page.textContent).not.toContain('Copying through the machine'));
   expect(rpc.seed).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', machineId: 'laptop', then: 'updateBase' });
 
   // The failed card's Retry is Update base again, through the machine, never a cloud retry without its copy; the
   // machine's refused Update base shows its reason.
   await press('Retry');
-  await vi.waitFor(() => expect(dialog.textContent).toContain('Commit or discard the base workspace changes first'));
+  await vi.waitFor(() => expect(page.textContent).toContain('Commit or discard the base workspace changes first'));
   expect(rpc.seed).toHaveBeenLastCalledWith({ projectId: 'alpha', machineId: 'laptop', then: 'updateBase' });
   expect(rpc.updateBase).not.toHaveBeenCalled();
   expect(rpc.retry).not.toHaveBeenCalled();
@@ -207,18 +211,18 @@ it('checks the origin, updates the base and retries a failed update in project S
   // With the machine offline, nothing is asked of it or the cloud, and the error names it.
   rpc.projectAccess.mockResolvedValue({ status: 'ok', value: { ...access, bridge: { ...access.bridge, online: false } } });
   await press('Check origin');
-  await vi.waitFor(() => expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('Check origin reads acme/vault through Laptop, which is offline: bring Laptop online, then try again.'));
+  await vi.waitFor(() => expect(page.querySelector('[role="alert"]')?.textContent).toBe('Check origin reads acme/vault through Laptop, which is offline: bring Laptop online, then try again.'));
   expect(rpc.branches).toHaveBeenCalledTimes(1);
   expect(rpc.refresh).toHaveBeenCalledTimes(1);
   rpc.projectAccess.mockResolvedValue({ status: 'ok', value: { state: 'ready' } });
 });
 
-/** Opens project Settings for `project`, whose one repository `github.repositoryAccess` answers with `access`, and
- * resolves to its Repositories section once the repository is listed. */
-async function openRepositories(project: ProjectLifecycleView, access: unknown, machines: AccountWorkPagesProps['machines'] = []): Promise<HTMLElement> {
+/** Opens project settings › Repositories for `project`, whose one repository `github.repositoryAccess` answers with
+ * `access`, and resolves to its section once the repository is listed. */
+async function openRepositories(project: ProjectLifecycleView, access: unknown, machines: ProjectSettingsPageProps['machines'] = []): Promise<HTMLElement> {
   rpc.repositoryAccess.mockClear();
   rpc.repositoryAccess.mockResolvedValue(reach(project.repositoryReference, access));
-  await act(() => root.render(<Toasts><AccountWorkPages projects={[project]} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{}} machines={machines} settingsProjectId={project.id} onSettingsProjectChange={vi.fn()} /></Toasts>));
+  await settings(project.id, 'repositories', [project], { machines });
   const section = document.body.querySelector<HTMLElement>('[aria-label="Repositories"]')!;
   await vi.waitFor(() => expect(section.querySelector('[role="group"]')).not.toBeNull());
   expect(rpc.repositoryAccess).toHaveBeenCalledWith({ projectId: project.id });
@@ -259,4 +263,42 @@ it('copies an SSH origin in through one of the account\'s machines from Settings
   await vi.waitFor(() => expect(rpc.repositoryAccess).toHaveBeenCalledTimes(2));
   expect(rpc.seed).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', machineId: 'laptop' });
   expect(rpc.attach).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', workspaceId: 'alpha', machineId: 'laptop' });
+});
+
+it('opens a project\'s settings page from its Settings on the Projects page', async () => {
+  window.history.replaceState(null, '', '/projects');
+  await render();
+  await click('Settings for Beta');
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?project=beta&page=repositories');
+});
+
+it('lists the project\'s settings pages beside the page the address names, each its own component', async () => {
+  rpc.repositoryAccess.mockResolvedValue(reach('https://github.com/acme/alpha.git'));
+  await settings('alpha', 'repositories', projects);
+  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Repositories', 'Inference', 'Plugins', 'Secrets', 'Environment', 'Automations']);
+  expect(document.body.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('repositories');
+  expect(document.body.querySelector('[data-settings-nav="secrets"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=secrets');
+  expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
+  await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
+  const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
+  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" operations={[]} machines={[]} surfaces={surfaces} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
+  expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
+  const shown: readonly ProjectSurfaceId[] = ['plugins', 'secrets', 'environment', 'automations'];
+  for (const page of shown) {
+    await settings('alpha', page, projects);
+    expect(document.body.querySelector(`[data-settings-page="${page}"]`)?.textContent).toContain(`${page} surface`);
+  }
+});
+
+it('opens another page of the same project from the nav, the same page of another project from the picker, and leaves through Back', async () => {
+  const onOpen = vi.fn();
+  const onBack = vi.fn();
+  await settings('alpha', 'secrets', projects, { onOpen, onBack });
+  await act(() => document.body.querySelector<HTMLElement>('[data-settings-nav="environment"]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith('alpha', 'environment');
+  await click('Project');
+  await act(() => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Beta')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith('beta', 'secrets');
+  await act(() => document.body.querySelector<HTMLElement>('[data-back]')!.click());
+  expect(onBack).toHaveBeenCalledTimes(1);
 });

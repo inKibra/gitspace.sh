@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -121,5 +121,52 @@ describe('Back to work', () => {
     window.history.replaceState(null, '', '/settings?page=machines&machine=machine-a');
     leaveSettings();
     expect(window.location.href).toBe(`${window.location.origin}/board?machine=machine-a`);
+  });
+});
+
+describe('Project settings', () => {
+  afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+
+  it('addresses a project\'s page in Settings by query, Repositories for an unknown page, and keeps that address as it is', () => {
+    window.history.replaceState(null, '', '/board?project=project-a&workspace=space-a&group=phase');
+    const url = projectSettingsUrl('project-a', 'secrets');
+    expect(`${url.pathname}${url.search}`).toBe('/settings?project=project-a&page=secrets');
+    expect(projectSettingsFromLocation(url)).toEqual({ projectId: 'project-a', page: 'secrets' });
+    expect(projectSettingsFromLocation(new URL('/settings?project=project-a&page=profile', window.location.origin))).toEqual({ projectId: 'project-a', page: 'repositories' });
+    expect(projectSettingsFromLocation(new URL('/settings?page=profile', window.location.origin))).toBeNull();
+    expect(canonicalSettingsUrl(projectSettingsUrl('project-a', 'repositories'))).toBeNull();
+    // Account Settings leaves the project behind.
+    expect(settingsUrl('profile', url).searchParams.has('project')).toBe(false);
+  });
+
+  it('returns to the project\'s exact prior address across its pages, scrolled as it was', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    const work = `${window.location.origin}/?project=project-a&workspace=space-a`;
+    window.history.replaceState(null, '', work);
+    const pane = document.createElement('div');
+    pane.setAttribute('data-return-scroll', 'conversation');
+    document.body.append(pane);
+    pane.scrollTop = 320;
+    navigateProductUrl(projectSettingsUrl('project-a', 'repositories'));
+    document.body.replaceChildren();
+    navigateProductUrl(projectSettingsUrl('project-a', 'environment'));
+    leaveProjectSettings('project-a');
+    expect(window.location.href).toBe(work);
+    const redrawn = document.createElement('div');
+    redrawn.setAttribute('data-return-scroll', 'conversation');
+    document.body.append(redrawn);
+    await vi.waitFor(() => expect(redrawn.scrollTop).toBe(320));
+  });
+
+  it('opens the project the picker switched to, or the project opened directly, at its own view', () => {
+    window.history.replaceState(null, '', '/?project=project-a&workspace=space-a');
+    navigateProductUrl(projectSettingsUrl('project-a', 'secrets'));
+    navigateProductUrl(projectSettingsUrl('project-b', 'secrets'));
+    leaveProjectSettings('project-b');
+    expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-b');
+    window.history.replaceState(null, '', '/settings?project=project-c&page=plugins');
+    leaveProjectSettings('project-c');
+    expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-c');
   });
 });

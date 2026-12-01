@@ -57,6 +57,18 @@ const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inferenc
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
 const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
 
+/** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
+export const PROJECT_SETTINGS_PAGE_IDS = ['repositories', 'inference', 'plugins', 'secrets', 'environment', 'automations'] as const;
+export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
+export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
+  repositories: 'Repositories',
+  inference: 'Inference',
+  plugins: 'Plugins',
+  secrets: 'Secrets',
+  environment: 'Environment',
+  automations: 'Automations',
+};
+
 /** The project chosen on the Automations page; absent, it shows every project. */
 export const AUTOMATIONS_PROJECT_PARAM = 'for';
 /** The run whose detail the Automations page opens. */
@@ -128,9 +140,29 @@ export function settingsUrl(page: SettingsPageId, url: URL = new URL(window.loca
 /** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`);
  * null when `url` is not Settings or already has that form. */
 export function canonicalSettingsUrl(url: URL): URL | null {
-  if (productRouteFromLocation(url) !== 'settings') return null;
+  if (productRouteFromLocation(url) !== 'settings' || projectSettingsFromLocation(url)) return null;
   if (url.pathname === PATH_BY_ROUTE.settings && isSettingsPageId(url.searchParams.get(SETTINGS_PAGE_PARAM)) && !url.searchParams.has('section')) return null;
   return settingsUrl(settingsPageFromLocation(url), new URL(url));
+}
+
+/** The project and page a project settings address (`/settings?project=<id>&page=<id>`) opens, Repositories for an
+ * unknown page; null for any other address. */
+export function projectSettingsFromLocation(location: Pick<Location, 'pathname' | 'search'>): { projectId: string; page: ProjectSettingsPageId } | null {
+  if (trimmedPath(location.pathname) !== PATH_BY_ROUTE.settings) return null;
+  const params = new URLSearchParams(location.search);
+  const projectId = params.get('project');
+  if (!projectId) return null;
+  const page = params.get(SETTINGS_PAGE_PARAM);
+  return { projectId, page: PROJECT_SETTINGS_PAGE_IDS.find((id) => id === page) ?? 'repositories' };
+}
+
+/** `page` of `projectId`'s settings, from the address `url` shows. */
+export function projectSettingsUrl(projectId: string, page: ProjectSettingsPageId, url: URL = new URL(window.location.href)): URL {
+  setProductRoute(url, 'settings');
+  for (const name of ['section', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
+  url.searchParams.set('project', projectId);
+  url.searchParams.set(SETTINGS_PAGE_PARAM, page);
+  return url;
 }
 
 /** Plugins → Browsers, where Chromes are paired and approved per project; `pairFor` opens the pairing dialog with
@@ -217,20 +249,36 @@ export function navigateProductUrl(url: URL, mode: 'push' | 'replace' = 'push'):
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-/** Back to work: the address Settings was opened from, scrolled as it was; the board when Settings was opened directly. */
-export function leaveSettings(): void {
-  const held = heldSettingsReturn();
-  navigateProductUrl(held ? new URL(held.settingsReturn) : setProductRoute(new URL(window.location.href), 'board'));
+function returnFromSettings(held: SettingsReturn | null, fallback: URL): void {
+  navigateProductUrl(held ? new URL(held.settingsReturn) : fallback);
   if (held) restoreScroll(held.settingsScroll);
 }
 
-/** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
-export function selectInspection(projectId: string, workspaceId: string | null): void {
+/** Back to work: the address Settings was opened from, scrolled as it was; the board when Settings was opened directly. */
+export function leaveSettings(): void {
+  returnFromSettings(heldSettingsReturn(), setProductRoute(new URL(window.location.href), 'board'));
+}
+
+/** Back to <project>: the address its settings were opened from, scrolled as it was, unless that shows another project
+ * (the picker switched); the project's own view otherwise. */
+export function leaveProjectSettings(projectId: string): void {
+  const held = heldSettingsReturn();
+  const shown = held ? new URL(held.settingsReturn).searchParams.get('project') : null;
+  returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
+}
+
+/** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
+function inspectionUrl(projectId: string, workspaceId: string | null): URL {
   const url = new URL(window.location.href);
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');
-  navigateProductUrl(setProductRoute(url, 'agent'));
+  return setProductRoute(url, 'agent');
+}
+
+/** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
+export function selectInspection(projectId: string, workspaceId: string | null): void {
+  navigateProductUrl(inspectionUrl(projectId, workspaceId));
 }
 
 export const ACCOUNT_DIRECTORY_CHANGED = 'gitspace:account-directory-changed';

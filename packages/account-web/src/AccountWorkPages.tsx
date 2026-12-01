@@ -1,6 +1,6 @@
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { rpcClient } from './rpc-client.js';
-import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
+import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
 import { Archive, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isGitSpaceSourceRepository, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
@@ -9,9 +9,7 @@ import { CreateProjectDialog, CreateWorkspaceDialog, EmptyState, PageCanvas, Pag
 import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
 import type { Directory } from './useAccountDirectory.js';
 import { glyph } from './glyph.js';
-import { browserPluginsUrl, navigateProductUrl, setProductRoute, settingsUrl } from './routes.js';
-import { useInference } from './InferenceContext.js';
-import { ProjectInferenceSelector } from './InferencePage.js';
+import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
 import { checkProjectOrigin, copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
@@ -30,13 +28,8 @@ export interface AccountWorkPagesProps {
     onRestoreWorkspace?: (workspaceId: string) => void | Promise<void>;
     onSetProjectBaseBranch?: (projectId: string, expectedRevision: number, baseBranch: string) => void | Promise<void>;
   };
-  /** Controls which project's Settings dialog is open; omit to let the Projects view own it. */
-  settingsProjectId?: string | null;
-  onSettingsProjectChange?(projectId: string | null): void;
   /** Every project's operations its views show (the account directory's), newest first. */
   operations?: readonly CloudProjectOperation[];
-  /** The account's online machines, which can copy in a repository GitSpace cannot read itself. */
-  machines?: readonly CopyMachine[];
 }
 
 interface AccountWorkspace extends WorkspaceGraphItem {
@@ -101,7 +94,7 @@ function DirectoryCoverage({ projects, directory, loading, onRefresh }: Pick<Acc
 }
 
 export function AccountWorkPages(props: AccountWorkPagesProps) {
-  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, settingsProjectId, onSettingsProjectChange, operations = [], machines = [] } = props;
+  const { projects, directory, loading, onRefresh, onOpenWorkspace, onOpenProject, actions, operations = [] } = props;
   const accountSidebar = useContext(AccountSidebarContext);
   const current = useRef(props);
   current.current = props;
@@ -129,7 +122,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
   useLayoutEffect(() => () => { accountSidebar?.(null); }, [accountSidebar]);
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <DirectoryCoverage projects={projects} directory={directory} loading={loading} onRefresh={onRefresh} />
-    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} machines={machines} onOpen={open} onOpenProject={onOpenProject} {...actions} settingsProjectId={settingsProjectId} onSettingsProjectChange={onSettingsProjectChange} />
+    <ProjectsView projects={projects} workspaces={workspaces} directory={directory} operations={operations} onOpen={open} onOpenProject={onOpenProject} {...actions} />
     {actions.onCreateWorkspace && newWorkspaceProject ? <CreateWorkspaceDialog key={newWorkspaceProject} projectId={newWorkspaceProject} workspaces={workspaces} pending={pending} error={error} onOpenChange={(next) => { if (!next) clearCreate(); }} onSubmit={async (input) => {
       if (pendingRef.current) return;
       pendingRef.current = true; setPending(true); setError(null);
@@ -146,12 +139,11 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
     }} /> : null}
   </div>;
 }
-function ProjectsView({ projects, workspaces, directory, operations, machines, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace, onSetProjectBaseBranch, settingsProjectId: requestedSettingsProjectId, onSettingsProjectChange }: {
+function ProjectsView({ projects, workspaces, directory, operations, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace }: {
   projects: readonly ProjectLifecycleView[];
   workspaces: readonly AccountWorkspace[];
   directory: Directory;
   operations: readonly CloudProjectOperation[];
-  machines: readonly CopyMachine[];
   onOpen: (workspace: AccountWorkspace) => void;
   onOpenProject?: (projectId: string) => void;
   onReleaseMachines?: AccountWorkPagesProps['actions']['onReleaseMachines'];
@@ -163,18 +155,7 @@ function ProjectsView({ projects, workspaces, directory, operations, machines, o
   onRestoreProject?: GitSpaceShellProps['onRestoreProject'];
   onDeleteProject?: GitSpaceShellProps['onDeleteProject'];
   onDeleteWorkspace?: GitSpaceShellProps['onDeleteWorkspace'];
-  onSetProjectBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch'];
-  settingsProjectId?: string | null;
-  onSettingsProjectChange?: (projectId: string | null) => void;
 }) {
-  const inference = useInference();
-  const [ownedSettingsProjectId, setOwnedSettingsProjectId] = useState<string | null>(null);
-  const settingsProjectId = requestedSettingsProjectId === undefined ? ownedSettingsProjectId : requestedSettingsProjectId;
-  const setSettingsProjectId = (projectId: string | null) => {
-    if (requestedSettingsProjectId === undefined) setOwnedSettingsProjectId(projectId);
-    onSettingsProjectChange?.(projectId);
-  };
-  const settingsProject = projects.find((project) => project.id === settingsProjectId && project.lifecycle !== 'deleting') ?? null;
   const [filter, setFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [projectDialog, setProjectDialog] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<string | null>(null);
@@ -217,7 +198,7 @@ function ProjectsView({ projects, workspaces, directory, operations, machines, o
               {project.role === 'gitspace-source' ? <Badge size="compact" color="gray">Built in</Badge> : null}
             </button>
             <div className="flex items-center gap-1">
-              {project.lifecycle !== 'deleting' ? <Button variant="ghost" size="compact" aria-label={`Settings for ${project.name}`} onClick={() => setSettingsProjectId(project.id)}>Settings</Button> : null}
+              {project.lifecycle !== 'deleting' ? <Button variant="ghost" size="compact" aria-label={`Settings for ${project.name}`} onClick={() => navigateProductUrl(projectSettingsUrl(project.id, 'repositories'))}>Settings</Button> : null}
               {project.lifecycle === 'active' && onCreateWorkspace ? <Button variant="secondary" size="compact" onClick={() => setWorkspaceDialog(project.id)} leadingIcon={glyph(Plus)}>Workspace</Button> : null}
               {!busy && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onArchiveProject(project.id, project.revision))} leadingIcon={glyph(Archive)}>Archive</Button> : null}
               {!busy && project.lifecycle === 'archived' && onRestoreProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onRestoreProject(project.id, project.revision))} leadingIcon={glyph(RefreshCcw01)}>Restore</Button> : null}
@@ -266,18 +247,6 @@ function ProjectsView({ projects, workspaces, directory, operations, machines, o
       })}
       {!visible.length ? <EmptyState title="No projects" description={filter === 'archived' ? 'Nothing is archived.' : 'Create a project or import a repository to start.'} /> : null}
     </div>
-    <Dialog open={settingsProject !== null} onOpenChange={(open) => { if (!open) setSettingsProjectId(null); }}><DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto">
-      <DialogHeader><DialogTitle>{settingsProject?.name} settings</DialogTitle><DialogDescription>Settings shared by every workspace in this project.</DialogDescription></DialogHeader>
-      {settingsProject ? <div className="flex flex-col">
-        <ProjectRepositories key={`repositories-${settingsProject.id}`} project={settingsProject} operations={operations.filter((operation) => operation.projectId === settingsProject.id)} onSetBaseBranch={onSetProjectBaseBranch} machines={machines}
-          onAttachMachine={() => { setSettingsProjectId(null); onOpenProject?.(settingsProject.id); }} />
-        {inference ? <SettingRow label="Inference" hint="The canonical inference profile for every workspace in this project. Running work keeps its admitted profile; new work uses the new assignment. Manage models, agents, and credentials under Navigate → Inference."
-          value={<ProjectInferenceSelector key={settingsProject.id} projectId={settingsProject.id} projectName={settingsProject.name} />} /> : null}
-        <SettingRow label="Browsers" value={<span className="text-caption text-muted-foreground">Which of your Chromes agents here may use</span>}
-          actions={<Button variant="ghost" size="compact" onClick={() => { setSettingsProjectId(null); navigateProductUrl(browserPluginsUrl()); }}>Plugins → Browsers</Button>} />
-      </div> : null}
-      <DialogFooter><Button variant="secondary" onClick={() => setSettingsProjectId(null)}>Done</Button></DialogFooter>
-    </DialogContent></Dialog>
     {onCreateProject ? <CreateProjectDialog open={projectDialog} onOpenChange={(open) => { setProjectDialog(open); if (!open) setError(null); }} pending={pending} error={projectDialog ? error : null} onSubmit={(input) => run(() => onCreateProject(input), () => setProjectDialog(false))} /> : null}
     {onCreateWorkspace ? <CreateWorkspaceDialog key={workspaceDialog ?? 'closed'} projectId={workspaceDialog} workspaces={workspaces} onOpenChange={(open) => { if (!open) { setWorkspaceDialog(null); setError(null); } }} pending={pending} error={workspaceDialog ? error : null} onSubmit={(input) => run(() => onCreateWorkspace(input), () => setWorkspaceDialog(null))} /> : null}
   </PageCanvas>;
@@ -285,7 +254,7 @@ function ProjectsView({ projects, workspaces, directory, operations, machines, o
 
 /** One project setting: its name (with a longer explanation on hover), its value with at most one short line under it,
  * and its actions. Changing a setting opens its field in place of the value. */
-function SettingRow({ label, hint, value, note, actions }: { label: string; hint?: string; value: ReactNode; note?: ReactNode; actions?: ReactNode }) {
+export function SettingRow({ label, hint, value, note, actions }: { label: string; hint?: string; value: ReactNode; note?: ReactNode; actions?: ReactNode }) {
   const name = <span className="text-caption font-medium text-muted-foreground">{label}</span>;
   return <div className="grid grid-cols-[8.5rem_minmax(0,1fr)_auto] items-center gap-x-4 border-b border-border py-3 last:border-b-0">
     {hint ? <Tooltip content={hint} side="top"><span className="w-fit cursor-help underline decoration-dotted underline-offset-4">{name}</span></Tooltip> : name}
@@ -325,7 +294,7 @@ function useSettingChange(action: string) {
 /** Project settings › Repositories: each of the project's repositories (`github.repositoryAccess`; today the origin
  * alone, and no way to add another) with its address, base branch and origin, and how GitSpace reaches it. One GitSpace
  * cannot reach shows the ways in, the project page's access card; `onAttachMachine` opens the project's Environment. */
-function ProjectRepositories({ project, operations, onSetBaseBranch, machines, onAttachMachine }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[]; onSetBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch']; machines: readonly CopyMachine[]; onAttachMachine(): void }) {
+export function ProjectRepositories({ project, operations, onSetBaseBranch, machines, onAttachMachine }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[]; onSetBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch']; machines: readonly CopyMachine[]; onAttachMachine(): void }) {
   const [repositories, setRepositories] = useState<readonly GitHubRepositoryReach[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
@@ -339,7 +308,6 @@ function ProjectRepositories({ project, operations, onSetBaseBranch, machines, o
     return () => { current = false; };
   }, [project.id, project.repositoryReference, reads]);
   return <section aria-label="Repositories" className="flex flex-col">
-    <h3 className="border-b border-border pb-2 text-body font-semibold text-foreground">Repositories</h3>
     {error ? <p role="alert" className="py-3 text-caption text-destructive">{error}</p> : repositories === null ? <p className="py-3 text-caption text-muted-foreground">Loading repositories…</p> : null}
     {(repositories ?? []).map((repository) => {
       const access = repository.access;
@@ -393,7 +361,7 @@ function ProjectBaseBranchRow({ project, operations, onSetBaseBranch }: { projec
   const minutes = switching?.state === 'succeeded' ? Math.floor((Date.now() - Date.parse(switching.updatedAt)) / 60_000) : null;
   return <SettingRow label="Base branch"
     value={change.editing && onSetBaseBranch
-      ? <SettingEditor label="New base branch" placeholder={project.baseBranch} help="Existing workspaces keep their branches; stack status will compare against the new base. The base workspace must have no uncommitted changes. The switch runs in the background: you can close this dialog." valid={(value) => value !== '' && value !== project.baseBranch} pending={change.pending} error={change.error}
+      ? <SettingEditor label="New base branch" placeholder={project.baseBranch} help="Existing workspaces keep their branches; stack status will compare against the new base. The base workspace must have no uncommitted changes. The switch runs in the background: you can leave this page." valid={(value) => value !== '' && value !== project.baseBranch} pending={change.pending} error={change.error}
         onSave={(branch) => void change.save(async () => { await onSetBaseBranch(project.id, project.revision, branch); })} onCancel={change.cancel} />
       : <div className="flex flex-col gap-2">
           <span className="font-mono text-caption">{project.baseBranch}</span>

@@ -27,7 +27,8 @@ import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, canonicalSettingsUrl, isGlobalView, leaveSettings, navigateProductUrl, productRouteFromLocation, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type SettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
+import { ProjectSettingsPage } from './settings/project.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
@@ -448,8 +449,6 @@ type AccountWorkActions = Required<ComponentProps<typeof AccountWorkPages>['acti
 const OPERATION_FOLLOW_MS = 1_000;
 const OPERATION_FOLLOW_LIMIT_MS = 10 * 60_000;
 const AccountWorkActionsContext = createContext<AccountWorkActions | null>(null);
-/** The sidebar can open a project's Settings from any route; the Projects view renders the dialog. */
-const ProjectSettingsContext = createContext<{ projectId: string | null; onChange(projectId: string | null): void } | null>(null);
 
 /** The account frame survives settings, machine availability, and every pane replacement. */
 function AccountFrame({ children }: { children: ReactNode }) {
@@ -467,8 +466,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const [createPending, setCreatePending] = useState(false);
   const createPendingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
-  const projectSettings = useMemo(() => ({ projectId: settingsProjectId, onChange: setSettingsProjectId }), [settingsProjectId]);
   const projectId = location.searchParams.get('project');
   const workspaceId = location.searchParams.get('workspace');
   const retainedProjects = useRetainedQueryValue(projects, 'account-projects');
@@ -504,7 +501,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
     } finally { refreshInspection(); }
   };
   const frameView = route === 'agent' && !projectId ? 'projects' : route;
-  useEffect(() => { if (frameView !== 'projects') setSettingsProjectId(null); }, [frameView]);
   const globalSidebar = frameView !== 'agent' && runtimeSidebar?.view === frameView && runtimeSidebar.selected === null ? runtimeSidebar : null;
   const accountDirectory = useMemo(() => ({
     projects: projectValues,
@@ -532,7 +528,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
     sidebarActionError ? { key: `sidebar-action:${sidebarActionError}`, tone: 'error', message: sidebarActionError, onDismiss: () => setSidebarActionError(null) } : null,
   ]);
-  return <AccountWorkActionsContext.Provider value={actions}><ProjectSettingsContext.Provider value={projectSettings}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><InboxProvider><StackToasts>
+  return <AccountWorkActionsContext.Provider value={actions}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -549,7 +545,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onDelete={(spaceId) => runSidebarAction(() => actions.onDeleteWorkspace(spaceId))}
         onRestore={(spaceId) => runSidebarAction(() => actions.onRestoreWorkspace(spaceId))}
         onNewWorkspace={(id) => { setCreateError(null); setNewWorkspaceProject(id); }}
-        onOpenProjectSettings={(id) => { setSettingsProjectId(id); navigate('projects'); }}
+        onOpenProjectSettings={(id) => navigateProductUrl(projectSettingsUrl(id, 'repositories'))}
         onOpenProjectAutomations={(id) => navigateProductUrl(automationsUrl(id))}
         failedAutomationRuns={automationSummaries.reduce((sum, summary) => sum + summary.failedToday, 0)}
         machineCount={machineValues ? { online: machineValues.filter((machine) => machine.state === 'online').length, total: machineValues.length } : undefined}
@@ -574,7 +570,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
     </SidebarProvider>}
-  </StackToasts></InboxProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></ProjectSettingsContext.Provider></AccountWorkActionsContext.Provider>;
+  </StackToasts></InboxProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></AccountWorkActionsContext.Provider>;
 }
 
 type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
@@ -586,7 +582,6 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const workspaceId = location.searchParams.get('workspace');
   const projectValues = useRetainedQueryValue(projects, 'projects');
   const account = useContext(AccountDirectoryContext);
-  const projectSettings = useContext(ProjectSettingsContext);
   const operations = useAccountOperations();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
@@ -607,7 +602,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
     projectOperation={projectOperation && projectOperation.state !== 'succeeded' ? projectOperation : null}
     notFound={notFound}
-    onOpenProjectSettings={() => { projectSettings?.onChange(projectId); navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects')); }} />;
+    onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(projectId, 'repositories'))} />;
 }
 
 /** The Inspector of the open workspace, as the principal this browser acts as reviews it. */
@@ -1442,12 +1437,33 @@ function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDi
 function AccountWork() {
   const account = useContext(AccountDirectoryContext);
   const actions = useContext(AccountWorkActionsContext);
-  const projectSettings = useContext(ProjectSettingsContext);
+  const operations = useAccountOperations();
+  if (!account || !actions) throw new Error('Account work pages require the account directory and actions');
+  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} operations={operations} />;
+}
+
+/** A project's settings: Repositories and Inference from the account directory, the rest the app's own pages scoped to
+ * the project. */
+function AccountProjectSettings({ projectId, page }: { projectId: string; page: ProjectSettingsPageId }) {
+  const account = useContext(AccountDirectoryContext);
+  const actions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
   const machines = useRetainedQueryValue(useAccountMachines(), 'account-machines');
-  if (!account || !actions || !projectSettings) throw new Error('Account work pages require the account directory, actions, and project settings');
-  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} settingsProjectId={projectSettings.projectId} onSettingsProjectChange={projectSettings.onChange} operations={operations}
-    machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} />;
+  if (!account || !actions) throw new Error('Project settings require the account directory and actions');
+  const project = account.projects.find((candidate) => candidate.id === projectId);
+  const name = project?.name ?? projectId;
+  const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
+  const surfaces = {
+    plugins: <AccountPlugins projects={scoped} providers={null} />,
+    secrets: <ProjectSecretsPage {...accountSecretsApi} projects={scoped} />,
+    environment: <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />,
+    automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
+      projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
+      onOpenWorkspace={(owner, workspaceId) => selectInspection(owner, workspaceId === owner ? null : workspaceId)} />,
+  };
+  return <ProjectSettingsPage projects={account.projects} loading={account.loading} projectId={projectId} page={page} operations={operations} onSetBaseBranch={actions.onSetProjectBaseBranch}
+    machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} surfaces={surfaces}
+    onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 
 /** Plugins, Skills or Secrets in Settings; `providers` is Plugins' provider setup. */
@@ -1561,13 +1577,16 @@ function AccountProductRoute() {
   const location = useProductLocation();
   const route = productRouteFromLocation(location);
   const updated = useSyncExternalStore(appUpdate.subscribe, appUpdate.current);
+  const projectSettings = projectSettingsFromLocation(location);
   useEffect(() => {
-    // An old Settings address (`/inference`, `?section=`) becomes `/settings?page=`; a global page drops the selection.
+    // An old Settings address (`/inference`, `?section=`) becomes `/settings?page=`; a global page drops the selection,
+    // except project settings, which name their project.
     const canonical = canonicalSettingsUrl(new URL(location))
-      ?? (isGlobalView(route) && (location.searchParams.has('project') || location.searchParams.has('workspace')) ? setProductRoute(new URL(location), route) : null);
+      ?? (isGlobalView(route) && !projectSettings && (location.searchParams.has('project') || location.searchParams.has('workspace')) ? setProductRoute(new URL(location), route) : null);
     if (canonical) navigateProductUrl(canonical, 'replace');
   }, [location.href, route]);
-  const page = route === 'projects' ? <AccountWork />
+  const page = projectSettings ? <AccountProjectSettings projectId={projectSettings.projectId} page={projectSettings.page} />
+    : route === 'projects' ? <AccountWork />
       : route === 'board' ? location.searchParams.has('project') ? <GitSpaceProduct /> : null
       : route === 'automations' ? <AccountAutomations />
         : route === 'monitoring' ? <MonitoringPage />
