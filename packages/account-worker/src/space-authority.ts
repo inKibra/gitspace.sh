@@ -16,7 +16,7 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { questionState, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
@@ -272,10 +272,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return authorizeWorkspaceRuntime(await this.metadata(identity), identity, write);
   }
 
-  /** Creation seeds the workspace with the definition it starts from, and with a source workspace's checkpoint when it
-   * starts from one. Idempotent: an older definition or project state never replaces a newer one. */
-  seedWorkspace(workspace: CloudWorkspaceDefinition, project: Pick<CloudProjectSummary, 'id' | 'lifecycle' | 'revision'>, sourceCheckpoint: RuntimeGitCheckpoint | null = null): WorkspaceMetadata {
-    if (sourceCheckpoint) writeSourceCheckpoint(this.ctx.storage, sourceCheckpoint);
+  /** Creation seeds the workspace with the definition it starts from, and with a source workspace's checkpoint of each
+   * repository it starts from one (`sourceCheckpoints`, by repository id). Idempotent: an older definition or project
+   * state never replaces a newer one. */
+  seedWorkspace(workspace: CloudWorkspaceDefinition, project: Pick<CloudProjectSummary, 'id' | 'lifecycle' | 'revision'>, sourceCheckpoints: Readonly<Record<string, RuntimeGitCheckpoint>> = {}): WorkspaceMetadata {
+    const list = workspaceRepositories(workspace);
+    for (const repo of list) {
+      const checkpoint = sourceCheckpoints[repo.repoId];
+      if (checkpoint) writeSourceCheckpoint(this.ctx.storage, repositoryKey(list, repo), checkpoint);
+    }
     return writeWorkspaceMetadata(this.ctx.storage, adoptWorkspaceMetadata(readWorkspaceMetadata(this.ctx.storage), workspace, project));
   }
 
@@ -571,7 +576,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     step('project-repository');
     const reference = project.repositoryReference;
     const head = await code.resolveRef(source, `refs/heads/${branch}`)
-      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(project.id, access.remote, `refs/heads/${branch}`, originReadCredentials(access))));
+      ?? (reference === null ? null : await originAccess(this.env, reference).then(access => code.importSourceRef(projectCode(project.id), access.remote, `refs/heads/${branch}`, originReadCredentials(access))));
     if (!head) throw new Error(`Branch ${branch} does not exist in the project repository`);
     step('head');
     const metadata = await code.readCommit(source, head);
@@ -629,9 +634,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return checkpoint;
   }
   /** The workspace state the Inspector reads, `first` being the workspace's first repository, whose checkout is
-   * initialized as `runtimeRepositoryCheckpoint` does. */
+   * initialized as `runtimeRepositoryCheckpoint` does, as is every other repository's without a state entry. */
   async runtimeRepositoryState(raw: unknown, first: WorkspaceRepository): Promise<WorkspaceState> {
     await this.runtimeRepositoryCheckpoint(raw);
+    const { state } = readWorkspaceState(this.ctx.storage, first);
+    if (workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {}).every(repo => state.repositories[repo.repoId])) return state;
+    await (await this.getRuntime(raw)).cloudFiles.initializeSnapshot();
     return readWorkspaceState(this.ctx.storage, first).state;
   }
   /** The workspace state's repositories, `first` being the workspace's first repository, from stored state only: no

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { cloudWorkspaceDefinitionSchema, projectLifecycleSchema, workspaceLifecycleSchema, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle } from '@gitspace/protocol';
 import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { keyByRepository, singletonOf } from '@gitspace/runtime-workspace-do';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 
@@ -28,20 +29,22 @@ export type WorkspaceMetadata = z.infer<typeof WorkspaceMetadataSchema>;
 export function createWorkspaceMetadataTables(storage: DurableObjectStorage): void {
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_metadata(id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_status(id INTEGER PRIMARY KEY CHECK (id = 1), summary TEXT NOT NULL)');
-  storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_source_checkpoint(id INTEGER PRIMARY KEY CHECK (id = 1), checkpoint TEXT NOT NULL)');
+  keyByRepository(storage, 'workspace_source_checkpoint', "CREATE TABLE IF NOT EXISTS workspace_source_checkpoint(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, id INTEGER UNIQUE CHECK (id = 1), checkpoint TEXT NOT NULL)");
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_report(id INTEGER PRIMARY KEY CHECK (id = 1), report TEXT NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_project_watch(id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)');
   // Automation runs submitted here whose turn's end has not reached the project's automations (automation-turns.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
 }
 
-/** A workspace created from another workspace starts from that workspace's whole checkpoint, uncommitted edits included. */
-export function writeSourceCheckpoint(storage: DurableObjectStorage, checkpoint: RuntimeGitCheckpoint): void {
-  storage.sql.exec('INSERT INTO workspace_source_checkpoint(id,checkpoint) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET checkpoint=excluded.checkpoint', JSON.stringify(RuntimeGitCheckpointSchema.parse(checkpoint)));
+/** A workspace created from another workspace starts each repository the two share from that workspace's whole
+ * checkpoint of it, uncommitted edits included. `key` is the repository's (`repositoryKey`); the first repository's row
+ * keeps `id` 1, which a worker reading the unkeyed table finds. */
+export function writeSourceCheckpoint(storage: DurableObjectStorage, key: string, checkpoint: RuntimeGitCheckpoint): void {
+  storage.sql.exec('INSERT INTO workspace_source_checkpoint(repo,id,checkpoint) VALUES(?,?,?) ON CONFLICT(repo) DO UPDATE SET checkpoint=excluded.checkpoint', key, singletonOf(key), JSON.stringify(RuntimeGitCheckpointSchema.parse(checkpoint)));
 }
 
-export function readSourceCheckpoint(storage: DurableObjectStorage): RuntimeGitCheckpoint | null {
-  const row = storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM workspace_source_checkpoint WHERE id=1').toArray()[0];
+export function readSourceCheckpoint(storage: DurableObjectStorage, key: string): RuntimeGitCheckpoint | null {
+  const row = storage.sql.exec<{ checkpoint: string }>('SELECT checkpoint FROM workspace_source_checkpoint WHERE repo=?', key).toArray()[0];
   return row ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)) : null;
 }
 

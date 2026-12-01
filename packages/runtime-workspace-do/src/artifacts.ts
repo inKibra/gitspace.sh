@@ -4,6 +4,7 @@ import { artifactsPushRefusal, artifactsPushSize } from '@gitspace/protocol-work
 import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRefsExcept, initializeArtifactsRepository, NEGOTIATION_WINDOW, publishRef, readAdvertisedRefs, SnapshotObjects, transferCommit, validateSnapshotPath, writeArtifactsSnapshot, type GitHttpAuth, type WriteSnapshotInput } from './artifacts-snapshot.js';
 import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
+import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 export { ArtifactsSnapshotError, type RuntimeGitCheckpoint, type SnapshotMutation, type WriteSnapshotInput } from './artifacts-snapshot.js';
 
 /** How an origin is read: null for a public origin read without credentials, or the credentials of a covered one,
@@ -91,6 +92,16 @@ export function artifactsProjectRepository(projectId: string): string {
 export function artifactsWorkspaceRepository(workspaceId: string): string {
   return repositorySchema.parse(`workspace-${workspaceId}`);
 }
+/** A project-level repository: `repository` holds one of project `projectId`'s repositories as imported from its
+ * origin, and every workspace's copy of that repository is forked from it or from the base workspace's. */
+export interface ProjectCode { projectId: string; repository: string }
+/** The project-level repository of the project's repository `repoId` in `list`, the project's repositories in the base
+ * workspace's layout: `project-<projectId>` for the first (and without `repository`), else the base workspace's copy of
+ * that repository (`artifactsRepositoryOf`; the base workspace's id is the project's). */
+export function projectCode(projectId: string, repository?: { list: readonly WorkspaceRepository[]; repoId: string }): ProjectCode {
+  if (!repository || repository.list[0]?.repoId === repository.repoId) return { projectId, repository: artifactsProjectRepository(projectId) };
+  return { projectId, repository: artifactsRepositoryOf(repository.list, projectId, repository.repoId) };
+}
 
 export type ProjectImportRequiresMachineReason = 'private' | 'too-large' | 'pending';
 const PROJECT_IMPORT_REQUIRES_MACHINE_MESSAGES: Record<ProjectImportRequiresMachineReason, string> = {
@@ -105,6 +116,8 @@ export class ProjectImportRequiresMachineError extends TaggedError('ProjectImpor
     super({ reason, message });
   }
 }
+/** An origin does not advertise the source ref an import asked for. */
+export class SourceRefMissingError extends TaggedError('SourceRefMissingError')<{ ref: string; message: string }> {}
 /** What a machine seed target's description says after a covered import Artifacts refused as too large however little
  * history it carried, followed by the sizes the refusal reported. */
 const TOO_LARGE_TO_COPY = 'too large to copy in the cloud';
@@ -267,11 +280,11 @@ export class ArtifactsCodeStore {
     finally { await disposeArtifactsRepository(repo); }
   }
 
-  async ensureEmptyProject(projectId: string, branch: string) {
-    const name = artifactsProjectRepository(projectId);
+  async ensureEmptyProject(project: ProjectCode, branch: string) {
+    const name = project.repository;
     // Written atomically with repository creation: only our scratch repositories
     // may resume a failed initial push. Never seed a pre-existing imported repo.
-    const description = `GitSpace scratch project ${projectId} (${branch})`;
+    const description = `GitSpace scratch project ${project.projectId} (${branch})`;
     const existing = await this.find(name);
     if (existing) {
       if (existing.description === description && await this.resolveRef(name, `refs/heads/${branch}`) === null) {
@@ -292,57 +305,57 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(repo); }
   }
 
-  /** Whether the project repository is `absent`, `pending` (created, its base branch never landed: an interrupted import
-   * or a machine seed still pushing) or `complete`. A resolvable default branch keeps a completed import usable after
-   * the project's base branch changes. */
-  private async importState(projectId: string, branch: string | undefined): Promise<'absent' | 'pending' | 'complete'> {
-    const name = artifactsProjectRepository(projectId);
+  /** Whether the project-level repository is `absent`, `pending` (created, its base branch never landed: an interrupted
+   * import or a machine seed still pushing) or `complete`. A resolvable default branch keeps a completed import usable
+   * after the project's base branch changes. */
+  private async importState(project: ProjectCode, branch: string | undefined): Promise<'absent' | 'pending' | 'complete'> {
+    const name = project.repository;
     const existing = await this.find(name);
     if (!existing) return 'absent';
     const base = branch === undefined || branch === 'HEAD' ? 'HEAD' : `refs/heads/${branch}`;
     // An explicitly migrated unborn base is complete without a branch, not a pending machine seed.
-    const migratedUnborn = branch !== undefined && existing.description?.startsWith(`GitSpace legacy-migrated unborn project ${projectId} (${branch}) from sha256:`);
+    const migratedUnborn = branch !== undefined && existing.description?.startsWith(`GitSpace legacy-migrated unborn project ${project.projectId} (${branch}) from sha256:`);
     return !migratedUnborn && await this.resolveRef(name, base) === null && (base === 'HEAD' || await this.resolveRef(name, 'HEAD') === null) ? 'pending' : 'complete';
   }
 
-  /** Whether the project repository holds its origin's history, so a workspace can fork it without importing. */
-  async projectImported(projectId: string, branch: string): Promise<boolean> {
-    return await this.importState(projectId, branch) === 'complete';
+  /** Whether the project-level repository holds its origin's history, so a workspace can fork it without importing. */
+  async projectImported(project: ProjectCode, branch: string): Promise<boolean> {
+    return await this.importState(project, branch) === 'complete';
   }
 
-  /** Whether the project repository is a machine's copy target its base branch has not reached yet: the cloud's import
-   * was refused, and one of the account's machines copies the base branch in. */
-  async awaitsMachineSeed(projectId: string, branch: string): Promise<boolean> {
-    const existing = await this.find(artifactsProjectRepository(projectId));
-    return existing?.description?.startsWith(`GitSpace machine-seeded project ${projectId} `) === true && await this.importState(projectId, branch) === 'pending';
+  /** Whether the project-level repository is a machine's copy target its base branch has not reached yet: the cloud's
+   * import was refused, and one of the account's machines copies the base branch in. */
+  async awaitsMachineSeed(project: ProjectCode, branch: string): Promise<boolean> {
+    const existing = await this.find(project.repository);
+    return existing?.description?.startsWith(`GitSpace machine-seeded project ${project.projectId} `) === true && await this.importState(project, branch) === 'pending';
   }
 
-  /** The project repository with its origin's history. Artifacts' native import reads a public origin and cannot send
-   * credentials, so a covered origin's repository is created empty and its base branch streamed in over authenticated
-   * smart HTTP; an empty repository whose branch never landed (an interrupted import) is filled the same way, unless a
-   * covered import was refused as too large, which only a machine's copy fills. */
-  async importProject(projectId: string, source: { url: string; branch?: string }, credentials: OriginCredentials) {
-    const name = artifactsProjectRepository(projectId);
-    const state = await this.importState(projectId, source.branch);
+  /** The project-level repository with its origin's history. Artifacts' native import reads a public origin and cannot
+   * send credentials, so a covered origin's repository is created empty and its base branch streamed in over
+   * authenticated smart HTTP; an empty repository whose branch never landed (an interrupted import) is filled the same
+   * way, unless a covered import was refused as too large, which only a machine's copy fills. */
+  async importProject(project: ProjectCode, source: { url: string; branch?: string }, credentials: OriginCredentials) {
+    const name = project.repository;
+    const state = await this.importState(project, source.branch);
     if (state !== 'absent') {
       if (state === 'pending') {
         const description = (await this.find(name))?.description ?? '';
         if (description.includes(TOO_LARGE_TO_COPY)) throw new ProjectImportRequiresMachineError('too-large', tooLargeToCopyMessage(artifactsPushSize(description)));
         if (credentials === null) throw new ProjectImportRequiresMachineError('pending');
-        await this.importCoveredProject(projectId, source, credentials, true);
+        await this.importCoveredProject(project, source, credentials, true);
       }
       return this.info(name);
     }
     const url = new URL(source.url);
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Project import requires a credential-free HTTPS origin');
     if (credentials !== null) {
-      await this.importCoveredProject(projectId, source, credentials, false);
+      await this.importCoveredProject(project, source, credentials, false);
       return this.info(name);
     }
     const created = await this.binding.import({ source: { ...source, depth: ARTIFACTS_COPY_DEPTH }, target: { name } }).catch(async (error: unknown) => {
       const refusal = ArtifactsImportRefusalSchema.safeParse(error);
       if (!refusal.success) throw error;
-      await this.ensureMachineSeedTarget(projectId, source.branch ?? 'HEAD');
+      await this.ensureMachineSeedTarget(project, source.branch ?? 'HEAD');
       throw new ProjectImportRequiresMachineError(IMPORT_REFUSAL_REASONS[refusal.data.code]);
     });
     // Initial tokens are not persisted or exposed: callers mint explicitly scoped leases.
@@ -353,19 +366,19 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(repo); }
   }
 
-  /** A covered origin's base branch streamed into the project repository, created first unless it `exists`. The
+  /** A covered origin's base branch streamed into the project-level repository, created first unless it `exists`. The
    * branch is created only from absent, so an interrupted import resumes and a concurrent one cannot overwrite it. A
    * copy Artifacts refuses as too large however little history it carries leaves the repository, still empty, as a
    * machine's copy target recording the refusal. */
-  private async importCoveredProject(projectId: string, source: { url: string; branch?: string }, credentials: () => Promise<GitHttpAuth>, exists: boolean) {
+  private async importCoveredProject(project: ProjectCode, source: { url: string; branch?: string }, credentials: () => Promise<GitHttpAuth>, exists: boolean) {
     if (source.branch === undefined || !isSupportedBranchName(source.branch)) throw new Error('A covered origin is imported by its base branch name');
-    const name = artifactsProjectRepository(projectId);
+    const name = project.repository;
     const ref = `refs/heads/${source.branch}`;
     const auth = await credentials();
     const commit = (await readAdvertisedRefs({ remote: source.url, auth, refPrefix: ref })).get(ref);
     if (!commit) throw new Error(`The origin has no branch ${source.branch}`);
     if (!exists) {
-      const created = await this.binding.create(name, { setDefaultBranch: source.branch, readOnly: false, description: `GitSpace authenticated import of project ${projectId} (${source.branch})` })
+      const created = await this.binding.create(name, { setDefaultBranch: source.branch, readOnly: false, description: `GitSpace authenticated import of project ${project.projectId} (${source.branch})` })
         .catch((error: unknown) => {
           // A concurrent first open created it; the branch transfer below is replayable.
           if (ArtifactsAlreadyExistsSchema.safeParse(error).success) return null;
@@ -383,8 +396,8 @@ export class ArtifactsCodeStore {
       if (artifactsPushRefusal(message) !== 'too-large') throw error;
       const push = artifactsPushSize(message);
       // A repository's description is set only at creation: the empty one is created again as the machine's target.
-      if (await this.discardEmptyProject(projectId)) {
-        await this.ensureMachineSeedTarget(projectId, source.branch, `${TOO_LARGE_TO_COPY}${push ? `, push is ${push.size}, limit is ${push.limit}` : ''}`);
+      if (await this.discardEmptyProject(project)) {
+        await this.ensureMachineSeedTarget(project, source.branch, `${TOO_LARGE_TO_COPY}${push ? `, push is ${push.size}, limit is ${push.limit}` : ''}`);
       }
       throw new ProjectImportRequiresMachineError('too-large', tooLargeToCopyMessage(push));
     }
@@ -410,11 +423,11 @@ export class ArtifactsCodeStore {
   /** The empty repository one of the account's machines copies the base branch into, left by a refused import, its
    * description naming a `refusal` the cloud does not retry. Never imports or commits: importProject reports 'pending'
    * until the branch exists. */
-  async ensureMachineSeedTarget(projectId: string, branch: string, refusal: string | null = null) {
-    const name = artifactsProjectRepository(projectId);
+  async ensureMachineSeedTarget(project: ProjectCode, branch: string, refusal: string | null = null) {
+    const name = project.repository;
     if (await this.find(name)) return this.info(name);
     // An unresolved gitspace-source branch is recorded as 'HEAD', never a branch name.
-    const description = `GitSpace machine-seeded project ${projectId} (${branch})${refusal === null ? '' : `: ${refusal}`}`;
+    const description = `GitSpace machine-seeded project ${project.projectId} (${branch})${refusal === null ? '' : `: ${refusal}`}`;
     for (let attempt = 1; ; attempt++) {
       const created = await this.binding.create(name, { ...(branch === 'HEAD' ? {} : { setDefaultBranch: branch }), readOnly: false, description })
         .catch((error: unknown) => {
@@ -475,11 +488,12 @@ export class ArtifactsCodeStore {
     if (input.headCommit !== null) await this.copyCommit(input.sourceRepository, name, ref, input.headCommit, null);
   }
 
-  /** A new workspace's repository, made by its creation. The default branch of a donor is forked: the project's base
-   * workspace repository (`workspace-<projectId>`) when it exists, else `source`. Then `start`, the commit the
-   * workspace's first checkpoint is (null: unborn), is copied from `source` to the workspace's checkpoint ref when the
-   * fork lacks it, negotiated against the forked branch's history. A workspace forked from another workspace starts from
-   * that workspace's repository, which holds commits the project never received.
+  /** One of a new workspace's repositories, `name` (`artifactsRepositoryOf`), made by its creation. The default branch of
+   * a donor is forked: `donor`, the base workspace's copy of the same repository (`workspace-<projectId>` for the
+   * first), when it exists, else `source`. Then `start`, the commit the repository's first checkpoint is (null: unborn),
+   * is copied from `source` to the workspace's checkpoint ref when the fork lacks it, negotiated against the forked
+   * branch's history. A workspace forked from another workspace starts from that workspace's repository, which holds
+   * commits the project never received.
    * The base workspace repository is the donor because a fork copies every object its donor stores, whichever branches
    * it keeps (a default-branch fork holds a pull request head's objects too). A project repository holds everything
    * copied or imported into it; the base workspace's holds the base branch and its recent history. Measured 2026-11-28
@@ -499,11 +513,10 @@ export class ArtifactsCodeStore {
    * and a machine cache's snapshot ref). Every ref but branches (the default one, and the workspace branch a retried
    * creation already set) and the workspace's own `refs/gitspace/spaces/<workspaceId>/` refs is deleted, after the
    * checkpoint ref holds `start`, so no commit the workspace starts from is left unreferenced. */
-  async createWorkspaceRepository(projectId: string, workspaceId: string, source: string, start: string | null): Promise<ArtifactsRepoInfo> {
-    const name = artifactsWorkspaceRepository(workspaceId);
+  async createWorkspaceRepository(input: { workspaceId: string; name: string; donor: string; source: string; start: string | null }): Promise<ArtifactsRepoInfo> {
+    const { workspaceId, name, source, start } = input;
     if (!await this.find(name)) {
-      const base = artifactsWorkspaceRepository(projectId);
-      const donor = await this.find(base) ? base : source;
+      const donor = await this.find(input.donor) ? input.donor : source;
       try { await this.forkDefaultBranch(donor, name); }
       catch (error) { throw new Error(`Forking the default branch of ${donor} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
     }
@@ -607,32 +620,32 @@ export class ArtifactsCodeStore {
 
   /** Fetch an origin ref omitted by the initial import. Keep its objects and exact ref in Artifacts so creation retries
    * no longer depend on the origin. Origin redirects are refused. */
-  async importSourceRef(projectId: string, url: string, ref: string, credentials: OriginCredentials): Promise<string> {
+  async importSourceRef(project: ProjectCode, url: string, ref: string, credentials: OriginCredentials): Promise<string> {
     const origin = new URL(url);
     if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash) throw new Error('Source import requires a credential-free HTTPS repository root without redirects');
     const branch = ref.startsWith('refs/heads/') && isSupportedBranchName(ref.slice('refs/heads/'.length));
     if (!branch && !/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head)$/u.test(ref)) throw new Error('Unsupported source ref');
-    const repository = artifactsProjectRepository(projectId);
+    const { repository } = project;
     const existing = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (existing !== null) return existing;
     const auth = credentials === null ? null : await credentials();
     const advertised = await readAdvertisedRefs({ remote: origin.href, auth, refPrefix: ref });
     const object = advertised.get(ref);
-    if (!object) throw new Error(`Source ref ${ref} is not advertised by the ${auth === null ? 'public ' : ''}origin`);
+    if (!object) throw new SourceRefMissingError({ ref, message: `Source ref ${ref} is not advertised by the ${auth === null ? 'public ' : ''}origin` });
     await this.fetchIntoRepository(repository, { remote: origin.href, auth }, ref, object, null);
     const commit = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (!commit) throw new Error(`Imported source ref ${ref} does not resolve to a commit`);
     return commit;
   }
 
-  /** The origin's current head of `branch`, with its objects in the project repository. Fetched objects are held by
-   * `refs/gitspace/origin/heads/<branch>`, so the project's own branch never moves here: the caller decides whether
+  /** The origin's current head of `branch`, with its objects in the project-level repository. Fetched objects are held
+   * by `refs/gitspace/origin/heads/<branch>`, so the project's own branch never moves here: the caller decides whether
    * the new head fast-forwards it. */
-  async fetchOriginBranch(projectId: string, url: string, branch: string, credentials: OriginCredentials): Promise<string> {
+  async fetchOriginBranch(project: ProjectCode, url: string, branch: string, credentials: OriginCredentials): Promise<string> {
     const origin = new URL(url);
     if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash) throw new Error('Origin reads require a credential-free HTTPS repository root without redirects');
     if (!isSupportedBranchName(branch)) throw new Error('Unsupported origin branch');
-    const repository = artifactsProjectRepository(projectId);
+    const { repository } = project;
     const ref = `refs/heads/${branch}`;
     const auth = credentials === null ? null : await credentials();
     const head = (await readAdvertisedRefs({ remote: origin.href, auth, refPrefix: ref })).get(ref);
@@ -662,11 +675,11 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(repo); }
   }
 
-  /** Deletes the project repository while it holds no ref at all (an import or machine copy that never landed: nothing
-   * to lose), so the next import creates it afresh, from another origin too. A repository holding any ref is kept.
-   * Whether it was deleted. */
-  async discardEmptyProject(projectId: string): Promise<boolean> {
-    const name = artifactsProjectRepository(projectId);
+  /** Deletes the project-level repository while it holds no ref at all (an import or machine copy that never landed:
+   * nothing to lose), so the next import creates it afresh, from another origin too. A repository holding any ref is
+   * kept. Whether it was deleted. */
+  async discardEmptyProject(project: ProjectCode): Promise<boolean> {
+    const name = project.repository;
     if (!await this.find(name)) return false;
     const repo = await this.binding.get(name);
     try {

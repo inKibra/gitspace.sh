@@ -41,9 +41,9 @@ async function signature(body: string): Promise<string> {
 function cloudArtifacts(refs: Map<string, string>): void {
   const repository = (name: string): ArtifactsRepoInfo => ({ id: name, name, description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: `https://artifacts.invalid/${name}.git` });
   const ref = (name: string, value: string) => `${name} ${value.startsWith('refs/') ? value : `refs/heads/${value}`}`;
-  vi.spyOn(ArtifactsCodeStore.prototype, 'importProject').mockImplementation(async projectId => repository(`project-${projectId}`));
+  vi.spyOn(ArtifactsCodeStore.prototype, 'importProject').mockImplementation(async ({ repository: name }) => repository(name));
   vi.spyOn(ArtifactsCodeStore.prototype, 'forkWorkspace').mockImplementation(async (_projectId, workspaceId) => repository(`workspace-${workspaceId}`));
-  vi.spyOn(ArtifactsCodeStore.prototype, 'createWorkspaceRepository').mockImplementation(async (_projectId, workspaceId) => repository(`workspace-${workspaceId}`));
+  vi.spyOn(ArtifactsCodeStore.prototype, 'createWorkspaceRepository').mockImplementation(async ({ name }) => repository(name));
   vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (name, value) => refs.get(ref(name, value)) ?? null);
   vi.spyOn(ArtifactsCodeStore.prototype, 'resolveAdvertisedRef').mockImplementation(async (name, value) => refs.get(ref(name, value)) ?? null);
   vi.spyOn(ArtifactsCodeStore.prototype, 'setBranch').mockImplementation(async (name, branch, value) => { refs.set(ref(name, branch), value); });

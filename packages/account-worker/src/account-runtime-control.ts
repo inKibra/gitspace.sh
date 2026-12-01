@@ -7,7 +7,7 @@ import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, Runti
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeAttachmentLeaseSchema, RuntimeGitHubTokenInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { githubRepositoryOf, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
-import { ArtifactsCodeStore, ArtifactsNotFoundSchema, artifactsProjectRepository } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
@@ -27,13 +27,13 @@ async function projectRepositoryCredentials(env: Env, userId: string, machine: s
   if (!project) throw new Error('Runtime project is unavailable');
   if (project.repositoryReference === null) throw new Error('Only imported projects are seeded from a machine');
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
-  const repository = artifactsProjectRepository(project.id);
-  if (await code.awaitsMachineSeed(project.id, project.baseBranch)) return code.credentials(repository, input.scope);
+  const target = projectCode(project.id);
+  if (await code.awaitsMachineSeed(target, project.baseBranch)) return code.credentials(target.repository, input.scope);
   const attachments = await access.authority.runtimeAttachmentRecords(base);
   if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
     && (input.generation === undefined || item.generation === input.generation))) throw new Error('Project repository lease requires a checkout of the base workspace on this machine');
-  await code.ensureMachineSeedTarget(project.id, project.baseBranch);
-  return code.credentials(repository, input.scope);
+  await code.ensureMachineSeedTarget(target, project.baseBranch);
+  return code.credentials(target.repository, input.scope);
 }
 
 const MachineProjectBaseUpdateSchema = z.object({

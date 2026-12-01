@@ -7,7 +7,8 @@ import {
   type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryReach, type GitHubRepositoryToken, type GitHubState,
 } from '@gitspace/protocol/github';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
-import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, projectCode } from '@gitspace/runtime-workspace-do';
+import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
@@ -437,7 +438,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
    */
   private async repositoryAccess(project: CloudProjectSummary, repository: ProjectRepository, workspaces: CloudWorkspaceDefinition[], bridge: GitHubProjectBridge | null): Promise<GitHubProjectAccess> {
     if (repository.url === null) return { state: 'ready' };
-    const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(project.id, repository.baseBranch);
+    const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(projectCode(project.id, { list: workspaceLayoutOf(projectRepositories(project)), repoId: repository.id }), repository.baseBranch);
     return this.originAccess(repository.url, bridge, projectBranches(repository.baseBranch, workspaces), awaitsCopy);
   }
 

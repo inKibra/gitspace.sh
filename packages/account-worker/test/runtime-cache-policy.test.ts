@@ -21,7 +21,8 @@ async function cacheFixture(initial: RuntimeGitCheckpoint | null = null, reposit
   // Only the external Artifacts service is replaced; the workspace has not published code yet.
   vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyProject').mockResolvedValue(repository);
   vi.spyOn(ArtifactsCodeStore.prototype, 'forkWorkspace').mockResolvedValue(repository);
-  vi.spyOn(ArtifactsCodeStore.prototype, 'initialCheckpoint').mockResolvedValue(initial);
+  // `initial` is the first repository's checkpoint; any other repository has none to start from.
+  vi.spyOn(ArtifactsCodeStore.prototype, 'initialCheckpoint').mockImplementation(async name => name === `workspace-${workspaceId}` ? initial : null);
   const vault = env.CREDENTIALS.getByName(userId);
   await vault.bootstrap({ userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(tenantRootPrivateKey)), vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(19)) });
   await vault.registerDevice(signCredentialAuthorityGrant({

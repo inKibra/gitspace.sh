@@ -3,10 +3,10 @@ import { z } from 'zod';
 import type { CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
-import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
-import type { RuntimeGitCheckpoint, RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import type { RuntimeGitCheckpoint, RuntimeSnapshot, WorkspaceState } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
-import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName, projectCode, SourceRefMissingError, type ProjectCode } from '@gitspace/runtime-workspace-do';
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
 import { originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
@@ -20,13 +20,18 @@ type SpaceAuthority = DurableObjectStub<SpaceAuthorityDO>;
 type RuntimeIdentity = Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>;
 
 /** Creation steps in order, run in the background after the request records the definition; every step is
- * idempotent, so a retry repeats them all and resumes where the last attempt failed. */
-const WORKSPACE_CREATE_STEPS = [
-  { id: 'source', label: 'Resolve source' },
-  { id: 'repository', label: 'Create workspace repository' },
-  { id: 'branch', label: 'Create workspace branch' },
-  { id: 'activate', label: 'Activate workspace' },
-];
+ * idempotent, so a retry repeats them all and resumes where the last attempt failed. Each repository has a `repository`
+ * and a `branch` step, labelled with its folder when the workspace has several. */
+function workspaceCreateSteps(list: readonly WorkspaceRepository[]): Array<{ id: string; label: string }> {
+  const several = list.length > 1;
+  return [
+    { id: 'source', label: 'Resolve source' },
+    ...list.flatMap(repo => several
+      ? [{ id: `repository:${repo.repoId}`, label: `Create workspace repository ${repo.path}` }, { id: `branch:${repo.repoId}`, label: `Create workspace branch in ${repo.path}` }]
+      : [{ id: 'repository', label: 'Create workspace repository' }, { id: 'branch', label: 'Create workspace branch' }]),
+    { id: 'activate', label: 'Activate workspace' },
+  ];
+}
 
 /** The project or workspace a lifecycle call names does not exist in this account. */
 export class CloudLifecycleTargetMissing extends Error {
@@ -50,13 +55,15 @@ export interface CloudWorkspaceRequest {
   repositories?: readonly string[];
 }
 
+/** Where one of a new workspace's repositories starts. */
 interface ResolvedSource {
+  repo: WorkspaceRepository;
   sourceRef: string;
-  /** Null only for a genuinely empty imported repository: the workspace starts unborn on its branch. */
+  /** Null only for a genuinely empty imported repository: the repository starts unborn on the workspace branch. */
   sourceCommit: string | null;
-  /** The repository the workspace forks; it holds `sourceCommit`. */
+  /** The repository the copy forks when the base workspace has none of it; it holds `sourceCommit`. */
   repository: string;
-  /** A source workspace's whole checkpoint, uncommitted edits included; the new workspace starts from it. */
+  /** A source workspace's whole checkpoint of the repository, uncommitted edits included; the copy starts from it. */
   checkpoint: RuntimeGitCheckpoint | null;
 }
 
@@ -168,66 +175,121 @@ export async function runQueuedOperation(env: Env, operation: CloudProjectOperat
  * credentials. A covered origin never falls back to a machine. Either way the commit is read back from the project
  * repository. Null when the project has no origin. */
 async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, ref: string): Promise<string | null> {
+  const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
   const access = await originAccess(env, project.repositoryReference);
-  if (access.kind === 'github-app') return code.importSourceRef(project.id, access.remote, ref, originReadCredentials(access));
+  if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
   try {
-    return await code.importSourceRef(project.id, access.remote, ref, null);
+    return await code.importSourceRef(target, access.remote, ref, null);
   } catch (error) {
     if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
   }
   await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
-  const repository = artifactsProjectRepository(project.id);
-  const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(repository, ref) : await code.resolveAdvertisedRef(repository, ref);
+  const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
   if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
   return commit;
 }
 
-/** The commit a new workspace starts from, read from the cloud repositories only. */
-async function resolveSource(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, sourceWorkspace: CloudWorkspaceDefinition | null, input: Pick<CloudWorkspaceRequest, 'sourceKind' | 'sourceRef'>): Promise<ResolvedSource> {
-  if (sourceWorkspace) {
-    const sourceRepository = artifactsWorkspaceRepository(sourceWorkspace.id);
+/** A ref the project-level copy of a repository other than the project's first lacks, read from its origin with an
+ * installation token when an installation covers it, else anonymously. Never through a machine: copying through one
+ * serves the project's first repository only. Null when the repository has no origin. */
+async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
+  if (url === null) return null;
+  const access = await originAccess(env, url);
+  return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+}
+
+/** Where each repository of a new workspace starts, read from the cloud repositories only. A workspace source gives
+ * each repository the two workspaces share its checkpoint of it; every other repository starts from the project's
+ * base. Of several repositories, a branch source starts each from that branch where it has it and from its base
+ * elsewhere, and a commit, tag or pull request is refused: each names one repository's object. `sourceCommit` is the
+ * first repository's source commit an earlier attempt recorded, reused for a project source. */
+async function resolveSource(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, list: readonly WorkspaceRepository[], sourceWorkspace: CloudWorkspaceDefinition | null, input: Pick<CloudWorkspaceDefinition, 'sourceKind' | 'sourceRef' | 'sourceCommit'>): Promise<ResolvedSource[]> {
+  const several = list.length > 1;
+  if (several && (input.sourceKind === 'commit' || input.sourceKind === 'tag' || input.sourceKind === 'pull-request')) throw new Error(`A workspace of several repositories starts from the base, a branch or another workspace: a ${input.sourceKind} names one repository's object`);
+  const sourceList = sourceWorkspace ? workspaceRepositories(sourceWorkspace) : [];
+  let sourceState: WorkspaceState['repositories'] | null = null;
+  const sources: ResolvedSource[] = [];
+  for (const [index, repo] of list.entries()) {
+    if (!sourceWorkspace || !sourceList.some(entry => entry.repoId === repo.repoId)) {
+      sources.push(await projectSource(env, userId, code, project, repo, several, input, index === 0 && !sourceWorkspace ? input.sourceCommit : null));
+      continue;
+    }
+    const sourceRepository = artifactsRepositoryOf(sourceList, sourceWorkspace.id, repo.repoId);
+    const identity = { projectId: project.id, workspaceId: sourceWorkspace.id };
+    const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${sourceWorkspace.id}`);
+    if (repo.repoId !== sourceList[0]?.repoId) {
+      sourceState ??= (await space.runtimeRepositoryState(identity, sourceList[0]!)).repositories;
+      const checkpoint = sourceState[repo.repoId]?.checkpoint ?? null;
+      if (!checkpoint?.headCommit) throw new Error(`Source workspace ${sourceWorkspace.name} has no commit in ${repo.path} to start from yet`);
+      sources.push({ repo, sourceRef: sourceWorkspace.id, sourceCommit: checkpoint.headCommit, repository: sourceRepository, checkpoint });
+      continue;
+    }
     // The source workspace's checkpoint as its runtime holds it, uncommitted edits included; its own repository holds
     // those commits. A legacy workspace whose migration is staged but not activated has no runtime yet; its uploaded
     // repository already holds the verified closed branch, which a new workspace may start from.
-    const checkpoint = await accountObject(env.SPACE_AUTHORITY, `${userId}:${sourceWorkspace.id}`).runtimeRepositoryCheckpoint({ projectId: project.id, workspaceId: sourceWorkspace.id })
+    const checkpoint = await space.runtimeRepositoryCheckpoint(identity)
       .catch((error: unknown) => {
         if (!(error instanceof Error) || !error.message.startsWith('Legacy migration is staged but not activated')) throw error;
         return null;
       });
     const headCommit = checkpoint ? checkpoint.headCommit : await code.resolveRef(sourceRepository, `refs/heads/${sourceWorkspace.branch}`);
     if (!headCommit) throw new Error(`Source workspace ${sourceWorkspace.name} has no commit to start from yet`);
-    return { sourceRef: sourceWorkspace.id, sourceCommit: headCommit, repository: sourceRepository, checkpoint };
+    sources.push({ repo, sourceRef: sourceWorkspace.id, sourceCommit: headCommit, repository: sourceRepository, checkpoint });
   }
-  const repository = artifactsProjectRepository(project.id);
-  const ref = checkedSourceRef(project, input);
-  await ensureProjectCodeRepository(env, code, project);
+  if (several && input.sourceKind === 'branch' && !sources.some(source => source.sourceRef === checkedSourceRef(project, input))) throw new Error(`Branch ${input.sourceRef} exists in none of the workspace's repositories`);
+  return sources;
+}
+
+/** Where one repository starts from the project: its project-level copy (`projectCode`) at the source, or at its base
+ * for a workspace source the source workspace lacks and, in a workspace of `several`, for a branch it lacks. A
+ * `recorded` commit is reused. */
+async function projectSource(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, repo: WorkspaceRepository, several: boolean, input: Pick<CloudWorkspaceRequest, 'sourceKind' | 'sourceRef'>, recorded: string | null): Promise<ResolvedSource> {
+  const available = projectRepositories(project);
+  const entry = available.find(candidate => candidate.id === repo.repoId);
+  if (!entry) throw new Error(`${repo.repoId} is not a repository of project ${project.id}`);
+  const first = entry.id === available[0]?.id;
+  const target = projectCode(project.id, { list: workspaceLayoutOf(available), repoId: entry.id });
+  const { repository } = target;
+  const baseBranch = first ? project.baseBranch : entry.baseBranch;
+  if (recorded !== null) {
+    await ensureProjectCodeRepository(env, code, project, entry.id);
+    return { repo, sourceRef: input.sourceRef, sourceCommit: recorded, repository, checkpoint: null };
+  }
+  const ref = input.sourceKind === 'workspace' ? baseBranch : checkedSourceRef(project, input);
+  await ensureProjectCodeRepository(env, code, project, entry.id);
+  const base = async (): Promise<ResolvedSource> => {
+    const commit = await code.resolveRef(repository, baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${baseBranch}`);
+    if (commit === null && await code.resolveRef(repository, 'HEAD') !== null) throw new Error(`Base branch ${baseBranch} does not exist in the project repository`);
+    return { repo, sourceRef: baseBranch, sourceCommit: commit, repository, checkpoint: null };
+  };
   switch (input.sourceKind) {
-    case 'base': {
-      const commit = await code.resolveRef(repository, project.baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${project.baseBranch}`);
-      if (commit === null && await code.resolveRef(repository, 'HEAD') !== null) throw new Error(`Base branch ${project.baseBranch} does not exist in the project repository`);
-      return { sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
-    }
+    case 'base': return base();
+    case 'workspace': return base();
     case 'branch': {
-      const commit = await code.resolveRef(repository, `refs/heads/${ref}`) ?? await importOriginRef(env, userId, code, project, `refs/heads/${ref}`);
-      if (commit === null) throw new Error(`Branch ${ref} does not exist in the project repository`);
-      return { sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
+      const branchRef = `refs/heads/${ref}`;
+      const commit = await code.resolveRef(repository, branchRef) ?? await (first ? importOriginRef(env, userId, code, project, branchRef) : importExtraRef(env, code, target, entry.url, branchRef)).catch((error: unknown) => {
+        if (several && error instanceof SourceRefMissingError) return null;
+        throw error;
+      });
+      if (commit !== null) return { repo, sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
+      if (several) return base();
+      throw new Error(`Branch ${ref} does not exist in the project repository`);
     }
     case 'commit': {
       if (!await code.readCommit(repository, ref)) throw new Error(`Commit ${ref} does not exist in the project repository`);
-      return { sourceRef: ref, sourceCommit: ref, repository, checkpoint: null };
+      return { repo, sourceRef: ref, sourceCommit: ref, repository, checkpoint: null };
     }
     case 'tag': {
       const commit = await code.resolveAdvertisedRef(repository, `refs/tags/${ref}`) ?? await importOriginRef(env, userId, code, project, `refs/tags/${ref}`);
       if (commit === null) throw new Error(`Tag ${ref} does not exist in the project repository`);
-      return { sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
+      return { repo, sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
     }
     case 'pull-request': {
       const commit = await code.resolveAdvertisedRef(repository, `refs/pull/${ref}/head`) ?? await importOriginRef(env, userId, code, project, `refs/pull/${ref}/head`);
       if (commit === null) throw new Error(`Pull request #${ref} has no head in the project repository`);
-      return { sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
+      return { repo, sourceRef: ref, sourceCommit: commit, repository, checkpoint: null };
     }
-    case 'workspace': throw new Error(`Source workspace ${input.sourceRef} does not exist`);
   }
 }
 
@@ -285,12 +347,12 @@ async function operationWorkspace(authority: ProjectAuthority, operation: CloudP
   return definition;
 }
 
-/** Creation in the background: the source resolved in Artifacts, a repository forked from the default branch of the
- * base workspace's repository (or the source's) holding the commit the workspace starts from, with the workspace branch
- * at the source commit, then activation, which seeds the workspace object with its definition so it never reads its
- * project to learn what it is. Completed steps stay in place on failure; Retry resumes, Delete discards. A recorded
- * source commit is reused, except that a workspace source is read again so a retry starts from that workspace's
- * current state. */
+/** Creation in the background: the source resolved in Artifacts for each repository; per repository, a repository
+ * (`artifactsRepositoryOf`) forked from the default branch of the base workspace's copy of it (or the source's) holding
+ * the commit it starts from, with the workspace branch at that commit; then activation, which seeds the workspace
+ * object with its definition, and a source workspace's checkpoints, so it never reads its project to learn what it is.
+ * Completed steps stay in place on failure; Retry resumes, Delete discards. A recorded source commit is reused, except
+ * that a workspace source is read again so a retry starts from that workspace's current state. */
 async function runWorkspaceCreation({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle !== 'provisioning') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an unfinished creation runs`);
@@ -299,22 +361,25 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
     const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting' && workspace.id !== definition.id);
     const sourceWorkspace = findSourceWorkspace(worktrees, definition);
     const code = new ArtifactsCodeStore(env.ARTIFACTS);
-    let source: ResolvedSource;
-    if (definition.sourceCommit === null || sourceWorkspace) source = await resolveSource(env, userId, code, project, sourceWorkspace, definition);
-    else {
-      await ensureProjectCodeRepository(env, code, project);
-      source = { sourceRef: definition.sourceRef, sourceCommit: definition.sourceCommit, repository: artifactsProjectRepository(project.id), checkpoint: null };
+    const list = workspaceRepositories(definition);
+    const sources = await resolveSource(env, userId, code, project, list, sourceWorkspace, definition);
+    const [first] = sources;
+    if (!first) throw new Error(`Workspace ${definition.name} has no repositories`);
+    const resolved = await authority.putWorkspace(revise(definition, { sourceRef: first.sourceRef, sourceCommit: first.sourceCommit }));
+    await advance();
+    const layout = workspaceLayoutOf(projectRepositories(project));
+    for (const source of sources) {
+      const name = artifactsRepositoryOf(list, resolved.id, source.repo.repoId);
+      // A workspace source's checkpoint (uncommitted edits included) descends from its head commit.
+      await code.createWorkspaceRepository({ workspaceId: resolved.id, name, donor: artifactsRepositoryOf(layout, project.id, source.repo.repoId), source: source.repository, start: source.checkpoint?.worktreeCommit ?? source.sourceCommit });
+      await advance();
+      // The fork's default branch can share the workspace branch's name; the workspace branch starts at its own source commit.
+      if (source.sourceCommit !== null) await code.setBranch(name, resolved.branch, source.sourceCommit);
+      await advance();
     }
-    const resolved = await authority.putWorkspace(revise(definition, { sourceRef: source.sourceRef, sourceCommit: source.sourceCommit }));
-    await advance();
-    // A workspace source's checkpoint (uncommitted edits included) descends from its head commit.
-    await code.createWorkspaceRepository(resolved.projectId, resolved.id, source.repository, source.checkpoint?.worktreeCommit ?? resolved.sourceCommit);
-    await advance();
-    // The fork's default branch can share the workspace branch's name; the workspace branch starts at its own source commit.
-    if (resolved.sourceCommit !== null) await code.setBranch(artifactsWorkspaceRepository(resolved.id), resolved.branch, resolved.sourceCommit);
-    await advance();
     const workspace = await authority.putWorkspace(revise(resolved, { lifecycle: 'active' }));
-    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).seedWorkspace(workspace, project, source.checkpoint);
+    const sourceCheckpoints = Object.fromEntries(sources.flatMap(source => source.checkpoint ? [[source.repo.repoId, source.checkpoint]] : []));
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).seedWorkspace(workspace, project, sourceCheckpoints);
   } catch (error) {
     await markCreationFailed(authority, definition.id);
     throw error;
@@ -333,7 +398,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const project = await requireActiveProject(authority, input.projectId);
   const available = projectRepositories(project);
   const repositories = workspaceLayoutOf(available, input.repositories);
-  // Creation forks and seeds the project's first repository only, at `.`.
+  // Creation makes every repository of the list, but machines check out only the project's first repository at `.`.
   if (repositories.length > 1 || repositories[0]?.repoId !== available[0]?.id) throw new Error(`A workspace with ${repositories.map(repo => repo.repoId).join(', ')} cannot be created yet: GitSpace creates workspaces of the project's first repository (${available[0]?.id}) only, until creating and checking out the others is built.`);
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
@@ -356,7 +421,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
   }
-  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: WORKSPACE_CREATE_STEPS, summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}` });
+  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}` });
   return { workspace: definition, operation };
 }
 
@@ -371,7 +436,7 @@ export async function retryCloudWorkspaceCreation(env: Env, userId: string, work
   if (running) return { workspace: definition, operation: running };
   await requireActiveProject(authority, definition.projectId);
   const workspace = definition.lifecycle === 'provisioning' ? definition : await authority.putWorkspace(revise(definition, { lifecycle: 'provisioning' }));
-  const operation = await queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.create', steps: WORKSPACE_CREATE_STEPS, summary: `${definition.name} from ${definition.sourceKind} ${definition.sourceRef}` });
+  const operation = await queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(workspaceRepositories(definition)), summary: `${definition.name} from ${definition.sourceKind} ${definition.sourceRef}` });
   return { workspace, operation };
 }
 
@@ -455,7 +520,10 @@ async function runWorkspaceDelete({ env, userId, authority, operation, advance }
   // Already gone: a run cut off after removing the definition finishes the cleanup.
   if (definition) await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).deleteWorkspace(definition);
   await advance();
-  await new ArtifactsCodeStore(env.ARTIFACTS).deleteRepository(artifactsWorkspaceRepository(workspaceId));
+  // Every repository of the workspace; one whose definition is gone was cut off after deleting them.
+  const list = workspaceRepositories(definition ?? {});
+  const code = new ArtifactsCodeStore(env.ARTIFACTS);
+  for (const repo of list) await code.deleteRepository(artifactsRepositoryOf(list, workspaceId, repo.repoId));
   await advance();
   if (definition) await authority.removeWorkspace(workspaceId);
   await accountObject(env.USER_PROJECTS, userId).removeWorkspaceLocation(workspaceId);
@@ -542,7 +610,7 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   // An origin whose base branch never reached the project repository (one just switched to) is imported at the branch
   // asked for, which the old base branch's name may not exist in.
-  const imported = project.repositoryReference === null || await code.projectImported(projectId, project.baseBranch);
+  const imported = project.repositoryReference === null || await code.projectImported(projectCode(projectId), project.baseBranch);
   await ensureProjectCodeRepository(env, code, imported ? project : { ...project, baseBranch });
   const ref = `refs/heads/${baseBranch}`;
   if (await code.resolveRef(artifactsProjectRepository(projectId), ref) === null && await importOriginRef(env, userId, code, project, ref) === null) {
@@ -559,7 +627,7 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
 export async function setCloudProjectRepository(env: Env, userId: string, projectId: string, expectedRevision: number, repositoryUrl: string): Promise<CloudProjectSummary> {
   const authority = await requireProject(env, userId, projectId);
   const project = await requireProjectAt(authority, projectId, expectedRevision);
-  if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectId);
+  if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
   const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
@@ -616,7 +684,7 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
     moved = copied.previous !== copied.commit;
   } else {
     const access = await originAccess(env, reference);
-    head = await code.fetchOriginBranch(projectId, access.remote, branch, originReadCredentials(access)).catch((error: unknown) => {
+    head = await code.fetchOriginBranch(projectCode(projectId), access.remote, branch, originReadCredentials(access)).catch((error: unknown) => {
       throw error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public' ? new OriginNeedsMachineError(reference) : error;
     });
     const position: ForwardPosition = previous === null ? { kind: 'forward' } : await forwardPosition(code, [repository], previous, head);
@@ -659,11 +727,13 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
   // Each workspace object marks itself unavailable and erases its runtime before the authority tombstone removes its definition.
   for (const workspace of workspaces) {
     await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeErase({ projectId, workspaceId: workspace.id });
-    await code.deleteRepository(artifactsWorkspaceRepository(workspace.id));
+    const list = workspaceRepositories(workspace);
+    for (const repo of list) await code.deleteRepository(artifactsRepositoryOf(list, workspace.id, repo.repoId));
   }
   await authority.deleteProject(project.revision);
   await advance();
-  await code.deleteRepository(artifactsProjectRepository(projectId));
+  const available = projectRepositories(project);
+  for (const entry of available) await code.deleteRepository(projectCode(projectId, { list: workspaceLayoutOf(available), repoId: entry.id }).repository);
   // Its automations stop with it: their alarm goes, so no schedule fires into the deleted project.
   await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${projectId}`).erase();
   // Its Chatter goes with it: posts, topics and the expiry alarm.
@@ -700,7 +770,7 @@ async function runProjectImport({ env, authority, operation }: QueuedRun): Promi
 export async function importedProjectRepository(env: Env, project: CloudProjectSummary): Promise<void> {
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   if (project.repositoryReference === null) { await ensureProjectCodeRepository(env, code, project); return; }
-  const imported = await code.projectImported(project.id, project.baseBranch);
+  const imported = await code.projectImported(projectCode(project.id), project.baseBranch);
   const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${project.id}`);
   const imports = (await authority.visibleOperations()).filter(operation => operation.kind === 'project.import');
   if (imported && !imports.some(operation => operation.state === 'failed')) return;
@@ -718,7 +788,7 @@ export async function importedProjectRepository(env: Env, project: CloudProjectS
 export async function settleCopiedProject(env: Env, projectId: string): Promise<void> {
   const project = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).getProject();
   if (!project || project.repositoryReference === null) return;
-  if (!await new ArtifactsCodeStore(env.ARTIFACTS).projectImported(project.id, project.baseBranch)) return;
+  if (!await new ArtifactsCodeStore(env.ARTIFACTS).projectImported(projectCode(project.id), project.baseBranch)) return;
   await importedProjectRepository(env, project);
 }
 

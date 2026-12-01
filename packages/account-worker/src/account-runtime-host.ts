@@ -5,7 +5,7 @@ import { createDocumentMarkdown } from './document-markdown.js';
 import { createChatAttachmentRenditions } from './chat-attachments.js';
 import { InspectorCloudArtifacts, readInspectorContext } from './account-inspector-data.js';
 import { workersAiDictation } from './dictation.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import type { RuntimeAttachment, RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { forwardTunnelRequest } from './relay-request.js';
 import { createRuntimeServices, type RuntimeIdentity } from './runtime-services.js';
@@ -13,7 +13,7 @@ import { runtimeFailureReporter } from './runtime-failures.js';
 import { workspaceBrowsersDocument } from './runtime-browser.js';
 import { createCloudRuntimeInference, historyJudgment } from './runtime-inference.js';
 import { z } from 'zod';
-import { parseRuntimeSettings, RUNTIME_SETTING_DEFAULTS, type CloudProjectSummary } from '@gitspace/protocol';
+import { parseRuntimeSettings, projectRepositories, RUNTIME_SETTING_DEFAULTS, type CloudProjectSummary } from '@gitspace/protocol';
 import { createRuntimeRuleServices } from './runtime-instructions.js';
 import { createRuntimeInstructionLoader } from './runtime-instruction-loader.js';
 import { createLatestSender } from './latest-sender.js';
@@ -34,17 +34,30 @@ import { createRuntimeImages } from './runtime-images.js';
 import { inferenceWorkerRunner } from './inference-runner.js';
 import { journalMessageDecisions } from './message-decisions.js';
 import { WORKER_VERSION } from './storage-quarantine.js';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 
-/** The project repository every workspace forks: a scratch repository with an initial commit, or the origin's history,
- * imported natively from a public origin or streamed with installation-token reads from a covered one. */
-export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeStore, project: Pick<CloudProjectSummary, 'id' | 'repositoryReference' | 'baseBranch'>) {
-  if (project.repositoryReference === null) return code.ensureEmptyProject(project.id, project.baseBranch);
-  const access = await originAccess(env, project.repositoryReference);
+/** A project-level repository every workspace's copy of that repository forks (`projectCode`): a scratch repository
+ * with an initial commit, or the origin's history, imported natively from a public origin or streamed with
+ * installation-token reads from a covered one. `repoId` names one of the project's repositories, the first when absent;
+ * the first's origin and base branch are the project's own. An origin the cloud cannot read is copied in through a
+ * machine for the first repository only: another's is refused. */
+export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeStore, project: Pick<CloudProjectSummary, 'id' | 'repositoryReference' | 'baseBranch' | 'repositories'>, repoId?: string) {
+  const available = projectRepositories(project);
+  const entry = repoId === undefined ? available[0] : available.find(repo => repo.id === repoId);
+  if (!entry) throw new Error(`${repoId} is not a repository of project ${project.id}`);
+  const first = entry.id === available[0]?.id;
+  const { url, baseBranch } = first ? { url: project.repositoryReference, baseBranch: project.baseBranch } : entry;
+  const target = projectCode(project.id, { list: workspaceLayoutOf(available), repoId: entry.id });
+  if (url === null) return code.ensureEmptyProject(target, baseBranch);
+  const access = await originAccess(env, url);
   // A covered import is read by branch name: an unresolved base ('HEAD') is the origin's default branch.
-  const branch = access.kind === 'github-app' && project.baseBranch === 'HEAD' ? await remoteDefaultBranch(env, project.repositoryReference) : project.baseBranch;
+  const branch = access.kind === 'github-app' && baseBranch === 'HEAD' ? await remoteDefaultBranch(env, url) : baseBranch;
   if (branch === null) throw new Error(`GitSpace can't read the default branch of ${access.remote}`);
-  return code.importProject(project.id, { url: access.remote, branch }, originReadCredentials(access));
+  if (first) return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access));
+  return code.importProject(target, { url: access.remote, branch }, originReadCredentials(access)).catch((error: unknown) => {
+    if (!(error instanceof ProjectImportRequiresMachineError)) throw error;
+    throw new Error(`GitSpace can't read ${url} in the cloud (${error.message}); copying a repository in through a machine is not supported for extra repositories yet.`, { cause: error });
+  });
 }
 
 /** Repository identities and origins come only from canonical project metadata. The project repository's first import
@@ -221,9 +234,11 @@ export async function createAccountWorkspaceRuntime(
     repositories: () => workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {}),
     attachmentRenditions,
     imageUrl: images.url,
-    initialCheckpoint: async () => {
+    // Every repository's first checkpoint is on the workspace branch, in its own Artifacts repository.
+    initialCheckpoint: async repo => {
       const branchRef = await ref();
-      return code.initialCheckpoint(repository, identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage));
+      const list = workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {});
+      return code.initialCheckpoint(artifactsRepositoryOf(list, identity.workspaceId, repo.repoId), identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage, repositoryKey(list, repo)));
     },
     settings,
     retainedRules: createRuntimeRuleServices({ code, repository, ref }),

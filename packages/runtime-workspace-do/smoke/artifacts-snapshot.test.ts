@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import git from 'isomorphic-git';
 import fs from 'node:fs';
 import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type GitHttpAuth, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
-import { ArtifactsCodeStore } from '../src/artifacts.js';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository, projectCode } from '../src/artifacts.js';
 import { planSnapshotMerge } from '../src/artifacts-merge.js';
 import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema } from '@gitspace/protocol-workspace';
 
@@ -222,24 +222,24 @@ for (const interrupted of [false, true]) test(`scratch initialization publishes 
     await git.init({ fs, dir: f.dir, defaultBranch: 'main' });
     const code = new ArtifactsCodeStore(binding);
     if (interrupted) {
-      await expect(code.ensureEmptyProject('scratch', 'main')).rejects.toThrow('offline push interruption');
+      await expect(code.ensureEmptyProject(projectCode('scratch'), 'main')).rejects.toThrow('offline push interruption');
       expect(await git.listBranches({ fs, dir: f.dir })).toEqual([]);
       fail = false;
     }
-    await code.ensureEmptyProject('scratch', 'main');
+    await code.ensureEmptyProject(projectCode('scratch'), 'main');
     const head = await git.resolveRef({ fs, dir: f.dir, ref: 'refs/heads/main' });
     const commit = (await git.readCommit({ fs, dir: f.dir, oid: head })).commit;
     expect(commit.parent).toEqual([]);
     expect((await git.readTree({ fs, dir: f.dir, oid: commit.tree })).tree).toEqual([]);
-    await code.ensureEmptyProject('scratch', 'main');
+    await code.ensureEmptyProject(projectCode('scratch'), 'main');
     expect(await git.resolveRef({ fs, dir: f.dir, ref: 'refs/heads/main' })).toBe(head);
     const advanced = await git.writeCommit({ fs, dir: f.dir, commit: { tree: commit.tree, parent: [head], author, committer: author, message: 'user history\n' } });
     await git.writeRef({ fs, dir: f.dir, ref: 'refs/heads/main', value: advanced, force: true });
-    await code.ensureEmptyProject('scratch', 'main');
+    await code.ensureEmptyProject(projectCode('scratch'), 'main');
     expect(await git.resolveRef({ fs, dir: f.dir, ref: 'refs/heads/main' })).toBe(advanced);
     await git.deleteRef({ fs, dir: f.dir, ref: 'refs/heads/main' });
     metadata = { ...await repo.info(), description: null };
-    await code.ensureEmptyProject('scratch', 'main');
+    await code.ensureEmptyProject(projectCode('scratch'), 'main');
     expect(await git.listBranches({ fs, dir: f.dir })).toEqual([]);
   } finally { request.mockRestore(); await f.close(); }
 });
@@ -495,7 +495,7 @@ test('scratch recovery never seeds a missing branch when actual default HEAD has
   const repo: ArtifactsRepo = { ...f.repo, [Symbol.dispose]() {}, info: async () => metadata, listTokens: unsupported, readBlob: unsupported, readFile: unsupported, fork: unsupported };
   const code = new ArtifactsCodeStore({ get: async () => repo, list: async () => ({ repos: [metadata], total: 1 }), create: unsupported, import: unsupported, delete: unsupported });
   try {
-    await code.ensureEmptyProject('scratch', 'main');
+    await code.ensureEmptyProject(projectCode('scratch'), 'main');
     expect(await git.listBranches({ fs, dir: f.dir })).toEqual(['trunk']);
     expect(await git.resolveRef({ fs, dir: f.dir, ref: 'HEAD' })).toBe(f.previous.worktreeCommit);
     expect(f.credentials()).toEqual({ minted: 0, revoked: 0 });
@@ -1031,13 +1031,13 @@ for (const protocolVersion of [0, 2] as const) test(`cloud transfer imports publ
     const advertisedTag = await readAdvertisedRefs({ remote: 'https://source.invalid/repo.git', auth: null, refPrefix: 'refs/tags/release-v2' });
     expect(advertisedTag.get('refs/tags/release-v2')).toBe(tagObject);
     expect(advertisedTag.get('refs/tags/release-v2^{}')).toBe(tagHead);
-    expect(await code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/heads/develop', null)).toBe(head);
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/heads/develop', null)).toBe(head);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/develop' })).toBe(head);
-    expect(await code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/tags/release-v2', null)).toBe(tagHead);
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/tags/release-v2', null)).toBe(tagHead);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/tags/release-v2' })).toBe(tagObject);
     expect((await git.readTag({ fs, dir: target.dir, oid: tagObject })).tag.object).toBe(tagHead);
     expect((await git.readCommit({ fs, dir: target.dir, oid: tagHead })).commit.parent).toEqual([head]);
-    expect(await code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/pull/9/head', null)).toBe(pullHead);
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/pull/9/head', null)).toBe(pullHead);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/pull/9/head' })).toBe(pullHead);
     expect((await git.readCommit({ fs, dir: target.dir, oid: pullHead })).commit.parent).toEqual([head]);
     expect(new TextDecoder().decode((await git.readBlob({ fs, dir: target.dir, oid: head, filepath: 'new-script' })).blob)).toBe('new public ref content');
@@ -1048,15 +1048,15 @@ for (const protocolVersion of [0, 2] as const) test(`cloud transfer imports publ
     await git.writeRef({ fs, dir: source.dir, ref: 'refs/heads/develop', value: next, force: true });
     const fetched = originRequests;
     originAvailable = false;
-    expect(await code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/heads/develop', null)).toBe(head);
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/heads/develop', null)).toBe(head);
     expect(originRequests).toBe(fetched);
     originAvailable = true;
     await git.writeRef({ fs, dir: source.dir, ref: 'refs/heads/missing-longer', value: head });
-    await expect(code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/heads/missing', null)).rejects.toThrow('not advertised by the public origin');
+    await expect(code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/heads/missing', null)).rejects.toThrow('not advertised by the public origin');
     expect(await git.listBranches({ fs, dir: target.dir })).not.toContain('missing');
     await git.writeRef({ fs, dir: source.dir, ref: 'refs/heads/racing', value: next });
     concurrentBranch = 'refs/heads/racing';
-    await expect(code.importSourceRef('test', 'https://source.invalid/repo.git', concurrentBranch, null)).rejects.toThrow('ref has advanced');
+    await expect(code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', concurrentBranch, null)).rejects.toThrow('ref has advanced');
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/racing' })).toBe(target.previous.worktreeCommit);
     await code.copyCommit('source', 'target', 'refs/heads/develop', next, head);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/develop' })).toBe(next);
@@ -1068,7 +1068,7 @@ for (const protocolVersion of [0, 2] as const) test(`cloud transfer imports publ
     await git.writeRef({ fs, dir: target.dir, ref: 'refs/heads/main', value: privateHead, force: true });
     const unshared = await git.writeCommit({ fs, dir: source.dir, commit: { tree, parent: [next], author, committer: author, message: 'unshared commit\n' } });
     await git.writeRef({ fs, dir: source.dir, ref: 'refs/heads/no-common-have', value: unshared });
-    expect(await code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/heads/no-common-have', null)).toBe(unshared);
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/heads/no-common-have', null)).toBe(unshared);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/no-common-have' })).toBe(unshared);
     expect((await git.readCommit({ fs, dir: target.dir, oid: unshared })).commit.parent).toEqual([next]);
     const integrity = Bun.spawnSync(['git', '-C', target.dir, 'fsck', '--strict', '--no-dangling']);
@@ -1076,7 +1076,7 @@ for (const protocolVersion of [0, 2] as const) test(`cloud transfer imports publ
     if (protocolVersion === 0) {
       await addUnrelatedRefs();
       const before = originRequests;
-      await expect(code.importSourceRef('test', 'https://source.invalid/repo.git', 'refs/heads/missing', null)).rejects.toThrow('Byte stream exceeds size limit');
+      await expect(code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/heads/missing', null)).rejects.toThrow('Byte stream exceeds size limit');
       expect(originRequests).toBe(before + 1);
       expect(await git.listBranches({ fs, dir: target.dir })).not.toContain('missing');
     }
@@ -1141,7 +1141,7 @@ for (const protocolVersion of [0, 2] as const) test(`a covered origin's base bra
     const base = await git.resolveRef({ fs, dir: origin.dir, ref: 'refs/heads/main' });
     const head = await git.writeCommit({ fs, dir: origin.dir, commit: { tree: origin.tree, parent: [base], author, committer: author, message: 'covered head\n' } });
     await git.writeRef({ fs, dir: origin.dir, ref: 'refs/heads/main', value: head, force: true });
-    expect(await code.importProject('covered', { url: remote, branch: 'main' }, credentials)).toEqual(info);
+    expect(await code.importProject(projectCode('covered'), { url: remote, branch: 'main' }, credentials)).toEqual(info);
     expect(created).toEqual(['project-covered main']);
     expect(await git.resolveRef({ fs, gitdir: project, ref: 'refs/heads/main' })).toBe(head);
     expect(Bun.spawnSync(['git', '--git-dir', project, 'fsck', '--strict', '--no-dangling']).exitCode).toBe(0);
@@ -1153,10 +1153,10 @@ for (const protocolVersion of [0, 2] as const) test(`a covered origin's base bra
     // Origin heads arrive under the tracking ref; the project's branch never moves while fetching.
     const later = await git.writeCommit({ fs, dir: origin.dir, commit: { tree: origin.tree, parent: [head], author, committer: author, message: 'later\n' } });
     await git.writeRef({ fs, dir: origin.dir, ref: 'refs/heads/main', value: later, force: true });
-    expect(await code.fetchOriginBranch('covered', remote, 'main', credentials)).toBe(later);
+    expect(await code.fetchOriginBranch(projectCode('covered'), remote, 'main', credentials)).toBe(later);
     const latest = await git.writeCommit({ fs, dir: origin.dir, commit: { tree: origin.tree, parent: [later], author, committer: author, message: 'latest\n' } });
     await git.writeRef({ fs, dir: origin.dir, ref: 'refs/heads/main', value: latest, force: true });
-    expect(await code.fetchOriginBranch('covered', remote, 'main', credentials)).toBe(latest);
+    expect(await code.fetchOriginBranch(projectCode('covered'), remote, 'main', credentials)).toBe(latest);
     expect(await git.resolveRef({ fs, gitdir: project, ref: 'refs/gitspace/origin/heads/main' })).toBe(latest);
     expect(await git.resolveRef({ fs, gitdir: project, ref: 'refs/heads/main' })).toBe(head);
     expect(originRequests.every(entry => entry.endsWith(` ${basic}`))).toBe(true);
@@ -1418,10 +1418,10 @@ test('a new workspace repository forks the base workspace repository\'s default 
     // An earlier attempt's fork of every ref was interrupted, and the copy fails once.
     interrupted.add('workspace-pr');
     failingUploads = 1;
-    await expect(code.createWorkspaceRepository('acme', 'pr', 'project-acme', pull)).rejects.toThrow(`Copying ${pull} from project-acme into workspace-pr failed: Git fetch failed (403): upload refused`);
+    await expect(code.createWorkspaceRepository({ workspaceId: 'pr', name: artifactsWorkspaceRepository('pr'), donor: artifactsWorkspaceRepository('acme'), source: 'project-acme', start: pull })).rejects.toThrow(`Copying ${pull} from project-acme into workspace-pr failed: Git fetch failed (403): upload refused`);
     expect(forks).toEqual(Array.from({ length: 3 }, () => ({ source: 'workspace-acme', name: 'workspace-pr', defaultBranchOnly: true })));
     // Retried, the forked repository is kept and only the copy runs again, offering the forked base branch as haves.
-    expect(await code.createWorkspaceRepository('acme', 'pr', 'project-acme', pull)).toEqual(info('workspace-pr'));
+    expect(await code.createWorkspaceRepository({ workspaceId: 'pr', name: artifactsWorkspaceRepository('pr'), donor: artifactsWorkspaceRepository('acme'), source: 'project-acme', start: pull })).toEqual(info('workspace-pr'));
     expect(forks).toHaveLength(3);
     expect(uploads.at(-1)).toStartWith('project-acme.invalid');
     expect(uploads.at(-1)).toContain(`want ${pull}`);
@@ -1433,7 +1433,7 @@ test('a new workspace repository forks the base workspace repository\'s default 
     // A retry with nothing left to do writes nothing and fetches nothing.
     const uploaded = uploads.length;
     const requested = request.mock.calls.length;
-    expect(await code.createWorkspaceRepository('acme', 'pr', 'project-acme', pull)).toEqual(info('workspace-pr'));
+    expect(await code.createWorkspaceRepository({ workspaceId: 'pr', name: artifactsWorkspaceRepository('pr'), donor: artifactsWorkspaceRepository('acme'), source: 'project-acme', start: pull })).toEqual(info('workspace-pr'));
     expect(uploads).toHaveLength(uploaded);
     expect(request.mock.calls.slice(requested).filter(([url]) => String(url).endsWith('/git-receive-pack'))).toEqual([]);
     // A retry starting from a newer commit moves the checkpoint ref the earlier attempt left.
@@ -1441,11 +1441,11 @@ test('a new workspace repository forks the base workspace repository\'s default 
     run(work, 'commit', '-q', '-am', 'pull head, amended');
     const amended = run(work, 'rev-parse', 'HEAD');
     run(project, 'fetch', '-q', '--depth', '1', `file://${work}`, '+refs/heads/pull:refs/pull/7/head');
-    await code.createWorkspaceRepository('acme', 'pr', 'project-acme', amended);
+    await code.createWorkspaceRepository({ workspaceId: 'pr', name: artifactsWorkspaceRepository('pr'), donor: artifactsWorkspaceRepository('acme'), source: 'project-acme', start: amended });
     expect(run(workspace, 'rev-parse', 'refs/gitspace/spaces/pr/checkpoints')).toBe(amended);
 
     // Without a base workspace repository the source is forked, and its failure names the fork.
-    await expect(code.createWorkspaceRepository('solo', 'broken', 'project-solo', tip)).rejects.toThrow('Forking the default branch of project-solo into workspace-broken failed: An internal error occurred.');
+    await expect(code.createWorkspaceRepository({ workspaceId: 'broken', name: artifactsWorkspaceRepository('broken'), donor: artifactsWorkspaceRepository('solo'), source: 'project-solo', start: tip })).rejects.toThrow('Forking the default branch of project-solo into workspace-broken failed: An internal error occurred.');
   } finally { request.mockRestore(); await rm(root, { recursive: true, force: true }); }
 }, 15_000);
 

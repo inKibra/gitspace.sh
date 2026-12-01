@@ -122,8 +122,9 @@ export class CloudFileStore {
     this.admission = result.then(() => {}, () => {});
     return result;
   }
-  /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`. */
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: () => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
+  /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`.
+   * `initialCheckpoint` is a repository's first checkpoint, null while it has none to start from. */
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: (repo: WorkspaceRepository) => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
@@ -240,15 +241,20 @@ export class CloudFileStore {
       return result;
     });
   }
-  /** Explicit source initialization for file execution and attachment admission; snapshot stays read-only. */
+  /** Explicit source initialization for file execution and attachment admission; snapshot stays read-only. The first
+   * repository's checkpoint is initialized, then each other repository's without a state entry (`initialCheckpoint` of
+   * that repository), each advancing the state version once, so cloud tools work before any machine attaches. Returns
+   * the first repository's checkpoint. */
   async initializeSnapshot(): Promise<Checkpoint | null> {
     const current = await this.snapshot();
     if (current) {
       if (!this.storage.sql.exec("SELECT commit_id FROM runtime_code_commits WHERE commit_id=? AND repo=''", current.worktreeCommit).toArray().length) this.recordCommit(current, null, '');
+      if (await this.initializeOtherRepositories()) this.publish();
       await this.flushRetention(); return current;
     }
     if (!this.initialCheckpoint) return null;
-    const source = await this.initialCheckpoint();
+    const first = this.firstRepository();
+    const source = await this.initialCheckpoint(first);
     if (!source) return null;
     const checkpoint = RuntimeGitCheckpointSchema.parse(source);
     const accepted = this.storage.transactionSync(() => {
@@ -256,14 +262,37 @@ export class CloudFileStore {
       if (row) return { checkpoint: RuntimeGitCheckpointSchema.parse(JSON.parse(row.checkpoint)), created: false };
       this.recordCommit(checkpoint, null, '');
       this.enqueueRetention(checkpoint, null, '');
-      this.store(this.firstRepository(), checkpoint);
+      this.store(first, checkpoint);
       this.storage.sql.exec('INSERT INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(checkpoint));
       return { checkpoint, created: true };
     });
+    const others = await this.initializeOtherRepositories();
     // The first snapshot is published like every later one: its projection, its indexing and its machines follow it.
-    if (accepted?.created) this.publish();
+    if (accepted.created || others) this.publish();
     await this.flushRetention();
-    return accepted?.checkpoint ?? null;
+    return accepted.checkpoint;
+  }
+  /** Stores the initial checkpoint of each repository after the first that has no state entry and has a source
+   * (`initialCheckpoint`); whether any was stored. */
+  private async initializeOtherRepositories(): Promise<boolean> {
+    if (!this.initialCheckpoint) return false;
+    const list = this.repositories();
+    let stored = false;
+    for (const repo of list.slice(1)) {
+      if (readWorkspaceState(this.storage, this.firstRepository()).state.repositories[repo.repoId]) continue;
+      const source = await this.initialCheckpoint(repo);
+      if (!source) continue;
+      const checkpoint = RuntimeGitCheckpointSchema.parse(source);
+      const key = repositoryKey(list, repo);
+      stored = this.storage.transactionSync(() => {
+        if (readWorkspaceState(this.storage, this.firstRepository()).state.repositories[repo.repoId]) return false;
+        this.recordCommit(checkpoint, null, key);
+        this.enqueueRetention(checkpoint, null, key);
+        this.store(repo, checkpoint);
+        return true;
+      }) || stored;
+    }
+    return stored;
   }
   /** Authorization precedes durable intent; accepted publication recovery is noncancellable. `repoId` names the
    * repository the checkpoint is of (the first when absent); one outside the workspace's list is refused. Returns the

@@ -6,6 +6,7 @@ import type { GitLfsStore } from '@gitspace/protocol-workspace';
 import { CloudFileStore } from '../src/cloud-files.js';
 import type { WriteSnapshotInput } from '../src/artifacts.js';
 import { advanceWorkspaceState } from '../src/workspace-state.js';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 
 const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/spaces/cloud/checkpoints', branch: 'main', headCommit: '1'.repeat(40), indexCommit: '2'.repeat(40), trackedWorktreeCommit: '3'.repeat(40), worktreeCommit: '4'.repeat(40), indexTree: '5'.repeat(40), worktreeTree: '6'.repeat(40) });
 type Checkpoint = typeof checkpoint;
@@ -87,6 +88,34 @@ export class CloudFilesStateProof extends DurableObject {
     assert.equal(advanceWorkspaceState(this.ctx.storage, 5, repositories).version, 6);
     assert.throws(() => advanceWorkspaceState(this.ctx.storage, 5, { ...repositories, lib: { path: 'lib', branch: 'main', head: null, checkpoint } }), /no longer version 5/u);
     assert.deepEqual(await store.state(), { version: 6, repositories });
+
+    // A workspace of two repositories: initialization stores the first's checkpoint, then the second's as its own state
+    // entry once it has one to start from, each moving the version once; the first's checkpoint is left alone, and an
+    // initialization with nothing missing stores nothing.
+    await this.ctx.storage.deleteAll();
+    const list = workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }] });
+    const library = { ...checkpoint, headCommit: 'e'.repeat(40), worktreeCommit: 'f'.repeat(40) };
+    let libraryReady = false;
+    const two = new CloudFileStore(this.ctx.storage, { list: () => [] }, code, 'cloud', () => {}, lfs, async () => {}, async repo => repo.repoId === 'lib' ? libraryReady ? library : null : checkpoint, undefined, () => list);
+    assert.deepEqual(await two.initializeSnapshot(), checkpoint);
+    assert.deepEqual(await two.state(), { version: 1, repositories: { origin: { path: 'app', branch: 'main', head: checkpoint.headCommit, checkpoint } } });
+    libraryReady = true;
+    assert.deepEqual(await two.initializeSnapshot(), checkpoint);
+    assert.deepEqual(await two.state(), { version: 2, repositories: {
+      origin: { path: 'app', branch: 'main', head: checkpoint.headCommit, checkpoint },
+      lib: { path: 'lib', branch: 'main', head: library.headCommit, checkpoint: library },
+    } });
+    assert.deepEqual(await two.snapshot(), checkpoint);
+    await two.initializeSnapshot();
+    assert.equal((await two.state()).version, 2);
+    // Both in one initialization: one version each.
+    await this.ctx.storage.deleteAll();
+    const both = new CloudFileStore(this.ctx.storage, { list: () => [] }, code, 'cloud', () => {}, lfs, async () => {}, async repo => repo.repoId === 'lib' ? library : checkpoint, undefined, () => list);
+    await both.initializeSnapshot();
+    state = await both.state();
+    assert.equal(state.version, 2);
+    assert.deepEqual(state.repositories.lib?.checkpoint, library);
+    assert.deepEqual(state.repositories.origin?.checkpoint, checkpoint);
     return Response.json({ passed: true });
   }
 }

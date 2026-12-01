@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { ArtifactsCodeStore, ProjectImportRequiresMachineError, type GitHttpAuth } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, ProjectImportRequiresMachineError, projectCode, type GitHttpAuth } from '@gitspace/runtime-workspace-do';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { HttpResponse, http } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { network } from './network.js';
 afterEach(() => vi.restoreAllMocks());
 
 const projectId = 'imported';
+const target = projectCode(projectId);
 const origin = { url: 'https://github.com/example/repository.git', branch: 'main' };
 const info: ArtifactsRepoInfo = { id: 'project-imported', name: 'project-imported', description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: 'https://artifacts.invalid/project-imported.git' };
 const commit: ArtifactsCommitMetadata = { hash: 'a'.repeat(40), treeHash: 'b'.repeat(40), parents: [], message: 'seed', author: { name: 'Fixture', email: 'fixture@example.invalid' }, committer: { name: 'Fixture', email: 'fixture@example.invalid' }, authoredAt: 1, committedAt: 1 };
@@ -94,48 +95,48 @@ describe('project import classification', () => {
     ['MEMORY_LIMIT', 10402, 'too-large'],
   ])('leaves an empty copy target for a machine when Artifacts refuses with %s', async (code, numericCode, reason) => {
     const artifacts = namespace({ importError: artifactsError(code, numericCode, 'Repository at "https://github.com/example/repository.git" was refused.') });
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(false);
-    const imported = artifacts.code.importProject(projectId, origin, null);
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(false);
+    const imported = artifacts.code.importProject(target, origin, null);
     await expect(imported).rejects.toBeInstanceOf(ProjectImportRequiresMachineError);
     await expect(imported).rejects.toMatchObject({ _tag: 'ProjectImportRequiresMachineError', reason });
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(true);
-    await expect(artifacts.code.importProject(projectId, origin, null)).rejects.toMatchObject({ reason: 'pending' });
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(true);
+    await expect(artifacts.code.importProject(target, origin, null)).rejects.toMatchObject({ reason: 'pending' });
     // A machine published the base branch: the import completes from the copy, and nothing waits any more.
     artifacts.refs.add('main');
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(false);
-    await expect(artifacts.code.importProject(projectId, origin, null)).resolves.toEqual(info);
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(false);
+    await expect(artifacts.code.importProject(target, origin, null)).resolves.toEqual(info);
   });
 
   it('does not take an interrupted authenticated import for a machine copy target', async () => {
     const artifacts = namespace();
     artifacts.repositories.set('project-imported', 'GitSpace authenticated import of project imported (main)');
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(false);
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(false);
   });
 
   it('propagates other import failures unchanged', async () => {
     const unavailable = artifactsError('UPSTREAM_UNAVAILABLE', 10107, 'Remote unavailable');
-    await expect(namespace({ importError: unavailable }).code.importProject(projectId, origin, null)).rejects.toBe(unavailable);
+    await expect(namespace({ importError: unavailable }).code.importProject(target, origin, null)).rejects.toBe(unavailable);
   });
 
   it('reports a machine-seeded repository as pending until its base branch exists', async () => {
     const artifacts = namespace({ repositories: ['project-imported'] });
-    const pending = artifacts.code.importProject(projectId, origin, null);
+    const pending = artifacts.code.importProject(target, origin, null);
     await expect(pending).rejects.toMatchObject({ reason: 'pending' });
     artifacts.refs.add('main');
-    await expect(artifacts.code.importProject(projectId, origin, null)).resolves.toEqual(info);
+    await expect(artifacts.code.importProject(target, origin, null)).resolves.toEqual(info);
     expect(artifacts.calls).toEqual([]);
   });
 
   it('keeps a completed import usable after the project base branch changes', async () => {
     const artifacts = namespace({ repositories: ['project-imported'], refs: ['HEAD'] });
-    await expect(artifacts.code.importProject(projectId, { ...origin, branch: 'release' }, null)).resolves.toEqual(info);
+    await expect(artifacts.code.importProject(target, { ...origin, branch: 'release' }, null)).resolves.toEqual(info);
     expect(artifacts.calls).toEqual([]);
   });
 
   it('creates the machine seed target empty, without importing, and revokes its initial token', async () => {
     const artifacts = namespace();
-    await expect(artifacts.code.ensureMachineSeedTarget(projectId, 'trunk')).resolves.toEqual(info);
-    await expect(artifacts.code.ensureMachineSeedTarget(projectId, 'trunk')).resolves.toEqual(info);
+    await expect(artifacts.code.ensureMachineSeedTarget(target, 'trunk')).resolves.toEqual(info);
+    await expect(artifacts.code.ensureMachineSeedTarget(target, 'trunk')).resolves.toEqual(info);
     expect(artifacts.calls).toEqual([
       `create project-imported ${JSON.stringify({ setDefaultBranch: 'trunk', readOnly: false, description: 'GitSpace machine-seeded project imported (trunk)' })}`,
       'revoke initial-token',
@@ -144,7 +145,7 @@ describe('project import classification', () => {
 
   it('adopts a seed target another request created concurrently', async () => {
     const artifacts = namespace({ createErrors: [artifactsError('ALREADY_EXISTS', 10201, 'repo already exists: project-imported')], concurrentCreate: true });
-    await expect(artifacts.code.ensureMachineSeedTarget(projectId, 'trunk')).resolves.toEqual(info);
+    await expect(artifacts.code.ensureMachineSeedTarget(target, 'trunk')).resolves.toEqual(info);
     expect(artifacts.calls).toHaveLength(1);
   });
 
@@ -152,8 +153,8 @@ describe('project import classification', () => {
     // Artifacts answers ALREADY_EXISTS to creates right after refusing an import, though nothing is listed or readable.
     const held = artifactsError('ALREADY_EXISTS', 10201, 'repo already exists: project-imported');
     const artifacts = namespace({ importError: artifactsError('REMOTE_AUTH_REQUIRED', 10106, 'requires authentication (HTTP 401)'), createErrors: [held, held] });
-    await expect(artifacts.code.importProject(projectId, origin, null)).rejects.toMatchObject({ _tag: 'ProjectImportRequiresMachineError', reason: 'private' });
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(true);
+    await expect(artifacts.code.importProject(target, origin, null)).rejects.toMatchObject({ _tag: 'ProjectImportRequiresMachineError', reason: 'private' });
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(true);
     expect(artifacts.calls.filter(call => call.startsWith('create '))).toHaveLength(3);
   });
 
@@ -183,7 +184,7 @@ describe('project import classification', () => {
         return new HttpResponse(packet('unpack ok\n') + packet('ok refs/heads/main\n') + '0000');
       }),
     );
-    await expect(artifacts.code.importProject(projectId, origin, credentials)).resolves.toEqual(info);
+    await expect(artifacts.code.importProject(target, origin, credentials)).resolves.toEqual(info);
     const basic = `Basic ${btoa('x-access-token:ghs_covered')}`;
     expect(requests).toEqual([`origin discovery ${basic}`, `origin refs ${basic}`, `origin discovery ${basic}`, `origin pack ${basic}`]);
     expect(pushed).toContain(`${zero} ${head} refs/heads/main\0report-status\n`);
@@ -197,7 +198,7 @@ describe('project import classification', () => {
   it('leaves a covered import Artifacts refuses as too large however little history it carries as a machine copy target, naming the sizes', async () => {
     const artifacts = namespace();
     const smart = smartHttp({ held: [], status: ['push is 87.4 MiB, limit is 64.0 MiB\n'] });
-    const imported = artifacts.code.importProject(projectId, origin, credentials);
+    const imported = artifacts.code.importProject(target, origin, credentials);
     await expect(imported).rejects.toBeInstanceOf(ProjectImportRequiresMachineError);
     await expect(imported).rejects.toMatchObject({ reason: 'too-large', message: expect.stringMatching(/87\.4 MiB.*64\.0 MiB.*copy it in through one of your machines/u) });
     // History stepped down to the commit alone before the refusal stood.
@@ -207,14 +208,14 @@ describe('project import classification', () => {
       'delete project-imported',
       `create project-imported ${JSON.stringify({ setDefaultBranch: 'main', readOnly: false, description: 'GitSpace machine-seeded project imported (main): too large to copy in the cloud, push is 87.4 MiB, limit is 64.0 MiB' })}`,
     ]);
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(true);
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(true);
     // Opening the project again reports the refusal without sending the copy again.
-    await expect(artifacts.code.importProject(projectId, origin, credentials)).rejects.toMatchObject({ reason: 'too-large', message: expect.stringContaining('87.4 MiB') });
+    await expect(artifacts.code.importProject(target, origin, credentials)).rejects.toMatchObject({ reason: 'too-large', message: expect.stringContaining('87.4 MiB') });
     expect(smart.pushes).toHaveLength(4);
     // A machine published the base branch: the import completes from its copy.
     artifacts.refs.add('main');
-    expect(await artifacts.code.awaitsMachineSeed(projectId, 'main')).toBe(false);
-    await expect(artifacts.code.importProject(projectId, origin, credentials)).resolves.toEqual(info);
+    expect(await artifacts.code.awaitsMachineSeed(target, 'main')).toBe(false);
+    await expect(artifacts.code.importProject(target, origin, credentials)).resolves.toEqual(info);
     expect(smart.pushes).toHaveLength(4);
   });
 
@@ -223,19 +224,19 @@ describe('project import classification', () => {
     artifacts.repositories.set('project-imported', 'GitSpace machine-seeded project imported (main): too large to copy in the cloud, push is 87.4 MiB, limit is 64.0 MiB');
     smartHttp({ held: [], status: [] });
     const moved = { url: 'https://example.com/moved/repository.git', branch: 'main' };
-    await expect(artifacts.code.importProject(projectId, moved, null)).rejects.toMatchObject({ reason: 'too-large' });
-    await expect(artifacts.code.discardEmptyProject(projectId)).resolves.toBe(true);
-    await expect(artifacts.code.importProject(projectId, moved, null)).resolves.toEqual(info);
+    await expect(artifacts.code.importProject(target, moved, null)).rejects.toMatchObject({ reason: 'too-large' });
+    await expect(artifacts.code.discardEmptyProject(target)).resolves.toBe(true);
+    await expect(artifacts.code.importProject(target, moved, null)).resolves.toEqual(info);
     expect(artifacts.calls).toEqual(['revoke lease-read', 'delete project-imported', 'import project-imported', 'revoke initial-token']);
     // Nothing to discard once it is gone.
     artifacts.repositories.clear();
-    await expect(artifacts.code.discardEmptyProject(projectId)).resolves.toBe(false);
+    await expect(artifacts.code.discardEmptyProject(target)).resolves.toBe(false);
   });
 
   it.each([['refs/heads/main'], ['refs/gitspace/origin/heads/main'], ['refs/gitspace/spaces/imported/checkpoints']])('never discards a project repository holding %s', async held => {
     const artifacts = namespace({ repositories: ['project-imported'] });
     smartHttp({ held: [held], status: [] });
-    await expect(artifacts.code.discardEmptyProject(projectId)).resolves.toBe(false);
+    await expect(artifacts.code.discardEmptyProject(target)).resolves.toBe(false);
     expect(artifacts.calls).toEqual(['revoke lease-read']);
     expect(artifacts.repositories.has('project-imported')).toBe(true);
   });

@@ -14,7 +14,8 @@ import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { changeAgentWorkspace } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { readWorkspaceMetadata } from '../src/workspace-metadata.js';
+import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-metadata.js';
+import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
@@ -35,21 +36,22 @@ function cloudArtifacts() {
   const deleted: string[] = [];
   const repository = (name: string): ArtifactsRepoInfo => ({ id: name, name, description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: `https://artifacts.invalid/${name}.git` });
   const ref = (name: string, value: string) => `${name} ${value === 'HEAD' || value.startsWith('refs/') ? value : `refs/heads/${value}`}`;
-  vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyProject').mockImplementation(async (projectId) => repository(`project-${projectId}`));
-  vi.spyOn(ArtifactsCodeStore.prototype, 'importProject').mockImplementation(async projectId => repository(`project-${projectId}`));
+  vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyProject').mockImplementation(async ({ repository: name }) => repository(name));
+  vi.spyOn(ArtifactsCodeStore.prototype, 'importProject').mockImplementation(async ({ repository: name }) => repository(name));
   // A project repository holding any ref holds its import.
-  vi.spyOn(ArtifactsCodeStore.prototype, 'projectImported').mockImplementation(async projectId => [...refs.keys()].some(key => key.startsWith(`project-${projectId} `)));
+  vi.spyOn(ArtifactsCodeStore.prototype, 'projectImported').mockImplementation(async ({ repository: name }) => [...refs.keys()].some(key => key.startsWith(`${name} `)));
   // A repository forks once; later calls find it as it is.
-  const fork = (entry: { workspaceId: string; source: string | undefined; start?: string | null }, from: string) => {
-    const name = `workspace-${entry.workspaceId}`;
-    if (!forks.some(existing => existing.workspaceId === entry.workspaceId)) {
+  const named: string[] = [];
+  const fork = (entry: { workspaceId: string; source: string | undefined; start?: string | null }, from: string, name = `workspace-${entry.workspaceId}`) => {
+    if (!named.includes(name)) {
+      named.push(name);
       forks.push(entry);
       for (const [key, value] of [...refs]) if (key.startsWith(`${from} `)) refs.set(`${name} ${key.slice(from.length + 1)}`, value);
     }
     return repository(name);
   };
   vi.spyOn(ArtifactsCodeStore.prototype, 'forkWorkspace').mockImplementation(async (projectId, workspaceId) => fork({ workspaceId, source: undefined }, `project-${projectId}`));
-  vi.spyOn(ArtifactsCodeStore.prototype, 'createWorkspaceRepository').mockImplementation(async (_projectId, workspaceId, source, start) => fork({ workspaceId, source, start }, source));
+  const createRepository = vi.spyOn(ArtifactsCodeStore.prototype, 'createWorkspaceRepository').mockImplementation(async ({ workspaceId, name, source, start }) => fork({ workspaceId, source, start }, source, name));
   vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (name, value) => refs.get(ref(name, value)) ?? null);
   vi.spyOn(ArtifactsCodeStore.prototype, 'resolveAdvertisedRef').mockImplementation(async (name, value) => refs.get(ref(name, value)) ?? null);
   const copyCommit = vi.spyOn(ArtifactsCodeStore.prototype, 'copyCommit').mockImplementation(async (source, destination, value, hash, previous) => {
@@ -69,7 +71,7 @@ function cloudArtifacts() {
   vi.spyOn(ArtifactsCodeStore.prototype, 'deleteRepository').mockImplementation(async (name) => { deleted.push(name); return true; });
   // An opened runtime indexes its snapshot for code_search; these source trees are empty.
   vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(() => ({ readTree: async () => [], readBlob: async () => null, readCommit: async () => null, log: async () => [], close: async () => {} }));
-  return { refs, forks, deleted, setBranch, copyCommit };
+  return { refs, forks, named, deleted, setBranch, copyCommit, createRepository };
 }
 
 /** Commit graphs the cloud compares, readable from any repository: each commit's parents, newer digits committed later. */
@@ -297,13 +299,74 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${created.workspace.id}`), (_instance, state) => JSON.stringify(readWorkspaceMetadata(state.storage)?.repositories))).toBe(repositories);
   });
 
+  it('creates every repository of a two-repository workspace, each with its own state entry, a retry duplicating none, and a workspace source copies each checkpoint', async () => {
+    const { userId, client, project, artifacts, authority, index, ready } = await cloudProject('Two repositories');
+    const getProject = ProjectAuthorityDO.prototype.getProject;
+    vi.spyOn(ProjectAuthorityDO.prototype, 'getProject').mockImplementation(function (this: ProjectAuthorityDO) {
+      const stored = getProject.call(this);
+      return stored && { ...stored, repositories: [
+        { id: 'origin', url: stored.repositoryReference, path: '.', baseBranch: stored.baseBranch },
+        { id: 'web', url: null, path: 'web', baseBranch: 'trunk' },
+      ] };
+    });
+    // The extra's project-level repository is the base workspace's copy of it.
+    const projectWeb = artifactsRepositoryOf(workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'origin' }, { repoId: 'web', path: 'web' }] }), project.id, 'web');
+    artifacts.refs.set(`${projectWeb} refs/heads/trunk`, commit('5'));
+    const list = [{ repoId: 'origin', path: 'app' }, { repoId: 'web', path: 'web' }];
+    // `createCloudWorkspace` refuses several repositories until machines acquire them: the definition is recorded as
+    // a failed creation and Retry runs the creation path.
+    const define = async (id: string, change: { sourceKind: 'base' | 'workspace'; sourceRef: string }) => {
+      await authority.putWorkspace({ id, projectId: project.id, kind: 'worktree', name: id, branch: id, phase: 'plan', ...change, sourceCommit: null, lifecycle: 'failed', goalId: null, repositories: list, expectedRevision: 0 });
+      await index.putWorkspaceLocation(id, project.id);
+    };
+    const workspaceId = 'two';
+    const web = artifactsRepositoryOf(list, workspaceId, 'web');
+    await define(workspaceId, { sourceKind: 'base', sourceRef: 'main' });
+    const setBranch = artifacts.setBranch.getMockImplementation();
+    if (!setBranch) throw new Error('Missing branch fixture');
+    artifacts.setBranch.mockImplementationOnce(setBranch).mockImplementationOnce(async () => { throw new Error('Artifacts push unavailable'); });
+    const failed = await ready(client.workspace.retryCreate({ workspaceId }));
+    expect(failed.operation).toMatchObject({ state: 'failed', error: 'Artifacts push unavailable', steps: [
+      { id: 'source', state: 'succeeded' },
+      { id: 'repository:origin', label: 'Create workspace repository app', state: 'succeeded' },
+      { id: 'branch:origin', label: 'Create workspace branch in app', state: 'succeeded' },
+      { id: 'repository:web', label: 'Create workspace repository web', state: 'succeeded' },
+      { id: 'branch:web', label: 'Create workspace branch in web', state: 'failed' },
+      { id: 'activate', state: 'queued' },
+    ] });
+    expect((await ready(client.workspace.retryCreate({ workspaceId }))).operation.state).toBe('succeeded');
+    expect(await authority.getWorkspace(workspaceId)).toMatchObject({ lifecycle: 'active', sourceRef: 'main', sourceCommit: commit('1') });
+    // Each repository is forked once, from the base workspace's copy of it when that exists, else its project-level source.
+    expect(artifacts.named.filter(name => name === `workspace-${workspaceId}` || name === web)).toEqual([`workspace-${workspaceId}`, web]);
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId, name: `workspace-${workspaceId}`, donor: `workspace-${project.id}`, source: `project-${project.id}`, start: commit('1') });
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId, name: web, donor: projectWeb, source: projectWeb, start: commit('5') });
+    expect(artifacts.setBranch).toHaveBeenCalledWith(`workspace-${workspaceId}`, workspaceId, commit('1'));
+    expect(artifacts.setBranch).toHaveBeenCalledWith(web, workspaceId, commit('5'));
+    const identity = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId });
+    const state = await env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`).runtimeRepositoryState(identity, list[0]!);
+    expect(state).toMatchObject({ version: 2, repositories: {
+      origin: { path: 'app', branch: workspaceId, head: commit('1') },
+      web: { path: 'web', branch: workspaceId, head: commit('5') },
+    } });
+
+    // A workspace source: each repository starts from the source workspace's own copy and checkpoint of it.
+    const stackedId = 'stacked-two';
+    await define(stackedId, { sourceKind: 'workspace', sourceRef: workspaceId });
+    expect((await ready(client.workspace.retryCreate({ workspaceId: stackedId }))).operation.state).toBe('succeeded');
+    const stackedWeb = artifactsRepositoryOf(list, stackedId, 'web');
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: stackedId, name: `workspace-${stackedId}`, donor: `workspace-${project.id}`, source: `workspace-${workspaceId}`, start: commit('1') });
+    expect(artifacts.createRepository).toHaveBeenCalledWith({ workspaceId: stackedId, name: stackedWeb, donor: projectWeb, source: web, start: commit('5') });
+    expect(await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${stackedId}`), (_instance, stored) => [readSourceCheckpoint(stored.storage, ''), readSourceCheckpoint(stored.storage, 'web')]))
+      .toEqual([state.repositories.origin?.checkpoint, state.repositories.web?.checkpoint]);
+  });
+
   it('imports a branch a private origin refuses through a machine holding the base checkout, and says so when none is ready', async () => {
     const { client, project, authority, ready } = await cloudProject('Private branches', 'https://github.com/Northwind/Private.git');
     const importRef = vi.spyOn(ArtifactsCodeStore.prototype, 'importSourceRef').mockRejectedValue(new GitDiscoveryError(401));
     try {
       const created = await ready(client.workspace.create({ projectId: project.id, name: 'Staging work', branch: 'work', sourceKind: 'branch', sourceRef: 'staging' }));
       expect(created.operation).toMatchObject({ state: 'failed', error: expect.stringContaining('The project repository is private') });
-      expect(importRef).toHaveBeenCalledWith(project.id, 'https://github.com/Northwind/Private.git', 'refs/heads/staging', null);
+      expect(importRef).toHaveBeenCalledWith({ projectId: project.id, repository: `project-${project.id}` }, 'https://github.com/Northwind/Private.git', 'refs/heads/staging', null);
       expect(await authority.getWorkspace(created.workspace.id)).toMatchObject({ lifecycle: 'failed', sourceCommit: null });
       // Any other refusal is the origin's answer, not a reason to involve a machine.
       importRef.mockRejectedValue(new GitDiscoveryError(500));
@@ -323,7 +386,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const machine = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeImportRef');
     const created = await ready(client.workspace.create({ projectId: project.id, name: 'Staging work', branch: 'work', sourceKind: 'branch', sourceRef: 'staging' }));
     expect(created.operation).toMatchObject({ state: 'failed', error: expect.stringContaining('Git discovery failed (404)') });
-    expect(importRef).toHaveBeenCalledWith(project.id, 'https://github.com/acme/private.git', 'refs/heads/staging', expect.any(Function));
+    expect(importRef).toHaveBeenCalledWith({ projectId: project.id, repository: `project-${project.id}` }, 'https://github.com/acme/private.git', 'refs/heads/staging', expect.any(Function));
     expect(credentials).toEqual([{ kind: 'basic', username: 'x-access-token', password: 'ghs_read_acme/private' }]);
     expect(tokens).toHaveBeenCalledWith('acme/private', 'read');
     expect(machine).not.toHaveBeenCalled();
@@ -345,10 +408,10 @@ describe('cloud workspace lifecycle with no machines', () => {
       const { remote: _remote, ...rest } = base;
       return rest;
     };
-    const importRef = vi.spyOn(ArtifactsCodeStore.prototype, 'importSourceRef').mockImplementation(async (projectId, _url, ref) => {
+    const importRef = vi.spyOn(ArtifactsCodeStore.prototype, 'importSourceRef').mockImplementation(async ({ repository }, _url, ref) => {
       const hash = ref === 'refs/heads/feature/public' ? commit('2') : ref === 'refs/heads/release/public' ? commit('3') : null;
       if (!hash) throw new Error(`Source ref ${ref} is not advertised by the public origin`);
-      artifacts.refs.set(`project-${projectId} ${ref}`, hash);
+      artifacts.refs.set(`${repository} ${ref}`, hash);
       return hash;
     });
     const created = await ready(client.workspace.create({ projectId: project.id, name: 'Public feature', branch: 'work', sourceKind: 'branch', sourceRef: 'origin/feature/public' }));
@@ -413,17 +476,17 @@ describe('cloud workspace lifecycle with no machines', () => {
     const importProject = imports.getMockImplementation();
     if (!importProject) throw new Error('Missing import fixture');
     // The new origin has only trunk; once imported, the repository's default branch completes any later import.
-    imports.mockImplementation(async (projectId, source, credentials) => {
-      const imported = [...artifacts.refs.keys()].some(key => key.startsWith(`project-${projectId} `));
+    imports.mockImplementation(async (target, source, credentials) => {
+      const imported = [...artifacts.refs.keys()].some(key => key.startsWith(`${target.repository} `));
       if (!imported && source.branch !== 'trunk') throw new Error(`The origin has no branch ${source.branch}`);
-      if (!imported) artifacts.refs.set(`project-${projectId} refs/heads/trunk`, commit('2'));
-      return importProject(projectId, source, credentials);
+      if (!imported) artifacts.refs.set(`${target.repository} refs/heads/trunk`, commit('2'));
+      return importProject(target, source, credentials);
     });
     const current = await authority.getProject();
     if (!current) throw new Error('Missing project');
     const moved = await client.project.setRepository({ projectId: project.id, expectedRevision: current.revision, repositoryUrl: 'https://github.com/example/moved.git' });
     if (moved.status === 'error') throw moved.error;
-    expect(discard.mock.calls).toEqual([[project.id]]);
+    expect(discard.mock.calls).toEqual([[{ projectId: project.id, repository: `project-${project.id}` }]]);
     // Setting the same origin again leaves the repository alone.
     const again = await client.project.setRepository({ projectId: project.id, expectedRevision: moved.value.revision, repositoryUrl: 'https://github.com/example/moved.git' });
     if (again.status === 'error') throw again.error;
@@ -1051,9 +1114,9 @@ describe('cloud workspace lifecycle with no machines', () => {
     coveredRepositories();
     cloudHistory({ [commit('1')]: [], [commit('2')]: [commit('1')] });
     const read: Array<unknown> = [];
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, url, branch, credentials) => {
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, url, branch, credentials) => {
       read.push([url, branch, await credentials?.()]);
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('2'));
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('2'));
       return commit('2');
     });
     const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
@@ -1113,8 +1176,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     const space = env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
     await space.runtimeRepositoryCheckpoint(identity);
     cloudHistory({ [commit('1')]: [], [commit('2')]: [commit('1')] });
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, _url, branch) => {
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('2'));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('2'));
       return commit('2');
     });
     vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
@@ -1133,8 +1196,8 @@ describe('cloud workspace lifecycle with no machines', () => {
       state.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
     });
     cloudHistory({ [commit('1')]: [], [commit('2')]: [commit('1')] });
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, _url, branch) => {
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('2'));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('2'));
       return commit('2');
     });
     const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
@@ -1173,8 +1236,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     const space = env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
     await space.runtimeRepositoryCheckpoint(identity);
     cloudHistory({ [commit('1')]: [], [commit('3')]: [] });
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, _url, branch) => {
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('3'));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('3'));
       return commit('3');
     });
     const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
@@ -1194,8 +1257,8 @@ describe('cloud workspace lifecycle with no machines', () => {
       state.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(dirty));
     });
     cloudHistory({ [commit('1')]: [], [commit('2')]: [commit('1')] });
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, _url, branch) => {
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('2'));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('2'));
       return commit('2');
     });
     const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
@@ -1217,8 +1280,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     });
     await setCheckpoint({ ...clean, worktreeTree: commit('4'), worktreeCommit: commit('6') });
     cloudHistory({ [commit('1')]: [], [commit('2')]: [commit('1')] });
-    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async (projectId, _url, branch) => {
-      artifacts.refs.set(`project-${projectId} refs/gitspace/origin/heads/${branch}`, commit('2'));
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, commit('2'));
       return commit('2');
     });
     vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
