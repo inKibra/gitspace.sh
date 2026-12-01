@@ -5,6 +5,7 @@ import {
 import { z } from 'zod';
 import type { LiveChanges } from './live-changes.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
+import type { WorkspaceStatePin } from '@gitspace/protocol-runtime';
 
 /** The workspace object's operations its own runtime calls in-process: its environment, and the fleet catalog's copy
  * of its machine assignments. */
@@ -54,6 +55,12 @@ export class SpaceEnvironmentStore {
     if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(environment_state)').toArray().some(column => column.name === 'derived_from')) {
       storage.sql.exec('ALTER TABLE environment_state ADD COLUMN derived_from TEXT');
     }
+    // The workspace state version the stored configuration was last derived at; `derived_from` stays keyed on the commit.
+    if (!storage.sql.exec<{ name: string }>('PRAGMA table_info(environment_state)').toArray().some(column => column.name === 'derived_state_version')) {
+      storage.sql.exec('ALTER TABLE environment_state ADD COLUMN derived_state_version INTEGER');
+    }
+    // The workspace state a run was claimed at (a `WorkspaceStatePin`), beside its strict `lifecycle_runs` record.
+    storage.sql.exec('CREATE TABLE IF NOT EXISTS lifecycle_run_state(run_id TEXT PRIMARY KEY,state_json TEXT NOT NULL)');
   }
 
   /** The workspace files and profile the stored configuration was last derived from; null before the first derivation. */
@@ -61,8 +68,9 @@ export class SpaceEnvironmentStore {
     return this.storage.sql.exec<{ derived_from: string | null }>('SELECT derived_from FROM environment_state WHERE id=1').toArray()[0]?.derived_from ?? null;
   }
 
-  markDerived(source: string): void {
-    this.storage.sql.exec('UPDATE environment_state SET derived_from=? WHERE id=1', source);
+  /** `stateVersion`: the workspace state version `source`'s commit was read at. */
+  markDerived(source: string, stateVersion: number): void {
+    this.storage.sql.exec('UPDATE environment_state SET derived_from=?,derived_state_version=? WHERE id=1', source, stateVersion);
   }
 
   /** False until the workspace's environment was imported from the project object (or started empty here). */
@@ -153,8 +161,9 @@ export class SpaceEnvironmentStore {
     return { output: page.map((row) => row.output).join(''), nextOffset: rows[LOG_PAGE_SIZE]?.offset ?? null, cursor: page.length ? page[page.length - 1]!.offset + 1 : offset };
   }
 
-  /** `ended`: the runs this mutation ended. `retiredBindings`: the bindings a successful cloud/destroy cleared. */
-  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
+  /** `ended`: the runs this mutation ended. `retiredBindings`: the bindings a successful cloud/destroy cleared. `pin`: the
+   * workspace state a run this mutation claims is recorded at; null where the workspace has no cloud copy. */
+  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment, pin: WorkspaceStatePin | null): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
     const ended: LifecycleRun[] = [];
     let retiredBindings: Record<string, string> | undefined;
     const result = this.storage.transactionSync(() => {
@@ -171,6 +180,9 @@ export class SpaceEnvironmentStore {
         if (!isLifecycleRunActive(entry.run)) ended.push(entry.run);
       }
       for (const entry of transition.rebound ?? []) this.storage.sql.exec('UPDATE lifecycle_runs SET data=? WHERE id=?', JSON.stringify(entry.run), entry.run.id);
+      if (pin !== null && record && input.op === 'claim') {
+        this.storage.sql.exec('INSERT INTO lifecycle_run_state(run_id,state_json) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET state_json=excluded.state_json', record.run.id, JSON.stringify(pin));
+      }
       if (log?.output) {
         let offset = this.storage.sql.exec<{ next: number }>('SELECT COALESCE(MAX(offset)+1,0) AS next FROM lifecycle_logs WHERE run_id=?', log.runId).one().next;
         for (let start = 0; start < log.output.length; start += LIFECYCLE_PREVIEW_LIMIT) this.storage.sql.exec(

@@ -500,6 +500,19 @@ export const changeGuideReviewerStateSchema = z.object({
 }).strict();
 export type ChangeGuideReviewerState = z.infer<typeof changeGuideReviewerStateSchema>;
 
+/** The workspace state a guide revision was written at: the state's version, and each repository's head, merge base
+ * and base ref. The guide's `headCommit`, `baseCommit` and `baseRef` are its first repository's; another repository has
+ * its head at that version, and no base until guides compare more than one repository. */
+export const changeGuideStateSchema = z.object({
+  version: z.number().int().nonnegative(),
+  repositories: z.record(z.string().min(1), z.object({
+    head: gitObjectIdSchema.nullable(),
+    base: gitObjectIdSchema.nullable(),
+    baseRef: z.string().trim().min(1).max(512).nullable(),
+  }).strict()),
+}).strict();
+export type ChangeGuideState = z.infer<typeof changeGuideStateSchema>;
+
 export const changeGuideViewSchema = inspectorIdentitySchema.extend({
   revision: revisionSchema,
   headCommit: gitObjectIdSchema,
@@ -512,6 +525,8 @@ export const changeGuideViewSchema = inspectorIdentitySchema.extend({
   reviewerStates: z.array(changeGuideReviewerStateSchema),
   createdAt: isoDateSchema,
   createdBy: idSchema,
+  /** Absent on revisions written before guides recorded the workspace state, and in workspaces without a cloud copy. */
+  state: changeGuideStateSchema.optional(),
   ...changeGuideNarrativeFields,
 }).strict().superRefine(refineGuideMapSections);
 export type ChangeGuideView = z.infer<typeof changeGuideViewSchema>;
@@ -528,6 +543,7 @@ export const changeGuideRevisionSummarySchema = z.object({
   createdBy: idSchema,
   sectionCount: z.number().int().nonnegative(),
   readerIds: z.array(idSchema),
+  state: changeGuideStateSchema.optional(),
 }).strict();
 export type ChangeGuideRevisionSummary = z.infer<typeof changeGuideRevisionSummarySchema>;
 
@@ -545,6 +561,7 @@ export const sharedGuideSchema = z.object({
   intro: changeGuideNarrativeFields.intro,
   map: changeGuideNarrativeFields.map,
   walkthrough: changeGuideNarrativeFields.walkthrough,
+  state: changeGuideStateSchema.optional(),
 }).strict();
 export type SharedGuide = z.infer<typeof sharedGuideSchema>;
 /** Why a shared guide is not shown: sign in with GitHub first, or the signed-in reader cannot read the repository. */

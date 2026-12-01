@@ -38,13 +38,14 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
       entityId: value.id ?? target, revision: value.revision ?? value.sequence ?? Date.now(), operation, payload: { spaceId: target } });
     return value;
   };
-  /** The workspace's code as a journal phase records it: its placement generation and its published branch HEAD. */
-  const repository = async () => {
+  /** The workspace's code as a journal phase records it: its placement generation and its published branch HEAD, and
+   * the workspace state (null without a cloud copy). */
+  const phaseCode = async () => {
     const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`);
-    const [placement, report] = await Promise.all([space.get(), space.workspaceReport()]);
+    const [placement, report, workspace] = await Promise.all([space.get(), space.workspaceReport(), space.runtimeWorkspaceStatePin({ projectId: identity.projectId, workspaceId: target })]);
     const headCommit = report?.code?.headCommit;
     if (!headCommit) throw new Error(`Workspace ${target} has no commit yet, so a journal phase cannot record its code`);
-    return { generation: placement?.generation ?? 0, headCommit };
+    return { repository: { generation: placement?.generation ?? 0, headCommit }, pin: workspace?.pin ?? null };
   };
   const args = { ...payload, ...owned };
   switch (key) {
@@ -56,8 +57,14 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
     case 'space_rubric.get': return context.getRubric(owned);
     case 'space_rubric.put': return publish('rubric', await context.putRubric(putRubricInputSchema.parse({ ...args, rubric: { ...rubricAgentDraftSchema.parse(payload.rubric), updatedBy: actorId } })));
     case 'space_journal.list': return context.listJournal(owned);
-    case 'space_journal.startPhase': return publish('journal', await context.startJournalPhase(startJournalPhaseInputSchema.parse({ ...args, phaseRunId: `phase:${input.attemptId}`, entryId: `start:${input.attemptId}`, createdBy: actorId, repository: await repository() })), 'created');
-    case 'space_journal.endPhase': return publish('journal', await context.endJournalPhase(endJournalPhaseInputSchema.parse({ ...args, entryId: `end:${input.attemptId}`, createdBy: actorId, repository: await repository() })));
+    case 'space_journal.startPhase': {
+      const code = await phaseCode();
+      return publish('journal', await context.startJournalPhase(startJournalPhaseInputSchema.parse({ ...args, phaseRunId: `phase:${input.attemptId}`, entryId: `start:${input.attemptId}`, createdBy: actorId, repository: code.repository }), code.pin), 'created');
+    }
+    case 'space_journal.endPhase': {
+      const code = await phaseCode();
+      return publish('journal', await context.endJournalPhase(endJournalPhaseInputSchema.parse({ ...args, entryId: `end:${input.attemptId}`, createdBy: actorId, repository: code.repository }), code.pin));
+    }
     case 'space_journal.append': return publish('journal', await context.appendJournalEntry(appendJournalEntryInputSchema.parse({ ...args, id: `entry:${input.attemptId}`, createdBy: actorId })), 'append');
     case 'space_guide.get': return context.getChangeGuide(owned);
     case 'space_guide.put': {
@@ -65,8 +72,10 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
       const guide = changeGuideAgentDraftSchema.parse(payload.guide);
       const parsed = putChangeGuideInputSchema.parse({ ...args, guide: { ...guide, createdBy: actorId } });
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
-      await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`).runtimeEnsureGuideCommits({ projectId: identity.projectId, workspaceId: target }, { baseCommit: parsed.guide.baseCommit, headCommit: parsed.guide.headCommit });
-      const stored = await publish('change-guide', await context.putChangeGuide(parsed));
+      const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`);
+      const workspace = { projectId: identity.projectId, workspaceId: target };
+      await space.runtimeEnsureGuideCommits(workspace, { baseCommit: parsed.guide.baseCommit, headCommit: parsed.guide.headCommit });
+      const stored = await publish('change-guide', await context.putChangeGuide(parsed, await space.runtimeWorkspaceStatePin(workspace)));
       const toAdd = guideVisualGaps(guide);
       return toAdd.length > 0 ? { toAdd, ...stored } : stored;
     }

@@ -82,7 +82,7 @@ describe('SpaceContextDO', () => {
 
     await inside('inspector-domain', (context) => context.startJournalPhase({
       ...identity, phaseRunId: 'phase-run-a', entryId: 'journal-start-a', phase: 'Verify', intent: 'Prove portability.', createdBy: 'agent-a', repository: { generation: 7, headCommit: head },
-    }));
+    }, null));
     const waived = await inside('inspector-domain', (context) => context.waiveWorkflowGate({
       ...identity, expectedRevision: 1, gateId: 'gate', waiverId: 'waiver-a', reason: 'Human accepts the demonstrated risk.', actorId: 'human-a', actorKind: 'human',
     }));
@@ -90,12 +90,12 @@ describe('SpaceContextDO', () => {
 
     const ended = await inside('inspector-domain', (context) => context.endJournalPhase({
       ...identity, phaseRunId: 'phase-run-a', entryId: 'journal-end-a', outcome: 'Gate waived after review.', decisions: ['Keep the pinned anchor.'], surprises: [], createdBy: 'agent-a', repository: { generation: 8, headCommit: movedHead }, revert: null,
-    }));
+    }, null));
     expect(ended.delta).toMatchObject({ generationChanged: true, headChanged: true, canonChanged: ['workflow'] });
     expect((await inside('inspector-domain', (context) => context.listJournal(identity))).map((entry) => entry.kind)).toEqual(['phase-start', 'phase-end']);
     const retried = await inside('inspector-domain', (context) => context.endJournalPhase({
       ...identity, phaseRunId: 'phase-run-a', entryId: 'journal-end-retry', outcome: 'Retried after a lost response.', decisions: [], surprises: [], createdBy: 'agent-a', repository: { generation: 8, headCommit: movedHead }, revert: null,
-    }));
+    }, null));
     expect(retried.entryId).toBe(ended.entryId);
     expect((await inside('inspector-domain', (context) => context.listJournal(identity))).map((entry) => entry.kind)).toEqual(['phase-start', 'phase-end']);
   });
@@ -156,7 +156,7 @@ describe('SpaceContextDO', () => {
         createdBy: 'narrator-a',
         sections: [{ id: 'portable', title: 'Portable state', kind: 'risk', explanation: 'State moves.', why: 'Processes do not.', exhibits: [], requirementIds: ['portable'] }],
       },
-    }));
+    }, null));
     guide = await inside('inspector-review', (context) => context.markGuideSectionRead({ ...identity, revision: guide.revision, headCommit: head, reviewerId: 'human-a', sectionId: 'portable' }));
     guide = await inside('inspector-review', (context) => context.setGuideApproval({ ...identity, revision: guide.revision, headCommit: head, reviewerId: 'human-a', decision: 'approved', note: null }));
     expect(guide.reviewerStates[0]).toMatchObject({ revision: 1, headCommit: head, decision: 'approved', readSectionIds: ['portable'] });
@@ -184,20 +184,46 @@ describe('SpaceContextDO', () => {
     const draft = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Parser v2', createdBy: 'narrator-a', sections: [section] };
     const walkthrough = (...refs: string[]) => ({ root: 'tour', elements: { tour: { type: 'Sequence', props: { title: 'Parser v2', frames: refs.map((ref) => ({ content: { ref }, say: `Showing ${ref}.` })) }, children: [] } } });
     const tour = walkthrough('section:parse', 'diagram:parse', 'exhibit:parse:src/parse.ts');
-    const first = await inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...draft, walkthrough: tour } }));
+    const first = await inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...draft, walkthrough: tour } }, null));
     expect(first.walkthrough).toStrictEqual(tour);
-    const second = await inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 1, guide: draft }));
+    const second = await inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 1, guide: draft }, null));
     expect(second.revision).toBe(2);
     expect(second).not.toHaveProperty('walkthrough');
     expect((await inside('inspector-walkthrough', (context) => context.getChangeGuide(identity)))).not.toHaveProperty('walkthrough');
     expect((await inside('inspector-walkthrough', (context) => context.getChangeGuide(identity, 1)))?.walkthrough).toStrictEqual(tour);
 
-    await expect(inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 2, guide: { ...draft, walkthrough: walkthrough('section:parse', 'section:gone') } })))
+    await expect(inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 2, guide: { ...draft, walkthrough: walkthrough('section:parse', 'section:gone') } }, null)))
       .rejects.toThrow(/walkthrough\/elements\/tour\/props\/frames\/1\/content\/ref: no section, diagram, exhibit or block element \\"section:gone\\"/u);
     const card = { root: 'card', elements: { card: { type: 'Card', props: { title: 'Not a walk' }, children: [] } } };
-    await expect(inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 2, guide: { ...draft, walkthrough: card } })))
+    await expect(inside('inspector-walkthrough', (context) => context.putChangeGuide({ ...identity, expectedRevision: 2, guide: { ...draft, walkthrough: card } }, null)))
       .rejects.toThrow('is not a Sequence');
     expect((await inside('inspector-walkthrough', (context) => context.listGuideRevisions(identity))).map((summary) => summary.revision)).toEqual([2, 1]);
+  });
+
+  it('records the workspace state a guide is put at, carries it through section edits and reviews, and reads a guide without one as stateless', async () => {
+    const name = 'inspector-guide-state';
+    const libHead = 'c'.repeat(40);
+    const entry = (path: string, commit: string) => ({ path, branch: 'main', head: commit, checkpoint: { checkpointRef: 'refs/gitspace/fixture', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit } });
+    const workspace = { firstRepoId: 'origin', pin: { stateVersion: 4, repositories: { origin: entry('.', movedHead), lib: entry('lib', libHead) } } };
+    const section = { id: 'store', title: 'Store', kind: 'risk' as const, explanation: 'Stores.', why: '', exhibits: [], requirementIds: [] };
+    const guide = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Pinned', createdBy: 'narrator-a', sections: [section] };
+    // The guide's own commits are the first repository's; another repository has its head at the version.
+    const state = { version: 4, repositories: { origin: { head, base: movedHead, baseRef: 'main' }, lib: { head: libHead, base: null, baseRef: null } } };
+
+    expect((await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide }, workspace))).state).toStrictEqual(state);
+    expect((await inside(name, (context) => context.getChangeGuide(identity)))?.state).toStrictEqual(state);
+    const edited = await inside(name, (context) => context.putChangeGuideSection({ ...identity, expectedRevision: 1, section: { ...section, explanation: 'Stores twice.' }, createdBy: 'narrator-b' }));
+    expect(edited).toMatchObject({ revision: 2, headCommit: head, baseCommit: movedHead, state });
+    await inside(name, (context) => context.markGuideSectionRead({ ...identity, revision: 2, headCommit: head, reviewerId: 'human-a', sectionId: 'store' }));
+    const reviewer = await runInDurableObject(env.SPACE_CONTEXT.getByName(name), (_context: SpaceContextDO, storage) =>
+      storage.storage.sql.exec<{ state_version: number | null; state_commits: string | null }>('SELECT state_version, state_commits FROM inspector_guide_reviewer_state WHERE revision = 2').one());
+    expect({ version: reviewer.state_version, repositories: JSON.parse(reviewer.state_commits ?? 'null') }).toStrictEqual(state);
+
+    // A guide put without a cloud copy, as every guide before states were recorded, has no state.
+    const legacy = await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 2, guide }, null));
+    expect(legacy).not.toHaveProperty('state');
+    expect((await inside(name, (context) => context.listGuideRevisions(identity))).map((summary) => summary.state)).toStrictEqual([undefined, state, state]);
+    expect((await inside(name, (context) => context.getChangeGuide(identity, 1)))?.state).toStrictEqual(state);
   });
 
   it('edits one guide section at a time as new revisions, carrying the rest of the guide byte for byte', async () => {
@@ -207,7 +233,7 @@ describe('SpaceContextDO', () => {
     const rows = (revision: number) => runInDurableObject(env.SPACE_CONTEXT.getByName(name), (_context: SpaceContextDO, state) =>
       state.storage.sql.exec<{ section_id: string; value_json: string }>('SELECT section_id, value_json FROM inspector_guide_sections WHERE revision = ? ORDER BY ordinal', revision).toArray().map((row) => [row.section_id, row.value_json]));
     const order = (guide: { sections: { id: string }[] }) => guide.sections.map((item) => item.id);
-    const first = await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Sections', intro: 'Three parts.', createdBy: 'narrator-a', sections: [section('a'), section('b'), section('c')], walkthrough: tour } }));
+    const first = await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Sections', intro: 'Three parts.', createdBy: 'narrator-a', sections: [section('a'), section('b'), section('c')], walkthrough: tour } }, null));
 
     const replaced = await inside(name, (context) => context.putChangeGuideSection({ ...identity, expectedRevision: first.revision, section: section('b', 'Rewritten.'), createdBy: 'narrator-b' }));
     expect(replaced).toMatchObject({ revision: 2, createdBy: 'narrator-b', intro: 'Three parts.', walkthrough: tour, headCommit: head, baseCommit: movedHead });
@@ -281,11 +307,11 @@ describe('SpaceContextDO', () => {
     };
     const captures = [capture('shots/after.png', 'image/png'), capture('browser/captures/c1/capture.json', 'application/json'), capture('shots/walkthrough.webm', null)];
     const guide = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Store it', createdBy: 'narrator-a', sections: [section], intro: 'Why this change.', captures, map };
-    await inside('inspector-narrative', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide }));
+    await inside('inspector-narrative', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide }, null));
     expect(await inside('inspector-narrative', (context) => context.getChangeGuide(identity))).toMatchObject({ revision: 1, intro: 'Why this change.', captures, map, sections: [section] });
     await expect(inside('inspector-narrative', (context) => context.putChangeGuide({
       ...identity, expectedRevision: 1, guide: { ...guide, map: { ...map, steps: [{ ...map.steps[0]!, sectionId: 'elsewhere' }] } },
-    }))).rejects.toThrow('missing section');
+    }, null))).rejects.toThrow('missing section');
 
     const citations = [{ conversationId: 'conversation-a', messageId: 'message-a', who: 'Brad', at, quote: 'Keep it in SQL.' }];
     const entry = { ...identity, phase: 'code', body: '', outcome: null, decisions: [], evidence: [], createdBy: 'agent-a' };
@@ -343,11 +369,11 @@ describe('SpaceContextDO', () => {
 
     const section = { id: 'store', title: 'Store', kind: 'risk' as const, explanation: 'Stores.', why: '', exhibits: [], requirementIds: [] };
     const guide = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Blocks', createdBy: 'narrator-a', sections: [section] };
-    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, sections: [{ ...section, why: '```mermaid\ngraph LR' }] } })))
+    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, sections: [{ ...section, why: '```mermaid\ngraph LR' }] } }, null)))
       .rejects.toThrow('guide.sections[0].why: block 1: the ```mermaid fence is not closed');
-    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, sections: [{ ...section, diagram: 'Just prose.' }] } })))
+    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, sections: [{ ...section, diagram: 'Just prose.' }] } }, null)))
       .rejects.toThrow('guide.sections[0].diagram: holds 0 blocks');
-    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, captures: [capture('shots/after.png', 'image/png'), capture('evidence/transcript.json', 'application/json'), evidence(3)] } })))
+    await expect(inside('inspector-blocks', (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide: { ...guide, captures: [capture('shots/after.png', 'image/png'), capture('evidence/transcript.json', 'application/json'), evidence(3)] } }, null)))
       .rejects.toThrow(/guide\.captures\[1\]: evidence\/transcript\.json \(application\/json\) is not an image, video or browser capture; attach non-visual files as evidence links.*\nguide\.captures\[2\]: Run 3 \(command\)/u);
     await expect(inside('inspector-blocks', (context) => context.appendJournalEntry({
       ...identity, id: 'note', kind: 'narrative', phase: 'code', title: 'Note', body: '```svg\n<svg><script/></svg>\n```', outcome: null, decisions: [], evidence: [], createdBy: 'agent-a',

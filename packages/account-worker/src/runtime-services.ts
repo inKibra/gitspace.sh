@@ -41,7 +41,7 @@ import { servicesBlock } from './workspace-service-urls.js';
 import { createCloudCodemode } from './runtime-codemode.js';
 import type { RuntimeModelHelper, RuntimeWebSearchInput, RuntimeWebSearchResult } from './runtime-inference.js';
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';
-import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState } from '@gitspace/protocol-runtime';
+import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
@@ -241,6 +241,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     ctx.storage.sql.exec(`UPDATE runtime_host_dispatch SET expires_at = ${expiry} WHERE NOT (${PROCESS_ORIGIN_SQL})`);
   }
   ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_host_dispatch_expiry ON runtime_host_dispatch(expires_at)');
+  // `state_json`: the workspace state a new machine call was pinned at (a `WorkspaceStatePin`); null on a process
+  // control, which runs at its start's, and on envelopes kept before pins recorded it.
+  if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(runtime_host_dispatch)').toArray().some(column => column.name === 'state_json')) {
+    ctx.storage.sql.exec('ALTER TABLE runtime_host_dispatch ADD COLUMN state_json TEXT');
+  }
   ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   const selections = createDispatchSelector({ storage: ctx.storage, env, identity, runtime: options.runtime, environment: options.environment });
   const savedDispatch = (attemptId: string) => {
@@ -248,11 +253,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
   };
   /** Keeps an envelope a replay sends again (`DISPATCH_KEEP_MS` past its deadline, or while a started process runs),
-   * and drops the expired ones. */
-  const keepDispatch = (dispatch: RuntimeToolDispatch) => {
+   * with the workspace state it was pinned at, and drops the expired ones. */
+  const keepDispatch = (dispatch: RuntimeToolDispatch, pin: WorkspaceStatePin | null) => {
     const args = dispatch.tool === 'proc' ? RuntimeProcArgumentsSchema.safeParse(dispatch.args) : null;
     const origin = args?.success === true && (args.data.op === 'start' || args.data.op === 'restart');
-    ctx.storage.sql.exec('INSERT OR IGNORE INTO runtime_host_dispatch(id,dispatch,expires_at) VALUES(?,?,?)', dispatch.attemptId, JSON.stringify(dispatch), origin ? null : Date.parse(dispatch.deadlineAt) + DISPATCH_KEEP_MS);
+    ctx.storage.sql.exec('INSERT OR IGNORE INTO runtime_host_dispatch(id,dispatch,expires_at,state_json) VALUES(?,?,?,?)', dispatch.attemptId, JSON.stringify(dispatch), origin ? null : Date.parse(dispatch.deadlineAt) + DISPATCH_KEEP_MS, pin === null ? null : JSON.stringify(pin));
     ctx.storage.sql.exec('DELETE FROM runtime_host_dispatch WHERE expires_at < ?', Date.now());
   };
   /** Replays follow the admitted dispatch; a new grep needs a ready machine. */
@@ -388,7 +393,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         if (!snapshot) throw new Error('Cloud working copy is unavailable');
         const tool = input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool;
         dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, tool, args: input.args, deadlineAt: deadline, replay: input.replay });
-        keepDispatch(dispatch);
+        const state = await runtime.cloudFiles.state();
+        keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
         throw new Error('Attempt identity was reused for a different operation');
       }
@@ -1142,7 +1148,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (!admission) {
       admission = RuntimeToolDispatchSchema.parse({ ...origin, attachmentId: selected.attachmentId, generation: selected.generation, parentAttemptId: input.originAttemptId, taskId: input.taskId, requestId: input.requestId, attemptId: input.attemptId, args: input.args, replay, deadlineAt: new Date(Date.now() + 30_000).toISOString() });
       // An observation is a read: nothing replays or reconciles it, so its envelope is not kept.
-      if (replay === 'unsafe') keepDispatch(admission);
+      if (replay === 'unsafe') keepDispatch(admission, null);
     }
     let dispatch = admission;
     if (admission.attachmentId !== selected.attachmentId || admission.generation !== selected.generation) {
@@ -1150,7 +1156,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // attempt while the logical control and exact supervisor instance stay fixed.
       const attemptId = `${input.attemptId}:attachment:${encodeURIComponent(selected.attachmentId)}:${selected.generation}`;
       dispatch = savedDispatch(attemptId) ?? RuntimeToolDispatchSchema.parse({ ...admission, attemptId, attachmentId: selected.attachmentId, generation: selected.generation, deadlineAt: new Date(Date.now() + 30_000).toISOString() });
-      if (replay === 'unsafe') keepDispatch(dispatch);
+      if (replay === 'unsafe') keepDispatch(dispatch, null);
     }
     return options.runtime().attachments.execute(dispatch, AbortSignal.timeout(30_000));
   }

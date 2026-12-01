@@ -56,6 +56,7 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
       sections: guide.sections, sharedAt: new Date().toISOString(),
       ...(guide.intro === undefined ? {} : { intro: guide.intro }), ...(guide.map === undefined ? {} : { map: guide.map }),
       ...(guide.walkthrough === undefined ? {} : { walkthrough: guide.walkthrough }),
+      ...(guide.state === undefined ? {} : { state: guide.state }),
     },
     createdAt: new Date().toISOString(), expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
   });

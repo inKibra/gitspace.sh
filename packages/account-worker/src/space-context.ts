@@ -6,6 +6,7 @@ import {
   appendRubricJudgmentInputSchema,
   attachRequirementEvidenceInputSchema,
   changeGuideRevisionSummarySchema,
+  changeGuideStateSchema,
   changeGuideViewSchema,
   endJournalPhaseInputSchema,
   evidenceReferenceSchema,
@@ -40,6 +41,7 @@ import {
   type AppendRubricJudgmentInput,
   type AttachRequirementEvidenceInput,
   type ChangeGuideRevisionSummary,
+  type ChangeGuideState,
   type ChangeGuideSection,
   type ChangeGuideView,
   type EndJournalPhaseInput,
@@ -72,7 +74,7 @@ import {
   type WorkflowView,
 } from '@gitspace/protocol/inspector-contract';
 import { extractBlocks, mapBlockColours, validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
-import { BOARD_JOURNAL_ENTRIES } from '@gitspace/protocol-runtime';
+import { BOARD_JOURNAL_ENTRIES, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import type { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
@@ -162,6 +164,8 @@ interface GuideRow extends Record<string, SqlStorageValue> {
   captures_json: string | null;
   map_json: string | null;
   walkthrough_json: string | null;
+  state_version: number | null;
+  state_commits: string | null;
 }
 interface ReviewerStateRow extends Record<string, SqlStorageValue> {
   reviewer_id: string;
@@ -182,6 +186,8 @@ interface GuideRevisionRow extends Record<string, SqlStorageValue> {
   created_at: string;
   created_by: string;
   section_count: number;
+  state_version: number | null;
+  state_commits: string | null;
 }
 interface GuideReaderRow extends Record<string, SqlStorageValue> {
   revision: number;
@@ -511,7 +517,8 @@ export class SpaceContextDO extends BudgetedDurableObject {
     ).toArray().map((row) => this.journalRecord(identity, row));
   }
 
-  startJournalPhase(input: StartJournalPhaseInput): JournalEntryView {
+  /** `pin`: the workspace state the phase starts at, stored beside its snapshot (`state_json`); null without a cloud copy. */
+  startJournalPhase(input: StartJournalPhaseInput, pin: WorkspaceStatePin | null): JournalEntryView {
     const parsed = startJournalPhaseInputSchema.parse(withThemeColours(input));
     assertMarkdownBlocks([['intent', parsed.intent]]);
     const identity = this.requireIdentity(parsed);
@@ -533,12 +540,14 @@ export class SpaceContextDO extends BudgetedDurableObject {
         reverted: null,
         createdBy: parsed.createdBy,
       });
+      if (pin !== null) this.ctx.storage.sql.exec('UPDATE inspector_journal_entries SET state_json = ? WHERE entry_id = ?', JSON.stringify(pin), entry.id);
       this.bump();
       return entry;
     });
   }
 
-  endJournalPhase(input: EndJournalPhaseInput): JournalEntryView {
+  /** `pin`: the workspace state the phase ends at, as `startJournalPhase`'s. */
+  endJournalPhase(input: EndJournalPhaseInput, pin: WorkspaceStatePin | null): JournalEntryView {
     const parsed = endJournalPhaseInputSchema.parse(withThemeColours(input));
     assertMarkdownBlocks([['outcome', parsed.outcome]]);
     const identity = this.requireIdentity(parsed);
@@ -572,6 +581,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
         reverted: parsed.revert,
         createdBy: parsed.createdBy,
       });
+      if (pin !== null) this.ctx.storage.sql.exec('UPDATE inspector_journal_entries SET state_json = ? WHERE entry_id = ?', JSON.stringify(pin), entry.id);
       this.bump();
       return entry;
     });
@@ -637,7 +647,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
       readers.set(row.revision, (readers.get(row.revision) ?? new Set()).add(fold(row.reviewer_id)));
     }
     return this.ctx.storage.sql.exec<GuideRevisionRow>(
-      'SELECT r.revision, r.head_commit, r.base_ref, r.base_commit, r.title, r.created_at, r.created_by, (SELECT COUNT(*) FROM inspector_guide_sections s WHERE s.revision = r.revision) AS section_count FROM inspector_guide_revisions r ORDER BY r.revision DESC',
+      'SELECT r.revision, r.head_commit, r.base_ref, r.base_commit, r.title, r.created_at, r.created_by, (SELECT COUNT(*) FROM inspector_guide_sections s WHERE s.revision = r.revision) AS section_count, r.state_version, r.state_commits FROM inspector_guide_revisions r ORDER BY r.revision DESC',
     ).toArray().map((row) => changeGuideRevisionSummarySchema.parse({
       revision: row.revision,
       headCommit: row.head_commit,
@@ -648,16 +658,28 @@ export class SpaceContextDO extends BudgetedDurableObject {
       createdBy: row.created_by,
       sectionCount: row.section_count,
       readerIds: [...readers.get(row.revision) ?? []].sort(),
+      ...guideState(row),
     }));
   }
 
-  async putChangeGuide(input: PutChangeGuideInput): Promise<ChangeGuideView> {
+  /** `workspace`: the workspace state the guide is written at and the workspace's first repository, which the guide's
+   * commits are of; null in a workspace without a cloud copy, whose guide records no state. */
+  async putChangeGuide(input: PutChangeGuideInput, workspace: { firstRepoId: string; pin: WorkspaceStatePin } | null): Promise<ChangeGuideView> {
     const fold = await attributedPrincipals(this.env);
-    return this.writeChangeGuide(input, fold);
+    const { guide } = input;
+    const state = workspace === null ? null : {
+      version: workspace.pin.stateVersion,
+      repositories: Object.fromEntries(Object.entries(workspace.pin.repositories).map(([repoId, entry]) => [repoId, repoId === workspace.firstRepoId
+        ? { head: guide.headCommit, base: guide.baseCommit, baseRef: guide.baseRef }
+        : { head: entry.head, base: null, baseRef: null }])),
+    };
+    return this.writeChangeGuide(input, fold, state);
   }
 
-  private writeChangeGuide(input: PutChangeGuideInput, fold: (id: string) => string): ChangeGuideView {
+  /** `state`: the workspace state the revision records (`state_version`, `state_commits`). */
+  private writeChangeGuide(input: PutChangeGuideInput, fold: (id: string) => string, state: ChangeGuideState | null): ChangeGuideView {
     const parsed = putChangeGuideInputSchema.parse(withThemeColours(input));
+    const recorded = state === null ? null : changeGuideStateSchema.parse(state);
     const fields: MarkdownField[] = [['guide.intro', parsed.guide.intro]];
     const diagrams: MarkdownField[] = [];
     for (const [index, section] of parsed.guide.sections.entries()) {
@@ -680,10 +702,11 @@ export class SpaceContextDO extends BudgetedDurableObject {
       const revision = actual + 1;
       const timestamp = new Date().toISOString();
       this.ctx.storage.sql.exec(
-        'INSERT INTO inspector_guide_revisions (revision, head_commit, base_ref, base_commit, title, created_at, created_by, intro, captures_json, map_json, walkthrough_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO inspector_guide_revisions (revision, head_commit, base_ref, base_commit, title, created_at, created_by, intro, captures_json, map_json, walkthrough_json, state_version, state_commits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         revision, parsed.guide.headCommit, parsed.guide.baseRef, parsed.guide.baseCommit, parsed.guide.title, timestamp, parsed.guide.createdBy,
         parsed.guide.intro ?? null, parsed.guide.captures === undefined ? null : JSON.stringify(parsed.guide.captures), parsed.guide.map === undefined ? null : JSON.stringify(parsed.guide.map),
         parsed.guide.walkthrough === undefined ? null : JSON.stringify(parsed.guide.walkthrough),
+        recorded?.version ?? null, recorded === null ? null : JSON.stringify(recorded.repositories),
       );
       for (const [ordinal, section] of parsed.guide.sections.entries()) {
         this.ctx.storage.sql.exec('INSERT INTO inspector_guide_sections (revision, section_id, ordinal, value_json) VALUES (?, ?, ?, ?)', revision, section.id, ordinal, JSON.stringify(section));
@@ -723,9 +746,10 @@ export class SpaceContextDO extends BudgetedDurableObject {
     const current = this.readChangeGuide(this.requireIdentity(input), fold);
     if (!current) throw new InspectorStateError('Change Guide does not exist; put the whole guide first');
     this.assertRevision('change-guide', input.expectedRevision, current.revision);
-    const { projectId, spaceId, revision, reviewerStates, createdAt, baseCommit, ...guide } = current;
+    const { projectId, spaceId, revision, reviewerStates, createdAt, baseCommit, state, ...guide } = current;
     if (baseCommit === null) throw new InspectorStateError('This Change Guide predates recorded base commits; put the whole guide to edit it');
-    return this.writeChangeGuide({ projectId, spaceId, expectedRevision: revision, guide: { ...guide, baseCommit, sections: edit(current.sections), createdBy: input.createdBy } }, fold);
+    // An edited revision keeps the guide's commits, so it keeps the workspace state they were recorded at.
+    return this.writeChangeGuide({ projectId, spaceId, expectedRevision: revision, guide: { ...guide, baseCommit, sections: edit(current.sections), createdBy: input.createdBy } }, fold, state ?? null);
   }
 
   async markGuideSectionRead(input: MarkGuideSectionReadInput): Promise<ChangeGuideView> {
@@ -738,8 +762,8 @@ export class SpaceContextDO extends BudgetedDurableObject {
       if (section === 0) throw new InspectorStateError(`Guide section ${parsed.sectionId} does not exist at revision ${guide.revision}`);
       const timestamp = new Date().toISOString();
       this.ctx.storage.sql.exec(
-        "INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (?, ?, ?, 'pending', NULL, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET updated_at = excluded.updated_at",
-        guide.revision, guide.head_commit, parsed.reviewerId, timestamp,
+        "INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at, state_version, state_commits) VALUES (?, ?, ?, 'pending', NULL, ?, ?, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET updated_at = excluded.updated_at",
+        guide.revision, guide.head_commit, parsed.reviewerId, timestamp, guide.state_version, guide.state_commits,
       );
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (?, ?, ?, ?)', guide.revision, parsed.reviewerId, parsed.sectionId, timestamp);
       this.bump();
@@ -757,8 +781,8 @@ export class SpaceContextDO extends BudgetedDurableObject {
       const guide = this.requireGuideVersion(parsed.revision, parsed.headCommit);
       const timestamp = new Date().toISOString();
       this.ctx.storage.sql.exec(
-        'INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET head_commit = excluded.head_commit, decision = excluded.decision, note = excluded.note, updated_at = excluded.updated_at',
-        guide.revision, guide.head_commit, parsed.reviewerId, parsed.decision, parsed.note, timestamp,
+        'INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at, state_version, state_commits) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (revision, reviewer_id) DO UPDATE SET head_commit = excluded.head_commit, decision = excluded.decision, note = excluded.note, updated_at = excluded.updated_at, state_version = excluded.state_version, state_commits = excluded.state_commits',
+        guide.revision, guide.head_commit, parsed.reviewerId, parsed.decision, parsed.note, timestamp, guide.state_version, guide.state_commits,
       );
       const principal = fold(parsed.reviewerId);
       for (const { reviewer_id: other } of this.ctx.storage.sql.exec<GuideReaderRow>('SELECT revision, reviewer_id FROM inspector_guide_reviewer_state WHERE revision = ? AND reviewer_id <> ?', guide.revision, parsed.reviewerId).toArray()) {
@@ -807,6 +831,17 @@ export class SpaceContextDO extends BudgetedDurableObject {
     if (version < 5) this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(`
       ALTER TABLE inspector_guide_revisions ADD COLUMN walkthrough_json TEXT;
       INSERT INTO _inspector_schema_migrations (version, applied_at) VALUES (5, datetime('now'));
+    `));
+    // Journal phases, guide revisions and reviewer states record the workspace state they were written at: a phase its
+    // `WorkspaceStatePin`, a guide its version and per-repository commits (`ChangeGuideState['repositories']`). Rows
+    // written earlier, and in workspaces without a cloud copy, have none.
+    if (version < 6) this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(`
+      ALTER TABLE inspector_journal_entries ADD COLUMN state_json TEXT;
+      ALTER TABLE inspector_guide_revisions ADD COLUMN state_version INTEGER;
+      ALTER TABLE inspector_guide_revisions ADD COLUMN state_commits TEXT;
+      ALTER TABLE inspector_guide_reviewer_state ADD COLUMN state_version INTEGER;
+      ALTER TABLE inspector_guide_reviewer_state ADD COLUMN state_commits TEXT;
+      INSERT INTO _inspector_schema_migrations (version, applied_at) VALUES (6, datetime('now'));
     `));
   }
 
@@ -1192,6 +1227,7 @@ export class SpaceContextDO extends BudgetedDurableObject {
       ...(guide.captures_json === null ? {} : { captures: JSON.parse(guide.captures_json) }),
       ...(guide.map_json === null ? {} : { map: JSON.parse(guide.map_json) }),
       ...(guide.walkthrough_json === null ? {} : { walkthrough: JSON.parse(guide.walkthrough_json) }),
+      ...guideState(guide),
     });
   }
 
@@ -1233,11 +1269,18 @@ export class SpaceContextDO extends BudgetedDurableObject {
 
 /** Every column of a journal row, in `JournalRow` order. */
 const JOURNAL_COLUMNS = 'sequence, entry_id, kind, phase_run_id, phase, title, body, outcome, decisions_json, surprises_json, evidence_json, snapshot_json, delta_json, reverted_json, created_at, created_by, citations_json, section_id, supersedes';
-/** Every column of a guide revision row, in `GuideRow` order. */
-const GUIDE_COLUMNS = 'revision, head_commit, base_ref, base_commit, title, created_at, created_by, intro, captures_json, map_json, walkthrough_json';
+/** Every column of a guide revision row, in `GuideRow` order. A worker before `state_version` and `state_commits` lists
+ * none of them, so it reads rows that have them unchanged. */
+const GUIDE_COLUMNS = 'revision, head_commit, base_ref, base_commit, title, created_at, created_by, intro, captures_json, map_json, walkthrough_json, state_version, state_commits';
 const requirementAcceptanceSchema = goalRequirementSchema.pick({ acceptedBy: true, acceptedAt: true }).required();
 /** A requirement whose acceptance a person recorded and that is no longer accepted. */
 const REOPENED_ACCEPTANCE = JSON.stringify({ acceptedBy: null, acceptedAt: null });
+
+/** A guide revision's recorded workspace state as its view's `state`; nothing for a revision that recorded none. */
+function guideState(row: { state_version: number | null; state_commits: string | null }): { state?: ChangeGuideState } {
+  if (row.state_version === null || row.state_commits === null) return {};
+  return { state: changeGuideStateSchema.parse({ version: row.state_version, repositories: JSON.parse(row.state_commits) }) };
+}
 
 /** A write's input with the literal colours of the blocks in its strings as theme colours (`mapBlockColours`), as its
  * Markdown fields are stored. */

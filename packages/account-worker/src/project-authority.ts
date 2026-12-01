@@ -282,6 +282,17 @@ interface ProjectEventRow extends Record<string, SqlStorageValue> {
   created_at: string;
 }
 
+interface GuideShareRow extends Record<string, SqlStorageValue> {
+  record_json: string;
+  state_json: string | null;
+}
+
+/** A stored share with its guide's workspace state, which `guide_share_states` keeps apart from its record. */
+function guideShareOf(row: GuideShareRow): GuideShareRecord {
+  const record = guideShareRecordSchema.parse(JSON.parse(row.record_json));
+  return row.state_json === null ? record : guideShareRecordSchema.parse({ ...record, guide: { ...record.guide, state: JSON.parse(row.state_json) } });
+}
+
 interface ProjectMcpGrantRow extends Record<string, SqlStorageValue> {
   project_id: string;
   connection_id: string;
@@ -1278,6 +1289,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           record_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS guide_shares_workspace ON guide_shares(workspace_id);
+        CREATE TABLE IF NOT EXISTS guide_share_states(token TEXT PRIMARY KEY, state_json TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS artifact_shares_path ON artifact_shares(workspace_id,path);
         CREATE INDEX IF NOT EXISTS project_events_entity ON project_events(entity,offset);
         CREATE INDEX IF NOT EXISTS operations_workspace_kind ON operations(workspace_id,kind,created_at);
@@ -2412,29 +2424,33 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     });
   }
 
+  /** A shared guide's workspace state is kept in `guide_share_states`, out of the strict `record_json` older workers
+   * parse, and joined back on reads. */
   createGuideShare(record: GuideShareRecord): GuideShareRecord {
     const parsed = guideShareRecordSchema.parse(record);
     if (parsed.expiresAt !== null && Date.parse(parsed.expiresAt) <= Date.now()) throw new Error('Choose an expiry in the future');
-    const json = JSON.stringify(parsed);
+    const { state, ...guide } = parsed.guide;
+    const json = JSON.stringify({ ...parsed, guide });
     if (json.length > GUIDE_SHARE_MAX_BYTES) throw new Error('This Change Guide is too large to share');
     return this.commit('guide-share', parsed.workspaceId, () => {
       this.ctx.storage.sql.exec('INSERT INTO guide_shares VALUES(?,?,?,?,?)', parsed.token, parsed.workspaceId, parsed.expiresAt, null, json);
+      if (state) this.ctx.storage.sql.exec('INSERT INTO guide_share_states(token,state_json) VALUES(?,?)', parsed.token, JSON.stringify(state));
       return parsed;
     });
   }
 
   getGuideShare(token: string): GuideShareRecord | null {
-    const row = this.ctx.storage.sql.exec<{ record_json: string }>(
-      'SELECT record_json FROM guide_shares WHERE token=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)', token, new Date().toISOString(),
+    const row = this.ctx.storage.sql.exec<GuideShareRow>(
+      'SELECT g.record_json,s.state_json FROM guide_shares g LEFT JOIN guide_share_states s ON s.token=g.token WHERE g.token=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?)', token, new Date().toISOString(),
     ).toArray()[0];
-    return row ? guideShareRecordSchema.parse(JSON.parse(row.record_json)) : null;
+    return row ? guideShareOf(row) : null;
   }
 
   listGuideShares(workspaceId: string): GuideShareRecord[] {
-    return this.ctx.storage.sql.exec<{ record_json: string }>(
-      'SELECT record_json FROM guide_shares WHERE workspace_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) ORDER BY rowid',
+    return this.ctx.storage.sql.exec<GuideShareRow>(
+      'SELECT g.record_json,s.state_json FROM guide_shares g LEFT JOIN guide_share_states s ON s.token=g.token WHERE g.workspace_id=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?) ORDER BY g.rowid',
       workspaceId, new Date().toISOString(),
-    ).toArray().map((row) => guideShareRecordSchema.parse(JSON.parse(row.record_json)));
+    ).toArray().map(guideShareOf);
   }
 
   revokeGuideShare(token: string, workspaceId: string): boolean {

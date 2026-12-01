@@ -607,6 +607,26 @@ test('read, write and edit of an absolute /tmp path run on the attached machine;
   });
 });
 
+test('a dispatched bash saves the workspace state version and every repository\'s entry it was pinned at', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-pin:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, invoke, identity } = await ownerFixture(ctx);
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
+    try {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'pin-cache', machineId: 'pin-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+      // A cloud write moves the workspace past its first version before the machine call.
+      expect((await invoke('write', { path: 'hello.txt', content: 'pinned' })).status).toBe('completed');
+      const state = await runtime.cloudFiles.state();
+      expect(state.version).toBeGreaterThan(0);
+      expect((await invoke('bash', { command: 'pwd' })).status).toBe('completed');
+      const [dispatch] = machine.mock.calls.map(([sent]) => sent);
+      if (!dispatch) throw new Error('bash was not dispatched');
+      const row = ctx.storage.sql.exec<{ state_json: string | null }>('SELECT state_json FROM runtime_host_dispatch WHERE id=?', dispatch.attemptId).one();
+      expect(JSON.parse(row.state_json ?? 'null')).toEqual({ stateVersion: state.version, repositories: state.repositories });
+    } finally { machine.mockRestore(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
 test('a process watch\'s stop tries keep no envelope a day past their deadline, while the start the watch controls the process through stays', async () => {
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const { runtime, services, root, identity } = await ownerFixture(ctx);

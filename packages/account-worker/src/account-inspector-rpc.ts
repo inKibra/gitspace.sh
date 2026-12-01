@@ -320,10 +320,13 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'Inspector appendJudgment', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** The workspace state a journal phase or guide records; null without a cloud copy. */
+  const workspaceStatePin = (identity: { projectId: string; spaceId: string }) =>
+    accountObject(env.SPACE_AUTHORITY, `${userId}:${identity.spaceId}`).runtimeWorkspaceStatePin({ projectId: identity.projectId, workspaceId: identity.spaceId });
   const startPhase = server.implement(inspectorStartJournalPhaseContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const value = await source.context.startJournalPhase({ ...input.input, ...source.identity });
+      const value = await source.context.startJournalPhase({ ...input.input, ...source.identity }, (await workspaceStatePin(source.identity))?.pin ?? null);
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: value.id, revision: value.sequence, operation: 'created', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -337,7 +340,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   const endPhase = server.implement(inspectorEndJournalPhaseContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
-      const value = await source.context.endJournalPhase({ ...input.input, ...source.identity });
+      const value = await source.context.endJournalPhase({ ...input.input, ...source.identity }, (await workspaceStatePin(source.identity))?.pin ?? null);
       await source.authority.appendEvent({ scope: 'workspace', entity: 'journal', entityId: value.id, revision: value.sequence, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -367,7 +370,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
       await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`).runtimeEnsureGuideCommits({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, { baseCommit: input.input.guide.baseCommit, headCommit: input.input.guide.headCommit });
-      const value = await source.context.putChangeGuide({ ...input.input, ...source.identity });
+      const value = await source.context.putChangeGuide({ ...input.input, ...source.identity }, await workspaceStatePin(source.identity));
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {

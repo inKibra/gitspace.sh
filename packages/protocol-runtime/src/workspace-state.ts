@@ -18,3 +18,11 @@ export const WorkspaceStateSchema = z.object({
   repositories: z.record(z.string(), WorkspaceRepositoryStateSchema),
 });
 export type WorkspaceState = z.infer<typeof WorkspaceStateSchema>;
+
+/** What a pinned run, check or journal phase records of the workspace state: its version and every repository's entry
+ * at that version, conflicts included, so the pin reads without the state history. */
+export const WorkspaceStatePinSchema = z.object({
+  stateVersion: WorkspaceStateSchema.shape.version,
+  repositories: WorkspaceStateSchema.shape.repositories,
+});
+export type WorkspaceStatePin = z.infer<typeof WorkspaceStatePinSchema>;

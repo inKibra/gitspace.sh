@@ -18,7 +18,7 @@ import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, readCurrentCheckpoint, readRuntimeLfsRoots, reconcileRuntimeLfsSources, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
-import { questionState, type RuntimeSecureFillResult } from '@gitspace/protocol-runtime';
+import { questionState, type RuntimeSecureFillResult, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -631,6 +631,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async hasCloudRuntime(): Promise<boolean> {
     return await this.ctx.storage.get('runtime.identity') !== undefined || await readCurrentCheckpoint(this.ctx.storage) !== null;
   }
+  /** The workspace state a pin records now, and the workspace's first repository, whose commits a pin's legacy fields
+   * hold; null in a workspace without a cloud copy. */
+  async runtimeWorkspaceStatePin(raw: unknown): Promise<{ firstRepoId: string; pin: WorkspaceStatePin } | null> {
+    if (!await this.hasCloudRuntime()) return null;
+    const [first] = workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+    if (!first) return null;
+    const state = await (await this.getRuntime(raw)).cloudFiles.state();
+    return { firstRepoId: first.repoId, pin: { stateVersion: state.version, repositories: state.repositories } };
+  }
   /** A workspace leaving active use: its working conversations stop, every live attachment is asked to drain and detach,
    * and its Chrome groups end. Draining is recorded here; a machine finishes it when it next reports, or its lease
    * expires. Never opens a runtime that has no state. */
@@ -976,7 +985,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}`;
     if (this.environment.derivedFrom() === source(stored)) return stored;
     const state = await refreshCloudEnvironment({ code: new ArtifactsCodeStore(this.env.ARTIFACTS), environment: this, identity, checkpoint });
-    this.environment.markDerived(source(state));
+    this.environment.markDerived(source(state), (await (await this.getRuntime(identity)).cloudFiles.state()).version);
     return state;
   }
   /** Re-derives the browser origins the workspace's committed HEAD declares; `commit` is the HEAD they were read at,
@@ -1008,7 +1017,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async mutateLifecycleState(raw: unknown, input: LifecycleMutation, actor: LifecycleActor): Promise<{ status: 'ok'; state: LifecycleState } | { status: 'error'; failure: EnvironmentFailure }> {
     const { identity, project } = await this.environmentReady(raw);
     try {
-      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared());
+      // A claimed run records the workspace state it runs at.
+      const pin = input.op === 'claim' ? (await this.runtimeWorkspaceStatePin(identity))?.pin ?? null : null;
+      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared(), pin);
       if (result.shared) await project.applyEnvironmentShared(result.shared);
       const state = result.state;
       // A claim ends a run only by skipping it: the workspace's resources were already destroyed.

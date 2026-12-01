@@ -799,7 +799,7 @@ describe('GitHub App', () => {
         headCommit: head, baseRef: 'origin/staging', baseCommit: base, title: 'Pantry search', createdBy: 'narrator',
         sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', exhibits: [{ path: 'src/search.ts', blobId: null, note: '', slowRead: false }], requirementIds: [] }],
         walkthrough: tour,
-      } });
+      } }, null);
       return { ...await createGuideShare(env, source, null), base, head, workspaceId, source };
     };
     const read = (url: string, cookie?: string) => SELF.fetch(`${env.ACCOUNT_URL}/v1${url}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
