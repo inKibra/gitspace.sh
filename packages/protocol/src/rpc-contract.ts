@@ -91,7 +91,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
-import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubProjectAccessCodec, GitHubStateCodec } from './github.js';
+import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubProjectAccessCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1321,6 +1321,14 @@ export const githubProjectAccessContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string }))
   .output(GitHubProjectAccessCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Each of a project's repositories with whether the cloud reads it, in `github.projectAccess`'s terms. */
+export const githubRepositoryAccessContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.array(GitHubRepositoryReachCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
@@ -2850,6 +2858,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     removed: { clear: githubRemovedClearContract },
     person: { set: githubPersonSetContract },
     projectAccess: githubProjectAccessContract,
+    repositoryAccess: githubRepositoryAccessContract,
   },
   mcp: {
     connections: {

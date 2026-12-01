@@ -43,6 +43,7 @@ const BUILT: readonly BlockedProjectAccess[] = [
   { state: 'not-selected', repository: `${ORG}/${REPO}`, organization: ORG, appName: APP, installation: { id: 7, account: { login: ORG, kind: 'organization' }, repositorySelection: 'selected', repositories: [`${ORG}/meadowlark-site`, `${ORG}/field-notes`], permissions: {}, installedAt: hoursAgo(3), projects: [] }, bridge: null, branches: ['main'], awaitsCopy: false },
   { state: 'needs-app', repository: `${ORG}/${REPO}`, organization: ORG, appName: null, bridge: null, branches: ['main'], awaitsCopy: true },
   { state: 'awaits-copy', origin: 'https://git.example.org/harbor/portal-assets.git' },
+  { state: 'needs-machine', origin: 'git@git.example.org:harbor/portal-tools.git', bridge: null, branches: ['main'], awaitsCopy: true },
 ];
 /** Two online machines; a copy fails the way a machine without SSH access to the repository fails. */
 const MOCK_COPY: MachineCopyProps = {

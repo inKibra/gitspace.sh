@@ -1079,6 +1079,46 @@ describe('account routing of machine work', () => {
     expect(sent.map(({ procedures }) => procedures)).toEqual(['github.projectAccess', 'project.remote.branches', 'project.remote.refresh']);
     expect(Math.max(...sent.map(({ bytes }) => bytes))).toBeLessThan(4_096);
   });
+
+  it('lists the one repository of a project with an SSH origin, which its bridge machine checks', async () => {
+    const { fixture } = await fleet();
+    const origin = 'git@git.example.org:acme/vault.git';
+    const held = await inspectorWorkspace(fixture.userId, origin);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(false);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'projectImported').mockResolvedValue(false);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockResolvedValue(null);
+    const client = inspectorClient(fixture);
+    const listed = await client.github.repositoryAccess({ projectId: held.projectId });
+    if (listed.status === 'error') throw listed.error;
+    expect(listed.value).toEqual([{ id: 'origin', url: origin, access: { state: 'needs-machine', origin, bridge: null, branches: ['main', 'review'], awaitsCopy: false } }]);
+
+    const base = RuntimeIdentitySchema.parse({ projectId: held.projectId, workspaceId: held.projectId });
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${held.projectId}`), async (_instance: SpaceAuthorityDO, state) => {
+      await state.storage.put('runtime.identity', base);
+      const attachments = new AttachmentStore(state.storage, { seal: async () => 'sealed', open: async () => 'secret', dispatch: async () => { throw new Error('No dispatch in origin checks'); } });
+      await attachments.attach(RuntimeAttachInputSchema.parse({ ...base, machineId: 'machine-a', generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    const bridged = await client.github.repositoryAccess({ projectId: held.projectId });
+    if (bridged.status === 'error') throw bridged.error;
+    expect(bridged.value).toMatchObject([{ id: 'origin', url: origin, access: { state: 'needs-machine', bridge: { machineId: 'machine-a', online: true }, branches: ['main', 'review'] } }]);
+    const access = await client.github.projectAccess({ projectId: held.projectId });
+    if (access.status === 'error') throw access.error;
+    expect(access.value).toEqual(bridged.value[0]?.access);
+
+    // The cloud never reads the SSH origin; Check origin goes through the bridge, which reads the named branches.
+    expect(await client.project.remote.refresh({ projectId: held.projectId })).toMatchObject({ status: 'error' });
+    const head = 'a'.repeat(40);
+    const server = serverRpc.context<GitSpaceRpcContext>();
+    const machineA = createFetchHandler({
+      router: server.router({ project: { remote: { branches: server.implement(projectOriginBranchesContract).handler(async ({ input }) => ok(input.branches.filter((branch) => branch === 'main').map((branch) => ({ branch, commit: head })))) } } }),
+      contractVersion: contractDigest(gitspaceContract), endpoint: '/rpc', createContext: () => ({}),
+    });
+    network.use(http.post('https://machine-a.test/rpc', async ({ request }) => machineA(new Request(request.url, { method: 'POST', headers: request.headers, body: await request.arrayBuffer() }))));
+    const read = await client.project.remote.branches({ projectId: held.projectId, machineId: 'machine-a', branches: ['main', 'review'] });
+    if (read.status === 'error') throw read.error;
+    expect(await client.project.remote.refresh({ projectId: held.projectId, branches: read.value })).toMatchObject({ status: 'ok' });
+    expect((await held.authority.getProject())?.remote).toMatchObject({ head });
+  });
 });
 
 describe('cloud projects and workspace relations with no machines', () => {

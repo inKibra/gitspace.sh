@@ -12,8 +12,11 @@ import { useToasts, type Toast } from './toasts.js';
 
 /** A project's repository access while its agent cannot read it. */
 export type BlockedProjectAccess = Exclude<GitHubProjectAccess, { state: 'ready' }>;
+/** Access the project's bridge reads through: an SSH origin off GitHub, or a private GitHub repository the App does not
+ * cover. */
+export type BridgedProjectAccess = Exclude<BlockedProjectAccess, { state: 'awaits-copy' }>;
 /** Blocked access to a private GitHub repository the App does not cover. */
-export type GitHubBlockedAccess = Exclude<BlockedProjectAccess, { state: 'awaits-copy' }>;
+export type GitHubBlockedAccess = Exclude<BridgedProjectAccess, { state: 'needs-machine' }>;
 
 const INSTALL_INTENT_KEY = 'gitspace.github.install';
 /** An install started longer ago than this is not the one GitHub just returned from. */
@@ -173,14 +176,32 @@ function MachineCopy({ target, lead, alternative, machines, onCopy }: MachineCop
  * The project page's card while its agent cannot read its repository and no machine bridges it. For a private GitHub
  * repository it offers both ways in, installing the account's App or a machine that can read the repository, and tracks
  * an App install; the machine copies the repository in while the cloud's import was refused (`awaitsCopy`), and is
- * attached to bridge an existing cloud copy otherwise. Any other repository whose import was refused offers the copy
- * only. `onInstall` resolves to the App's install page with the repository's owner chosen; `onAttachMachine` opens the
- * project's Environment.
+ * attached to bridge an existing cloud copy otherwise. An SSH origin off GitHub is walled only while it waits for its
+ * copy, and any repository whose import was refused offers the copy only. `onInstall` resolves to the App's install page
+ * with the repository's owner chosen; `onAttachMachine` opens the project's Environment.
  */
 export function RepositoryAccessCard({ access, copy, onInstall, onOpenSettings, onAttachMachine }: { access: BlockedProjectAccess; copy: MachineCopyProps; onInstall(): Promise<string>; onOpenSettings(): void; onAttachMachine(): void }): ReactElement {
   return access.state === 'awaits-copy'
     ? <OriginCopyCard origin={access.origin} copy={copy} />
-    : <GitHubAccessCard access={access} copy={copy} onInstall={onInstall} onOpenSettings={onOpenSettings} onAttachMachine={onAttachMachine} />;
+    : access.state === 'needs-machine'
+      ? <MachineOriginCard origin={access.origin} copy={copy} />
+      : <GitHubAccessCard access={access} copy={copy} onInstall={onInstall} onOpenSettings={onOpenSettings} onAttachMachine={onAttachMachine} />;
+}
+
+/** An SSH origin off GitHub waiting for its copy: one of the person's machines copies it in with the account SSH key. */
+function MachineOriginCard({ origin, copy }: { origin: string; copy: MachineCopyProps }): ReactElement {
+  const shape = useShape();
+  return <section aria-label="Repository access" className={`flex w-full max-w-[560px] flex-col gap-4 border border-border bg-card p-5 ${shape.container}`}>
+    <div className="flex items-start justify-between gap-3">
+      <span className="min-w-0 font-mono text-caption text-muted-foreground [overflow-wrap:anywhere]">{origin}</span>
+      <Badge variant="dot" size="compact" color="gray">Needs a machine</Badge>
+    </div>
+    <div className="flex flex-col gap-1.5">
+      <h2 className="text-subtitle font-semibold text-foreground">Copy this repository in through one of your machines</h2>
+      <p className="text-body text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with your account SSH key. This project's agent and workspaces start once a machine copies it in.</p>
+    </div>
+    <MachineCopy target={origin} lead="Copy through a machine" alternative="Choose another machine that can read it." {...copy} />
+  </section>;
 }
 
 /** A repository the cloud reads but could not import (private outside GitHub, larger than the import limit, or too large
@@ -270,15 +291,19 @@ function GitHubAccessCard({ access, copy, onInstall, onOpenSettings, onAttachMac
 }
 
 /**
- * The project page's toast while a machine bridges its private repository to GitHub in place of the App: which machine
- * syncs (or that sync is paused while it is offline), and what the App would add, with the next step towards it.
+ * The project page's toast while a machine bridges its repository. For a private GitHub repository, in place of the App:
+ * which machine syncs (or that sync is paused while it is offline), and what the App would add, with the next step
+ * towards it. For an SSH origin off GitHub, only that sync is paused while the machine is offline.
  */
-export function useRepositoryBridgeToasts(bridged: { access: GitHubBlockedAccess; bridge: GitHubProjectBridge } | null, onInstall: () => Promise<string>, onOpenSettings: () => void): void {
+export function useRepositoryBridgeToasts(bridged: { access: BridgedProjectAccess; bridge: GitHubProjectBridge } | null, onInstall: () => Promise<string>, onOpenSettings: () => void): void {
   const { installing, error, install } = useInstall(onInstall);
   const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
   const bridgeToast = ((): Toast | null => {
     if (!bridged) return null;
     const { access, bridge } = bridged;
+    if (access.state === 'needs-machine') {
+      return bridge.online ? null : { key: `repository-bridge:${access.origin}:${bridge.label}:offline`, tone: 'warning', persistent: true, message: `Origin sync paused: ${bridge.label} is offline.` };
+    }
     const { repository, organization } = access;
     const name = repository.slice(repository.indexOf('/') + 1);
     const adds = 'for pull requests, checks, automations and syncing without a machine.';

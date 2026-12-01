@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { GitDiscoveryError, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
-import { originAccess, OriginNeedsMachineError } from './origin-access.js';
+import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError } from './origin-access.js';
 
 /**
  * Reads the origin's branches now, as a push webhook would report them: the project's base branch and every workspace
@@ -11,8 +11,7 @@ import { originAccess, OriginNeedsMachineError } from './origin-access.js';
 export async function readOriginHeads(env: Env, project: CloudProjectSummary, workspaces: CloudWorkspaceDefinition[]): Promise<Array<{ branch: string; head: string | null }>> {
   if (project.repositoryReference === null) return [];
   const access = await originAccess(env, project.repositoryReference);
-  // Only a machine holding the account SSH key reaches an SSH origin off GitHub.
-  if (!/^https?:\/\//iu.test(access.remote)) throw new OriginNeedsMachineError(project.repositoryReference);
+  if (!CLOUD_READ_REMOTE.test(access.remote)) throw new OriginNeedsMachineError(project.repositoryReference);
   const credentials = access.kind === 'github-app' ? await access.auth('read') : null;
   const refs = await readAdvertisedRefs({ remote: access.remote, auth: credentials, refPrefix: 'refs/heads/' }).catch((error: unknown) => {
     if (error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public') throw new OriginNeedsMachineError(project.repositoryReference ?? access.remote);

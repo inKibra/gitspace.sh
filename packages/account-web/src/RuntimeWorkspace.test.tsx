@@ -232,6 +232,18 @@ it('walls off a project no machine bridges with a card whose machine button open
   expect(inspectEnvironment).toHaveBeenCalledTimes(1);
 });
 
+it('shows the conversation of an SSH project that has its copy and no machine, and walls it only while the copy is missing', async () => {
+  const origin = 'git@git.example.org:octo-labs/portal.git';
+  mocks.access = { state: 'needs-machine', origin, bridge: null, branches: ['main'], awaitsCopy: false };
+  await act(async () => { renderProject(); });
+  expect(mocks.shell?.access).toBeUndefined();
+  expect(container.querySelector('[aria-label="Repository access"]')).toBeNull();
+  mocks.access = { state: 'needs-machine', origin, bridge: null, branches: ['main'], awaitsCopy: true };
+  await act(async () => { renderProject(); });
+  expect(mocks.shell?.access?.notice).toBe(`The project agent starts once GitSpace can read ${origin}.`);
+  expect(container.querySelector('[aria-label="Repository access"]')).not.toBeNull();
+});
+
 it('copies a refused repository in through the chosen online machine, then attaches it to the project', async () => {
   mocks.access = { ...needsApp, bridge: { machineId: 'machine-old', label: 'old-laptop', online: false }, awaitsCopy: true };
   const machine = (id: string, label: string, state: 'online' | 'offline'): InspectorView['machines'][number] => ({ id, label, state, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null, rpcEndpoint: null });

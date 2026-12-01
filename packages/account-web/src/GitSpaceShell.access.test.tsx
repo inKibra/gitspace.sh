@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GitHubProjectBridge } from '@gitspace/protocol/github';
 import { verticalSliceFixture } from './App.js';
-import { RepositoryAccessCard, useRepositoryBridgeToasts, type GitHubBlockedAccess } from './GitHubAccess.js';
+import { RepositoryAccessCard, useRepositoryBridgeToasts, type BridgedProjectAccess, type GitHubBlockedAccess } from './GitHubAccess.js';
 import { GitSpaceShell, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { Toasts } from './toasts.js';
 
@@ -36,13 +36,13 @@ afterEach(async () => {
   if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
 });
 
-function Bridge({ access, bridge }: { access: GitHubBlockedAccess; bridge: GitHubProjectBridge | null }) {
+function Bridge({ access, bridge }: { access: BridgedProjectAccess; bridge: GitHubProjectBridge | null }) {
   useRepositoryBridgeToasts(bridge ? { access, bridge } : null, async () => '#', () => undefined);
   return null;
 }
 
 /** The project page with the bridge toast, as RuntimeWorkspace reports it; returns the toast. */
-async function renderBridged(access: GitHubBlockedAccess, bridge: GitHubProjectBridge | null) {
+async function renderBridged(access: BridgedProjectAccess, bridge: GitHubProjectBridge | null) {
   await act(() => root.render(<Toasts><Bridge access={access} bridge={bridge} /><GitSpaceShell {...verticalSliceFixture} onSend={async () => undefined} /></Toasts>));
   return container.querySelector<HTMLElement>('section[aria-label="Notifications"] [data-tone]');
 }
@@ -127,6 +127,19 @@ it('keeps the create-your-App path on an unbridged project with no App, and stil
   await act(() => root.render(<RepositoryAccessCard access={noApp} copy={noCopy} onInstall={async () => '#'} onOpenSettings={() => undefined} onAttachMachine={() => undefined} />));
   expect(container.textContent).toContain('Create your GitHub App first, or use one of your machines');
   expect(buttons(container)).toEqual(expect.arrayContaining(['Open Settings → GitHub', 'Attach a machine']));
+});
+
+it('copies an SSH origin off GitHub in through a machine, and warns only while its bridge is offline', async () => {
+  const sshOrigin: BridgedProjectAccess = { state: 'needs-machine', origin: 'git@git.example.org:octo-labs/portal.git', bridge: null, branches: ['main'], awaitsCopy: true };
+  await act(() => root.render(<RepositoryAccessCard access={sshOrigin} copy={noCopy} onInstall={async () => '#'} onOpenSettings={() => undefined} onAttachMachine={() => undefined} />));
+  expect(container.textContent).toContain('git@git.example.org:octo-labs/portal.git');
+  expect(container.textContent).toContain('GitSpace reads an SSH origin only through one of your machines, with your account SSH key.');
+  expect(buttons(container)).toContain('Copy through studio-mac');
+  expect(buttons(container).some((label) => label.startsWith('Install') || label === 'Attach a machine')).toBe(false);
+
+  expect(await renderBridged(sshOrigin, online)).toBeNull();
+  expect(container.textContent).toContain(transcriptText);
+  expect((await renderBridged(sshOrigin, { ...online, online: false }))?.textContent).toContain('Origin sync paused: studio-mac is offline.');
 });
 
 function button(label: string): HTMLButtonElement {

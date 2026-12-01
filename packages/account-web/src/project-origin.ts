@@ -9,8 +9,9 @@ const COPY_UNREACHABLE_MS = 3 * 60_000;
 
 /**
  * The machine that reads a project's origin for `action` and the project's branches it reads there, or null when the
- * cloud reads the origin itself. A private GitHub repository the App does not cover is read only by its bridge, the
- * machine attached to the project's base workspace; no bridge, or an offline one, is an error saying what is needed.
+ * cloud reads the origin itself. A private GitHub repository the App does not cover, or an SSH origin off GitHub, is
+ * read only by its bridge, the machine attached to the project's base workspace; no bridge, or an offline one, is an
+ * error saying what is needed.
  */
 async function originReader(projectId: string, action: string): Promise<{ machineId: string; branches: string[] } | null> {
   const access = await rpcClient.github.projectAccess({ projectId });
@@ -18,8 +19,12 @@ async function originReader(projectId: string, action: string): Promise<{ machin
   const blocked = access.value;
   if (blocked.state === 'ready' || blocked.state === 'awaits-copy') return null;
   const { bridge } = blocked;
-  if (bridge === null) throw new Error(`GitSpace can't read ${blocked.repository}: attach one of your machines to the project's base workspace to read it with the account SSH key, or install the GitHub App on ${blocked.organization}, then try again.`);
-  if (!bridge.online) throw new Error(`${action} reads ${blocked.repository} through ${bridge.label}, which is offline: bring ${bridge.label} online, then try again.`);
+  const target = blocked.state === 'needs-machine' ? blocked.origin : blocked.repository;
+  if (bridge === null) {
+    const fix = blocked.state === 'needs-machine' ? '' : `, or install the GitHub App on ${blocked.organization}`;
+    throw new Error(`GitSpace can't read ${target}: attach one of your machines to the project's base workspace to read it with the account SSH key${fix}, then try again.`);
+  }
+  if (!bridge.online) throw new Error(`${action} reads ${target} through ${bridge.label}, which is offline: bring ${bridge.label} online, then try again.`);
   return { machineId: bridge.machineId, branches: blocked.branches };
 }
 

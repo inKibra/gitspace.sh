@@ -131,6 +131,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'github.removed.clear': 'cloud',
   'github.person.set': 'cloud',
   'github.projectAccess': 'cloud',
+  'github.repositoryAccess': 'cloud',
   'mcp.grants.list': 'cloud',
   'mcp.grants.put': 'cloud',
   'mcp.grants.delete': 'cloud',

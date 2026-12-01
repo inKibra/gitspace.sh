@@ -2,6 +2,10 @@ import { accountObject } from './account-objects.js';
 import { githubRepositoryOf, type GitHubRepositoryAccess } from '@gitspace/protocol/github';
 import type { GitHttpAuth, OriginCredentials } from '@gitspace/runtime-workspace-do';
 
+/** The remotes the cloud reads itself: HTTP(S). Only a machine holding the account SSH key reads any other, such as an
+ * SSH remote off GitHub (`git@host:path`, `ssh://`). */
+export const CLOUD_READ_REMOTE = /^https?:\/\//iu;
+
 /** How the cloud reaches a project's origin. A repository an installation of the account's GitHub App covers is
  * reached only with an installation token for that repository; any other origin is read without credentials (a
  * private one then needs a machine holding the account SSH key). Never one path, then the other. `remote` is the

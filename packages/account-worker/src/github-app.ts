@@ -4,8 +4,9 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import {
   GITHUB_REMOVED_KEPT, GitHubAppOwnerSchema, GitHubLoginSchema, GitHubRepositoryNameSchema, GitHubStateSchema, githubRepositoryOf,
   type GitHubAppManifestForm, type GitHubAppOwner, type GitHubInstallationView, type GitHubInstallRequestView, type GitHubPerson, type GitHubProjectAccess,
-  type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryToken, type GitHubState,
+  type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryReach, type GitHubRepositoryToken, type GitHubState,
 } from '@gitspace/protocol/github';
+import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
@@ -15,6 +16,7 @@ import { completeGuideReaderSignIn } from './guide-shares.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
+import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -402,33 +404,52 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return this.state();
   }
 
-  /**
-   * Whether the cloud reads a project's repository itself. A repository not on GitHub, public, or covered by an
-   * installation is ready, unless the cloud's import was refused anyway (`awaits-copy`: private outside GitHub, or too
-   * large). A private one the App does not cover is read through the machine attached to the project's base workspace,
-   * its `bridge`, for the project's `branches` (`projectBranches`); the answer also says what stands in the way of the
-   * App: no install on its owner, a request an owner there has not answered, or an install that leaves this repository
-   * out, and whether the project's repository waits for a machine to copy it in (`awaitsCopy`).
-   */
+  /** Whether the cloud reads a project's repository itself: `repositoryAccess` of its first repository. */
   async projectAccess(projectId: string): Promise<GitHubProjectAccess> {
+    const { project, workspaces, bridge } = await this.accessContext(projectId);
+    return this.repositoryAccess(project, projectRepositories(project)[0], workspaces, bridge);
+  }
+
+  /** Each of a project's repositories (`projectRepositories`) with whether the cloud reads it (`repositoryAccess`). */
+  async projectRepositoryAccess(projectId: string): Promise<GitHubRepositoryReach[]> {
+    const { project, workspaces, bridge } = await this.accessContext(projectId);
+    return Promise.all(projectRepositories(project).map(async (repository) => ({ id: repository.id, url: repository.url, access: await this.repositoryAccess(project, repository, workspaces, bridge) })));
+  }
+
+  /** An active project with its workspaces and its bridge (`projectBridge`), the inputs of `repositoryAccess`. */
+  private async accessContext(projectId: string): Promise<{ project: CloudProjectSummary; workspaces: CloudWorkspaceDefinition[]; bridge: GitHubProjectBridge | null }> {
     const project = (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === projectId);
     if (!project) throw new Error(`Project ${projectId} was not found`);
-    const origin = project.repositoryReference;
+    const [workspaces, bridge] = await Promise.all([accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces(), this.projectBridge(projectId)]);
+    return { project, workspaces, bridge };
+  }
+
+  /**
+   * Whether the cloud reads one of a project's repositories itself. An HTTPS origin off GitHub, a public repository, or
+   * one an installation covers is ready, unless the cloud's import was refused anyway (`awaits-copy`: private outside
+   * GitHub, or too large). An SSH origin off GitHub is read only through the machine attached to the project's base
+   * workspace, its `bridge` (`needs-machine`); so is a private one the App does not cover, and the answer then also says
+   * what stands in the way of the App: no install on its owner, a request an owner there has not answered, or an install
+   * that leaves this repository out. Both name the branches the bridge reads (`projectBranches`) and whether the
+   * project's repository waits for a machine to copy it in (`awaitsCopy`).
+   */
+  private async repositoryAccess(project: CloudProjectSummary, repository: ProjectRepository, workspaces: CloudWorkspaceDefinition[], bridge: GitHubProjectBridge | null): Promise<GitHubProjectAccess> {
+    const origin = repository.url;
     if (origin === null) return { state: 'ready' };
-    const repository = githubRepositoryOf(origin);
-    const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(project.id, project.baseBranch);
-    if (repository === null || this.coverage(repository) !== null || await this.publicOnGitHub(repository)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
-    const organization = repository.slice(0, repository.indexOf('/'));
-    const [bridge, workspaces] = await Promise.all([this.projectBridge(projectId), accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()]);
-    const branches = projectBranches(project.baseBranch, workspaces);
+    const github = githubRepositoryOf(origin);
+    const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(project.id, repository.baseBranch);
+    const branches = projectBranches(repository.baseBranch, workspaces);
+    if (github === null && !CLOUD_READ_REMOTE.test(origin.trim())) return { state: 'needs-machine', origin, bridge, branches, awaitsCopy };
+    if (github === null || this.coverage(github) !== null || await this.publicOnGitHub(github)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
+    const organization = github.slice(0, github.indexOf('/'));
     const appName = this.app()?.name ?? null;
-    if (appName === null) return { state: 'needs-app', repository, organization, appName, bridge, branches, awaitsCopy };
+    if (appName === null) return { state: 'needs-app', repository: github, organization, appName, bridge, branches, awaitsCopy };
     const projects = await this.repositoryProjects();
     const request = this.requestViews(projects).find((candidate) => candidate.organization?.toLowerCase() === organization.toLowerCase());
-    if (request) return { state: 'requested', repository, organization, appName, request, bridge, branches, awaitsCopy };
+    if (request) return { state: 'requested', repository: github, organization, appName, request, bridge, branches, awaitsCopy };
     const installation = this.installationViews(projects).find((candidate) => candidate.account.login.toLowerCase() === organization.toLowerCase());
-    if (installation) return { state: 'not-selected', repository, organization, appName, installation, bridge, branches, awaitsCopy };
-    return { state: 'needs-app', repository, organization, appName, bridge, branches, awaitsCopy };
+    if (installation) return { state: 'not-selected', repository: github, organization, appName, installation, bridge, branches, awaitsCopy };
+    return { state: 'needs-app', repository: github, organization, appName, bridge, branches, awaitsCopy };
   }
 
   /** The machine a ref import or a checkout's origin fetch goes through: one attached (not detached) to the project's

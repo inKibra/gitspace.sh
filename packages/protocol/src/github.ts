@@ -150,19 +150,23 @@ export const GitHubProjectBridgeSchema = z.object({ machineId: z.string().min(1)
 export type GitHubProjectBridge = z.infer<typeof GitHubProjectBridgeSchema>;
 
 /** Whether the cloud reads a project's repository itself, and if not, what stands in the way of the App and which machine
- * bridges it meanwhile. A private GitHub repository the App does not cover is read through the machine attached to the
- * project's base workspace (`bridge`, null when none is); the App, named by `appName` (null before the account creates
- * one), adds pull requests, checks, GitHub-event automations and syncing with no machine. `awaitsCopy`: the cloud's
- * import was refused and the project's repository waits, empty, for one of the account's machines to copy the base
- * branch in (`project.seed`). `branches`: the project's base branch and its live workspaces' branches, the ones Check
- * origin through the bridge reads on the origin (`project.remote.branches`) and records (`project.remote.refresh`). */
+ * bridges it meanwhile. A private GitHub repository the App does not cover, or an SSH origin off GitHub, is read through
+ * the machine attached to the project's base workspace (`bridge`, null when none is); the App, named by `appName` (null
+ * before the account creates one), adds pull requests, checks, GitHub-event automations and syncing with no machine.
+ * `awaitsCopy`: the cloud's import was refused and the project's repository waits, empty, for one of the account's
+ * machines to copy the base branch in (`project.seed`). `branches`: the project's base branch and its live workspaces'
+ * branches, the ones Check origin through the bridge reads on the origin (`project.remote.branches`) and records
+ * (`project.remote.refresh`). */
 export const GitHubProjectAccessSchema = z.discriminatedUnion('state', [
-  /** Not on GitHub, public, or covered by an installation. */
+  /** An HTTPS origin off GitHub, public, or covered by an installation. */
   z.object({ state: z.literal('ready') }),
-  /** Not on GitHub, public, or covered by an installation, but the cloud's import of `origin` was refused (private outside
-   * GitHub, larger than the import limit, or too large to copy in the cloud): the project's repository waits for one of
-   * the account's machines to copy the base branch in. */
+  /** An HTTPS origin off GitHub, public, or covered by an installation, but the cloud's import of `origin` was refused
+   * (private outside GitHub, larger than the import limit, or too large to copy in the cloud): the project's repository
+   * waits for one of the account's machines to copy the base branch in. */
   z.object({ state: z.literal('awaits-copy'), origin: z.string().min(1) }),
+  /** An SSH origin off GitHub (`git@host:path`, `ssh://`): the cloud reads only HTTPS, so only a machine with the account
+   * SSH key reads it, the `bridge`. */
+  z.object({ state: z.literal('needs-machine'), origin: z.string().min(1), bridge: GitHubProjectBridgeSchema.nullable(), branches: z.array(z.string()), awaitsCopy: z.boolean() }),
   /** Private, and the App is not installed on its owner. */
   z.object({ state: z.literal('needs-app'), repository: GitHubRepositoryNameSchema, organization: GitHubLoginSchema, appName: z.string().nullable(), bridge: GitHubProjectBridgeSchema.nullable(), branches: z.array(z.string()), awaitsCopy: z.boolean() }),
   /** Private, and an install on its owner waits for an organization owner. */
@@ -171,12 +175,16 @@ export const GitHubProjectAccessSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('not-selected'), repository: GitHubRepositoryNameSchema, organization: GitHubLoginSchema, appName: z.string(), installation: GitHubInstallationViewSchema, bridge: GitHubProjectBridgeSchema.nullable(), branches: z.array(z.string()), awaitsCopy: z.boolean() }),
 ]);
 export type GitHubProjectAccess = z.infer<typeof GitHubProjectAccessSchema>;
+/** One of a project's repositories (`projectRepositories`) and whether the cloud reads it. `url` null: no origin. */
+export const GitHubRepositoryReachSchema = z.object({ id: z.string().min(1), url: z.string().min(1).nullable(), access: GitHubProjectAccessSchema });
+export type GitHubRepositoryReach = z.infer<typeof GitHubRepositoryReachSchema>;
 
 /** A browser form POST to GitHub: `action` with one hidden field `manifest`. */
 export const GitHubAppManifestFormSchema = z.object({ action: z.string().url(), manifest: z.string().min(2).max(16_384) });
 export type GitHubAppManifestForm = z.infer<typeof GitHubAppManifestFormSchema>;
 
 export const GitHubStateCodec = wire.serializable((value): value is GitHubState => GitHubStateSchema.safeParse(value).success, { id: 'gitspace/github-state/v3', jsonSchema: GitHubStateSchema });
-export const GitHubProjectAccessCodec = wire.serializable((value): value is GitHubProjectAccess => GitHubProjectAccessSchema.safeParse(value).success, { id: 'gitspace/github-project-access/v4', jsonSchema: GitHubProjectAccessSchema });
+export const GitHubProjectAccessCodec = wire.serializable((value): value is GitHubProjectAccess => GitHubProjectAccessSchema.safeParse(value).success, { id: 'gitspace/github-project-access/v5', jsonSchema: GitHubProjectAccessSchema });
+export const GitHubRepositoryReachCodec = wire.serializable((value): value is GitHubRepositoryReach => GitHubRepositoryReachSchema.safeParse(value).success, { id: 'gitspace/github-repository-reach/v1', jsonSchema: GitHubRepositoryReachSchema });
 export const GitHubAppOwnerCodec = wire.serializable((value): value is GitHubAppOwner => GitHubAppOwnerSchema.safeParse(value).success, { id: 'gitspace/github-app-owner/v1', jsonSchema: GitHubAppOwnerSchema });
 export const GitHubAppManifestFormCodec = wire.serializable((value): value is GitHubAppManifestForm => GitHubAppManifestFormSchema.safeParse(value).success, { id: 'gitspace/github-app-manifest-form/v1', jsonSchema: GitHubAppManifestFormSchema });

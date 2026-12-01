@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
+import type { GitHubProjectAccess } from '@gitspace/protocol/github';
 import { RuntimeAttachInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { readInspectorContext } from '../src/account-inspector-data.js';
@@ -357,6 +358,56 @@ describe('GitHub App', () => {
     // A detached checkout bridges nothing.
     await attachments(async store => store.remove(RuntimeMachineIdSchema.parse('desktop')));
     expect(await github().projectAccess(app.id)).toEqual({ ...needsApp, bridge: null });
+  });
+
+  it('lists each repository of a project with the access projectAccess reports for it', async () => {
+    vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(false);
+    vi.spyOn(GitHubAppDO.prototype, 'coverage').mockImplementation((repository) => repository === 'acme-labs/covered' ? 91 : null);
+    network.use(
+      http.get('https://github.com/acme-labs/open.git/info/refs', () => new HttpResponse('# service=git-upload-pack\n', { status: 200 })),
+      http.get('https://github.com/acme-labs/closed.git/info/refs', () => new HttpResponse('Repository not found', { status: 401 })),
+    );
+    const cases: Array<[string, GitHubProjectAccess]> = [
+      ['https://github.com/acme-labs/covered.git', { state: 'ready' }],
+      ['https://github.com/acme-labs/open.git', { state: 'ready' }],
+      ['https://github.com/acme-labs/closed.git', { state: 'needs-app', repository: 'acme-labs/closed', organization: 'acme-labs', appName: null, bridge: null, branches: ['main'], awaitsCopy: false }],
+    ];
+    for (const [remote, access] of cases) {
+      const { id } = await project(`Acme ${remote}`, remote);
+      expect(await github().projectRepositoryAccess(id)).toEqual([{ id: 'origin', url: remote, access }]);
+      expect(await github().projectAccess(id)).toEqual(access);
+    }
+  });
+
+  it('reads an SSH origin off GitHub only through the machine attached to the base workspace', async () => {
+    const awaits = vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(false);
+    await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({
+      id: 'desktop', label: 'Desktop', state: 'online', rpcEndpoint: '/tunnel/desktop/rpc', kind: 'physical', provider: 'physical',
+      notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null,
+    });
+    const origin = 'git@git.example.org:acme/tools.git';
+    const tools = await project('Acme Tools', origin);
+    const needsMachine = { state: 'needs-machine', origin, branches: ['main'], awaitsCopy: false };
+    expect(await github().projectAccess(tools.id)).toEqual({ ...needsMachine, bridge: null });
+    expect(await github().projectRepositoryAccess(tools.id)).toEqual([{ id: 'origin', url: origin, access: { ...needsMachine, bridge: null } }]);
+    // Not yet copied in, it still needs the machine, never the cloud.
+    awaits.mockResolvedValue(true);
+    expect(await github().projectAccess(tools.id)).toEqual({ ...needsMachine, bridge: null, awaitsCopy: true });
+    awaits.mockResolvedValue(false);
+
+    const base = RuntimeIdentitySchema.parse({ projectId: tools.id, workspaceId: tools.id });
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${tools.id}`), async (_instance: SpaceAuthorityDO, state) => {
+      await state.storage.put('runtime.identity', base);
+      const store = new AttachmentStore(state.storage, { seal: async () => 'sealed', open: async () => 'secret', dispatch: async () => { throw new Error('No dispatch in access tests'); } });
+      await store.attach(RuntimeAttachInputSchema.parse({ ...base, machineId: 'desktop', generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    expect(await github().projectAccess(tools.id)).toEqual({ ...needsMachine, bridge: { machineId: 'desktop', label: 'Desktop', online: true } });
+
+    // An ssh:// remote needs the machine too; an HTTPS one off GitHub the cloud reads itself.
+    const scheme = await project('Acme Scheme', 'ssh://git@git.example.org/acme/tools.git');
+    expect(await github().projectAccess(scheme.id)).toEqual({ ...needsMachine, origin: 'ssh://git@git.example.org/acme/tools.git', bridge: null });
+    const https = await project('Acme HTTPS', 'https://git.example.org/acme/tools.git');
+    expect(await github().projectAccess(https.id)).toEqual({ state: 'ready' });
   });
 
   it('says when a refused import left the project repository waiting for a machine to copy it in', async () => {

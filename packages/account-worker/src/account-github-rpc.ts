@@ -2,7 +2,8 @@ import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext, VerifiedDevice } from '@gitspace/protocol';
 import {
   githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonSetContract,
-  githubProjectAccessContract, githubRemovedClearContract, githubRequestCancelContract, githubRequestRecordContract, githubStateContract, githubUninstalledDismissContract,
+  githubProjectAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract, githubStateContract,
+  githubUninstalledDismissContract,
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
@@ -62,15 +63,20 @@ export function githubCloudProcedures(env: Env, requireAdministration: () => Pro
   const projectAccess = server.implement(githubProjectAccessContract).handler(async ({ input, errors }) => {
     try {
       const access = await github.projectAccess(input.projectId);
-      // A project the App cannot read is the one a machine copies in; once copied, its refused import stops showing.
+      // A project only a machine reads is the one a machine copies in; once copied, its refused import stops showing.
       if (access.state !== 'ready' && access.state !== 'awaits-copy' && !access.awaitsCopy) {
         await settleCopiedProject(env, input.projectId).catch((error: unknown) => console.error(JSON.stringify({ event: 'settle-copied-project-failed', projectId: input.projectId, message: message(error) })));
       }
       return ok(access);
     } catch (error) { return err(errors.OperationFailed({ operation: 'read project repository access', message: message(error) })); }
   });
+  const repositoryAccess = server.implement(githubRepositoryAccessContract).handler(async ({ input, errors }) => {
+    try { return ok(await github.projectRepositoryAccess(input.projectId)); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read project repositories access', message: message(error) })); }
+  });
   return {
     state, app: { start: startApp, rotateKey }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
     installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved }, person: { set: setPerson }, projectAccess,
+    repositoryAccess,
   };
 }

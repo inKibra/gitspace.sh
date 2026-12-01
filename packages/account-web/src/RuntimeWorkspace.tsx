@@ -170,9 +170,10 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const launch = useRuntimeLaunch(deploymentValue, deployment.refetch);
   const [launchRequest, setLaunchRequest] = useState<{ source: LaunchSourceView; targets: typeof RELEASE_TARGETS } | null>(null);
   const relationValue = reads.relations.value;
-  // A project whose private repository the GitHub App does not reach syncs through the machine attached to its base
-  // workspace under a toast; with no such machine, or while its repository waits for a machine to copy it in (the
-  // cloud's import was refused), it shows the ways in instead of a transcript.
+  // A project whose private repository the GitHub App does not reach, or whose SSH origin is off GitHub, syncs through
+  // the machine attached to its base workspace under a toast. A private GitHub repository with no such machine, or any
+  // repository waiting for a machine to copy it in (the cloud's import was refused), shows the ways in instead of a
+  // transcript; an SSH origin with its copy needs a machine only for origin sync (Check origin, Update base).
   const projectView = inspection.workspace.kind === 'base' && inspection.project.repositoryReference !== null;
   const accessQuery = useResultQuery(rpcClient.github.projectAccess, { projectId: props.projectId }, { enabled: projectView });
   const accessValue = useRetainedQueryValue(accessQuery, props.projectId);
@@ -181,7 +182,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   useEventRefresh(useProjectChanges(props.projectId), () => accessQuery.refetch(), projectView);
   const blocked = projectView && accessValue && accessValue.state !== 'ready' ? accessValue : null;
   const bridged = blocked && blocked.state !== 'awaits-copy' && !blocked.awaitsCopy && blocked.bridge ? { access: blocked, bridge: blocked.bridge } : null;
-  const walled = blocked && !bridged ? blocked : null;
+  const walled = blocked && !bridged && (blocked.state !== 'needs-machine' || blocked.awaitsCopy) ? blocked : null;
   // The agent's start, which imports the repository, was refused while there was no way in: it starts again once there is.
   const wasWalled = useRef(false);
   useEffect(() => {
@@ -352,7 +353,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       }), onBackToDefault: () => perform(launch.backToDefault) } : null}
       access={walled ? {
         card: onAttachMachine => <RepositoryAccessCard access={walled} copy={{ machines: inspection.machines.filter(machine => machine.state === 'online'), onCopy: copyThroughMachine }} onOpenSettings={() => props.onOpenSettings?.('github')} onInstall={installApp} onAttachMachine={onAttachMachine} />,
-        notice: `The project agent starts once GitSpace can read ${walled.state === 'awaits-copy' ? walled.origin : walled.repository}.`,
+        notice: `The project agent starts once GitSpace can read ${walled.state === 'awaits-copy' || walled.state === 'needs-machine' ? walled.origin : walled.repository}.`,
       } : undefined}
       renderEnvironmentStatus={onInspect => <Button variant="ghost" size="compact" className="min-h-10 gap-2 tabular-nums" onClick={onInspect} aria-label={`Environment · ${environment.count} machines · ${environment.label}`}><StatusDot color={environment.color} />Environment · {environment.count} {environment.count === 1 ? 'machine' : 'machines'}</Button>}
       artifactUpload={artifactUploadRpcClient({ spaceId, expectedGeneration: scope.workspace.generation }, () => scope.workspace.generation)}
