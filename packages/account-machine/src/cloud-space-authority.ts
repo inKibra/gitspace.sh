@@ -1,4 +1,4 @@
-import { machineExecutionAdmissionSchema, type LaunchProgress, type LauncherStartedInput, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
+import { deploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { collectBytes, streamBytes, WorkspaceDomainError, WorkspaceFailureSchema } from '@gitspace/protocol-workspace';
 import {
@@ -545,13 +545,13 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('mcp.audit.append', event);
   }
 
-  stageRelease(input: StageReleaseInput): Promise<ReleaseRecord> {
-    return this.call<ReleaseRecord>('deploy.stage', input);
+  async stageRelease(input: StageReleaseInput): Promise<ReleaseRecord> {
+    return releaseRecordSchema.parse(await this.call('deploy.stage', input));
   }
 
   async launchRelease(sha: string, targets: ReleaseTarget[]): Promise<{ record: ReleaseRecord; desired: TenantDesired }> {
     try {
-      return await this.call('deploy.launch', { sha, targets });
+      return z.object({ record: releaseRecordSchema, desired: tenantDesiredSchema }).parse(await this.call('deploy.launch', { sha, targets }));
     } catch (error) {
       // Updating the Worker can reset its own response after selecting the release.
       // Read the outcome instead of repeating a deployment with external effects.
@@ -566,8 +566,8 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     }
   }
 
-  deploymentStatus(): Promise<DeploymentStatus> {
-    return this.call<DeploymentStatus>('deploy.status', {});
+  async deploymentStatus(): Promise<DeploymentStatus> {
+    return deploymentStatusSchema.parse(await this.call('deploy.status', {}));
   }
 
   async reportLaunchProgress(progress: LaunchProgress): Promise<void> {
@@ -583,8 +583,8 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return machineExecutionAdmissionSchema.parse(await this.call('deploy.machineProtocol', input));
   }
 
-  reportMachineApplied(input: { sha: string; target: 'machine'; generation: string; status: 'applied' | 'failed'; error?: string }): Promise<ReleaseRecord> {
-    return this.call<ReleaseRecord>('deploy.machineApplied', input);
+  async reportMachineApplied(input: { sha: string; target: 'machine'; generation: string; status: 'applied' | 'failed'; error?: string }): Promise<ReleaseRecord> {
+    return releaseRecordSchema.parse(await this.call('deploy.machineApplied', input));
   }
 
   /** Clear only the target that this healthy machine confirmed running from its channel artifact. */

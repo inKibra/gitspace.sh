@@ -13,6 +13,14 @@ const roots: string[] = [];
 const processes: Subprocess[] = [];
 const detachedPids: number[] = [];
 let server: Server<undefined>;
+/** What the account answers `deploy.status` with (by default an account with no releases), and the release the fake
+ * daemon's health names. */
+const NO_RELEASES = {
+  desired: { worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() }, defaultRelease: null,
+  current: { worker: { sha: null, version: null }, machines: {} }, releases: [], launch: null, canonical: null,
+};
+let deployment: unknown = NO_RELEASES;
+let runningRelease: string | null = null;
 const machineKey = new Uint8Array(32).fill(3);
 const machinePublicKey = credentialProtocolBase64.encode(ed25519.getPublicKey(machineKey));
 const machineGrant = signCredentialAuthorityGrant({ version: 1, userId: 'u-test', machineId: 'm-test', signingPublicKey: machinePublicKey, exchangePublicKey: machinePublicKey, capabilities: ['space.control'], generation: 1 }, new Uint8Array(32).fill(9));
@@ -28,12 +36,16 @@ beforeAll(() => {
         const verified = verifyRelayAuthorization({ header: request.headers.get('authorization'), signingPublicKey: machinePublicKey, target: `${url.pathname}${url.search}`, maxSkewMs: 30_000 });
         if (verified.status !== 'ok' || request.headers.get('x-gitspace-machine-grant') !== encodedGrant) return new Response(null, { status: 401 });
       }
+      if (url.pathname === '/v1/control') return Response.json({ status: 'ok', value: deployment });
+      if (url.pathname === '/health') return Response.json({ status: 'ok', machineRelease: runningRelease });
       return new Response('ok');
     },
   });
 });
 afterAll(() => server.stop(true));
 afterEach(async () => {
+  deployment = NO_RELEASES;
+  runningRelease = null;
   for (const child of processes.splice(0)) child.kill('SIGKILL');
   for (const pid of detachedPids.splice(0)) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
@@ -99,6 +111,31 @@ it('authenticates machine status health through the private tunnel', async () =>
   const result = await gitspace(await configRoot(), 'machine', 'status');
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toContain('Machine tunnel: reachable');
+});
+
+it('shows the release the daemon runs, the release the account wants it on, and why this machine failed that one', async () => {
+  const root = await configRoot();
+  const host = liveProcess();
+  await writeFile(join(root, 'machine', 'host-ready.json'), JSON.stringify({ pid: host.pid, hash: 'sha256:test', url: `http://127.0.0.1:${server.port}` }));
+  const running = '9'.repeat(40);
+  const wanted = 'e'.repeat(40);
+  const record = (sha: string, label: string, machines: Record<string, 'applied' | 'failed'>) => ({
+    sha, label, source: { kind: 'release', tag: label, pin: `${sha}:${'0'.repeat(64)}` }, builtBy: 'account', createdAt: new Date().toISOString(),
+    artifacts: { worker: null, machine: null, frontend: null }, worker: null, status: { worker: 'applied', frontend: 'applied', machines }, error: null,
+    ...(machines['m-test'] === 'failed' ? { machineErrors: { 'm-test': 'Complete successor host failed readiness' } } : {}),
+  });
+  runningRelease = running;
+  deployment = {
+    desired: { worker: wanted, machine: wanted, frontend: wanted, updatedAt: new Date().toISOString() }, defaultRelease: wanted,
+    current: { worker: { sha: wanted, version: wanted }, machines: { 'm-test': { sha: running, generation: null } } },
+    releases: [record(wanted, 'v0.2.0-rc.79', { 'm-test': 'failed' }), record(running, 'v0.2.0-rc.78', { 'm-test': 'applied' })],
+    launch: null, canonical: null,
+  };
+  const result = await gitspace(root, 'machine', 'status');
+  expect(result.stderr).toBe('');
+  expect(result.stdout).toContain(`Running release: v0.2.0-rc.78 (${running.slice(0, 12)})`);
+  expect(result.stdout).toContain(`Desired release: v0.2.0-rc.79 (${wanted.slice(0, 12)})`);
+  expect(result.stdout).toContain('Release update failed: Complete successor host failed readiness');
 });
 
 it('reports the host from host-ready.json as running while machine.pid is stale', async () => {

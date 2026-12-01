@@ -1212,6 +1212,21 @@ describe('cloud projects and workspace relations with no machines', () => {
       releases: [{ sha: 'startup-view', startupTimeMs: 720, startupWarning: expect.stringContaining('720 ms') }],
     } });
   });
+
+  it('shows each machine\'s reason it failed a release and when the release last went to machines', async () => {
+    const fixture = await account(['rpc.read', 'rpc.write']);
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: null } })));
+    const releases = env.TENANT_RELEASES.getByName(fixture.userId);
+    await releases.stage({
+      sha: 'failed-view', label: 'failed view', source: null, worker: null,
+      artifacts: { worker: null, machine: { key: 'releases/failed-view/machine.manifest.json', hash: `sha256:${'f'.repeat(64)}`, size: 1 }, frontend: null },
+    }, 'builder');
+    await releases.launch({ sha: 'failed-view', targets: ['machine'] });
+    await releases.machineApplied('sandbox-meadowlark', { sha: 'failed-view', target: 'machine', generation: 'generation-a', status: 'failed', error: 'Complete successor host failed readiness' });
+    expect(await inspectorClient(fixture).deployment.status({})).toMatchObject({ status: 'ok', value: {
+      releases: [{ sha: 'failed-view', status: { machines: { 'sandbox-meadowlark': 'failed' } }, machineErrors: { 'sandbox-meadowlark': 'Complete successor host failed readiness' }, machineLaunchedAt: expect.any(String) }],
+    } });
+  });
 });
 
 async function inspectorWorkspace(userId: string, repositoryReference: string | null = null) {

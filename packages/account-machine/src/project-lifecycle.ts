@@ -420,6 +420,16 @@ export class ProjectCopies {
     }
   }
 
+  /** The projects whose copy runs now. */
+  copying(): string[] {
+    return [...this.running.keys()];
+  }
+
+  /** Settles once no copy runs, copies started meanwhile included. */
+  async idle(): Promise<void> {
+    while (this.running.size > 0) await Promise.allSettled([...this.running.values()].map(copy => copy.done));
+  }
+
   /** Stops every running copy's git and leaves it recorded as running, for `resume` to continue. */
   async stop(): Promise<void> {
     const copies = [...this.running.values()];

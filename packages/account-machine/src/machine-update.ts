@@ -6,7 +6,17 @@ import { dirname, join } from 'node:path';
 import { hashArtifactPath, DeploymentSqliteConnection, prepareBootstrapMigration } from '@gitspace/deployment';
 import { prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
+import { z } from 'zod';
 
+/** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
+ * follower reports to the account. Updaters older than `at` wrote it without one. */
+export const machineUpdateFailureSchema = z.object({
+  sha: z.string().nullable(),
+  hash: z.string(),
+  error: z.string(),
+  at: z.string().optional(),
+});
+type MachineUpdateFailure = z.infer<typeof machineUpdateFailureSchema>;
 export interface MachineSelection {
   version: 1;
   path: string;
@@ -160,6 +170,36 @@ async function parentEnvironment(pid: number): Promise<{ args: string[]; environ
       }),
     ),
   };
+}
+
+/** Whether a machine update is pending: running, or interrupted after it stopped anything, which bootstrap recovery
+ * finishes when the host next starts. An update whose updater ended before it stopped anything left the running
+ * machine as it was: its transaction is cleared, and its failure recorded for the release follower to report, so the
+ * machine follows releases again instead of waiting for a host restart. */
+export async function machineUpdatePending(root: string): Promise<boolean> {
+  const path = join(root, 'machine-update.json');
+  if (!existsSync(path)) return false;
+  let release: () => void;
+  try {
+    release = acquireMachineLock(root, 'update');
+  } catch {
+    return true;
+  }
+  try {
+    const transaction = await readJson<UpdateTransaction>(path);
+    if (!transaction) return false;
+    if (alive(transaction.pid) || transaction.phase !== 'prepared' || transaction.stopRequested || transaction.migration) return true;
+    await atomicJson(join(root, 'machine-update-failure.json'), {
+      sha: transaction.candidate.releaseSha,
+      hash: transaction.candidate.hash,
+      error: 'The updater ended before it stopped the running machine, which kept running unchanged',
+      at: new Date().toISOString(),
+    } satisfies MachineUpdateFailure);
+    await rm(path, { force: true });
+    return false;
+  } finally {
+    release();
+  }
 }
 
 /** Secrets never enter the update journal; recovery reads the private host control credential. */
@@ -517,7 +557,7 @@ export async function runMachineUpdate(): Promise<void> {
           hash: transaction.candidate.hash,
           error: String(error),
           at: new Date().toISOString(),
-        });
+        } satisfies MachineUpdateFailure);
         await rm(path, { force: true });
         return;
       }
@@ -535,7 +575,7 @@ export async function runMachineUpdate(): Promise<void> {
         hash: transaction.candidate.hash,
         error: String(error),
         at: new Date().toISOString(),
-      });
+      } satisfies MachineUpdateFailure);
       updateEvent('rollback');
       await startHost(root, transaction.predecessor, transaction, Boolean(transaction.legacyHostEntry));
       updateEvent('rolled-back');

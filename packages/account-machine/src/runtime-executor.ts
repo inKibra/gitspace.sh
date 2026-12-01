@@ -72,7 +72,7 @@ export type WorkspaceIdentity = { projectId: string; workspaceId: string };
 /** Nothing here polls the cloud: `sync` reads the machine's assignments (startup, every relay connection, retries of
  * failed attaches) or, given a workspace, that workspace's (each `assignments` notice naming it, each use of it), and
  * `refreshWorkspace` reads one workspace's cloud version (every `workspace.snapshot` notice). */
-export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; close(): Promise<void> };
+export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; working(): string[]; idle(): Promise<void>; close(): Promise<void> };
 export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
   managedSpaceRoot?: string;
@@ -871,7 +871,7 @@ export async function createMachineExecutor(options: {
   };
   /** Work on one checkout stays serialized while different checkouts proceed independently. A lane busy with
    * earlier work keeps only the newest assignment per attachment and runs it next. */
-  const lanes = new Map<string, { pending: Map<string, RuntimeAssignment>; idle: Promise<void> }>();
+  const lanes = new Map<string, { workspaceId: string; pending: Map<string, RuntimeAssignment>; idle: Promise<void> }>();
   const enqueue = (assignment: RuntimeAssignment): Promise<void> => {
     const root = canonicalPathOf(assignment.grant.attachment);
     const existing = lanes.get(root);
@@ -879,7 +879,7 @@ export async function createMachineExecutor(options: {
       existing.pending.set(assignment.grant.attachment.attachmentId, assignment);
       return existing.idle;
     }
-    const lane = { pending: new Map([[assignment.grant.attachment.attachmentId, assignment]]), idle: Promise.resolve() };
+    const lane = { workspaceId: assignment.grant.attachment.workspaceId, pending: new Map([[assignment.grant.attachment.attachmentId, assignment]]), idle: Promise.resolve() };
     lanes.set(root, lane);
     lane.idle = (async () => {
       try {
@@ -958,6 +958,12 @@ export async function createMachineExecutor(options: {
   // The startup catch-up: assignments, and through them every ready checkout's cloud version.
   void sync().catch(error => console.error('[runtime-attachments]', message(error)));
   return { executor, journal, sync, refreshWorkspace,
+    /** The workspaces whose checkout is being worked on now: attached, or synced or released. */
+    working: () => [...lanes.values()].map(lane => lane.workspaceId),
+    /** Settles once no checkout is being worked on, work started meanwhile included. */
+    idle: async () => {
+      while (lanes.size > 0) await Promise.allSettled([...lanes.values()].map(lane => lane.idle));
+    },
     useWorkspace: async workspaceId => {
       await settled(workspaceId);
       const local = journal.attachments().find(item => item.attachment.workspaceId === workspaceId && item.attachment.state !== 'detached');

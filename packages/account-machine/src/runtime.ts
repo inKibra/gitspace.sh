@@ -134,6 +134,13 @@ export async function startMachineRuntime() {
     runningMachineSha: machineReleaseSha,
     generation: process.env.GITSPACE_GENERATION_HASH ?? null,
     onError: (error) => console.error('[gitspace-deploy]', error),
+    longOperations: {
+      running: () => [
+        ...projectCopies.copying().map(projectId => `copying project ${projectId}`),
+        ...(executorRuntime?.working() ?? []).map(workspaceId => `working on the checkout of workspace ${workspaceId}`),
+      ],
+      idle: async () => { await Promise.all([projectCopies.idle(), executorRuntime?.idle()]); },
+    },
   });
   const managedSpaceRoot = requiredEnvironment('GITSPACE_MANAGED_SPACE_ROOT');
   const settings = new CanonicalSettingsCoordinator(

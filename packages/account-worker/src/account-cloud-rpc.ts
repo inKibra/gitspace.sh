@@ -262,10 +262,11 @@ function accountRouter(env: Env, userId: string, deviceId: string, origin: strin
     if (!(await projectIndex.list()).some((project) => project.id === projectId)) throw new Error('Project does not belong to this account');
     return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   };
-  // The wire view omits each release's worker upload metadata.
+  // The wire view omits each release's worker upload metadata. Each machine's reason it failed a release and when the
+  // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
     desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, launch: status.launch, canonical: status.canonical,
-    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, startupTimeMs, startupWarning })),
+    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, omp, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
     try { return ok(deploymentView(await readTenantDeployment(env, userId))); }

@@ -28,10 +28,10 @@ describe('interrupted release acknowledgement', () => {
   it.each(['applied', 'wrong-worker', 'partial-selection', 'failed'] as const)('reconciles a lost response only for a confirmed release: %s', async (outcome) => {
     const sha = 'release-after-worker-swap';
     const status: DeploymentStatus = {
-      launch: null, desired: { worker: sha, machine: outcome === 'partial-selection' ? null : sha, frontend: null, updatedAt: new Date().toISOString() },
+      launch: null, defaultRelease: null, canonical: null, desired: { worker: sha, machine: outcome === 'partial-selection' ? null : sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: outcome === 'wrong-worker' ? 'previous' : sha, version: sha }, machines: {} },
       releases: [{
-        sha, label: sha, workspaceId: 'space-a', builtBy: 'machine-a', createdAt: new Date().toISOString(),
+        sha, label: sha, source: { kind: 'workspace', workspaceId: 'space-a', commit: 'a'.repeat(40), uncommittedFiles: 0 }, builtBy: 'machine-a', createdAt: new Date().toISOString(),
         artifacts: { worker: null, machine: null, frontend: null }, worker: null,
         status: { worker: outcome === 'failed' ? 'failed' : 'applied', frontend: 'skipped', machines: {} },
         error: outcome === 'failed' ? 'Worker health check failed' : null,
@@ -69,6 +69,18 @@ describe('interrupted release acknowledgement', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+it('reads the account\'s deployment status as one, refusing an answer whose release records are malformed', async () => {
+  const authority = new CloudSpaceCheckpointAuthority({
+    baseUrl: 'https://control.example', userId: 'user-a', machineId: 'machine-a', signingPrivateKey: new Uint8Array(32).fill(5),
+    fetcher: Object.assign(async () => Response.json({ status: 'ok', value: {
+      launch: null, defaultRelease: null, canonical: null, desired: { worker: null, machine: 'release-a', frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} },
+      releases: [{ sha: 'release-a', status: 'failed' }],
+    } }), { preconnect: fetch.preconnect }),
+  });
+  await expect(authority.deploymentStatus()).rejects.toThrow();
 });
 
 describe('cloud application data store', () => {

@@ -18,7 +18,7 @@ import {
   type StageReleaseInput,
   type TenantDesired,
 } from '@gitspace/protocol/deployment';
-import worker, { TenantReleasesDO } from '../src/index.js';
+import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
 import { backToDefault } from '../src/application.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -231,6 +231,31 @@ describe('tenant releases', () => {
     await releases.launch({ sha: input.sha, targets: ['machine'] });
     expect(await record()).toMatchObject({ status: { machines: { 'machine-a': 'applied' } }, machineErrors: {}, machineLaunchedAt: expect.any(String) });
     expect((await record())?.status.machines['machine-b']).toBeUndefined();
+  });
+
+  it('launching the selected release to machines again tells the machines, which is how one that failed it hears to try again', async () => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const input = stageInput('machine-retry');
+    await control('deploy.stage', input);
+    await releases.launch({ sha: input.sha, targets: ['machine'] });
+    await releases.machineApplied('machine-a', { sha: input.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'Complete successor host failed readiness' });
+    const notices = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
+    onTestFinished(() => { notices.mockRestore(); });
+    await releases.launch({ sha: input.sha, targets: ['machine'] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledWith('all', { topics: ['release'] }));
+  });
+
+  it('a release still pending for a target another release is launched to stops showing pending there', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(stageInput('never-launched'), 'machine-a');
+    await releases.stage(stageInput('launched-instead'), 'machine-a');
+    await releases.launch({ sha: 'launched-instead', targets: ['frontend'] });
+    const status = async (sha: string) => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).releases.find(release => release.sha === sha)?.status;
+    expect(await status('never-launched')).toMatchObject({ worker: 'pending', frontend: 'skipped' });
+    await releases.launch({ sha: 'launched-instead', targets: ['worker'] });
+    expect(await status('never-launched')).toMatchObject({ worker: 'skipped', frontend: 'skipped' });
   });
 
   it('machines and new computers follow the default release, never a newer release a machine applied', async () => {

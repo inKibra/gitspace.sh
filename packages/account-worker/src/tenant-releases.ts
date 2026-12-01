@@ -35,6 +35,8 @@ import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 /** The builder name of a launch the account runs itself (Back to default, a published release): no machine builds it. */
 export const ACCOUNT_LAUNCHER = 'account';
 const ALL_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+/** The targets whose status stays `pending` until a launch decides it; machines report their own. */
+const SUPERSEDABLE_TARGETS: ReadonlyArray<'worker' | 'frontend'> = ['worker', 'frontend'];
 
 export const launchReleaseInputSchema = z.object({
   sha: z.string().min(1).max(160),
@@ -373,10 +375,23 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       record.machineLaunchedAt = new Date().toISOString();
     }
     this.saveRecord(record);
+    // Another release still pending for a target this one now takes will never be launched there.
+    for (const row of this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases WHERE sha != ?', record.sha).toArray()) {
+      const other = releaseRecordSchema.parse(JSON.parse(row.record_json));
+      const superseded = SUPERSEDABLE_TARGETS.filter(target => targets.includes(target) && other.status[target] === 'pending');
+      for (const target of superseded) other.status[target] = 'skipped';
+      if (superseded.length > 0) this.saveRecord(other);
+    }
     const desired = this.desired();
     for (const target of targets) desired[target] = record.sha;
     desired.updatedAt = new Date().toISOString();
-    this.saveDesired(desired);
+    this.ctx.storage.sql.exec(
+      'INSERT INTO release_selection(id, worker_sha, machine_sha, frontend_sha, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET worker_sha = excluded.worker_sha, machine_sha = excluded.machine_sha, frontend_sha = excluded.frontend_sha, updated_at = excluded.updated_at',
+      desired.worker, desired.machine, desired.frontend, desired.updatedAt,
+    );
+    // Machines follow the machine and frontend selections. A launch to either tells every machine to read its status,
+    // also one selecting the release already selected: that launch asks the machines that failed it to try again.
+    if (targets.includes('machine') || targets.includes('frontend')) this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
     // Its Worker may have been applied by an earlier launch; selecting its last target makes it the default.
     if (record.status.worker === 'applied') this.promoteDefault(record);
     return { record, desired };
@@ -590,16 +605,6 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const row = this.ctx.storage.sql.exec<DesiredRow>('SELECT worker_sha, machine_sha, frontend_sha, updated_at FROM release_selection WHERE id = 1').toArray()[0];
     if (!row) return { worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() };
     return tenantDesiredSchema.parse({ worker: row.worker_sha, machine: row.machine_sha, frontend: row.frontend_sha, updatedAt: row.updated_at });
-  }
-
-  /** Machines follow the machine and frontend selections; a change to either tells every machine to read its status. */
-  private saveDesired(desired: TenantDesired): void {
-    const previous = this.desired();
-    if (previous.machine !== desired.machine || previous.frontend !== desired.frontend) this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
-    this.ctx.storage.sql.exec(
-      'INSERT INTO release_selection(id, worker_sha, machine_sha, frontend_sha, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET worker_sha = excluded.worker_sha, machine_sha = excluded.machine_sha, frontend_sha = excluded.frontend_sha, updated_at = excluded.updated_at',
-      desired.worker, desired.machine, desired.frontend, desired.updatedAt,
-    );
   }
 
   /** A release held by reference to the channel: its pin, portable manifest key and frontend tree hash; null for one in

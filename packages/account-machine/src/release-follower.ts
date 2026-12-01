@@ -16,10 +16,11 @@ import type { DeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace
 import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { environmentLaunchResponseSchema, environmentStatusSchema, type EnvironmentLaunchRequest, type EnvironmentStatus } from './replacement-environment.js';
-import { readJson, requestMachineUpdate } from './machine-update.js';
+import { machineUpdateFailureSchema, machineUpdatePending, readJson, requestMachineUpdate } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 import { FRONTEND_TRANSFER_CONCURRENCY, forEachConcurrent, frontendManifestSchema, releaseObjectKeys } from './release-objects.js';
 import { coalesced } from './coalesced.js';
+import { gitWorktreeClock, type GitWorktreeClock } from './git-worktree-watch.js';
 import { followReleaseClient } from './release-client.js';
 
 /**
@@ -52,6 +53,23 @@ export interface ReleaseFollowerOptions {
   /** `GITSPACE_GENERATION_HASH`. */
   generation: string | null;
   onError?: (error: unknown) => void;
+  /** Work a machine update would cut short; the update waits for it to end, for `UPDATE_HOLD_LIMIT_MS` at most. */
+  longOperations?: LongOperations;
+  /** Arms the end of an update's hold; tests pass a manual one. */
+  clock?: GitWorktreeClock;
+}
+
+/** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
+ * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
+export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
+
+/** Work that runs for minutes or hours and that stopping this machine process would cut short: a project copy, a
+ * checkout being attached. */
+export interface LongOperations {
+  /** What runs now, one line each; empty when nothing does. */
+  running(): string[];
+  /** Settles once nothing runs, work started meanwhile included. */
+  idle(): Promise<void>;
 }
 
 function containedPath(root: string, relativePath: string): string {
@@ -65,6 +83,9 @@ export class ReleaseFollower {
   private readonly reportedFailures = new Set<string>();
   private reportedMachine = false;
   private clientFollowed = false;
+  private waitingForIdle = false;
+  /** The update waiting for long operations: its release, and whether its hold limit has passed. */
+  private hold: { sha: string | null; expired: boolean; cancel: () => void } | null = null;
   private readonly pass = coalesced(() => this.converge().catch((error: unknown) => this.options.onError?.(error)));
 
   constructor(private readonly options: ReleaseFollowerOptions) {}
@@ -78,6 +99,7 @@ export class ReleaseFollower {
 
   stop(): void {
     this.stopped = true;
+    this.endHold();
   }
 
   /** One convergence pass now, or one more after the pass in flight, which may have read an older status. */
@@ -95,7 +117,7 @@ export class ReleaseFollower {
     const status = await this.options.authority.deploymentStatus();
     // The child becomes healthy before its complete host is committed. It must not
     // report success or request another update in that window.
-    if (await readJson(join(this.options.environmentRoot, 'machine-update.json'))) return;
+    if (await machineUpdatePending(this.options.environmentRoot)) return;
     // A failure the release record already shows for this machine was reported by an earlier start; say it once. One
     // from before the release's latest launch to machines belongs to an earlier launch, which asked to try again.
     const recorded = (sha: string) => status.releases.find((release) => release.sha === sha)?.status.machines[this.options.machineId] === 'failed';
@@ -105,13 +127,14 @@ export class ReleaseFollower {
     };
     // A launch that cleared this machine's failure lets this process try the release again.
     for (const key of [...this.reportedFailures]) if (!recorded(key.slice('machine:'.length))) this.reportedFailures.delete(key);
-    const updateFailure = await readJson<{ sha: string | null; hash: string; error: string; at?: string }>(join(this.options.environmentRoot, 'machine-update-failure.json'));
+    const updateFailure = machineUpdateFailureSchema.nullable().parse(await readJson(join(this.options.environmentRoot, 'machine-update-failure.json')));
     if (updateFailure?.sha && !recorded(updateFailure.sha) && current(updateFailure.sha, updateFailure.at)) await this.reportFailure(updateFailure.sha, 'machine', updateFailure.error);
     if (this.options.hostUrl && this.options.controlToken && this.options.generation
       && process.env.GITSPACE_MACHINE_RUNTIME_PATH && !process.env.GITSPACE_HOST_PID
       && updateFailure?.hash !== this.options.generation) {
       const legacyHost = await this.hostStatus();
       if (legacyHost.machineHash !== this.options.generation || legacyHost.machineReleaseSha !== this.options.runningMachineSha) return;
+      if (this.updateWaits(this.options.runningMachineSha)) return;
       // The previous host committed only machine.js; promote the authenticated
       // candidate to a whole-host release without mutating the distribution.
       await requestMachineUpdate({
@@ -152,14 +175,55 @@ export class ReleaseFollower {
     if (wantsMachine && machineRecord) {
       try {
         const { path, manifest } = await this.machineGeneration(machineRecord);
-        await this.launch(machineRecord.sha, 'machine', {
-          entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path, hash: manifest.treeHash, sha: machineRecord.sha,
-        });
+        if (!this.updateWaits(machineRecord.sha)) {
+          await this.launch(machineRecord.sha, 'machine', {
+            entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path, hash: manifest.treeHash, sha: machineRecord.sha,
+          });
+        }
       } catch (error) {
         await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
         throw error;
       }
     }
+  }
+
+  /** A machine update stops this process, which would cut long operations short: while one runs the update waits, and
+   * the pass after the last one ends starts it, or the pass once it has waited `UPDATE_HOLD_LIMIT_MS`. */
+  private updateWaits(sha: string | null): boolean {
+    const operations = this.options.longOperations;
+    const running = operations?.running() ?? [];
+    if (!operations || running.length === 0) {
+      this.endHold();
+      return false;
+    }
+    if (this.hold?.sha === sha && this.hold.expired) {
+      console.warn(JSON.stringify({ event: 'machine_update_wait_expired', sha, limitMs: UPDATE_HOLD_LIMIT_MS, operations: running }));
+      this.endHold();
+      return false;
+    }
+    console.info(JSON.stringify({ event: 'machine_update_waiting', sha, operations: running }));
+    if (this.hold?.sha !== sha) {
+      this.endHold();
+      const hold = { sha, expired: false, cancel: () => {} };
+      hold.cancel = (this.options.clock ?? gitWorktreeClock).schedule(UPDATE_HOLD_LIMIT_MS, () => {
+        hold.expired = true;
+        void this.nudge();
+      });
+      this.hold = hold;
+    }
+    if (!this.waitingForIdle) {
+      this.waitingForIdle = true;
+      void operations.idle().then(() => {
+        this.waitingForIdle = false;
+        return this.nudge();
+      });
+    }
+    return true;
+  }
+
+  private endHold(): void {
+    this.hold?.cancel();
+    this.hold = null;
   }
 
   private async reportMachineApplied(host?: EnvironmentStatus): Promise<void> {

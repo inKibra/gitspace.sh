@@ -5,7 +5,7 @@ import { closeSync, existsSync, openSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest } from '@gitspace/protocol';
+import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest, type DeploymentStatus } from '@gitspace/protocol';
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
@@ -320,7 +320,13 @@ machine.command('recover').description('Build and activate selected tenant relea
     const recovery = Bun.spawn([bun, entrypoint, options.workspace, source, targets.join(',')], { cwd: source, env: environment, stdout: 'inherit', stderr: 'inherit' });
     if (await recovery.exited !== 0) throw new Error('Source recovery did not confirm activation; inspect the account deployment progress for the selected targets.');
   });
-machine.command('status').description('Show local runtime and relay status').action(async () => {
+/** A release as status names it: its label and short sha, or the channel build a machine runs without a release. */
+function releaseName(sha: string | null, status: DeploymentStatus | null): string {
+  if (sha === null) return 'channel build';
+  const label = status?.releases.find(release => release.sha === sha)?.label;
+  return label ? `${label} (${sha.slice(0, 12)})` : sha.slice(0, 12);
+}
+machine.command('status').description('Show local runtime, relay status, and the running and desired releases').action(async () => {
   const config = await requireConfig();
   const host = await runningHost();
   const health = async (url: URL, headers?: (timestamp: number) => HeadersInit): Promise<string> => {
@@ -329,15 +335,44 @@ machine.command('status').description('Show local runtime and relay status').act
       return response.ok ? 'reachable' : `HTTP ${response.status}`;
     } catch { return 'unreachable'; }
   };
+  /** The release the daemon's machine process runs, from its own health answer; undefined when it gives none. */
+  const runningRelease = async (url: string): Promise<string | null | undefined> => {
+    try {
+      const body: unknown = await (await fetch(new URL('/health', url), { signal: AbortSignal.timeout(5_000) })).json();
+      if (typeof body !== 'object' || body === null || !('machineRelease' in body)) return undefined;
+      return typeof body.machineRelease === 'string' || body.machineRelease === null ? body.machineRelease : undefined;
+    } catch { return undefined; }
+  };
+  // Status answers in seconds even when the account does not.
+  const authority = new CloudSpaceCheckpointAuthority({
+    baseUrl: config.apiUrl, userId: config.userId, machineId: config.machine.id, signingPrivateKey: credentialProtocolBase64.decode(config.machine.signingPrivateKey), clock: accountClock,
+    fetcher: Object.assign((input: string | URL | Request, init?: RequestInit) => fetch(input, { ...init, signal: AbortSignal.timeout(10_000) }), { preconnect: fetch.preconnect }),
+  });
   const tunnelUrl = new URL(`/tunnel/${encodeURIComponent(config.machine.id)}/health`, config.relayUrl);
-  const [relay, tunnel] = await Promise.all([
+  const [relay, tunnel, running, deployment] = await Promise.all([
     health(new URL('/health', config.relayUrl)),
     health(tunnelUrl, timestamp => ({
       authorization: createRelayAuthorization(credentialProtocolBase64.decode(config.machine.signingPrivateKey), `${tunnelUrl.pathname}${tunnelUrl.search}`, timestamp),
       'x-gitspace-machine-grant': Buffer.from(JSON.stringify(config.machine.grant)).toString('base64url'),
     })),
+    host?.url ? runningRelease(host.url) : undefined,
+    authority.deploymentStatus().then(status => ({ status, error: null }), (error: unknown) => ({ status: null, error: error instanceof Error ? error.message : String(error) })),
   ]);
-  console.log(`Machine: ${config.machine.label}\nDaemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}\nRelay service: ${relay}\nMachine tunnel: ${tunnel}\nAccount: ${config.accountUrl}\nLog: ${LOG_PATH}`);
+  const { status } = deployment;
+  const desired = status?.desired.machine ?? null;
+  const failed = status?.releases.find(release => release.sha === desired && release.status.machines[config.machine.id] === 'failed');
+  const lines = [
+    `Machine: ${config.machine.label}`,
+    `Daemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}`,
+    `Running release: ${!host ? 'none (daemon stopped)' : running === undefined ? 'unknown (the daemon did not answer)' : releaseName(running, status)}`,
+    `Desired release: ${!status ? `unknown (${deployment.error})` : desired === null ? 'none selected' : releaseName(desired, status)}`,
+    ...(failed ? [`Release update failed: ${failed.machineErrors?.[config.machine.id] ?? 'no reason recorded'}`] : []),
+    `Relay service: ${relay}`,
+    `Machine tunnel: ${tunnel}`,
+    `Account: ${config.accountUrl}`,
+    `Log: ${LOG_PATH}`,
+  ];
+  console.log(lines.join('\n'));
 });
 machine.command('remove').description('Stop and revoke this computer; retain its local workspace files').action(async () => {
   const config = await requireConfig();

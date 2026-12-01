@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,8 @@ import { createExecutableArtifactManifest, executableManifestPath, sha256 } from
 import type { DeploymentStatus, ReleaseRecord } from '@gitspace/protocol';
 import { EXECUTABLE_CHUNK_BYTES } from '@gitspace/protocol/deployment';
 import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey } from '@gitspace/protocol/machine-release';
-import { ReleaseFollower } from '../src/release-follower.js';
+import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
+import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
 import { releaseObjectKeys } from '../src/release-objects.js';
 import type { EnvironmentLaunchRequest, EnvironmentStatus } from '../src/replacement-environment.js';
 
@@ -45,16 +46,20 @@ interface FakeHost {
   url: string;
   token: string;
   launches: EnvironmentLaunchRequest[];
+  /** Settles at the host's first launch request. */
+  launched: Promise<void>;
   channels: Array<'machine' | 'frontend'>;
   status: EnvironmentStatus;
   answer: 'applied' | 'failed';
 }
 
 function fakeHost(answer: 'applied' | 'failed'): FakeHost {
+  const launched = Promise.withResolvers<void>();
   const host: FakeHost = {
     url: '',
     token: 'control-token',
     launches: [],
+    launched: launched.promise,
     channels: [],
     status: { machineHash: null, frontendHash: null, machineReleaseSha: null, frontendReleaseSha: null, lastLaunch: null },
     answer,
@@ -82,6 +87,7 @@ function fakeHost(answer: 'applied' | 'failed'): FakeHost {
       if (url.pathname === '/__environment/launch' && request.method === 'POST') {
         const input = await request.json() as EnvironmentLaunchRequest;
         host.launches.push(input);
+        launched.resolve();
         const actual = await hashArtifactPath(input.path);
         if (actual !== input.hash) return Response.json({ status: 'failed', hash: input.hash, error: `hash mismatch ${actual}` }, { status: 409 });
         if (host.answer === 'failed') return Response.json({ status: 'failed', hash: input.hash, error: 'health probe failed' }, { status: 409 });
@@ -492,6 +498,117 @@ describe('release follower', () => {
     expect(host.launches).toHaveLength(1);
     expect(authority.reports).toEqual([{ sha, target: 'machine', generation: 'sha256:' + 'a'.repeat(64), status: 'failed', error: 'health probe failed' }]);
     expect(status.releases[0]!.status.machines['machine-a']).toBe('failed');
+  });
+
+  /** A clock whose scheduled actions run only when the test fires them. */
+  function manualClock() {
+    const scheduled: Array<{ milliseconds: number; action: () => void; cancelled: boolean }> = [];
+    return {
+      scheduled,
+      schedule(milliseconds: number, action: () => void) {
+        const entry = { milliseconds, action, cancelled: false };
+        scheduled.push(entry);
+        return () => { entry.cancelled = true; };
+      },
+    };
+  }
+  async function waitingFollower(sha: string, operations: LongOperations, clock: GitWorktreeClock) {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
+    roots.push(root);
+    const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
+    const status: DeploymentStatus = {
+      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} },
+      releases: [release(sha, artifact, null)],
+    };
+    const host = fakeHost('applied');
+    const follower = new ReleaseFollower({
+      authority: fakeAuthority(status),
+      blobs: { get: async (key) => objects[key] ?? null },
+      machineId: 'machine-a',
+      environmentRoot: root,
+      hostUrl: host.url,
+      controlToken: host.token,
+      runningMachineSha: null,
+      generation: 'sha256:' + 'a'.repeat(64),
+      onError: (error) => { throw error; },
+      longOperations: operations,
+      clock,
+    });
+    return { host, follower };
+  }
+
+  it('waits for a project copy to end before updating the machine, then updates it at once', async () => {
+    const sha = 'def458';
+    let running = ['copying project crumb-and-co'];
+    const copied = Promise.withResolvers<void>();
+    const clock = manualClock();
+    const { host, follower } = await waitingFollower(sha, { running: () => running, idle: () => copied.promise }, clock);
+    await follower.nudge();
+    await follower.nudge();
+    expect(host.launches).toHaveLength(0);
+    running = [];
+    copied.resolve();
+    // No further nudge: the copy ending starts the update, which no longer needs its hold limit.
+    await host.launched;
+    expect(clock.scheduled).toHaveLength(1);
+    expect(clock.scheduled[0]).toMatchObject({ milliseconds: UPDATE_HOLD_LIMIT_MS, cancelled: true });
+    follower.stop();
+    expect(host.launches).toHaveLength(1);
+    expect(host.launches[0]).toMatchObject({ target: 'machine', sha });
+  });
+
+  it('updates the machine once it has waited the hold limit for work that never ends', async () => {
+    const sha = 'def460';
+    const clock = manualClock();
+    const { host, follower } = await waitingFollower(sha, { running: () => ['working on the checkout of workspace meadowlark'], idle: () => Promise.withResolvers<void>().promise }, clock);
+    await follower.nudge();
+    await follower.nudge();
+    expect(host.launches).toHaveLength(0);
+    expect(clock.scheduled).toHaveLength(1);
+    expect(clock.scheduled[0]!.milliseconds).toBe(UPDATE_HOLD_LIMIT_MS);
+    clock.scheduled[0]!.action();
+    await host.launched;
+    follower.stop();
+    expect(host.launches).toHaveLength(1);
+    expect(host.launches[0]).toMatchObject({ target: 'machine', sha });
+  });
+
+  it('clears an update whose updater ended before it stopped anything and reports it failed, instead of waiting on it forever', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
+    roots.push(root);
+    const sha = 'def459';
+    const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
+    const status: DeploymentStatus = {
+      launch: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} },
+      releases: [release(sha, artifact, null)],
+    };
+    const ended = Bun.spawn(['true']);
+    await ended.exited;
+    const candidate = { version: 1, path: join(root, 'candidates', 'machine-abandoned'), hash: `sha256:${'c'.repeat(64)}`, releaseSha: sha };
+    await writeFile(join(root, 'machine-update.json'), JSON.stringify({
+      version: 1, pid: ended.pid, hostPid: ended.pid, machinePid: ended.pid, predecessor: { ...candidate, releaseSha: null }, candidate,
+      phase: 'prepared', checkpoint: join(root, 'checkpoints', 'complete-abandoned'),
+    }));
+    const authority = fakeAuthority(status);
+    const host = fakeHost('applied');
+    const follower = new ReleaseFollower({
+      authority,
+      blobs: { get: async (key) => objects[key] ?? null },
+      machineId: 'machine-a',
+      environmentRoot: root,
+      hostUrl: host.url,
+      controlToken: host.token,
+      runningMachineSha: null,
+      generation: 'sha256:' + 'a'.repeat(64),
+      onError: (error) => { throw error; },
+    });
+    await follower.nudge();
+    follower.stop();
+    expect(authority.reports).toEqual([{ sha, target: 'machine', generation: 'sha256:' + 'a'.repeat(64), status: 'failed', error: 'The updater ended before it stopped the running machine, which kept running unchanged' }]);
+    expect(existsSync(join(root, 'machine-update.json'))).toBe(false);
+    expect(host.launches).toHaveLength(0);
   });
 
   it('tries a failed release again once a launch clears the failure, without reporting the earlier failure again', async () => {
