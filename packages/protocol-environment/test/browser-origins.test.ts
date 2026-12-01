@@ -26,10 +26,15 @@ describe('browser origin permissions', () => {
     state.bundleJson = JSON.stringify(EnvironmentBundleSchema.parse({ version: 1, profiles: { base: {} }, browser: { origins: ['docs.example', 'staging.example'] } }));
     state.browserOrigins = [{ pattern: 'docs.example', hash: docs }, { pattern: 'bank.example', hash: bank }];
     const approved = apply(state, { op: 'approval', scope: 'project', executionHash: bank, approved: true, level: 'read' });
-    expect(projectEnvironmentState(approved).browserSites).toEqual([
+    expect(projectEnvironmentState(approved, null).browserSites).toEqual([
       { pattern: 'docs.example', state: 'needs-approval', hash: docs },
       { pattern: 'bank.example', state: 'approved', hash: bank, level: 'read' },
       { pattern: 'staging.example', state: 'uncommitted' },
+    ]);
+    // A saved Environment revision declares the sites, so the working copy's bundle lists nothing as uncommitted.
+    expect(projectEnvironmentState(approved, 3).browserSites).toEqual([
+      { pattern: 'docs.example', state: 'needs-approval', hash: docs },
+      { pattern: 'bank.example', state: 'approved', hash: bank, level: 'read' },
     ]);
   });
 
