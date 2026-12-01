@@ -230,13 +230,23 @@ export function EnvironmentView(props: EnvironmentViewProps) {
       <Section label="Values" title="Values" action={<Button variant="ghost" size="compact" leadingIcon={KeyIcon} onClick={props.onOpenSecrets}>Open Secrets & values</Button>}>
         {model.secrets.length || model.values.length ? <CardGroup border="outlined" separated proximityHover={false}>
           {model.secrets.map((secret, index) => <Card size="compact" index={index} key={`secret:${secret.name}`} aria-label={`Secret ${secret.name}`}>
-            <CardHeader className="py-2.5"><CardTitle><span className="flex items-center gap-2"><KeyIcon size={16} strokeWidth={1.5} className="text-muted-foreground" /><code className="min-w-0 truncate font-mono text-body">{secret.name}</code><Badge className="ml-auto" size="compact" color={secret.granted ? 'green' : 'red'}>{secret.granted ? `${secret.source} secret` : 'missing'}</Badge></span></CardTitle></CardHeader>
+            <CardHeader className="py-2.5"><CardTitle><span className="flex items-center gap-2"><KeyIcon size={16} strokeWidth={1.5} className="text-muted-foreground" /><code className="min-w-0 truncate font-mono text-body">{secret.name}</code><Badge className="ml-auto" size="compact" color={secret.granted ? 'green' : 'red'}>{!secret.granted ? 'missing' : secret.source === 'personal' ? 'your value' : `${secret.source} secret`}</Badge></span></CardTitle></CardHeader>
           </Card>)}
           {model.values.map((value, index) => <Card size="compact" index={model.secrets.length + index} key={`value:${value.name}`} aria-label={`Value ${value.name}`}>
             <CardHeader className="py-2.5"><CardTitle><span className="flex items-center gap-2"><code className="min-w-0 truncate font-mono text-body">{value.name}</code><Badge className="ml-auto" size="compact" color={value.source === 'default' ? 'gray' : 'blue'}>{value.source}</Badge><Button variant="ghost" size="compact" disabled={busy} onClick={() => setEditing(value)}>Edit</Button></span></CardTitle></CardHeader>
           </Card>)}
         </CardGroup> : <p className="text-caption text-muted-foreground">This profile declares no secrets or values.</p>}
       </Section>
+
+      {model.asked.length ? <Section label="Asked of you" title="Asked of you" action={<Button variant="ghost" size="compact" leadingIcon={KeyIcon} onClick={props.onOpenMySecrets}>Open My secrets</Button>}>
+        <p className="text-caption text-muted-foreground">{model.project} asks each holder for their own value of these. Yours is used instead of the project’s or the team’s secret of the same name, only while you hold the workspace and only for your own runs.</p>
+        <CardGroup border="outlined" separated proximityHover={false}>
+          {model.asked.map((entry, index) => <Card size="compact" index={index} key={`asked:${entry.name}`} aria-label={`Asked ${entry.name}`}>
+            <CardHeader className="py-2.5"><CardTitle><span className="flex items-center gap-2"><KeyIcon size={16} strokeWidth={1.5} className="text-muted-foreground" /><code className="min-w-0 truncate font-mono text-body">{entry.name}</code><Badge className="ml-auto" size="compact" color={entry.filled ? 'green' : 'amber'}>{entry.filled ? 'set by you' : 'not set'}</Badge></span></CardTitle>
+              <CardDescription>{entry.description}</CardDescription></CardHeader>
+          </Card>)}
+        </CardGroup>
+      </Section> : null}
 
       {editing ? <EditValueDialog value={editing} onClose={() => setEditing(null)} onSave={value => props.onEditValue(editing.name, value)} /> : null}
       <Dialog open={retiring} onOpenChange={setRetiring}>

@@ -12,6 +12,13 @@ import {
   revokeAccountSecretContract,
   getSecretRuleContract,
   setSecretRuleContract,
+  listPersonalSecretsContract,
+  setPersonalSecretContract,
+  deletePersonalSecretContract,
+  setPersonalSecretRuleContract,
+  listSecretAsksContract,
+  setSecretAskContract,
+  deleteSecretAskContract,
   getConfigurationValuesContract,
   putConfigurationValueContract,
   deleteConfigurationValueContract,
@@ -64,6 +71,7 @@ import { serverRpc } from 'result-rpc/server';
 import { ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
 import { SkillRevisionConflict } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
+import { acrossRelease } from './release-worker.js';
 import { automationFailureMessage } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { probeMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
@@ -224,6 +232,62 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return ok(saved);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'setSecretRule', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  // A person's values for what their projects ask are theirs alone: each `secrets.personal.*` call reads and writes
+  // only the caller's, an Owner's too, in projects they are in. The store's personal and ask methods are this
+  // release's (`acrossRelease`).
+  const listPersonalSecrets = server.implement(listPersonalSecretsContract).handler(async ({ errors }) => {
+    try {
+      const visible = (await projects.visibleProjects(viewer, 'active')).map((entry) => entry.id);
+      return ok(await acrossRelease(() => secrets.listPersonal(principalId, visible)));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'listPersonalSecrets', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setPersonalSecret = server.implement(setPersonalSecretContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId); return ok(await acrossRelease(() => secrets.putPersonal({ ...input, owner: principalId })));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setPersonalSecret', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const deletePersonalSecret = server.implement(deletePersonalSecretContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId); return ok({ deleted: await acrossRelease(() => secrets.deletePersonal(principalId, input.projectId, input.name)) });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'deletePersonalSecret', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setPersonalSecretRule = server.implement(setPersonalSecretRuleContract).handler(async ({ input, errors }) => {
+    try {
+      const [access, roles] = await Promise.all([projects.projectAccess(viewer, input.projectId), projects.projectRoles()]);
+      if (access.status === 'refused') throw new Error(access.reason);
+      const roleNames = Object.fromEntries(roles.map((role) => [role.roleId, role.name]));
+      return ok(await acrossRelease(() => secrets.setPersonalRule({ ...input, owner: principalId, projectName: access.project, roleNames })));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setPersonalSecretRule', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const listSecretAsks = server.implement(listSecretAsksContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId); return ok(await acrossRelease(() => secrets.listAsks(input.projectId)));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'listSecretAsks', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setSecretAsk = server.implement(setSecretAskContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId); return ok(await acrossRelease(() => secrets.setAsk({ ...input, updatedBy: principalId })));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setSecretAsk', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const deleteSecretAsk = server.implement(deleteSecretAskContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId); return ok({ deleted: await acrossRelease(() => secrets.deleteAsk(input.projectId, input.name)) });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'deleteSecretAsk', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const getValues = server.implement(getConfigurationValuesContract).handler(async ({ input, errors }) => {
@@ -658,7 +722,13 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     }
   });
   return {
-    secrets: { list: listSecrets, put: putSecret, delete: deleteSecret, account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret }, rule: { get: getSecretRule, set: setSecretRule } },
+    secrets: {
+      list: listSecrets, put: putSecret, delete: deleteSecret,
+      account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret },
+      rule: { get: getSecretRule, set: setSecretRule },
+      personal: { list: listPersonalSecrets, set: setPersonalSecret, delete: deletePersonalSecret, rule: { set: setPersonalSecretRule } },
+      asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk },
+    },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException } },

@@ -8,6 +8,7 @@ import { invalidatesRead } from './useRetainedRead.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useToasts } from './toasts.js';
 import { EditRuleDialog, ForbidShellDialog, RuleSummary, type SecretRuleChange } from './settings/secret-rules.js';
+import { SecretAsksSection, type SecretAsksApi } from './settings/secret-asks.js';
 
 type WriteTarget = { scope: 'global' } | { scope: 'project'; projectId: string };
 type EntryDraft = { kind: 'secret' | 'value'; target: WriteTarget; name: string; value: string; replacing: boolean };
@@ -30,6 +31,8 @@ export interface ProjectSecretsProps {
   listProjectRoles(): Promise<readonly { roleId: string; name: string }[]>;
   /** Changes a secret's rule; `proof` is the `secret.rule.set` step-up. */
   setRule(target: SecretRuleTarget, change: SecretRuleChange, proof: string | null): Promise<SecretRuleView>;
+  /** What a project asks each holder for. */
+  asks: SecretAsksApi;
 }
 
 export function ProjectSecretsPage(props: ProjectSecretsProps) {
@@ -162,7 +165,8 @@ export function ProjectSecretsPage(props: ProjectSecretsProps) {
         {project ? <><div className="flex items-center justify-between gap-3"><h3 className="text-body font-semibold">{project.name} · project secrets</h3><Button variant="secondary" disabled={saving} onClick={() => openEditor('secret', { scope: 'project', projectId })}>Add project secret</Button></div><p className="text-body text-muted-foreground">Project secrets override granted account secrets with the same name. Account writes above never follow this selection.</p>
           {projectSecrets.length ? secretTable(projectSecrets, { scope: 'project', projectId }) : <p className="text-caption text-muted-foreground">{loading ? 'Loading project secrets…' : 'No project secret overrides.'}</p>}
           {accountSecrets.filter((secret) => secret.grants.some((grant) => grant.projectId === projectId)).map((secret) => { const grant = secret.grants.find((candidate) => candidate.projectId === projectId)!; return <p key={secret.name} className="text-caption text-muted-foreground"><code>{secret.name}</code> · {projectSecrets.some((override) => override.name === secret.name) ? 'Overridden by project secret' : `Account grant · project space ${grant.projectSpaceEnabled ? 'on' : 'off'} · workspaces ${grant.workspacesEnabled ? 'on' : 'off'}`}</p>; })}
-          {valuesSection({ scope: 'project', projectId })}</> : <p className="text-body text-muted-foreground">Choose an explicit project to read or write its overrides. Account secrets and values work without a project.</p>}
+          {valuesSection({ scope: 'project', projectId })}
+          <SecretAsksSection projectId={projectId} projectName={project.name} edits={props.access.editsRulesIn(projectId)} api={props.asks} /></> : <p className="text-body text-muted-foreground">Choose an explicit project to read or write its overrides. Account secrets and values work without a project.</p>}
       </section>
     </div>
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) setDraft(null); }}>{draft ? <DialogContent size="sm"><DialogHeader><DialogTitle>{draft.replacing ? 'Replace' : 'Add'} {draft.kind}</DialogTitle><DialogDescription>Write target: {targetLabel(draft.target)}. {draft.kind === 'secret' ? 'The credential cannot be viewed after saving.' : 'This value is visible. Use a secret for credentials.'}</DialogDescription></DialogHeader>

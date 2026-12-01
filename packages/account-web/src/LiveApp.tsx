@@ -1343,6 +1343,11 @@ const accountSecretsApi: Omit<ProjectSecretsProps, 'projects' | 'access'> = {
   deleteValue: async (target, name) => { await configurationResult(rpcClient.configuration.values.delete({ ...target, name })); },
   listProjectRoles: () => configurationResult(rpcClient.projectRoles.list({})),
   setRule: (target, change, proof) => configurationResult((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...target, change })),
+  asks: {
+    list: (projectId) => configurationResult(rpcClient.secrets.asks.list({ projectId })),
+    set: (projectId, name, description) => configurationResult(rpcClient.secrets.asks.set({ projectId, name, description })),
+    remove: async (projectId, name) => { await configurationResult(rpcClient.secrets.asks.delete({ projectId, name })); },
+  },
 };
 
 /** Who looks at a Secrets page: their account role (none known yet reads as a Member's), and the projects whose role,

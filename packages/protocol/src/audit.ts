@@ -206,6 +206,13 @@ export const PROCEDURE_AUDIT = {
   'secrets.rule.get': null,
   // `secret.rule.set`, with the step-up that confirmed it.
   'secrets.rule.set': handler('resource'),
+  'secrets.personal.list': null,
+  'secrets.personal.set': resource,
+  'secrets.personal.delete': resource,
+  'secrets.personal.rule.set': resource,
+  'secrets.asks.list': null,
+  'secrets.asks.set': resource,
+  'secrets.asks.delete': resource,
   'configuration.values.get': null,
   'configuration.values.put': setting,
   'configuration.values.delete': setting,

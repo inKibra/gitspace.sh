@@ -37,7 +37,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 };
 
 /** Settings' pages, in the order its nav lists them. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'passkeys', 'mcp', 'my-inference', 'people', 'audit', 'inference', 'plugins', 'skills', 'secrets', 'machines', 'runtime', 'domains', 'source', 'github'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'passkeys', 'mcp', 'my-inference', 'my-secrets', 'people', 'audit', 'inference', 'plugins', 'skills', 'secrets', 'machines', 'runtime', 'domains', 'source', 'github'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
@@ -46,6 +46,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
   'my-inference': 'My inference',
+  'my-secrets': 'My secrets',
   people: 'People & roles',
   audit: 'Audit log',
   inference: 'Inference',

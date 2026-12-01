@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
+import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { secretUser } from './secret-delivery.js';
 import {
@@ -41,20 +42,23 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const { space, identity } = await authorityFor(spaceId);
     return space.currentLifecycleState(identity);
   };
-  /** Account values and the secret names the viewer's scripts may use there join the state (`listEffective` by rule);
-   * a project's base workspace has the project's id. */
+  /** Account values, the secret names the viewer's scripts may use there (`listEffective` by rule) and whether the
+   * viewer set each value the project asks for join the state; a project's base workspace has the project's id. */
   const view = async (spaceId: string, lifecycle: LifecycleState): Promise<WorkspaceEnvironmentView> => {
     const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
-    const [global, metadata] = await Promise.all([
+    const secrets = accountObject(env.PROJECT_SECRETS, userId);
+    const [global, metadata, asked] = await Promise.all([
       projects.getEnvironmentValues(),
       secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId })
-        .then((user) => accountObject(env.PROJECT_SECRETS, userId).listEffective(lifecycle.projectId, workspaceId, user)),
+        .then((user) => secrets.listEffective(lifecycle.projectId, workspaceId, user)),
+      acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId)),
     ]);
     lifecycle.values.global = global;
     return {
       ...projectEnvironmentState(lifecycle),
       configuredSecrets: metadata.map((secret) => secret.name),
       secretMetadata: metadata,
+      askedSecrets: asked,
     };
   };
   const get = server.implement(getWorkspaceEnvironmentContract).handler(async ({ input, errors }) => {

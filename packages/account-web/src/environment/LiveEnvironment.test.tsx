@@ -46,6 +46,7 @@ function environment(): WorkspaceEnvironmentView {
     bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: { checks: ['node'], secrets: ['NPM_TOKEN'], values: ['ADMIN_EMAILS'] } }, checks: { node: { kind: 'command', label: 'Node 24', command: 'node --version' } }, values: { ADMIN_EMAILS: {} }, browser: { origins: [] } }),
     selectedProfile: 'base', effective: { name: 'base', checks: ['node'], secrets: ['NPM_TOKEN'], values: ['ADMIN_EMAILS'], notes: [] },
     configuredSecrets: ['NPM_TOKEN'], secretMetadata: [{ projectId: 'project', name: 'NPM_TOKEN', revision: 1, updatedAt: stamp, updatedBy: 'device', source: 'project' }],
+    askedSecrets: [{ name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', filled: true }, { name: 'SENTRY_AUTH_TOKEN', description: 'Your Sentry auth token', filled: false }],
     values: { global: {}, project: { ADMIN_EMAILS: 'ops@example.com' }, workspace: {}, effective: { ADMIN_EMAILS: 'ops@example.com' } },
     executions: [
       { id: 'node', kind: 'check', label: 'Node 24', command: 'node --version', hash: nodeHash, content: 'node --version', approval: 'project', phase: null, fileName: null },
@@ -238,6 +239,19 @@ it('lists secrets and values by name and never renders a value', async () => {
   });
   await click('Save');
   expect(rpc.putValue).toHaveBeenCalledWith({ spaceId: 'workspace', scope: 'workspace', name: 'ADMIN_EMAILS', value: 'team@example.com' });
+});
+
+it('shows what the project asks the viewer for, set by them or not, and their own value as theirs', async () => {
+  const view = environment();
+  reads.set('environment', { ...view, secretMetadata: view.secretMetadata.map(secret => ({ ...secret, source: 'personal' as const, updatedBy: 'maya' })) });
+  await render(snapshot([{ id: 'lab' }]));
+  expect(document.querySelector('[aria-label="Secret NPM_TOKEN"]')?.textContent?.replaceAll('NPM_TOKENyour value', '')).toBe('');
+  const asked = document.querySelector('[aria-label="Asked of you"]')!;
+  for (const [name, state, description] of [['FIGMA_TOKEN', 'set by you', 'Your Figma personal access token'], ['SENTRY_AUTH_TOKEN', 'not set', 'Your Sentry auth token']]) {
+    const card = asked.querySelector(`[aria-label="Asked ${name}"]`)?.textContent ?? '';
+    expect(card).toContain(`${name}${state}`);
+    expect(card).toContain(description);
+  }
 });
 
 it('runs the sync line through the sync operations on that machine', async () => {

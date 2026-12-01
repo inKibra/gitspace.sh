@@ -2927,6 +2927,31 @@ describe('team management', () => {
         [owner.userId, null, 'SHARED', 'root'],
       ]);
     });
+
+    it('lets a Lead define what a project asks each holder for and not an Engineer, and keeps each person’s value theirs', async () => {
+      const { owner, projectId, lead, engineer } = await secretsProject();
+      const ask = { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma personal access token' };
+      expect(await call(engineer, 'secrets.asks.set', ask)).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Engineer) can't edit secret rules` } }) });
+      expect(await value(lead, 'secrets.asks.set', ask)).toMatchObject({ ...ask, updatedBy: lead.principalId, filled: 0 });
+      expect(await value(engineer, 'secrets.asks.list', { projectId })).toMatchObject([{ ...ask, filled: 0 }]);
+
+      const set = z.object({ value: z.object({ revision: z.number() }).nullable() }).parse(await value(engineer, 'secrets.personal.set', { projectId, name: 'FIGMA_TOKEN', value: 'engineer-figma-value' }));
+      expect(set.value).toMatchObject({ revision: 1 });
+      const mine = await value(engineer, 'secrets.personal.list', {});
+      expect(mine).toMatchObject([{ projectId, name: 'FIGMA_TOKEN', value: { revision: 1 }, narrowed: null }]);
+      expect(JSON.stringify(mine)).not.toContain('engineer-figma-value');
+      // Nobody else lists it, the account's Owner included, and nobody else's call changes it.
+      for (const other of [lead, owner]) expect(await value(other, 'secrets.personal.list', {})).toMatchObject([{ name: 'FIGMA_TOKEN', value: null }]);
+      expect(await value(lead, 'secrets.personal.delete', { projectId, name: 'FIGMA_TOKEN' })).toEqual({ deleted: false });
+      expect(await value(lead, 'secrets.asks.list', { projectId })).toMatchObject([{ name: 'FIGMA_TOKEN', filled: 1 }]);
+
+      const bound = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+      expect((await call(engineer, 'secrets.personal.rule.set', { projectId, name: 'FIGMA_TOKEN', rule: { ...bound, delivery: { kind: 'shell', minutes: 60 } } })).text).toContain(`Saved inspection ${projectId}’s rule allows 15 min at most: you can narrow it, not widen it`);
+      const scripts = { ...bound, delivery: { kind: 'scripts' } };
+      expect(await value(engineer, 'secrets.personal.rule.set', { projectId, name: 'FIGMA_TOKEN', rule: scripts })).toMatchObject({ bound, narrowed: scripts });
+      expect(await value(lead, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' })).toEqual({ deleted: true });
+      expect(await value(engineer, 'secrets.personal.list', {})).toEqual([]);
+    });
   });
 
   describe('step-up on every surface', () => {
@@ -3059,6 +3084,13 @@ describe('the workspace handle', () => {
     expect(await actor()).toMatchObject({ accountRole: 'member', projectRole: 'engineer', holding: false });
     await holders(engineer, 'workspace.handle.claim', spaceId);
     expect(await actor()).toMatchObject({ holding: true });
+  });
+
+  it('counts a solo account’s person as holding every workspace for secrets, since the handle binds only from two people', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    expect((await secretUser(env, owner.userId, { principalId: owner.userId, projectId, workspaceId: spaceId })).actor).toMatchObject({ accountRole: 'owner', holding: true });
+    expect((await secretUser(env, owner.userId, { principalId: 'not-a-person', projectId, workspaceId: spaceId })).actor).toMatchObject({ accountRole: null, holding: false });
   });
 
   it('claims a free workspace, refuses a held one naming its holder, lets only a holder go, and records each change', async () => {

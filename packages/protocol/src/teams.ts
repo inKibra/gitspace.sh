@@ -476,6 +476,15 @@ export const PROCEDURE_POLICY = {
   // By the input's scope and change (`procedurePolicyFor`); a project secret's when the input names none.
   'secrets.rule.get': SECRET_RULE_POLICY.project.get,
   'secrets.rule.set': SECRET_RULE_POLICY.project.set,
+  // The caller's own values; each handler reads and writes only theirs.
+  'secrets.personal.list': personal,
+  'secrets.personal.set': personal,
+  'secrets.personal.delete': personal,
+  'secrets.personal.rule.set': SECRET_RULE_POLICY.personal.set,
+  // Every member sees what their project asks; its Leads define the asks (`secrets.rules`).
+  'secrets.asks.list': visible,
+  'secrets.asks.set': SECRET_RULE_POLICY.project.set,
+  'secrets.asks.delete': SECRET_RULE_POLICY.project.set,
   'configuration.values.get': visible,
   'configuration.values.put': settings,
   'configuration.values.delete': settings,

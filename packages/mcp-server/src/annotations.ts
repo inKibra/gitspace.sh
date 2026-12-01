@@ -390,6 +390,44 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "secrets.personal.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "secrets.personal.delete": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.rule.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.set": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.delete": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "configuration.values.get": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -447,11 +447,29 @@ export const ListedAccountSecretCodec = wire.object({
 export type ListedAccountSecret = InputOf<typeof ListedAccountSecretCodec>;
 /** The secret a rule is on: a team secret by name, or a project's. */
 const SecretRuleTargetFields = { scope: wire.enum(['team', 'project']), projectId: wire.optional(wire.string), name: wire.string };
+/** `source`: the team's (`account`), the project's, or the viewer's own value the project asks for (`personal`). */
 export const EffectiveSecretMetadataCodec = wire.object({
   projectId: wire.string, name: wire.string, revision: wire.number, updatedAt: wire.string, updatedBy: wire.string,
-  source: wire.enum(['account', 'project']),
+  source: wire.enum(['account', 'project', 'personal']),
 });
 export type EffectiveSecretMetadata = InputOf<typeof EffectiveSecretMetadataCodec>;
+/** A value a project asks each holder for (`secrets.asks.*`): its name, what it is, and how many people set theirs. */
+export const SecretAskCodec = wire.object({
+  projectId: wire.string, name: wire.string, description: wire.string, updatedAt: wire.string, updatedBy: wire.string, filled: wire.number,
+});
+export type SecretAsk = InputOf<typeof SecretAskCodec>;
+/** One value a project asks the caller for (`secrets.personal.*`): the ask, their value's metadata (null until they set
+ * it), the project's rule that bounds it (`bound`), and their narrowing of it (null: the project's rule applies). */
+export const PersonalSecretCodec = wire.object({
+  projectId: wire.string, name: wire.string, description: wire.string,
+  value: wire.nullable(wire.object({ revision: wire.number, updatedAt: wire.string })),
+  bound: SecretRuleCodec,
+  narrowed: wire.nullable(SecretRuleCodec),
+});
+export type PersonalSecret = InputOf<typeof PersonalSecretCodec>;
+/** A value the workspace's project asks the viewer for, and whether they set theirs. */
+export const AskedSecretStateCodec = wire.object({ name: wire.string, description: wire.string, filled: wire.boolean });
+export type AskedSecretState = InputOf<typeof AskedSecretStateCodec>;
 export const ConfigurationValuesViewCodec = wire.object({ global: wire.record(wire.string), project: wire.record(wire.string) });
 export type ConfigurationValuesView = InputOf<typeof ConfigurationValuesViewCodec>;
 
@@ -483,6 +501,7 @@ export const WorkspaceEnvironmentViewCodec = wire.object({
   }),
   configuredSecrets: wire.array(wire.string),
   secretMetadata: wire.array(EffectiveSecretMetadataCodec),
+  askedSecrets: wire.array(AskedSecretStateCodec),
   values: wire.object({
     global: wire.record(wire.string),
     project: wire.record(wire.string),
@@ -1118,6 +1137,26 @@ export const setSecretRuleContract = gitspaceRpc.procedure().input(wire.object({
     wire.object({ kind: wire.literal('shellForbidden'), forbidden: wire.boolean }),
   ]),
 })).output(SecretRuleViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+const PersonalSecretTargetFields = { projectId: wire.string, name: wire.string };
+/** The caller's own values for what their projects ask, set or not; nobody else's, Owners' included. */
+export const listPersonalSecretsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(PersonalSecretCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Sets or replaces the caller's own value for a project's ask; the value is never returned. */
+export const setPersonalSecretContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, value: wire.string }))
+  .output(PersonalSecretCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const deletePersonalSecretContract = gitspaceRpc.procedure().input(wire.object(PersonalSecretTargetFields))
+  .output(wire.object({ deleted: wire.boolean })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Narrows the project's rule for the caller's own value (`rule`), or returns it to the project's rule (null). */
+export const setPersonalSecretRuleContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, rule: wire.nullable(SecretRuleCodec) }))
+  .output(PersonalSecretCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const listSecretAsksContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
+  .output(wire.array(SecretAskCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Adds an ask, or changes its description. */
+export const setSecretAskContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, description: wire.string }))
+  .output(SecretAskCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Removes an ask and every person's value for it. */
+export const deleteSecretAskContract = gitspaceRpc.procedure().input(wire.object(PersonalSecretTargetFields))
+  .output(wire.object({ deleted: wire.boolean })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const getConfigurationValuesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.optional(wire.string) }))
   .output(ConfigurationValuesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putConfigurationValueContract = gitspaceRpc.procedure().input(wire.object({
@@ -3558,6 +3597,8 @@ export const gitspaceContract = gitspaceRpc.contract({
     delete: deleteProjectSecretContract,
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
     rule: { get: getSecretRuleContract, set: setSecretRuleContract },
+    personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract } },
+    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract },
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },
   environment: {

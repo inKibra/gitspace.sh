@@ -246,4 +246,83 @@ describe('ProjectSecretsDO', () => {
       expect(instance.listEffective('project-a', 'workspace-a', engineer).map((secret) => secret.name)).toEqual(['LOCAL']);
     });
   });
+
+  describe('personal values for a project’s asks', () => {
+    /** A store where project-a asks holders for TOKEN and the team's TOKEN is granted to it. */
+    async function asked(instance: ProjectSecretsDO): Promise<void> {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(6)) });
+      instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', updatedBy: 'p-lead' });
+      await instance.putAccount({ name: 'TOKEN', value: 'team-value', updatedBy: 'owner' });
+      instance.grantAccount({ name: 'TOKEN', projectId: 'project-a' });
+    }
+    const engineer = (holding: boolean, principalId = 'p-eng') => person({ principalId, accountRole: 'member', projectRole: 'engineer', holding });
+
+    it('delivers the holder’s own value first, then the project’s, then the team’s', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await asked(instance);
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'team-value' });
+        await instance.put({ projectId: 'project-a', name: 'TOKEN', value: 'project-value', updatedBy: 'owner' });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'project-value' });
+        await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
+        expect(await instance.materialize({ projectId: 'project-a', names: ['TOKEN'], workspaceId: 'workspace-a', user: engineer(true), channel: 'script' })).toEqual([{ name: 'TOKEN', scope: 'personal', value: 'own-value' }]);
+        expect(await delivered(instance, 'project-a', [], 'workspace-a', engineer(true), 'connection')).toEqual({ TOKEN: 'own-value' });
+        expect(instance.listEffective('project-a', 'workspace-a', engineer(false))).toMatchObject([{ name: 'TOKEN', source: 'personal', updatedBy: 'p-eng' }]);
+        expect(instance.deletePersonal('p-eng', 'project-a', 'TOKEN')).toBe(true);
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'project-value' });
+      });
+    });
+
+    it('uses a holder’s own value only while they hold the workspace', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await asked(instance);
+        await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(false))).toEqual({ TOKEN: 'team-value' });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(false), 'connection')).toEqual({ TOKEN: 'team-value' });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'own-value' });
+      });
+    });
+
+    it('never lists or delivers one person’s value to another, a co-holder included', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await asked(instance);
+        await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
+        const other = engineer(true, 'p-other');
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', other)).toEqual({ TOKEN: 'team-value' });
+        expect(instance.listEffective('project-a', 'workspace-a', other)).toMatchObject([{ name: 'TOKEN', source: 'account' }]);
+        expect(instance.listPersonal('p-other', ['project-a'])).toMatchObject([{ name: 'TOKEN', value: null }]);
+        expect(instance.listPersonal('p-eng', ['project-a'])).toMatchObject([{ name: 'TOKEN', description: 'Your own deploy token', value: { revision: 1 } }]);
+        expect(JSON.stringify(instance.listPersonal('p-eng', ['project-a']))).not.toContain('own-value');
+        expect(instance.listPersonal('p-eng', [])).toEqual([]);
+        expect(instance.askedStates('project-a', 'p-other')).toEqual([{ name: 'TOKEN', description: 'Your own deploy token', filled: false }]);
+        expect(instance.listAsks('project-a')).toMatchObject([{ name: 'TOKEN', filled: 1 }]);
+        expect(instance.deleteAsk('project-a', 'TOKEN')).toBe(true);
+        await expect(instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' })).rejects.toThrow('The project doesn’t ask holders for TOKEN');
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'team-value' });
+      });
+    });
+
+    it('lets the owner narrow the project’s rule for their value, never widen it, and applies the narrowing', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await asked(instance);
+        const names = { projectName: 'Crumb', roleNames: { lead: 'Lead', engineer: 'Engineer', viewer: 'Viewer' } };
+        const bound = { accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+        expect(() => instance.setPersonalRule({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', rule: bound, ...names })).toThrow('Set your TOKEN first');
+        expect(await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' })).toMatchObject({ bound, narrowed: null });
+        const set = (rule: unknown) => instance.setPersonalRule({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', rule, ...names });
+        expect(() => set({ ...bound, projectRoles: [{ projectId: 'project-a', roles: ['lead', 'engineer', 'viewer'] }] })).toThrow('Crumb’s rule doesn’t let Viewers in Crumb use it: you can narrow it, not widen it');
+        expect(() => set({ ...bound, delivery: { kind: 'shell', minutes: 30 } })).toThrow('Crumb’s rule allows 15 min at most');
+        expect(() => set({ ...bound, whileHolding: false })).toThrow('Crumb’s rule already requires holding the workspace');
+        const workspacesOnly = { ...bound, projectRoles: [{ projectId: 'project-a', roles: ['engineer'], applies: { base: false, workspaces: true } }], delivery: { kind: 'scripts' } };
+        expect(set(workspacesOnly)).toMatchObject({ bound, narrowed: workspacesOnly });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'own-value' });
+        await expect(delivered(instance, 'project-a', ['TOKEN'], null, engineer(true))).rejects.toThrow('TOKEN doesn’t reach Crumb’s project space');
+        expect(set(null)).toMatchObject({ narrowed: null });
+        expect(await delivered(instance, 'project-a', ['TOKEN'], null, engineer(true))).toEqual({ TOKEN: 'own-value' });
+      });
+    });
+  });
 });

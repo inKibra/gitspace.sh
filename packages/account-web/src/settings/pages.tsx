@@ -15,6 +15,7 @@ import { useViewer } from '../SynchronizationProvider.js';
 import { AuditLogPage } from './audit.js';
 import { FullPage, NavGroup, NavItem } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
+import { MySecretsSettings } from './my-secrets.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 
 /** The pages the app renders with their own data, canvas and header. */
@@ -51,6 +52,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys, connected browsers and API clients; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
   'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: MyInferenceSettings, Actions: NoActions },
+  'my-secrets': { group: 'you', icon: glyph(Lock01), description: 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.', Page: MySecretsSettings, Actions: NoActions },
   people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   audit: { group: 'account', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
   inference: { group: 'account', icon: glyph(Stars01), surface: 'inference' },

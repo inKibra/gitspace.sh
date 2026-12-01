@@ -103,6 +103,7 @@ function inputSecrets(path: string, input: unknown): string[] {
     'mcp.composio.setup.put': 'apiKey',
     'secrets.put': 'value',
     'secrets.account.put': 'value',
+    'secrets.personal.set': 'value',
   };
   const field = fields[path];
   if (!field || !input || typeof input !== 'object' || !(field in input)) return [];

@@ -61,7 +61,10 @@ export interface EnvironmentViewModel {
   signedCallers: readonly { id: string; label: string; approved: boolean }[];
   /** Conflicted paths in the cloud working copy. */
   conflicts: readonly string[];
-  secrets: readonly { name: string; source: 'account' | 'project'; granted: boolean }[];
+  /** The profile's secrets: `source` is the team's (`account`), the project's, or the viewer's own value (`personal`). */
+  secrets: readonly { name: string; source: 'account' | 'project' | 'personal'; granted: boolean }[];
+  /** What the project asks each holder for, and whether the viewer set theirs. */
+  asked: readonly { name: string; description: string; filled: boolean }[];
   values: readonly { name: string; source: 'workspace' | 'project' | 'account' | 'default'; value: string }[];
 }
 
@@ -92,6 +95,8 @@ export interface EnvironmentViewProps {
   onShowUnsent(machineId: string): void;
   onResolveConflict(path: string, keep: 'cloud' | 'machine'): void;
   onOpenSecrets(): void;
+  /** Opens Settings › You › My secrets, where the viewer sets their own values for what the project asks. */
+  onOpenMySecrets(): void;
   onEditValue(name: string, value: string): void;
   onOpenAgentSetup?(): void;
   /** The workspace's browsers with open tabs, for the Browser line; null until read. */

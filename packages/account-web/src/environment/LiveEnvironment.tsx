@@ -143,6 +143,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     signedCallers: remote.executions.filter(item => item.kind === 'ingress').map(item => ({ id: item.id, label: item.label, approved: item.approval !== null })),
     conflicts: workspaceStatus(snapshot).cloud.conflicts,
     secrets: remote.effective.secrets.map(name => ({ name, source: remote.secretMetadata.find(secret => secret.name === name)?.source ?? 'project', granted: remote.configuredSecrets.includes(name) })),
+    asked: remote.askedSecrets,
     values: Object.entries(remote.values.effective).map(([name, value]) => ({ name, value, source: name in remote.values.workspace ? 'workspace' : name in remote.values.project ? 'project' : name in remote.values.global ? 'account' : 'default' })),
   };
   /** Services whose approved ingress has a route that admits GitSpace-signed tokens. */
@@ -226,6 +227,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
         if (result.method === 'resolve') setNotice(`Kept the ${keep} version of ${path}; the other is backed up at ${result.backup}.`);
       })}
       onOpenSecrets={() => navigateProductUrl(settingsUrl('secrets'))}
+      onOpenMySecrets={() => navigateProductUrl(settingsUrl('my-secrets'))}
       onEditValue={(name, value) => mutate(async () => { const result = await rpcClient.environment.putValue({ spaceId, scope: workspace ? 'workspace' : 'project', name, value }); if (result.status === 'error') throw result.error; })}
       onOpenAgentSetup={onOpenAgentSetup}
       browser={browser}

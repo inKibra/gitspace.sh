@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ListedAccountSecret, ListedProjectSecret, SecretRuleView } from '@gitspace/protocol/rpc-contract';
+import type { ListedAccountSecret, ListedProjectSecret, SecretAsk, SecretRuleView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { Toasts } from './toasts.js';
@@ -19,6 +19,8 @@ const team: ListedAccountSecret = { name: 'SHARED', revision: 1, updatedAt: stam
 const deployKey: ListedProjectSecret = { projectId: 'crumb', name: 'DEPLOY_KEY', revision: 1, updatedAt: stamp, updatedBy: 'ada', rule: legacy('crumb') };
 const shellKey: ListedProjectSecret = { ...deployKey, name: 'SHELL_KEY', rule: { stored: true, revision: 2, rule: { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false } } };
 
+const figma: SecretAsk = { projectId: 'crumb', name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', updatedAt: stamp, updatedBy: 'ada', filled: 2 };
+const asks = { list: vi.fn<ProjectSecretsProps['asks']['list']>(), set: vi.fn<ProjectSecretsProps['asks']['set']>(), remove: vi.fn<ProjectSecretsProps['asks']['remove']>() };
 let root: Root;
 let container: HTMLDivElement;
 let animationDescriptor: PropertyDescriptor | undefined;
@@ -30,6 +32,9 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   passkey.requestStepUp.mockReset();
+  asks.list.mockReset().mockResolvedValue([figma]);
+  asks.set.mockReset().mockImplementation(async (projectId, name, description) => ({ ...figma, projectId, name, description, filled: 0 }));
+  asks.remove.mockReset().mockResolvedValue(undefined);
   passkey.withPasskey.mockReset();
   passkey.withPasskey.mockResolvedValue('proof-1');
   passkey.requestStepUp.mockImplementation(async (action: unknown) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: passkey.withPasskey, withRecoveryKey: vi.fn() }));
@@ -50,7 +55,7 @@ async function open(accountRole: AccountRole, lead: boolean) {
     listAccount: async () => [team], putAccount: vi.fn(), deleteAccount: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
     list: async () => [deployKey, shellKey], put: vi.fn(), delete: vi.fn(),
     listValues: async () => ({ global: {}, project: {} }), putValue: vi.fn(), deleteValue: vi.fn(),
-    listProjectRoles: async () => ROLES, setRule,
+    listProjectRoles: async () => ROLES, setRule, asks,
   };
   await act(() => root.render(<Toasts><ProjectSecretsPage {...props} /></Toasts>));
   await act(async () => {});
@@ -132,4 +137,28 @@ it('lets an Admin who isn’t the Lead forbid a project secret’s shell, moving
   await click(button('Forbid shell delivery with passkey'));
   expect(setRule).toHaveBeenCalledWith({ scope: 'project', projectId: 'crumb', name: 'SHELL_KEY' }, { kind: 'shellForbidden', forbidden: true }, 'proof-1');
   expect(passkey.requestStepUp).toHaveBeenCalledWith({ purpose: 'secret.rule.set', targets: ['project', 'crumb', 'SHELL_KEY'] });
+});
+
+it('lists what a project asks each holder for to everyone, and lets only its Lead add an ask', async () => {
+  await open('member', false);
+  const section = byLabel('Asked of each holder');
+  expect(section?.textContent).toContain('FIGMA_TOKENYour Figma personal access token2 people');
+  expect(button('Ask holders for a value')).toBeNull();
+  expect(byLabel('Stop asking for FIGMA_TOKEN')).toBeNull();
+  await act(() => root.unmount());
+  root = createRoot(container);
+
+  await open('member', true);
+  await click(button('Ask holders for a value'));
+  expect(dialog()?.getAttribute('data-flow')).toBe('secret-ask');
+  const [name, description] = [...(dialog()?.querySelectorAll<HTMLInputElement>('input') ?? [])];
+  await act(async () => {
+    for (const [input, text] of [[name, 'SENTRY_AUTH_TOKEN'], [description, 'Your Sentry auth token']] as const) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+      input?.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  await click(button('Save', dialog() ?? document.body));
+  expect(asks.set).toHaveBeenCalledWith('crumb', 'SENTRY_AUTH_TOKEN', 'Your Sentry auth token');
+  expect(dialog()).toBeNull();
 });
