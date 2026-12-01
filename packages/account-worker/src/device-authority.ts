@@ -52,12 +52,29 @@ export interface MachineCredential {
   grant: SignedCredentialAuthorityGrant | null;
 }
 
+/** A person, bot or system the account's devices act as; the account owner's ID is the account ID. */
+export interface PrincipalRecord {
+  principalId: string;
+  kind: 'person' | 'bot' | 'system';
+  displayName: string | null;
+  createdAt: number;
+}
+
+/** A device that acts as a principal other than the owner; devices with no row act as the owner. */
+export interface DevicePrincipalRecord {
+  deviceId: string;
+  principalId: string;
+}
+
 /** The vault's read model for per-request authentication. */
 export interface DeviceRegistrySnapshot {
   userId: string;
   rootPublicKey: string;
   machines: MachineCredential[];
   devices: DeviceGrantRecord[];
+  /** Absent from vaults older than the principal tables: every device is then the owner. */
+  principals?: PrincipalRecord[];
+  devicePrincipals?: DevicePrincipalRecord[];
 }
 
 export interface DeviceAuthoritySnapshot {
@@ -69,6 +86,8 @@ export interface DeviceAuthoritySnapshot {
 export interface DeviceRegistry {
   readonly userId: string;
   readonly rootPublicKey: string;
+  readonly principals?: readonly PrincipalRecord[];
+  readonly devicePrincipals?: readonly DevicePrincipalRecord[];
   machine(machineId: string): MachineCredential | null;
   device(deviceId: string): DeviceGrantRecord | null;
 }
@@ -99,7 +118,7 @@ function reject(code: string, message: string, miss = false): DeviceVerdict<neve
 export class DeviceVerifier {
   private readonly rootKey: Uint8Array | null;
 
-  constructor(private readonly registry: DeviceRegistry | null, private readonly memo: Memo | null = null) {
+  constructor(readonly registry: DeviceRegistry | null, private readonly memo: Memo | null = null) {
     this.rootKey = registry ? credentialProtocolBase64.decode(registry.rootPublicKey) : null;
   }
 
@@ -273,6 +292,8 @@ function snapshotRegistry(snapshot: DeviceRegistrySnapshot): DeviceRegistry {
   return {
     userId: snapshot.userId,
     rootPublicKey: snapshot.rootPublicKey,
+    principals: snapshot.principals,
+    devicePrincipals: snapshot.devicePrincipals,
     machine: (machineId) => machines.get(machineId) ?? null,
     device: (deviceId) => devices.get(deviceId) ?? null,
   };

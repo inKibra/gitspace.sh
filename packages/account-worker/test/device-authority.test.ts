@@ -4,7 +4,7 @@ import {
   createDeviceBinding, createSignedControlRequest, credentialProtocolBase64, signDeviceInvite, signRpcRequest,
   SIGNED_UPLOAD_MAX_AGE_MS, type DeviceGrantRecord,
 } from '@gitspace/protocol';
-import { DeviceAuthorityCache, DeviceVerifier, type DeviceAuthoritySnapshot, type DeviceRegistrySnapshot, type MachineCredential } from '../src/device-authority.js';
+import { DeviceAuthorityCache, DeviceVerifier, type DeviceAuthoritySnapshot, type DevicePrincipalRecord, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from '../src/device-authority.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 
 const userId = 'u-device-authority';
@@ -25,8 +25,8 @@ const binding = createDeviceBinding({
 });
 const device: DeviceGrantRecord = { invite, binding, generation: 1, revokedAt: null };
 
-function registry(devices: DeviceGrantRecord[], machines: MachineCredential[] = [machine]): DeviceRegistrySnapshot {
-  return { userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(rootKey)), machines, devices };
+function registry(devices: DeviceGrantRecord[], machines: MachineCredential[] = [machine], people?: { principals: PrincipalRecord[]; devicePrincipals: DevicePrincipalRecord[] }): DeviceRegistrySnapshot {
+  return { userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(rootKey)), machines, devices, ...people };
 }
 
 function snapshot(value: DeviceRegistrySnapshot): DeviceAuthoritySnapshot {
@@ -159,5 +159,22 @@ describe('isolate device authority cache', () => {
     available = false;
     cache.invalidate();
     expect(await cache.current()).toBeNull();
+  });
+
+  it('carries the principal tables through a loaded snapshot', async () => {
+    const people: { principals: PrincipalRecord[]; devicePrincipals: DevicePrincipalRecord[] } = {
+      principals: [{ principalId: userId, kind: 'person', displayName: null, createdAt: 1 }, { principalId: 'helper', kind: 'bot', displayName: 'Helper', createdAt: 2 }],
+      devicePrincipals: [{ deviceId: device.binding.deviceId, principalId: 'helper' }],
+    };
+    const view = await new DeviceAuthorityCache(async () => snapshot(registry([device], [machine], people))).current();
+    expect(view?.registry?.principals).toEqual(people.principals);
+    expect(view?.registry?.devicePrincipals).toEqual(people.devicePrincipals);
+  });
+
+  it('loads a snapshot from a vault older than the principal tables', async () => {
+    const view = await new DeviceAuthorityCache(async () => snapshot(registry([device]))).current();
+    expect(view?.registry?.principals).toBeUndefined();
+    expect(view?.registry?.devicePrincipals).toBeUndefined();
+    expect(view?.registry?.device(device.binding.deviceId)).toEqual(device);
   });
 });

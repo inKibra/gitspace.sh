@@ -642,10 +642,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           request_id TEXT NOT NULL, credential_id TEXT, device_id TEXT NOT NULL, project_id TEXT NOT NULL,
           workspace_id TEXT NOT NULL, detail TEXT
         );
+        CREATE TABLE IF NOT EXISTS principals (
+          principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS device_principal (device_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
+      this.seedOwnerPrincipal();
       const columns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(credential_devices)').toArray();
       if (!columns.some((column) => column.name === 'grant_json')) this.ctx.storage.sql.exec('ALTER TABLE credential_devices ADD COLUMN grant_json TEXT');
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
@@ -1003,7 +1008,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       new Date().toISOString(),
     );
     this.deviceCredentialsChanged();
+    this.seedOwnerPrincipal();
     return { status: 'ok', value: { userId: input.userId } };
+  }
+
+  /** The account owner is the first principal; vaults created before the `principals` table gain it on next open. */
+  private seedOwnerPrincipal(): void {
+    const config = this.config();
+    if (!config) return;
+    if (this.ctx.storage.sql.exec("INSERT OR IGNORE INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', NULL, ?)", config.user_id, Date.now()).rowsWritten) {
+      this.deviceCredentialsChanged();
+    }
   }
 
   /** The one read per-request authentication makes: each isolate caches it (`device-authority.ts`). */
@@ -1013,7 +1028,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const machines = this.ctx.storage.sql.exec<MachineRow>(
       'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json FROM credential_devices',
     ).toArray().flatMap((row) => machineCredential(row) ?? []);
-    return { userId: config.user_id, rootPublicKey: config.root_public_key, machines, devices: this.listDeviceGrants() };
+    const principals = this.ctx.storage.sql.exec<{ principal_id: string; kind: string; display_name: string | null; created_at: number }>(
+      'SELECT principal_id, kind, display_name, created_at FROM principals',
+    ).toArray().map((row) => ({ principalId: row.principal_id, kind: z.enum(['person', 'bot', 'system']).parse(row.kind), displayName: row.display_name, createdAt: row.created_at }));
+    const devicePrincipals = this.ctx.storage.sql.exec<{ device_id: string; principal_id: string }>('SELECT device_id, principal_id FROM device_principal')
+      .toArray().map((row) => ({ deviceId: row.device_id, principalId: row.principal_id }));
+    return { userId: config.user_id, rootPublicKey: config.root_public_key, machines, devices: this.listDeviceGrants(), principals, devicePrincipals };
   }
 
   /** The same checks the worker runs on its snapshot, over this vault's current rows. */
