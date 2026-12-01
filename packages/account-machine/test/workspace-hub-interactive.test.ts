@@ -23,6 +23,7 @@ function fixture(): Fixture {
   let arrived = Promise.withResolvers<void>();
   const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', {
     path: (spaceId) => spaceId === 'workspace-a' ? workspace : null,
+    rootFiles: (spaceId) => spaceId === 'workspace-a' ? workspace : null,
     projectId: (spaceId) => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
     use: async () => {},

@@ -15,7 +15,7 @@ import type { EffectiveSecretMetadata } from '@gitspace/protocol';
 import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyclePlanStep } from './workspace-hub.js';
 import type { CloudSpaceCheckpointAuthority } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
-import type { LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 
 
@@ -65,16 +65,18 @@ export class WorkspaceEnvironmentManager {
     private readonly options: { machineId: string; stateRoot: string; services: Pick<WorkspaceServiceManager, 'workspaceUrls'> },
   ) {}
 
-  /** The checkout a lifecycle operation reads: the named attachment, else this machine's held checkout. */
-  private space(spaceId: string, attachment?: LocalAttachment): { id: string; projectId: string; rootPath: string; kind: 'base' | 'worktree' } {
+  /** The checkout a lifecycle operation reads: the named attachment, else this machine's held checkout. `rootFiles`:
+   * where its root files (`.gitspace/*`) are read, its first repository's root, as the cloud reads them. */
+  private space(spaceId: string, attachment?: LocalAttachment): { id: string; projectId: string; rootPath: string; rootFiles: string; kind: 'base' | 'worktree' } {
     if (attachment) {
       const { workspaceId, projectId } = attachment.attachment;
-      return { id: workspaceId, projectId, rootPath: attachment.rootPath, kind: String(workspaceId) === String(projectId) ? 'base' : 'worktree' };
+      return { id: workspaceId, projectId, rootPath: attachment.rootPath, rootFiles: checkpointRepository(attachment).root, kind: String(workspaceId) === String(projectId) ? 'base' : 'worktree' };
     }
     const rootPath = this.checkouts.path(spaceId);
+    const rootFiles = this.checkouts.rootFiles(spaceId);
     const projectId = this.checkouts.projectId(spaceId);
-    if (!rootPath || !projectId) throw new EnvironmentError('NotFound', `Space ${spaceId} does not exist`, { spaceId });
-    return { id: spaceId, projectId, rootPath, kind: spaceId === projectId ? 'base' : 'worktree' };
+    if (!rootPath || !rootFiles || !projectId) throw new EnvironmentError('NotFound', `Space ${spaceId} does not exist`, { spaceId });
+    return { id: spaceId, projectId, rootPath, rootFiles, kind: spaceId === projectId ? 'base' : 'worktree' };
   }
 
   async view(spaceId: string, cloudOnly = false, attachment?: LocalAttachment): Promise<WorkspaceEnvironmentView> {
@@ -87,8 +89,9 @@ export class WorkspaceEnvironmentManager {
     }
     const available = (attachment !== undefined || !cloudOnly)
       && await stat(space.rootPath).then((entry) => entry.isDirectory(), (error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? false : Promise.reject(error));
-    // The bundle and lifecycle scripts are read at the workspace root, which is the first repository's root (multi-repo flag 6).
-    const source = available ? await readFile(join(space.rootPath, '.gitspace', 'bundle.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error)) : null;
+    // The bundle and lifecycle scripts are root files: with several repositories the workspace root is a plain folder,
+    // and they are read at the first repository's root (multi-repo flag 6).
+    const source = available ? await readFile(join(space.rootFiles, '.gitspace', 'bundle.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error)) : null;
     const bundle = source !== null ? parseEnvironmentBundleJson(source)
       : lifecycle.bundleJson !== null ? parseEnvironmentBundleJson(lifecycle.bundleJson)
         : loadEnvironmentBundle({ version: 1, defaultProfile: 'base', profiles: { base: {} } });
@@ -104,12 +107,12 @@ export class WorkspaceEnvironmentManager {
     // The same derivation the cloud applies to a cloud workspace's checkpoint: equal content, equal approval hash.
     const derived = available ? await deriveLifecycleExecutions({
       bundle, selectedProfile,
-      list: (phase) => readdir(join(space.rootPath, '.gitspace', 'lifecycle', phase)).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? [] : Promise.reject(error)),
+      list: (phase) => readdir(join(space.rootFiles, '.gitspace', 'lifecycle', phase)).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? [] : Promise.reject(error)),
       read: async (phase, fileName) => {
-        const command = join(space.rootPath, '.gitspace', 'lifecycle', phase, fileName);
+        const command = join(space.rootFiles, '.gitspace', 'lifecycle', phase, fileName);
         return { command, content: await readFile(command, 'utf8') };
       },
-      services: () => readServicesJson(space.rootPath),
+      services: () => readServicesJson(space.rootFiles),
     }) : null;
     const executions: EnvironmentExecutionView[] = (derived ?? lifecycle.executions).map((execution) => ({
       ...execution, phase: execution.phase ?? undefined, fileName: execution.fileName ?? undefined, approval: approval(execution.hash), ...(execution.kind === 'script' ? { interactive: isInteractiveLifecycleScript(execution.content) } : {}),
@@ -264,7 +267,7 @@ export class WorkspaceEnvironmentManager {
       holder: true,
       detached: workingDirectory !== undefined, runnerAvailable: this.runner !== undefined, attachment: attachment !== undefined,
     });
-    const checkout = workingDirectory ?? space.rootPath;
+    const checkout = workingDirectory ?? space.rootFiles;
     // The workspace URLs of the checkout's declared services; a broken services.json refuses the run before its claim.
     const serviceUrls = serviceUrlEnvironment(this.options.services.workspaceUrls(spaceId, parseServiceDefinitions(await readServicesJson(checkout))));
     const secretNames = planned.length > 0 ? [...current.effective.secrets] : [];

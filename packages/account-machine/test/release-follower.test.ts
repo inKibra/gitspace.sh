@@ -168,8 +168,10 @@ describe('release follower', () => {
     const baseAuthority = fakeAuthority(status);
     const authority = {
       ...baseAuthority,
-      machineProtocol: async (input: { version: number | null; platform?: string | null }) => {
+      machineProtocol: async (input: { version: number | null; platform?: string | null; features?: readonly string[] }) => {
         if (input.platform !== `${process.platform}-${process.arch}`) throw new Error('The machine did not name its platform');
+        // This build checks out each repository of a workspace in its folder.
+        if (!input.features?.includes('repositories')) throw new Error('The machine did not report the repositories feature');
         status.desired.machine = sha;
         status.releases = [release(sha, artifact, null)];
         return { version: input.version, required: 1 as const, state: 'ready' as const, releaseSha: sha, error: null };

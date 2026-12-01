@@ -23,10 +23,11 @@ function terminal(spaceId: string, name: string, state: WorkspaceTerminalView['s
   return { spaceId, name, id: name, kind: 'service', state, machineId: 'machine-a', owner, command: 'bun service.ts', cwd: '/', createdAt: new Date('2026-08-31T00:00:00.000Z'), exitCode: null };
 }
 
-/** The ready checkout of space-a in project-a. */
-function checkouts(rootPath: string): WorkspaceCheckouts {
+/** The checkout of `space-a` at `rootPath`, its root files read at `rootFiles` (its first repository's root). */
+function checkouts(rootPath: string, rootFiles = rootPath): WorkspaceCheckouts {
   return {
     path: (spaceId) => spaceId === 'space-a' ? rootPath : null,
+    rootFiles: (spaceId) => spaceId === 'space-a' ? rootFiles : null,
     projectId: (spaceId) => spaceId === 'space-a' ? 'project-a' : null,
     list: () => ['space-a'],
     use: async () => {},
@@ -122,6 +123,33 @@ describe('WorkspaceServiceManager', () => {
     try {
       await manager.start('space-a', 'web');
       expect(output).toBe('mode=preview region=service\n');
+    } finally { await manager.dispose(); }
+  });
+
+  it('reads services.json and bundle.json at the first repository\'s root, below a plain workspace root', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-root-files-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    const first = join(workspace, 'api');
+    mkdirSync(join(first, '.gitspace'), { recursive: true });
+    mkdirSync(join(first, 'bin'), { recursive: true });
+    writeFileSync(join(first, 'bin', 'api-web'), '#!/bin/sh\necho "mode=$BUNDLE_MODE"\n', { mode: 0o755 });
+    writeFileSync(join(first, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'api', command: 'api-web', ports: [{ name: 'web', protocol: 'http' }] }] }));
+    writeFileSync(join(first, '.gitspace', 'bundle.json'), JSON.stringify({ version: 1, profiles: { base: {} }, terminal: { path: ['bin'], env: { BUNDLE_MODE: 'first-repository' } } }));
+    let output = '';
+    const terminals = {
+      list: async () => [],
+      startService: async (spaceId: string, serviceName: string, application: string, args: string[], cwd: string, env: Record<string, string>) => {
+        output = Bun.spawnSync([application, ...args], { cwd, env }).stdout.toString();
+        return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'exited', `gitspace:${spaceId}:service:${serviceName}`);
+      },
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-api', 'exited', 'gitspace:space-a:service:api'),
+    };
+    const manager = new WorkspaceServiceManager(checkouts(workspace, first), terminals, 'machine-a', join(root, 'runtime'), null, null, new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+    try {
+      expect((await manager.list('space-a')).map(service => service.name)).toEqual(['api']);
+      await manager.start('space-a', 'api');
+      expect(output).toBe('mode=first-repository\n');
     } finally { await manager.dispose(); }
   });
 

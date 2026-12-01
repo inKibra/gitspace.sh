@@ -19,7 +19,7 @@ export async function createArtifactsCredentialHelper(root: string, cloud: Cloud
   await chmod(root, 0o700);
   const socket = join(root, 'credentials.sock');
   const helper = join(root, 'git-credential-artifacts');
-  const grants = new Map<string, { local: LocalAttachment; remote: string }>();
+  const grants = new Map<string, { local: LocalAttachment; remote: string; repository?: string }>();
   const leases = new Map<string, z.infer<typeof leaseSchema>>();
   await rm(socket, { force: true });
   await writeFile(helper, '#!/bin/sh\ncase "$1" in get) method=GET ;; erase) method=DELETE ;; *) exit 0 ;; esac\nwhile IFS= read -r line; do [ -n "$line" ] || break; done\ntoken=$(curl --fail --silent --show-error --request "$method" --unix-socket "$GITSPACE_ARTIFACTS_SOCKET" "http://localhost/$GITSPACE_ARTIFACTS_GRANT") || exit 1\n[ "$method" = GET ] || exit 0\nprintf "username=x\\npassword=%s\\n\\n" "$token"\n', { mode: 0o700 });
@@ -36,6 +36,7 @@ export async function createArtifactsCredentialHelper(root: string, cloud: Cloud
         lease = await cloud.call('runtime.repository.credentials', {
           projectId: attachment.projectId, workspaceId: attachment.workspaceId, machineId: attachment.machineId,
           attachmentId: attachment.attachmentId, generation: attachment.generation, scope: SCOPE,
+          ...(grant.repository === undefined ? {} : { repository: grant.repository }),
         }, leaseSchema);
         if (lease.remote !== grant.remote || Date.parse(lease.expiresAt) <= Date.now() + LEASE_RENEWAL_MS || /[\r\n]/u.test(lease.plaintext)) throw new Error('Invalid repository lease');
         leases.set(key, lease);
@@ -46,9 +47,11 @@ export async function createArtifactsCredentialHelper(root: string, cloud: Cloud
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, () => { server.off('error', reject); resolve(); }); });
   await chmod(socket, 0o600);
   return {
-    environment(local: LocalAttachment, remote: string): Record<string, string> {
-      const id = Buffer.from(`${local.attachment.attachmentId}:${local.attachment.generation}`).toString('base64url');
-      grants.set(id, { local, remote });
+    /** `repository`: the Artifacts repository of a workspace repository after the first (`artifactsRepositoryOf`);
+     * absent for the first, which the lease names by its workspace. */
+    environment(local: LocalAttachment, remote: string, repository?: string): Record<string, string> {
+      const id = Buffer.from([local.attachment.attachmentId, local.attachment.generation, ...(repository === undefined ? [] : [repository])].join(':')).toString('base64url');
+      grants.set(id, { local, remote, repository });
       return {
         GITSPACE_ARTIFACTS_SOCKET: socket, GITSPACE_ARTIFACTS_GRANT: id,
         GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '',

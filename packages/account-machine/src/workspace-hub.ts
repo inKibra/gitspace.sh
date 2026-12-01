@@ -75,6 +75,10 @@ export class WorkspaceHubTerminalUnavailable extends Error {
 export interface WorkspaceCheckouts {
   /** Root of the ready checkout for a workspace, or null when this machine holds none. */
   path(spaceId: string): string | null;
+  /** Folder the workspace's root files (`.gitspace/*`) are read from, as the cloud reads them: its first repository's
+   * root. That is the workspace root when the first repository is at `.`; with several repositories the workspace root
+   * is a plain folder holding none (multi-repo flag 6). Null when this machine holds no ready checkout. */
+  rootFiles(spaceId: string): string | null;
   /** Project of a held workspace, or null. */
   projectId(spaceId: string): string | null;
   /** Workspace ids with a ready checkout. */
@@ -262,12 +266,14 @@ export class WorkspaceHubTerminalCoordinator {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
     const projectId = this.checkouts.projectId(spaceId);
+    const rootFiles = this.checkouts.rootFiles(spaceId);
+    if (!rootFiles) throw new WorkspaceHubSpaceUnavailable(spaceId);
     const shell = process.env.SHELL || (process.platform === 'win32' ? process.env.COMSPEC : undefined) || '/bin/bash';
     const spec: DaemonStartSpec = {
       name: `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`,
       application: shell,
       args: [],
-      env: await checkoutTerminalEnvironment(scope.space.rootPath, { ...inheritedCommandEnvironment(), ...(projectId === null ? {} : { GITSPACE_PROJECT_ID: projectId }), GITSPACE_WORKSPACE_ID: spaceId }),
+      env: await checkoutTerminalEnvironment(rootFiles, { ...inheritedCommandEnvironment(), ...(projectId === null ? {} : { GITSPACE_PROJECT_ID: projectId }), GITSPACE_WORKSPACE_ID: spaceId }),
       cwd: scope.space.rootPath,
       pty: true,
       restart: 'no',

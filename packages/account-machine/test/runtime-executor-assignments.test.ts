@@ -98,16 +98,18 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
     runtime, clock, reads, hanging, refusingReady, repositoryLists, heartbeats,
-    /** Puts a checkout on disk for the workspace, so its attach can complete. */
-    checkout: async (workspaceId: string) => {
-      const path = join(spaces, projectId, workspaceId);
-      await mkdir(path, { recursive: true });
-      await git(path, 'init', '-b', 'main');
-      await git(path, 'config', 'user.name', 'Assignments proof');
-      await git(path, 'config', 'user.email', 'proof@example.invalid');
-      await writeFile(join(path, 'tracked.txt'), `${workspaceId}\n`);
-      await git(path, 'add', '.');
-      await git(path, 'commit', '-m', 'base');
+    /** Puts a checkout on disk for the workspace, one repository in each of `folders`, so its attach can complete. */
+    checkout: async (workspaceId: string, folders: readonly string[] = ['.']) => {
+      for (const folder of folders) {
+        const path = join(spaces, projectId, workspaceId, folder);
+        await mkdir(path, { recursive: true });
+        await git(path, 'init', '-b', 'main');
+        await git(path, 'config', 'user.name', 'Assignments proof');
+        await git(path, 'config', 'user.email', 'proof@example.invalid');
+        await writeFile(join(path, 'tracked.txt'), `${workspaceId}\n`);
+        await git(path, 'add', '.');
+        await git(path, 'commit', '-m', 'base');
+      }
     },
     /** The machine's own record of the workspace's attachment. */
     local: (workspaceId: string) => runtime.journal.attachments().find(item => item.attachment.workspaceId === workspaceId)?.attachment.state ?? null,
@@ -163,12 +165,13 @@ test('using a workspace whose assignments read timed out says which read failed,
   expect(reads).toEqual(['workspace-3']);
 }, 15_000);
 
-test('an assignment whose first repository is not at the workspace root is refused before any checkout is acquired', async () => {
-  const { runtime, clock, repositoryLists, heartbeats } = await fleet();
+test('an assignment of two repositories in subfolders attaches with each checked out at its folder', async () => {
+  const { runtime, clock, repositoryLists, checkout, local } = await fleet();
+  await checkout('workspace-4', ['web', 'api']);
   repositoryLists.set('workspace-4', [{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }]);
   await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-4' }), 8_000);
-  expect(runtime.journal.attachments().some(item => item.attachment.workspaceId === 'workspace-4')).toBe(false);
-  expect(JSON.stringify(heartbeats)).toContain('Workspace workspace-4: first repository must be mounted at \'.\' until acquisition supports subfolder mounts');
+  expect(local('workspace-4')).toBe('ready');
+  expect(runtime.journal.attachments().find(item => item.attachment.workspaceId === 'workspace-4')?.repositories).toEqual([{ repoId: 'web', path: 'web' }, { repoId: 'api', path: 'api' }]);
 }, 15_000);
 
 test('a checkout keeps the repository list its assignment sent', async () => {

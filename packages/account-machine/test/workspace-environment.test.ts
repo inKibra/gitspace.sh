@@ -63,6 +63,7 @@ function fixture(script: string, phase = 'cloud/provision') {
   }));
   const checkouts: WorkspaceCheckouts = {
     path: (spaceId) => spaceId === 'workspace-a' ? checkout : null,
+    rootFiles: (spaceId) => spaceId === 'workspace-a' ? checkout : null,
     projectId: (spaceId) => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
     use: async () => {},

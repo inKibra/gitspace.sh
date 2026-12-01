@@ -103,9 +103,43 @@ describe('workspace runtime access', () => {
         origin: async () => null,
         sourceFacts: { read: async () => ({ commit: head, remote: 'https://example.com/work.git', requiresFiltersOrSubmodules: false }), write: async () => {} },
         repositories: () => readWorkspaceMetadata(state.storage)?.repositories ?? [],
+        checkpoints: () => { throw new Error('A workspace of one repository at . reads no other checkpoint'); },
       }, { projectId, workspaceId }, checkpoint);
-      expect(source).toMatchObject({ commit: head, origin: null, repositories });
+      // One repository at `.`: the source every machine reads, with no `checkouts`.
+      expect(source).toEqual({ ref: checkpoint.checkpointRef, commit: head, requiresFiltersOrSubmodules: false, remote: 'https://example.com/work.git', origin: null, repositories, checkpoint });
     });
+  });
+
+  it('sends each repository of a workspace of several its own source, checkpoint and origin, and keeps the first\'s in the fields old machines read', async () => {
+    const repositories = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }];
+    const checkpointOf = (folder: string, commit: string) => ({ checkpointRef: `refs/gitspace/spaces/work/checkpoints/${folder}`, headCommit: commit, branch: 'work', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit });
+    const app = checkpointOf('app', 'a'.repeat(40));
+    const lib = checkpointOf('lib', 'b'.repeat(40));
+    const written: string[] = [];
+    const remoteOf = (repoId: string) => `https://artifacts.example.com/${repoId}.git`;
+    const source = await checkoutSource({
+      code: new ArtifactsCodeStore(env.ARTIFACTS),
+      origin: async (_projectId, repoId) => `https://github.com/example/${repoId}`,
+      sourceFacts: {
+        read: async repo => ({ commit: repo.repoId === 'lib' ? lib.worktreeCommit : app.worktreeCommit, remote: remoteOf(repo.repoId), requiresFiltersOrSubmodules: repo.repoId === 'lib' }),
+        write: async repo => { written.push(repo.repoId); },
+      },
+      repositories: () => repositories,
+      checkpoints: () => ({ origin: app, lib }),
+    }, { projectId: 'project', workspaceId: 'work' }, app);
+    expect(written).toEqual([]);
+    const checkouts = [
+      { repoId: 'origin', ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: false, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', checkpoint: app },
+      { repoId: 'lib', ref: lib.checkpointRef, commit: lib.worktreeCommit, requiresFiltersOrSubmodules: true, remote: remoteOf('lib'), origin: 'https://github.com/example/lib', checkpoint: lib },
+    ];
+    expect(source).toEqual({ ref: app.checkpointRef, commit: app.worktreeCommit, requiresFiltersOrSubmodules: false, remote: remoteOf('origin'), origin: 'https://github.com/example/origin', repositories, checkpoint: app, checkouts });
+    // A repository with no checkpoint yet has no entry, until a machine's first publication gives it one.
+    const unfilled = await checkoutSource({
+      code: new ArtifactsCodeStore(env.ARTIFACTS), origin: async () => null,
+      sourceFacts: { read: async repo => ({ commit: app.worktreeCommit, remote: remoteOf(repo.repoId), requiresFiltersOrSubmodules: false }), write: async () => {} },
+      repositories: () => repositories, checkpoints: () => ({ origin: app }),
+    }, { projectId: 'project', workspaceId: 'work' }, app);
+    expect(unfilled.checkouts?.map(entry => entry.repoId)).toEqual(['origin']);
   });
 
   it('refuses a workspace in a project its person is not in, and never reads the project index for an Owner', async () => {

@@ -280,9 +280,9 @@ export const machineProtocolInputSchema = z.object({
   platform: machineNativePlatformSchema.nullable().optional(),
   features: z.array(z.string().min(1).max(64)).max(32).optional(),
 });
-/** What this build of the machine reports in `features`. `repositories` joins when its acquisition checks out each
- * repository in its subfolder, so a machine never reports a layout it would refuse. */
-export const MACHINE_FEATURES: readonly string[] = [];
+/** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
+ * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
+export const MACHINE_FEATURES: readonly string[] = ['repositories'];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

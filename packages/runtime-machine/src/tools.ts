@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { RuntimeContentSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { ApplyPatchArgumentsSchema, applyTextEdits, prepareV4APatch, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeBashCommandArgumentsSchema, RuntimeFindArgumentsSchema, RuntimeGrepArgumentsSchema, RuntimeAstGrepArgumentsSchema, RuntimeAstEditArgumentsSchema, RuntimeAstResolveArgumentsSchema } from '@gitspace/protocol-runtime';
 import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
-import type { LocalAttachment, ExecutorJournal } from './journal.js';
+import { checkpointRepository, type LocalAttachment, type ExecutorJournal } from './journal.js';
 import { proposalPath, stageProposal, resolveProposal } from './ast-proposals.js';
 import { inheritedCommandEnvironment, type RunExecutorCommand } from './commands.js';
 import { machineRipgrepPath } from '../../deployment/src/native-runtime.js';
@@ -58,8 +58,9 @@ export async function machineFilePath(root: string, path: string): Promise<strin
 
 /**
  * Applies the checkout's committed `.gitspace/bundle.json` terminal section; an unreadable or invalid bundle adds nothing.
- * Path entries must exist and resolve (through symlinks) inside the canonical checkout or home; others are dropped.
- * The bundle is read at the workspace root, which is the first repository's root (multi-repo flag 6).
+ * Path entries must exist and resolve (through symlinks) inside `rootPath` or home; others are dropped.
+ * `rootPath` is where root files are read: the first repository's root (`checkpointRepository`), as the cloud reads
+ * them; with several repositories the workspace root is a plain folder (multi-repo flag 6).
  */
 export async function checkoutTerminalEnvironment(rootPath: string, inherited: Record<string, string>): Promise<Record<string, string>> {
   const json = await checkoutPath(rootPath, '.gitspace/bundle.json').then(path => readFile(path, 'utf8')).catch(() => null);
@@ -141,7 +142,7 @@ export async function executeMachineTool(dispatch: RuntimeToolDispatch, local: L
         return operation(dispatch, local, signal);
       }
       const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
-      const env = await checkoutTerminalEnvironment(local.rootPath, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+      const env = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
       const result = await command('/bin/bash', ['-c', args.command], args.cwd ? await machineFilePath(local.rootPath, args.cwd) : local.rootPath, env);
       return text(`Exit code: ${result.exitCode}\n${result.output}`);
     }

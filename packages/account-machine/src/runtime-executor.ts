@@ -368,16 +368,25 @@ export async function createMachineExecutor(options: {
     }
     watchers.set(local.rootPath, { close() { for (const close of closers) close(); } });
   };
+  /** What an assignment offers one repository of a checkout: where to acquire it (`source`), the checkpoint a new
+   * checkout of it restores (`restore`), and the cloud's current checkpoint of it (`cloud`). The first repository's are
+   * the assignment's own fields, which a cloud before `checkouts` also sends; another's are its `checkouts` entry. */
+  const offerOf = (assignment: RuntimeAssignment, local: LocalAttachment, target: CheckoutRepository) => {
+    if (extraRepoId(local, target) === undefined) return { source: assignment.source, restore: assignment.source?.checkpoint ?? assignment.checkpoint, cloud: assignment.checkpoint };
+    const entry = assignment.source?.checkouts?.find(item => item.repoId === target.repo.repoId) ?? null;
+    return { source: entry, restore: entry?.checkpoint ?? null, cloud: entry?.checkpoint ?? null };
+  };
   /** Sync runs while the attachment is ready: the watchers send local edits as they happen, each sync pass captures
    * what the watchers cannot see (such as ignore-rule changes outside the checkout), and `workspace.snapshot` notices
-   * bring cloud changes, of the first repository. Every repository is reconciled; one failing does not stop the others,
-   * and the first failure is thrown once all have run. */
-  const keepSyncing = async (local: LocalAttachment, incoming?: GitIntermediateCheckpoint | null) => {
+   * bring cloud changes: each repository's checkpoint in `offered`. Every repository is reconciled; one failing does not
+   * stop the others, and the first failure is thrown once all have run. */
+  const keepSyncing = async (local: LocalAttachment, offered?: RuntimeAssignment) => {
     await follow(local);
-    const outcomes = await Promise.allSettled(checkpointRepositories(local).map(async (target, index) => {
+    const outcomes = await Promise.allSettled(checkpointRepositories(local).map(async target => {
       const key = keyOf(local.attachment, extraRepoId(local, target));
       const applied = committedOf(key);
-      const newer = index === 0 && incoming && applied && applied.worktreeCommit !== incoming.worktreeCommit ? incoming : undefined;
+      const incoming = offered ? offerOf(offered, local, target).cloud : null;
+      const newer = incoming && applied && applied.worktreeCommit !== incoming.worktreeCommit ? incoming : undefined;
       // A cloud version not offered before is a new event; one offered again (every relay connection re-reads it while
       // local changes keep it from applying) is not.
       if (newer) snapshots.query('INSERT INTO sync_failures (attachment, failures, incoming) VALUES (?, 0, ?) ON CONFLICT (attachment) DO UPDATE SET failures=0, incoming=excluded.incoming WHERE incoming IS NOT excluded.incoming').run(key, newer.worktreeCommit);
@@ -411,11 +420,11 @@ export async function createMachineExecutor(options: {
       read = coalesced(async () => {
         for (const local of journal.attachments()) {
           const { attachment } = local;
-          if (attachment.workspaceId !== workspaceId || attachment.state !== 'ready' || !committedOf(keyOf(attachment))) continue;
+          if (attachment.workspaceId !== workspaceId || attachment.state !== 'ready' || !checkpointRepositories(local).some(target => committedOf(keyOf(attachment, extraRepoId(local, target))))) continue;
           const result = await readAssignments({ projectId: attachment.projectId, workspaceId });
           const assignment = result.assignments.find(item => item.grant.attachment.attachmentId === attachment.attachmentId && item.grant.attachment.generation === attachment.generation);
           const latest = journal.attachment(attachment.attachmentId);
-          if (assignment?.grant.attachment.state === 'ready' && latest?.attachment.generation === attachment.generation && latest.attachment.state === 'ready') await keepSyncing(latest, assignment.checkpoint);
+          if (assignment?.grant.attachment.state === 'ready' && latest?.attachment.generation === attachment.generation && latest.attachment.state === 'ready') await keepSyncing(latest, assignment);
         }
       });
       snapshotReads.set(workspaceId, read);
@@ -636,34 +645,43 @@ export async function createMachineExecutor(options: {
    * archived or deleted (`retireCheckouts`). */
   const release = async (local: LocalAttachment) => {
     stopFollowing(local);
-    const key = keyOf(local.attachment);
-    await captures.get(key)?.settle().catch(() => {});
-    captures.delete(key);
+    for (const target of checkpointRepositories(local)) {
+      const key = keyOf(local.attachment, extraRepoId(local, target));
+      await captures.get(key)?.settle().catch(() => {});
+      captures.delete(key);
+    }
     await executor.drain(local);
     await browser.closeAttachment(local);
     const current = journal.attachment(local.attachment.attachmentId) ?? local;
     journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'detached', updatedAt: new Date().toISOString() } });
   };
-  /** Why a released checkout stays on disk, or null when everything in it reached the cloud: its HEAD, branch, index and
-   * files equal its last synced version, no capture of it is unconfirmed, no stash exists, and every local branch is
-   * contained in HEAD or in its pushed remote branch (`gitRefsBeyond`). `workspace/dematerialize` runs only while a
-   * workspace is active, so a checkout declaring it is kept. */
+  /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
+   * HEAD, branch, index and files equal its last synced version, no capture of it is unconfirmed, no stash exists, and
+   * every local branch is contained in HEAD or in its pushed remote branch (`gitRefsBeyond`). `workspace/dematerialize`
+   * runs only while a workspace is active, so a checkout declaring it is kept. */
   const keepReason = async (local: LocalAttachment): Promise<string | null> => {
     const root = local.rootPath;
-    const [own, parent] = await Promise.all([stat(root), stat(dirname(root))]);
-    if (own.dev !== parent.dev) return 'it is a mounted filesystem';
-    // Lifecycle scripts are read at the workspace root, which is the first repository's root (multi-repo flag 6).
-    if (await stat(join(root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)) return 'it declares workspace/dematerialize scripts';
-    const repository = checkpointRepository(local).root;
-    const key = keyOf(local.attachment);
-    if (snapshotRow(key)?.pending) return 'a capture of it was never confirmed';
-    const base = committedOf(key);
-    if (!base) return 'nothing in it ever synced';
-    const current = await readGitWorktreeSnapshot(repository, local.attachment.workspaceId, base.lfs);
-    if (current.headCommit !== base.headCommit || current.branch !== base.branch) return 'its HEAD differs from its last synced version';
-    if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return 'it has changes that never synced';
-    const refs = await gitRefsBeyond(repository, base.headCommit);
-    return refs.length ? `${refs.join(', ')} hold commits that never synced` : null;
+    const targets = checkpointRepositories(local);
+    // A repository below a plain workspace root is named.
+    const named = (target: CheckoutRepository) => target.root === root ? '' : `${target.repo.path}: `;
+    for (const target of targets) {
+      const [own, parent] = await Promise.all([stat(target.root), stat(dirname(target.root))]);
+      if (own.dev !== parent.dev) return `${named(target)}it is a mounted filesystem`;
+    }
+    // Lifecycle scripts are root files, read at the first repository's root (multi-repo flag 6).
+    if (await stat(join(checkpointRepository(local).root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)) return 'it declares workspace/dematerialize scripts';
+    for (const target of targets) {
+      const key = keyOf(local.attachment, extraRepoId(local, target));
+      if (snapshotRow(key)?.pending) return `${named(target)}a capture of it was never confirmed`;
+      const base = committedOf(key);
+      if (!base) return `${named(target)}nothing in it ever synced`;
+      const current = await readGitWorktreeSnapshot(target.root, local.attachment.workspaceId, base.lfs);
+      if (current.headCommit !== base.headCommit || current.branch !== base.branch) return `${named(target)}its HEAD differs from its last synced version`;
+      if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return `${named(target)}it has changes that never synced`;
+      const refs = await gitRefsBeyond(target.root, base.headCommit);
+      if (refs.length) return `${named(target)}${refs.join(', ')} hold commits that never synced`;
+    }
+    return null;
   };
   /** When each released checkout was last asked about: one the cloud keeps (its workspace active elsewhere) or this
    * machine keeps (`keepReason`) is asked about again after RETIRE_RECHECK_MS. */
@@ -702,9 +720,11 @@ export async function createMachineExecutor(options: {
         await rmdir(dirname(root)).catch(() => undefined);
         for (const other of journal.attachments()) {
           if (other.rootPath !== root) continue;
-          const key = keyOf(other.attachment);
-          snapshots.query('DELETE FROM snapshots WHERE attachment=?').run(key);
-          resetSyncFailures(key);
+          for (const target of checkpointRepositories(other)) {
+            const key = keyOf(other.attachment, extraRepoId(other, target));
+            snapshots.query('DELETE FROM snapshots WHERE attachment=?').run(key);
+            resetSyncFailures(key);
+          }
           journal.removeAttachment(other.attachment.attachmentId);
         }
         retireAskedAt.delete(root);
@@ -736,8 +756,6 @@ export async function createMachineExecutor(options: {
       return;
     }
     const repositories = assignment.source?.repositories ?? prior?.repositories;
-    // Acquisition clones the source at the workspace root, which is where the first repository's checkpoint is read.
-    if (workspaceRepositories({ repositories })[0]?.path !== '.') throw new AttachmentOperationFailure('materialize', new Error(`Workspace ${attachment.workspaceId}: first repository must be mounted at '.' until acquisition supports subfolder mounts`));
     const key = keyOf(attachment);
     // Once set up, a checkout stays in use; setup runs again only when someone runs it.
     if (prior?.prerequisitesComplete && prior.attachment.generation === attachment.generation) {
@@ -751,7 +769,7 @@ export async function createMachineExecutor(options: {
         local = await announceReady(local, commit, stopping.signal).catch(failedDuring('materialize'));
       }
       if (local.attachment.state === 'ready') clearMaterializeFailure(local.attachment);
-      if (local.attachment.state === 'ready') await keepSyncing(local, assignment.checkpoint).catch(failedDuring('sync'));
+      if (local.attachment.state === 'ready') await keepSyncing(local, assignment).catch(failedDuring('sync'));
       return;
     }
     const canonicalPath = canonicalPathOf(attachment);
@@ -761,7 +779,12 @@ export async function createMachineExecutor(options: {
     const signal = AbortSignal.any([stopping.signal, timeoutSignal(attachMs, `Preparing the checkout took longer than ${duration(attachMs)}`)]);
     const deadlineAt = new Date(Date.now() + attachMs).toISOString();
     const grant: LocalAttachment = { ...assignment.grant, rootPath: canonicalPath, prerequisitesComplete: false, repositories };
-    const env = source?.remote ? credentialHelper.environment(grant, source.remote) : {};
+    /** Each repository's Artifacts credential environment, for the remote the assignment sent it (none without one). */
+    const environments = new Map(checkpointRepositories(grant).map(target => {
+      const remote = offerOf(assignment, grant, target).source?.remote;
+      const extra = extraRepoId(grant, target) !== undefined;
+      return [target.repo.repoId, remote ? credentialHelper.environment(grant, remote, extra ? repositoryBindingOf(grant, target.repo).repository : undefined) : {}];
+    }));
     let setupFailure: unknown = null;
     // Each phase is logged as it starts, with the time since the attach started.
     const started = Date.now();
@@ -779,52 +802,71 @@ export async function createMachineExecutor(options: {
     const local = await prepareMachineAttachment(journal, {
       enrolled: assignment.grant, canonicalPath, repositories, deadlineAt, signal,
       source: source?.remote ? {
-        repository: {
-          ...source, remote: source.remote,
-          // The checkpoint restored below needs its layers' objects, not their history.
-          layers: sourceCheckpoint ? [sourceCheckpoint.headCommit, sourceCheckpoint.indexCommit, sourceCheckpoint.trackedWorktreeCommit].filter(layer => layer !== null) : [],
-        },
-        requiresFiltersOrSubmodules: source.requiresFiltersOrSubmodules,
-        host: {
-          binary: options.artifactFsBinary, root: canonicalPath, gitEnvironment: async () => env,
-          ensureDaemon: async (spec: { binary: string; args: string[]; env: Record<string, string> }) => {
-            const client = await daemonClientForProject(canonicalPath);
-            await client.request({ op: 'start', owner: attachment.attachmentId, spec: { name: `artifactfs-${Buffer.from(attachment.attachmentId).toString('base64url')}`, application: spec.binary, args: spec.args, cwd: canonicalPath, inheritEnv: true, visibility: 'private', env: spec.env, pty: false, restart: 'on-failure', persist: true, detached: false } });
-          },
-        },
-        hydrateLfs: async (path: string) => {
-          if (source.origin) {
-            // The settings are idempotent, so each preparation runs them under its own attempt.
-            const run = crypto.randomUUID();
-            for (const [name, value] of [['remote.origin.url', source.origin], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']]) {
-              const result = await runSupervisorCommand({ application: 'git', args: ['config', name, value], cwd: path, env, signal, deadlineAt, attemptId: `origin-${attachment.attachmentId}-${run}-${name}`, sequence: 0 });
-              if (result.exitCode !== 0) throw new Error(result.output);
-            }
-          }
-          await hydrateGitLfs(path, [source.commit], sourceCheckpoint?.lfs, await lfs?.read(grant), signal);
-          await checkoutGitLfs(path, source.commit, undefined, signal);
-        },
-        submoduleEnvironment: (path: string) => options.originEnvironment({ ...grant, rootPath: path }),
+        repositories: checkpointRepositories(grant).flatMap(target => {
+          const offer = offerOf(assignment, grant, target);
+          const repoSource = offer.source;
+          const remote = repoSource?.remote;
+          if (!repoSource || !remote) return [];
+          const env = environments.get(target.repo.repoId) ?? {};
+          const restore = offer.restore;
+          // The first repository's daemon keeps the name it had before there were others.
+          const daemon = [`artifactfs-${Buffer.from(attachment.attachmentId).toString('base64url')}`, ...(extraRepoId(grant, target) === undefined ? [] : [Buffer.from(target.repo.repoId).toString('base64url')])].join('-');
+          return [{
+            repoId: target.repo.repoId,
+            repository: {
+              remote, ref: repoSource.ref, commit: repoSource.commit,
+              // The checkpoint restored below needs its layers' objects, not their history.
+              layers: restore ? [restore.headCommit, restore.indexCommit, restore.trackedWorktreeCommit].filter(layer => layer !== null) : [],
+            },
+            requiresFiltersOrSubmodules: repoSource.requiresFiltersOrSubmodules,
+            host: {
+              binary: options.artifactFsBinary, gitEnvironment: async () => env,
+              ensureDaemon: async (spec: { binary: string; args: string[]; env: Record<string, string> }) => {
+                const client = await daemonClientForProject(canonicalPath);
+                await client.request({ op: 'start', owner: attachment.attachmentId, spec: { name: daemon, application: spec.binary, args: spec.args, cwd: canonicalPath, inheritEnv: true, visibility: 'private', env: spec.env, pty: false, restart: 'on-failure', persist: true, detached: false } });
+              },
+            },
+            hydrateLfs: async (path: string) => {
+              if (repoSource.origin) {
+                // The settings are idempotent, so each preparation runs them under its own attempt.
+                const run = crypto.randomUUID();
+                for (const [name, value] of [['remote.origin.url', repoSource.origin], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']]) {
+                  const result = await runSupervisorCommand({ application: 'git', args: ['config', name, value], cwd: path, env, signal, deadlineAt, attemptId: `origin-${attachment.attachmentId}-${run}-${name}`, sequence: 0 });
+                  if (result.exitCode !== 0) throw new Error(result.output);
+                }
+              }
+              await hydrateGitLfs(path, [repoSource.commit], restore?.lfs, await lfs?.read(grant), signal);
+              await checkoutGitLfs(path, repoSource.commit, undefined, signal);
+            },
+            submoduleEnvironment: (path: string) => options.originEnvironment({ ...grant, rootPath: path }),
+          }];
+        }),
         originCache: originCachePath(options.environmentRoot, attachment.projectId),
       } : null,
       prerequisites: async (prepared, prepareSignal, acquired) => {
         await requireGitLfs();
-        // A checkout acquired here holds only its source: snapshots journaled for an earlier directory at this path
-        // (an acquisition that failed part way) describe files and refs that are gone, and would keep it from restoring.
-        if (acquired) {
-          abandonCapture(key);
-          snapshots.query('DELETE FROM snapshots WHERE attachment=?').run(key);
-        }
-        const durable = snapshotRow(key);
-        if (!durable?.committed && !durable?.pending) {
-          const repository = checkpointRepository(prepared).root;
-          let base = await readGitCacheBase(repository);
-          if (!base && sourceCheckpoint && acquired) {
-            enter('restoring the cloud version');
-            await restoreGitIntermediateCheckpoint({ repositoryPath: repository, checkpoint: sourceCheckpoint, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared), signal: prepareSignal });
-            base = sourceCheckpoint;
+        const targets = checkpointRepositories(prepared);
+        for (const target of targets) {
+          const repoKey = keyOf(attachment, extraRepoId(prepared, target));
+          const { restore, cloud } = offerOf(assignment, prepared, target);
+          const env = environments.get(target.repo.repoId) ?? {};
+          const repository = target.root;
+          const fresh = acquired.has(target.repo.repoId);
+          // A checkout acquired here holds only its source: snapshots journaled for an earlier directory at this path
+          // (an acquisition that failed part way) describe files and refs that are gone, and would keep it from restoring.
+          if (fresh) {
+            abandonCapture(repoKey);
+            snapshots.query('DELETE FROM snapshots WHERE attachment=?').run(repoKey);
           }
-          if (!base && assignment.checkpoint) {
+          const durable = snapshotRow(repoKey);
+          if (durable?.committed || durable?.pending) continue;
+          let base = await readGitCacheBase(repository);
+          if (!base && restore && fresh) {
+            enter('restoring the cloud version');
+            await restoreGitIntermediateCheckpoint({ repositoryPath: repository, checkpoint: restore, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared), signal: prepareSignal });
+            base = restore;
+          }
+          if (!base && cloud) {
             enter('capturing the existing checkout');
             const captureId = `admission-${createHash('sha256').update(attachment.attachmentId).digest('hex')}`;
             const revision = Date.now();
@@ -832,11 +874,10 @@ export async function createMachineExecutor(options: {
             const publication = await lfs?.publish(prepared, spaceGitCheckpointRef(captureId, revision));
             const observed = await createGitIntermediateCheckpoint({ repositoryPath: repository, spaceId: attachment.workspaceId, captureId, revision, lfs: publication, signal: prepareSignal })
               .finally(async () => { await publication?.releasePublication?.(); });
-            const cloud = assignment.checkpoint;
             if (observed.headCommit !== cloud.headCommit || observed.branch !== cloud.branch || observed.indexTree !== cloud.indexTree || observed.worktreeTree !== cloud.worktreeTree) {
               // A checkout holding nothing the cloud lacks takes the cloud's version, so nothing in it is published as a change.
               enter('checking the existing checkout against the cloud version');
-              const unsynced = await gitCheckoutUnsyncedWork({ repositoryPath: repository, observed, cloud, remote: source?.remote ?? null, env, signal: prepareSignal });
+              const unsynced = await gitCheckoutUnsyncedWork({ repositoryPath: repository, observed, cloud, remote: offerOf(assignment, prepared, target).source?.remote ?? null, env, signal: prepareSignal });
               if (unsynced) throw new Error(`The checkout at ${repository} ${unsynced}; move it aside to attach`);
               enter('restoring the cloud version over the existing checkout');
               await restoreGitIntermediateCheckpoint({ repositoryPath: repository, checkpoint: cloud, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared), signal: prepareSignal });
@@ -846,14 +887,14 @@ export async function createMachineExecutor(options: {
           }
           if (base) {
             await saveGitCacheBase(repository, base);
-            snapshots.query('INSERT OR REPLACE INTO snapshots(attachment,revision,committed) VALUES(?,?,?)').run(key, Date.now(), JSON.stringify(base));
+            snapshots.query('INSERT OR REPLACE INTO snapshots(attachment,revision,committed) VALUES(?,?,?)').run(repoKey, Date.now(), JSON.stringify(base));
           }
         }
         // The checkout is admitted, on its durable base: a materialize failure an earlier attempt recorded describes a
         // phase this attempt has passed or runs again, and this attempt records its own.
         clearMaterializeFailure(attachment);
         enter('sending the checkout\'s changes and applying the cloud version');
-        await reconcile(prepared, assignment.checkpoint, prepareSignal);
+        for (const target of targets) await reconcile(prepared, offerOf(assignment, prepared, target).cloud, prepareSignal, target);
         enter('running setup');
         // Setup scripts record their own results; a failed script never blocks the checkout.
         await options.prepareAttachment(prepared, prepareSignal, async step => {

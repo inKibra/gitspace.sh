@@ -1,5 +1,5 @@
 import { daemonClientForProject, type DaemonResponse } from '@gitspace/supervisor';
-import { checkoutPath, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutPath, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { RuntimeServiceOperationSchema, type RuntimeService } from '@gitspace/protocol-runtime/services';
 import type { z } from 'zod';
 import { parseServiceDefinitions, readServicesJson, type LocalHttpService, type WorkspaceServiceManager } from './workspace-services.js';
@@ -18,7 +18,7 @@ interface LocalServiceEntry {
 async function inventory(manager: WorkspaceServiceManager, local: LocalAttachment) {
   const { attachment } = local;
   if (attachment.state !== 'ready') throw new Error('Services require a ready attachment');
-  const definitions = parseServiceDefinitions(await readServicesJson(local.rootPath));
+  const definitions = parseServiceDefinitions(await readServicesJson(checkpointRepository(local).root));
   const client = await daemonClientForProject(local.rootPath);
   const owner = `workspace:${attachment.projectId}:${attachment.workspaceId}`;
   const listed = await client.request({ op: 'list' });
@@ -118,7 +118,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   if (operation.op === 'restart' && current.state !== 'stopped') await client.request({ op: 'stop', name: current.terminalName });
   const cwd = await checkoutPath(local.rootPath, definition.cwd);
   const ports = await manager.allocateDefinitionPorts(attachment.workspaceId, definition);
-  const env = await manager.serviceEnvironment(local.rootPath, attachment.workspaceId, definitions, definition, ports);
+  const env = await manager.serviceEnvironment(checkpointRepository(local).root, attachment.workspaceId, definitions, definition, ports);
   const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
   const started = await client.request({ op: 'start', owner, spec: { name: current.terminalName, application: definition.command, args: definition.args, cwd, env, pty: false, restart: 'no', persist: true, detached: false, ready } });
   if (started.op !== 'start') throw new Error('Invalid supervisor start response');

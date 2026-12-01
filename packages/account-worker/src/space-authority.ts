@@ -43,7 +43,7 @@ import { cancelAutomationTurn, submitAutomationTurn } from './automation-turns.j
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
 import { z } from 'zod';
-import type { CloudProjectSummary, CloudWorkspaceDefinition, ProjectLifecycle, WorkspaceLifecycle } from '@gitspace/protocol';
+import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
 import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
 import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, recordedLifecycleBindings, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
@@ -1261,14 +1261,25 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   private sourceServices(): CheckoutSourceServices {
+    const list = () => workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {});
+    // The first repository's facts keep the key they had before there were others.
+    const factsKey = (repo: WorkspaceRepository) => [`assignment.source`, repositoryKey(list(), repo)].filter(Boolean).join(':');
     return {
       code: new ArtifactsCodeStore(this.env.ARTIFACTS),
-      origin: async projectId => (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getProject())?.repositoryReference ?? null,
-      sourceFacts: {
-        read: async () => CheckoutSourceFactsSchema.nullable().catch(null).parse(await this.ctx.storage.get('assignment.source') ?? null),
-        write: facts => this.ctx.storage.put('assignment.source', facts),
+      origin: async (projectId, repoId) => {
+        const project = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getProject();
+        return project ? projectRepositories(project).find(entry => entry.id === repoId)?.url ?? null : null;
       },
-      repositories: () => workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {}),
+      sourceFacts: {
+        read: async repo => CheckoutSourceFactsSchema.nullable().catch(null).parse(await this.ctx.storage.get(factsKey(repo)) ?? null),
+        write: (repo, facts) => this.ctx.storage.put(factsKey(repo), facts),
+      },
+      repositories: list,
+      checkpoints: () => {
+        const [first] = list();
+        if (!first) return {};
+        return Object.fromEntries(Object.entries(readWorkspaceState(this.ctx.storage, first).state.repositories).map(([repoId, entry]) => [repoId, entry.checkpoint]));
+      },
     };
   }
 
@@ -1301,7 +1312,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!machineIds.length) return;
     const live = rows.filter(row => row.attachment.state !== 'detached');
     const checkpoint = await readCurrentCheckpoint(this.ctx.storage);
-    const written = JSON.stringify([identity, machineIds, live, checkpoint], (key, field: unknown) => key.endsWith('At') ? undefined : field);
+    // Every repository's checkpoint: a workspace of several sends each in its source's `checkouts`.
+    const written = JSON.stringify([identity, machineIds, live, checkpoint, this.sourceServices().checkpoints()], (key, field: unknown) => key.endsWith('At') ? undefined : field);
     if (written === this.assignmentsWritten) return;
     let source: MachineWorkspaceAssignments['source'] = null;
     let sourceFailure: { error: unknown } | null = null;

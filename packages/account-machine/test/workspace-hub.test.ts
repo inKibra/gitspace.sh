@@ -48,6 +48,7 @@ async function follow(coordinator: WorkspaceHubTerminalCoordinator, log: NoticeL
 function checkouts(held = new Map<string, string>(), use: WorkspaceCheckouts['use'] = async () => {}): WorkspaceCheckouts {
   return {
     path: (spaceId) => held.get(spaceId) ?? null,
+    rootFiles: (spaceId) => held.get(spaceId) ?? null,
     projectId: (spaceId) => held.has(spaceId) ? 'project-a' : null,
     list: () => [...held.keys()],
     use,

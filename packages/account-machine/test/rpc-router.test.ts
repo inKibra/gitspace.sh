@@ -20,7 +20,7 @@ function git(cwd: string, ...args: string[]): string {
 test('refuses a launch addressed to another machine before running the builder', async () => {
   let builds = 0;
   const rpc = createGitSpaceRpcHandler({
-    machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, projectId: () => null, list: () => [], use: async () => {} }),
+    machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, rootFiles: () => null, projectId: () => null, list: () => [], use: async () => {} }),
     deployment: { launch: () => { builds++; throw new Error('Build source unavailable'); } },
   });
   const client = createBrowserClient({ contract: gitspaceContract, transport: fetchTransport({
@@ -64,7 +64,7 @@ test('starts a project copy on the machine it was sent to and answers at once, t
       updateBase: async () => { throw new Error('Only copies are asked for here'); },
     });
     const rpc = createGitSpaceRpcHandler({
-      machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, projectId: () => null, list: () => [], use: async () => {} }),
+      machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, rootFiles: () => null, projectId: () => null, list: () => [], use: async () => {} }),
       projects: {
         seed: projectId => copies.start(projectId),
         seedOperation: (projectId, operationId) => copies.read(projectId, operationId),
@@ -124,7 +124,7 @@ test('reads the named branches of a project origin with the machine git identity
     const url = 'https://github.com/acme-labs/widgets.git';
     const project = { project: async (id: string) => id === 'widgets' ? { repositoryReference: url, baseBranch: 'trunk' } : null, gitEnvironment: () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${origin}.insteadOf`, GIT_CONFIG_VALUE_0: url }) };
     const rpc = createGitSpaceRpcHandler({
-      machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, projectId: () => null, list: () => [], use: async () => {} }),
+      machineId: 'machine-a', terminals: new WorkspaceHubTerminalCoordinator('machine-a', { path: () => null, rootFiles: () => null, projectId: () => null, list: () => [], use: async () => {} }),
       projects: {
         seed: async () => { throw new Error('Only origin reads are asked for here'); },
         seedOperation: async () => { throw new Error('Only origin reads are asked for here'); },
@@ -148,6 +148,7 @@ test('runs a shell in an explicit ready cache without a held workspace and fence
   let announced = Promise.withResolvers<void>();
   const terminals = new WorkspaceHubTerminalCoordinator('machine-a', {
     path: spaceId => spaceId === 'workspace-a' ? checkout : null,
+    rootFiles: spaceId => spaceId === 'workspace-a' ? checkout : null,
     projectId: spaceId => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
     use: async () => {},

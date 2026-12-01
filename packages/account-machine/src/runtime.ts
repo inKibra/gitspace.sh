@@ -38,7 +38,7 @@ import { driveTransferOperation } from './drive-transfer.js';
 import { machineImageStore } from './machine-images.js';
 import { createGitHubCredentialHelper } from './github-credential-helper.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
-import type { LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { reconcileBrokers } from '@gitspace/supervisor';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
@@ -103,6 +103,10 @@ export async function startMachineRuntime() {
     executorRuntime?.journal.attachments().find(local => local.attachment.workspaceId === spaceId && local.attachment.state === 'ready') ?? null;
   const checkouts: WorkspaceCheckouts = {
     path: spaceId => readyCheckout(spaceId)?.rootPath ?? null,
+    rootFiles: spaceId => {
+      const local = readyCheckout(spaceId);
+      return local ? checkpointRepository(local).root : null;
+    },
     projectId: spaceId => readyCheckout(spaceId)?.attachment.projectId ?? null,
     list: () => [...new Set((executorRuntime?.journal.attachments() ?? []).filter(local => local.attachment.state === 'ready').map(local => local.attachment.workspaceId))],
     use: async spaceId => { if (executorRuntime) await executorRuntime.useWorkspace(spaceId); },

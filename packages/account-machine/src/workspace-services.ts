@@ -171,10 +171,10 @@ function parseService(value: unknown): WorkspaceServiceDefinition {
   const ingress = record.ingress === undefined ? [] : resolveServiceIngress({ name: record.name, ports }, record.ingress);
   return { name: record.name, command: record.command, args: record.args === undefined ? [] : validateStringArray(record.args, `Service ${record.name} args`), cwd, env: envRecord, ports, ingress };
 }
-/** A checkout's `.gitspace/services.json`, or null when it has none. It is read at the workspace root, which is the
- * first repository's root (multi-repo flag 6). */
-export async function readServicesJson(rootPath: string): Promise<string | null> {
-  return readFile(join(rootPath, '.gitspace', 'services.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+/** A checkout's `.gitspace/services.json`, or null when it has none. `rootFiles` is where root files are read
+ * (`WorkspaceCheckouts.rootFiles`): the first repository's root. */
+export async function readServicesJson(rootFiles: string): Promise<string | null> {
+  return readFile(join(rootFiles, '.gitspace', 'services.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
 }
 /** The declared services of a `.gitspace/services.json` (none when absent). */
 export function parseServiceDefinitions(source: string | null): WorkspaceServiceDefinition[] {
@@ -219,10 +219,11 @@ export class WorkspaceServiceManager {
       });
     });
   }
-  /** A declared service's environment: the checkout's terminal environment, its own `env`, then its ports and every workspace URL. */
-  async serviceEnvironment(rootPath: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
+  /** A declared service's environment: the checkout's terminal environment (its bundle read at `rootFiles`), its own
+   * `env`, then its ports and every workspace URL. */
+  async serviceEnvironment(rootFiles: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
     const env: Record<string, string> = {
-      ...await checkoutTerminalEnvironment(rootPath, inheritedCommandEnvironment()), ...definition.env,
+      ...await checkoutTerminalEnvironment(rootFiles, inheritedCommandEnvironment()), ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
       ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, definitions)),
     };
@@ -308,7 +309,7 @@ export class WorkspaceServiceManager {
 
   async list(spaceId: string): Promise<ServiceView[]> {
     const space = this.held(spaceId);
-    const [definitions, terminals] = await Promise.all([readServicesJson(space.rootPath).then(parseServiceDefinitions), this.terminals.list(spaceId)]);
+    const [definitions, terminals] = await Promise.all([readServicesJson(space.rootFiles).then(parseServiceDefinitions), this.terminals.list(spaceId)]);
     const serviceTerminals = terminals.filter((terminal) => terminal.kind === 'service');
     return Promise.all(definitions.map(async (definition) => {
       const terminal = serviceTerminals.find((candidate) => candidate.owner === `gitspace:${spaceId}:service:${definition.name}`) ?? null;
@@ -336,13 +337,13 @@ export class WorkspaceServiceManager {
 
   async start(spaceId: string, serviceName: string): Promise<ServiceView> {
     const space = this.held(spaceId);
-    const definitions = parseServiceDefinitions(await readServicesJson(space.rootPath));
+    const definitions = parseServiceDefinitions(await readServicesJson(space.rootFiles));
     const definition = definitions.find((service) => service.name === serviceName);
     if (!definition) throw new Error(`Service ${serviceName} is not configured`);
     const cwd = resolve(space.rootPath, definition.cwd);
     if (!inside(space.rootPath, cwd)) throw new Error(`Service ${serviceName} cwd escapes the workspace`);
     const ports = await this.allocatedPorts(spaceId, definition, true);
-    const env = await this.serviceEnvironment(space.rootPath, spaceId, definitions, definition, ports);
+    const env = await this.serviceEnvironment(space.rootFiles, spaceId, definitions, definition, ports);
     await this.terminals.startService(spaceId, definition.name, definition.command, definition.args, cwd, env);
     const started = (await this.list(spaceId)).find((service) => service.id === definition.name);
     if (!started) throw new Error(`Service ${serviceName} is not configured`);
@@ -442,11 +443,12 @@ export class WorkspaceServiceManager {
   }
 
   /** The held checkout of a workspace; its hosted routes are unfenced (generation 0). */
-  private held(spaceId: string): { rootPath: string; projectId: string; generation: number } {
+  private held(spaceId: string): { rootPath: string; rootFiles: string; projectId: string; generation: number } {
     const rootPath = this.checkouts.path(spaceId);
+    const rootFiles = this.checkouts.rootFiles(spaceId);
     const projectId = this.checkouts.projectId(spaceId);
-    if (!rootPath || !projectId) throw new Error(`Space ${spaceId} is unavailable on this machine`);
-    return { rootPath, projectId, generation: 0 };
+    if (!rootPath || !rootFiles || !projectId) throw new Error(`Space ${spaceId} is unavailable on this machine`);
+    return { rootPath, rootFiles, projectId, generation: 0 };
   }
 
   private async allocatedPorts(spaceId: string, definition: WorkspaceServiceDefinition, allocate: boolean): Promise<Array<WorkspaceServicePortDefinition & { port: number }>> {

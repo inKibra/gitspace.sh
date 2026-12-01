@@ -147,13 +147,79 @@ async function borrowing() {
   const prepare = () => prepareMachineAttachment(journal, {
     enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal, prerequisites: async () => {},
     source: {
-      repository: { remote: 'https://artifacts.invalid/repository', ref: 'refs/heads/main', commit: second!, layers: [] }, requiresFiltersOrSubmodules: false,
-      host: { root: spaces, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${server}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
-      hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+      repositories: [{
+        repoId: 'origin', repository: { remote: 'https://artifacts.invalid/repository', ref: 'refs/heads/main', commit: second!, layers: [] }, requiresFiltersOrSubmodules: false,
+        host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${server}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
+        hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+      }],
     },
   }, runGit);
   return { base, rootPath, second: second!, prepare, close: async () => { journal.close(); await rm(directory, { recursive: true, force: true }); } };
 }
+
+/** A source repository with two commits; returns them newest first. */
+async function server(directory: string, name: string): Promise<{ path: string; second: string; first: string }> {
+  const path = join(directory, name);
+  output(directory, 'init', '-q', '-b', 'main', path);
+  for (const [index, content] of ['one', 'two'].entries()) {
+    await writeFile(join(path, 'shared'), `${name} kept across commits\n`.repeat(500));
+    await writeFile(join(path, 'file'), `${name} ${content}`);
+    output(path, 'add', '.');
+    output(path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `commit ${index}`);
+  }
+  const [second, first] = output(path, 'rev-list', 'main').split('\n');
+  return { path, second: second!, first: first! };
+}
+
+test('a workspace of two repositories acquires each in its folder at its commit, borrowing from the same repository of the base workspace', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'two-repositories-'));
+  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
+  try {
+    const repositories = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }];
+    const sources = { origin: await server(directory, 'app-server'), lib: await server(directory, 'lib-server') };
+    const spaces = join(directory, 'spaces', 'project');
+    // The base workspace holds both repositories at their first commits, each in its own folder.
+    const base = join(spaces, 'project');
+    for (const [repoId, folder] of [['origin', 'app'], ['lib', 'lib']] as const) {
+      const root = join(base, folder);
+      output(directory, 'init', '-q', root);
+      output(root, 'fetch', '-q', '--depth', '1', sources[repoId].path, sources[repoId].first);
+      output(root, 'checkout', '-q', '-B', 'project', sources[repoId].first);
+      output(root, 'repack', '-q', '-a', '-d');
+    }
+    journal.installAttachment(checkout('project', 'project', base, 'ready', repositories));
+    const rootPath = join(spaces, 'feature');
+    const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'feature', projectId: 'project', workspaceId: 'feature', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+    const env = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${sources.origin.path}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/app', GIT_CONFIG_KEY_1: `url.${sources.lib.path}.insteadOf`, GIT_CONFIG_VALUE_1: 'https://artifacts.invalid/lib' };
+    let acquired: string[] = [];
+    await prepareMachineAttachment(journal, {
+      enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, repositories, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal,
+      prerequisites: async (_local, _signal, created) => { acquired = [...created].sort(); },
+      source: {
+        repositories: (['origin', 'lib'] as const).map(repoId => ({
+          repoId, repository: { remote: `https://artifacts.invalid/${repoId === 'origin' ? 'app' : 'lib'}`, ref: 'refs/heads/main', commit: sources[repoId].second, layers: [] }, requiresFiltersOrSubmodules: false,
+          host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => env },
+          hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
+        })),
+      },
+    }, runGit);
+    expect(acquired).toEqual(['lib', 'origin']);
+    // The workspace root is a plain folder holding the two checkouts.
+    expect(existsSync(join(rootPath, '.git'))).toBe(false);
+    for (const [repoId, folder] of [['origin', 'app'], ['lib', 'lib']] as const) {
+      const root = join(rootPath, folder);
+      expect(output(root, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
+      expect(output(root, 'rev-parse', 'HEAD')).toBe(sources[repoId].second);
+      expect(readFileSync(join(root, 'file'), 'utf8')).toBe(`${folder}-server two`);
+      expect(existsSync(join(root, '.git', CHECKOUT_ACQUIRING_MARKER))).toBe(false);
+      // Its objects are linked from the base workspace's checkout of the same repository.
+      const donated = (await readdir(join(base, folder, '.git', 'objects', 'pack'))).filter(name => name.endsWith('.pack'));
+      expect(donated).toHaveLength(1);
+      expect(await readdir(join(root, '.git', 'objects', 'pack'))).toContain(donated[0]!);
+      expect((await stat(join(root, '.git', 'objects', 'pack', donated[0]!))).ino).toBe((await stat(join(base, folder, '.git', 'objects', 'pack', donated[0]!))).ino);
+    }
+  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
+});
 
 test('a checkout acquired beside another of its project shares its objects and is on its branch at the assigned commit', async () => {
   const f = await borrowing();

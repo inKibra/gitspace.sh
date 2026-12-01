@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -100,7 +101,6 @@ test('a checkout of one repository keeps its journal key and Artifacts repositor
 }, 30_000);
 
 test('a checkout of two repositories names workspace-<id> for the first and repo-<digest> for the second', () => {
-  // Attaching refuses a first repository not at `.` until acquisition clones each repository, so the checkout is journaled as is.
   const local = { attachment: RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 6, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString(), failure: null }), rootPath: '/spaces/workspace', executionSecret: 'secret', prerequisitesComplete: true, repositories: TWO };
   const named = checkpointRepositories(local).map(({ repo, root }) => ({ repoId: repo.repoId, root, repository: repositoryBindingOf(local, repo).repository }));
   expect(named).toEqual([
@@ -112,8 +112,7 @@ test('a checkout of two repositories names workspace-<id> for the first and repo
 test('a repository whose publication fails leaves another repository of the checkout syncing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'runtime-repositories-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  // Attaching refuses a first repository not at `.` until acquisition clones each repository, so the checkout of `app`
-  // and `lib` is journaled as synced, each repository at its own commit.
+  // The checkout of `app` and `lib` is journaled as synced, each repository at its own commit.
   const checkout = join(root, 'spaces', 'project', 'workspace');
   const synced: GitIntermediateCheckpoint[] = [];
   for (const [folder, file] of [['app', 'tracked.txt'], ['lib', 'util.txt']] as const) {
@@ -177,4 +176,84 @@ test('a repository whose publication fails leaves another repository of the chec
   const failures = database.query('SELECT attachment, failures FROM sync_failures').all().map(row => z.object({ attachment: z.string(), failures: z.number() }).parse(row));
   database.close();
   expect(failures).toEqual([{ attachment: 'attachment:6', failures: 1 }]);
+}, 40_000);
+
+test('a checkout of two repositories admits each at its own cloud checkpoint, and retiring it removes both folders and their journal rows', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runtime-repositories-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const checkout = join(root, 'spaces', 'project', 'workspace');
+  const checkpoints: GitIntermediateCheckpoint[] = [];
+  for (const folder of ['app', 'lib']) {
+    const repository = join(checkout, folder);
+    await mkdir(repository, { recursive: true });
+    await git(repository, 'init', '-b', 'main');
+    await writeFile(join(repository, 'tracked.txt'), `${folder}\n`);
+    await git(repository, 'add', '.');
+    await git(repository, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.invalid', 'commit', '-m', 'head');
+    const head = await git(repository, 'rev-parse', 'HEAD');
+    const tree = await git(repository, 'rev-parse', 'HEAD^{tree}');
+    checkpoints.push({ checkpointRef: `refs/gitspace/spaces/workspace/checkpoints/${folder}`, branch: 'main', headCommit: head, indexCommit: head, trackedWorktreeCommit: head, worktreeCommit: head, indexTree: tree, worktreeTree: tree });
+  }
+  const [app, lib] = checkpoints;
+  if (!app || !lib) throw new Error('Both repositories need a checkpoint');
+  let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 6, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: ['read', 'write', 'edit', 'checkpoint'], updatedAt: new Date().toISOString(), failure: null });
+  const checkoutOf = (repoId: string, checkpoint: GitIntermediateCheckpoint) => ({ repoId, ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: false, remote: `${REMOTE}/${repoId}`, origin: null, checkpoint });
+  const { repoId: _first, ...first } = checkoutOf('origin', app);
+  const source = { ...first, repositories: TWO, checkouts: [checkoutOf('origin', app), checkoutOf('lib', lib)] };
+  const retired = Promise.withResolvers<void>();
+  let releasing = false;
+  class LocalCloud extends CloudRuntimeClient {
+    override async call<S extends z.ZodType>(operation: ControlOperation, _payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+      if (operation === 'runtime.assignments') return schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source, checkpoint: app }] });
+      if (operation === 'runtime.attachment.ready') {
+        attachment = { ...attachment, state: 'ready' };
+        return schema.parse({ attachment });
+      }
+      if (operation === 'runtime.heartbeat') return schema.parse({ attachment });
+      if (operation === 'runtime.checkouts.retired') {
+        if (!releasing) return schema.parse({ retired: [] });
+        retired.resolve();
+        return schema.parse({ retired: ['workspace'] });
+      }
+      throw new Error(`Unexpected operation: ${operation}`);
+    }
+  }
+  class LocalGitRemote extends ArtifactsGitRemote {
+    override async publishCheckpoint() {}
+    override async fetchCheckpoint() {}
+  }
+  const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
+  const clock = new ManualWorktreeClock();
+  const runtime = await createMachineExecutor({
+    environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
+    cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    commitSnapshot: async (_local, candidate) => candidate,
+    originEnvironment: async () => ({}),
+    checkpointClock: clock, checkpointEvents: () => () => {},
+  });
+  cleanups.unshift(() => runtime.close());
+  await clock.until(runtime.sync(), 20_000);
+  expect(attachment.state).toBe('ready');
+  const rows = () => {
+    const database = new Database(join(root, 'runtime', 'executor', 'snapshots.sqlite'), { readonly: true });
+    const read = database.query('SELECT attachment, committed FROM snapshots ORDER BY attachment').all().map(row => z.object({ attachment: z.string(), committed: z.string().nullable() }).parse(row));
+    database.close();
+    return read;
+  };
+  // Each repository's durable base is its own cloud checkpoint.
+  expect(rows().map(row => [row.attachment, row.committed === null ? null : JSON.parse(row.committed).worktreeCommit])).toEqual([['attachment:6', app.worktreeCommit], ['attachment:6:"lib"', lib.worktreeCommit]]);
+
+  // The cloud releases the checkout and its workspace is archived: both repositories' folders go.
+  attachment = { ...attachment, state: 'detached' };
+  releasing = true;
+  await clock.until(runtime.sync(), 20_000);
+  await clock.until(retired.promise, 20_000);
+  // The removal runs after the retired-checkouts answer, with nothing the test can await: wait for its effect.
+  for (let attempt = 0; attempt < 200 && existsSync(checkout); attempt++) await Bun.sleep(25);
+  expect(existsSync(join(checkout, 'app'))).toBe(false);
+  expect(existsSync(join(checkout, 'lib'))).toBe(false);
+  for (let attempt = 0; attempt < 200 && runtime.journal.attachments().length; attempt++) await Bun.sleep(25);
+  expect(runtime.journal.attachments()).toEqual([]);
+  expect(rows()).toEqual([]);
 }, 40_000);

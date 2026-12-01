@@ -1,8 +1,8 @@
 import { RuntimeAssignmentSchema, RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
-import type { RuntimeAttachment, RuntimeSnapshotCommitInput } from '@gitspace/protocol-runtime';
-import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import type { RuntimeAttachment, RuntimeGitCheckpoint, RuntimeRepositoryCheckout, RuntimeSnapshotCommitInput } from '@gitspace/protocol-runtime';
+import { artifactsRepositoryOf, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { MachineReport } from './tenant-releases.js';
-import { artifactsWorkspaceRepository, type AttachmentStore, type ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import type { AttachmentStore, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
 export const CheckoutSourceFactsSchema = z.object({ commit: z.string(), remote: z.string(), requiresFiltersOrSubmodules: z.boolean() });
@@ -40,18 +40,21 @@ export type RuntimeAttachmentControllerOptions = {
   attachments: AttachmentStore;
   code: ArtifactsCodeStore;
   snapshot(): Promise<RuntimeSnapshotCommitInput['checkpoint'] | null>;
-  /** Canonical project origin; never supplied by the request or the execution grant. */
-  origin(projectId: string): Promise<string | null>;
+  /** A repository's canonical origin URL (`projectRepositories` of the project); never supplied by the request or the
+   * execution grant. */
+  origin(projectId: string, repoId: string): Promise<string | null>;
   /** Enrollment/trust checks are required even when the target is offline. */
   authorizeMachine(machineId: RuntimeAttachment['machineId']): Promise<void>;
   /** What the machine offers to `needs`: its tools and platform (`machineCapabilities`). */
   capabilities(machineId: RuntimeAttachment['machineId']): Promise<string[]>;
-  /** What the last assignment read learned about a commit's checkout: computed once per commit, not per read. */
-  sourceFacts: { read(): Promise<CheckoutSourceFacts | null>; write(facts: CheckoutSourceFacts): Promise<void> };
+  /** What the last assignment read learned about a repository's commit's checkout: computed once per commit, not per read. */
+  sourceFacts: { read(repo: WorkspaceRepository): Promise<CheckoutSourceFacts | null>; write(repo: WorkspaceRepository, facts: CheckoutSourceFacts): Promise<void> };
   /** The workspace's repositories (`workspaceRepositories` of its metadata). */
   repositories(): WorkspaceRepository[];
+  /** Each repository's checkpoint in the workspace state, by repository id. */
+  checkpoints(): Record<string, RuntimeGitCheckpoint>;
 };
-export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'code' | 'origin' | 'sourceFacts' | 'repositories'>;
+export type CheckoutSourceServices = Pick<RuntimeAttachmentControllerOptions, 'code' | 'origin' | 'sourceFacts' | 'repositories' | 'checkpoints'>;
 
 async function requiresFiltersOrSubmodules(code: ArtifactsCodeStore, repository: string, commit: string) {
   const metadata = await code.readCommit(repository, commit);
@@ -70,16 +73,34 @@ async function requiresFiltersOrSubmodules(code: ArtifactsCodeStore, repository:
   return false;
 }
 
-/** Where a machine's checkout of the workspace's checkpoint comes from: the first repository's Artifacts repository. */
-export async function checkoutSource(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, checkpoint: RuntimeSnapshotCommitInput['checkpoint']) {
-  const repository = artifactsWorkspaceRepository(identity.workspaceId);
-  let facts = await services.sourceFacts.read();
+/** Where a machine checks out one repository of the workspace at `checkpoint`: its Artifacts repository. */
+async function repositoryCheckout(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, list: readonly WorkspaceRepository[], repo: WorkspaceRepository, checkpoint: RuntimeGitCheckpoint): Promise<RuntimeRepositoryCheckout> {
+  const repository = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
+  let facts = await services.sourceFacts.read(repo);
   if (facts?.commit !== checkpoint.worktreeCommit) {
     const [info, filtered] = await Promise.all([services.code.info(repository), requiresFiltersOrSubmodules(services.code, repository, checkpoint.worktreeCommit)]);
     facts = { commit: checkpoint.worktreeCommit, remote: info.remote, requiresFiltersOrSubmodules: filtered };
-    await services.sourceFacts.write(facts);
+    await services.sourceFacts.write(repo, facts);
   }
-  return { ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: facts.requiresFiltersOrSubmodules, remote: facts.remote, origin: await services.origin(identity.projectId), repositories: services.repositories(), checkpoint };
+  return { repoId: repo.repoId, ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, requiresFiltersOrSubmodules: facts.requiresFiltersOrSubmodules, remote: facts.remote, origin: await services.origin(identity.projectId, repo.repoId), checkpoint };
+}
+
+/** Where a machine's checkout of the workspace comes from: the first repository's checkout at `checkpoint` (the fields
+ * every machine reads), and, for a workspace whose layout needs `repositories`, each repository's at its checkpoint in
+ * the workspace state (`checkouts`). A repository with no checkpoint yet (created empty, filled by a machine's first
+ * publication) has no entry: a machine acquires it only once it has one. */
+export async function checkoutSource(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, checkpoint: RuntimeSnapshotCommitInput['checkpoint']) {
+  const list = services.repositories();
+  const [first, ...others] = list;
+  if (!first) throw new Error(`Workspace ${identity.workspaceId} has no repositories`);
+  const { repoId: _first, ...source } = await repositoryCheckout(services, identity, list, first, checkpoint);
+  if (!layoutNeeds(list).length) return { ...source, repositories: list };
+  const states = services.checkpoints();
+  const checkouts = await Promise.all(others.flatMap(repo => {
+    const state = states[repo.repoId];
+    return state ? [repositoryCheckout(services, identity, list, repo, state)] : [];
+  }));
+  return { ...source, repositories: list, checkouts: [{ repoId: first.repoId, ...source }, ...checkouts] };
 }
 
 /** Invoked behind canonical project/workspace and enrolled-machine authorization. */
