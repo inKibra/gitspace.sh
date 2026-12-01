@@ -13,6 +13,8 @@ import { acrossRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
+import { LiveDoc } from '@earendil-works/pi-durable';
 import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
@@ -157,9 +159,22 @@ export function claimMcpHostCall(storage: DurableObjectStorage, callId: string, 
   return row ? RuntimeMcpHostCallSchema.omit({ holders: true }).parse(JSON.parse(row.call)) : null;
 }
 
+/** The "Workspace layout" instruction of a workspace whose repositories sit in subfolders (the project agent's: the
+ * project's repositories); null when its one repository is at its root. */
+function workspaceLayout(project: CloudProjectSummary, workspace: CloudWorkspaceDefinition | null): string | null {
+  const repositories = projectRepositories(project);
+  const mounts = workspace ? workspaceRepositories(workspace) : repositories.map(repository => ({ repoId: repository.id, path: repository.path }));
+  if (mounts.every(mount => mount.path === '.')) return null;
+  const origins = new Map(repositories.map(repository => [repository.id, repository.url]));
+  return `Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n${mounts.map(mount => `- ${mount.path}/: ${origins.get(mount.repoId) ?? 'no origin'}`).join('\n')}\nThe project instructions come from the project's Environment, not from a repository: no repository's AGENTS.md, .agents/ or .omp/ is loaded. Read a repository's own AGENTS.md in its folder before working in it.`;
+}
+
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {
   const { ctx, env, identity } = options;
   const baseWorkspaceId: string = identity.projectId;
+  // The Environment revision each conversation's running turn started on: a revision saved during a turn reaches the
+  // conversation's next turn. A conversation's entry goes when its turn ends.
+  const turnEnvironments = new Map<string, { run: string; environment: { n: number; instructions: string } | null }>();
   const codemode = createCloudCodemode({ loader: env.CODEMODE_LOADER, storage: ctx.storage, model: options.model, images: ctx.exports.ImageReader({ props: { workspaceId: identity.workspaceId } }) });
   // A stub per call: one that saw an error, such as the project object resetting for a release, stays broken.
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
@@ -1303,21 +1318,34 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           return await lifecycleApprovalRequest({ args: input.args, state, cards: questions?.items ?? [], history: checkpoint ? { reader, commit: checkpoint.worktreeCommit } : null, approver });
         } finally { await reader.close(); }
       },
-      async instructions(conversationId) {
-      // One call reads the project, this workspace and its running services' URLs.
-      const { project, workspace, services } = await authority().instructionContext(identity.workspaceId);
+      async instructions(conversationId, turn) {
+      // One call reads the project, this workspace, its running services' URLs and the current Environment revision.
+      const { project, workspace, services, environment: current } = await authority().instructionContext(identity.workspaceId);
       if (!project) throw new Error('Project is not configured');
       if (!workspace && identity.workspaceId !== baseWorkspaceId) throw new Error('Workspace does not belong to this project');
       const serviceSummary = servicesBlock(services);
+      const layout = workspaceLayout(project, workspace);
+      const conversation = await options.runtime().browserConversation(conversationId);
+      const run = (await options.runtime().harness.snapshot(LiveDoc, conversation.id, turn))?.run;
+      const runKey = run ? String(run.first ?? run.taskId) : null;
+      const started = turnEnvironments.get(conversationId);
+      const environment = runKey !== null && started?.run === runKey ? started.environment : current;
+      if (runKey === null) turnEnvironments.delete(conversationId);
+      else turnEnvironments.set(conversationId, { run: runKey, environment });
       // A failed read of the repository's instructions (a project whose repository has no cloud copy yet) costs only those:
-      // thrown, it would leave the agent without this whole section, the block brief and skills included.
-      const committed = options.instructionLoader.loadInstructions().catch((error: unknown) => {
+      // thrown, it would leave the agent without this whole section, the block brief and skills included. A workspace of
+      // subfolder repositories has no repository at its root, so none is read. The project's Instructions come first; the
+      // repository's AGENTS.md, .agents/ and .omp/ are still read after them.
+      const committed = (layout !== null ? Promise.resolve('') : options.instructionLoader.loadInstructions().catch((error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
         console.error(JSON.stringify({ event: 'instructions_unavailable', workspaceId: identity.workspaceId, reason }));
         return `The repository's instructions (AGENTS.md and project skills) could not be read: ${reason}`;
-      });
-      const main = (await options.runtime().browserConversation(conversationId)).root;
-      if (!main) {
+      })).then(repository => [
+        environment ? `Project instructions (Environment revision ${environment.n}):\n${environment.instructions}` : '',
+        environment && repository ? `Repository instructions (AGENTS.md, .agents/ and .omp/ at the repository's root), after the project's:\n${repository}` : repository,
+        layout ?? '',
+      ].filter(Boolean).join('\n\n'));
+      if (!conversation.root) {
         const [repository, skills] = await Promise.all([committed, enabledSkills(conversationId)]);
         const ui = skills.some(skill => skill.id === 'gitspace-ui');
         return [repository, ui ? UI_BLOCK_BRIEF : '', serviceSummary, skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')].filter(Boolean).join('\n\n');

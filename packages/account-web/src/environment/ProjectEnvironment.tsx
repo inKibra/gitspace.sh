@@ -129,7 +129,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
             </> : null}
           </Row>)}</Rows>
         </Section> : null}
-        <Section title="Instructions" scope="Project" readOnly={readOnly} description="How to work on this project, in markdown: how to run the app and the tests, where fixtures come from. Name secrets; never paste their values.">
+        <Section title="Instructions" scope="Project" readOnly={readOnly} description="How to work on this project, in markdown: how to run the app and the tests, where fixtures come from. Name secrets; never paste their values. Agents read these Instructions first, then the repository’s AGENTS.md, .agents/ and .omp/. A change reaches each agent’s next turn.">
           {current ? <div data-current-revision={current.n} className="flex flex-col gap-2 rounded-xl px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
             <span className="text-caption text-muted-foreground">Revision {current.n} · {current.summary} · {nameOf(current.by)} · {new Date(current.at).toLocaleString()}</span>
             <Markdown text={current.snapshot.instructions} />

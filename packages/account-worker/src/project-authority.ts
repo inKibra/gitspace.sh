@@ -2989,9 +2989,12 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       .map(route => ({ name: route.hostname.split('--')[0] ?? route.serviceName, url: `https://${route.hostname}`, port: route.port, machine: pointers.get(route.hostname)?.machineLabel ?? route.machineId }));
   }
 
-  /** What a workspace's instructions read from the project each turn, in one call. */
-  instructionContext(workspaceId: string): { project: CloudProjectSummary | null; workspace: CloudWorkspaceDefinition | null; services: WorkspaceServiceUrl[] } {
-    return { project: this.getProject(), workspace: this.getWorkspace(workspaceId), services: this.workspaceServices(workspaceId) };
+  /** What a workspace's instructions read from the project each turn, in one call. `environment`: the current
+   * Environment revision's number and Instructions; null before one is saved. */
+  instructionContext(workspaceId: string): { project: CloudProjectSummary | null; workspace: CloudWorkspaceDefinition | null; services: WorkspaceServiceUrl[]; environment: { n: number; instructions: string } | null } {
+    const current = this.ctx.storage.sql.exec<EnvironmentRevisionRow>("SELECT * FROM environment_revisions WHERE state='saved' ORDER BY n DESC LIMIT 1").toArray()[0];
+    const environment = current ? environmentRevisionOf(current) : null;
+    return { project: this.getProject(), workspace: this.getWorkspace(workspaceId), services: this.workspaceServices(workspaceId), environment: environment && { n: environment.n, instructions: environment.snapshot.instructions } };
   }
 
   /** Records a route the hosted route registry accepted, with the pointer it holds for a workspace URL. A machine URL keeps its first live owner. */

@@ -1,0 +1,159 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { expect, test } from 'vitest';
+import { createModels, createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from '@earendil-works/pi-ai';
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
+import { Result } from 'better-result';
+import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import type { ProjectRepository } from '@gitspace/protocol';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { EMPTY_ENVIRONMENT_SNAPSHOT } from '@gitspace/protocol/environment-revisions';
+import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
+import { WorkspaceDoc } from '@gitspace/runtime-core';
+import { createRuntimeServices } from '../src/runtime-services.js';
+
+const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
+const REPOSITORY_TEXT = '# Riverbend repository\nRun the tests with bun.';
+const FIRST = '# How to work on Crumb & Co\nBake the menu with `bun run build`.';
+const SECOND = '# How to work on Crumb & Co\nBake the menu with `bun run bake`.';
+
+/** A project, a workspace in it, and the project's Environment revisions as the project object holds them. */
+async function project(options: { repositories?: ProjectRepository[]; workspaceRepositories?: WorkspaceRepository[] } = {}) {
+  const projectId = `env-${crypto.randomUUID()}`, workspaceId = `env-space-${crypto.randomUUID()}`;
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  await authority.bootstrap({ id: projectId, name: 'Crumb & Co', repositoryReference: options.repositories?.[0]?.url ?? null, baseBranch: 'main', createdBy: 'user', ...(options.repositories ? { repositories: options.repositories } : {}) });
+  await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'menu', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, ...(options.workspaceRepositories ? { repositories: options.workspaceRepositories } : {}) });
+  let current: number | null = null;
+  // A stub per call: a save runs from inside a workspace object's turn too.
+  const save = async (instructions: string) => {
+    const change = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).saveEnvironmentRevision({ expected: current, snapshot: { ...EMPTY_ENVIRONMENT_SNAPSHOT, instructions }, summary: 'Instructions', by: 'lead', via: null });
+    if (!('revision' in change)) throw new Error(change.refused);
+    current = change.revision.n;
+  };
+  return { projectId, workspaceId, save };
+}
+
+/** A workspace runtime on these services, whose model answers with the queued tool calls and records every request. */
+async function fixture(ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, loadInstructions: () => Promise<string> = async () => REPOSITORY_TEXT) {
+  const files = new Map([['hello.txt', 'hello\n']]);
+  const blob = new Blob(['hello\n']);
+  const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/checkpoints', headCommit: 'a'.repeat(40), branch: 'main', indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'c'.repeat(40), indexTree: 'd'.repeat(40), worktreeTree: 'e'.repeat(40) });
+  const code: WorkspaceRuntimeOptions['code'] = {
+    async readFile(_repository, _commit, path) { const value = files.get(path); return value === undefined ? null : new Blob([value]); },
+    async listSnapshotPaths() { return [...files.keys()]; },
+    reader: () => ({ readTree: async oid => oid === 'e'.repeat(40) ? [{ name: 'hello.txt', type: 'blob', mode: '100644', hash: 'f'.repeat(40) }] : null, readBlob: async oid => oid === 'f'.repeat(40) ? blob : null, close: async () => {} }),
+    mergeSnapshot: unsupported,
+    async writeSnapshot() { return Result.ok(checkpoint); },
+  };
+  let runtime: WorkspaceRuntime | undefined;
+  const runtimeIdentity = RuntimeIdentitySchema.parse(identity);
+  const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, requestAttachment: unsupported, documentMarkdown: async () => null });
+  const calls: ToolCall[] = [];
+  /** Each model request's system prompt and messages, as sent. */
+  const requests: string[] = [];
+  /** Runs before the answer to the request with this index. */
+  const before = new Map<number, () => Promise<void>>();
+  const reports: unknown[] = [];
+  const models = createModels();
+  const stream = (_model: unknown, input: { systemPrompt?: string; messages: unknown }) => {
+    const index = requests.push(JSON.stringify({ system: input.systemPrompt, messages: input.messages })) - 1;
+    const call = calls.shift();
+    const message: AssistantMessage = { role: 'assistant', content: call ? [call] : [{ type: 'text', text: 'Complete.' }], api: 'fixture', provider: 'fixture', model: 'fixture', stopReason: call ? 'toolUse' : 'stop', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+    const events = createAssistantMessageEventStream();
+    void (before.get(index)?.() ?? Promise.resolve()).then(() => { events.push({ type: 'done', reason: call ? 'toolUse' : 'stop', message }); events.end(message); });
+    return events;
+  };
+  models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream, streamSimple: stream });
+  runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity: runtimeIdentity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+  await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
+  const root = await runtime.harness.root(BACKGROUND_CONTEXT);
+  const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
+  const instructions = (conversationId: string) => services.tools.instructions(conversationId, BACKGROUND_CONTEXT);
+  const turn = async (requestId: string) => {
+    await root.submit({ type: 'input', requestId, content: 'Bake the menu.' }, BACKGROUND_CONTEXT);
+    await root.waitForIdle(withAbortSignal(AbortSignal.timeout(10000), BACKGROUND_CONTEXT));
+    if (reports.length) throw new AggregateError(reports, 'Runtime fixture reported errors');
+  };
+  return { runtime, root, child, instructions, calls, requests, before, turn };
+}
+
+test('the project agent, a workspace agent and their subagents read the current revision\'s Instructions first, then the repository\'s', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST);
+  for (const id of [workspaceId, projectId]) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-order:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId: id });
+      try {
+        for (const conversation of [String(root.id), child]) {
+          const carried = await instructions(conversation);
+          const revision = carried.indexOf(`Project instructions (Environment revision 1):\n${FIRST}`);
+          const repository = carried.indexOf(`Repository instructions (AGENTS.md, .agents/ and .omp/ at the repository's root), after the project's:\n${REPOSITORY_TEXT}`);
+          expect(revision).toBeGreaterThanOrEqual(0);
+          expect(repository).toBeGreaterThan(revision);
+          expect(carried).not.toContain('Workspace layout');
+        }
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
+
+test('a project with no saved revision gives its agents only the repository\'s instructions, as before', async () => {
+  const { projectId, workspaceId } = await project();
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-none:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId });
+    try {
+      // A subagent's section opens with the repository's text, unlabelled.
+      expect((await instructions(child)).startsWith(`${REPOSITORY_TEXT}\n\n`)).toBe(true);
+      const carried = await instructions(String(root.id));
+      expect(carried).toContain(`\n\n${REPOSITORY_TEXT}\n\n`);
+      expect(carried).not.toContain('Environment revision');
+      expect(carried).not.toContain('Repository instructions');
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a revision saved during a turn reaches the next turn; the running turn keeps the one it started on', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-turn:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, calls, requests, before, turn } = await fixture(ctx, { projectId, workspaceId });
+    try {
+      // The Lead saves revision 2 while the turn's first request is answered; the turn then asks the model again.
+      calls.push({ type: 'toolCall', id: 'read-hello', name: 'read', arguments: { path: 'hello.txt' } });
+      before.set(0, () => save(SECOND));
+      await turn('first-turn');
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request).toContain('Environment revision 1');
+        expect(request).not.toContain('Environment revision 2');
+      }
+      await turn('second-turn');
+      expect(requests).toHaveLength(3);
+      expect(requests[2]).toContain('Environment revision 2');
+      expect(requests[2]).toContain('`bun run bake`');
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 30_000);
+
+test('a workspace of subfolder repositories reads Instructions from the revision, not a repository, and is told its folders', async () => {
+  const repositories: ProjectRepository[] = [
+    { id: 'origin', url: 'https://github.com/crumb-co/menu.git', path: 'menu', baseBranch: 'main' },
+    { id: 'ledger', url: null, path: 'ledger', baseBranch: 'main' },
+  ];
+  const { projectId, workspaceId, save } = await project({ repositories, workspaceRepositories: [{ repoId: 'origin', path: 'menu' }, { repoId: 'ledger', path: 'ledger' }] });
+  await save(FIRST);
+  for (const id of [workspaceId, projectId]) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-layout:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      // No repository is at the workspace's root: its instructions are never read.
+      const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId: id }, unsupported);
+      try {
+        for (const conversation of [String(root.id), child]) {
+          const carried = await instructions(conversation);
+          expect(carried).toContain(`Project instructions (Environment revision 1):\n${FIRST}`);
+          expect(carried).toContain('Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n- menu/: https://github.com/crumb-co/menu.git\n- ledger/: no origin\n');
+          expect(carried).not.toContain('Repository instructions');
+          expect(carried).not.toContain('could not be read');
+        }
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
