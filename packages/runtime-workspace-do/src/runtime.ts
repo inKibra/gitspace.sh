@@ -7,7 +7,7 @@ import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { diffRevisions } from '@earendil-works/chord/delta';
 import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
-import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type AttachmentServices } from './attachments.js';
@@ -402,16 +402,24 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
   const dirtyConversations = new Set<ConversationId>();
   const taskViews = new Map<number, { status: StoredTask['state']['status']; view: TaskView }>();
   const dirtyTasks = new Map<number, StoredTask>();
+  /** Characters of a task result's JSON its view keeps; a longer result shows as a preview of that length. */
+  const TASK_RESULT_PREVIEW = 4096;
+  /** What a task's view and its conversation's newest generation read of a task: not its input, and of its result only
+   * its JSON's first `TASK_RESULT_PREVIEW + 1` characters (all of it when shorter), so a longer one shows as cut. */
+  type TaskSummary = { id: number; kind: string; conversationId: string; owner: string | null; background: boolean; status: StoredTask['state']['status']; outcome: { status: string; error: string | null; reason: string | null } | null; result: string };
+  function taskSummary(task: StoredTask): TaskSummary {
+    const outcome = task.state.status === 'terminal' || task.state.status === 'completing' ? task.state.outcome : null;
+    return { id: Number(task.id), kind: task.kind, conversationId: String(task.conversationId), owner: task.owner === undefined ? null : String(task.owner), background: task.background, status: task.state.status, outcome: outcome && { status: outcome.status, error: outcome.error?.message ?? null, reason: outcome.reason ?? null }, result: JSON.stringify(outcome?.result ?? null) };
+  }
   // Each conversation's newest generation and its error when it failed. A generation can fail with no assistant reply
   // (a step before or around the model request threw, as after a reset), which read as idle with no reason at all.
   const latestGenerations = new Map<string, { id: number; failure: string | null }>();
-  function noteGeneration(task: StoredTask): void {
+  function noteGeneration(task: TaskSummary): void {
     if (task.kind !== GenerationTask.definition.name) return;
-    const id = Number(task.id), conversationId = String(task.conversationId);
-    if ((latestGenerations.get(conversationId)?.id ?? -1) > id) return;
-    const outcome = task.state.status === 'terminal' ? task.state.outcome : null;
+    if ((latestGenerations.get(task.conversationId)?.id ?? -1) > task.id) return;
+    const outcome = task.status === 'terminal' ? task.outcome : null;
     // `faulted` is an uncaught throw in a step; `failed` one the generation committed itself (a model error).
-    latestGenerations.set(conversationId, { id, failure: outcome?.status === 'failed' || outcome?.status === 'faulted' ? outcome.error.message : outcome?.status === 'orphaned' ? outcome.reason : null });
+    latestGenerations.set(task.conversationId, { id: task.id, failure: outcome?.status === 'failed' || outcome?.status === 'faulted' ? outcome.error : outcome?.status === 'orphaned' ? outcome.reason : null });
   }
   let conversationsLoaded = false;
   let tasksLoaded = false;
@@ -501,29 +509,34 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       else conversationViews.delete(String(id));
     }
   }
-  function taskView(task: StoredTask): TaskView {
-    const terminal = task.state.status === 'terminal' || task.state.status === 'completing' ? task.state.outcome : null;
-    const result = terminal?.result ?? null;
-    const encodedResult = JSON.stringify(result);
-    return { id: String(task.id), kind: task.kind, conversationId: String(task.conversationId), parentId: task.owner === undefined ? null : String(task.owner), background: task.background, state: terminal ? terminal.status === 'completed' ? 'completed' : terminal.status === 'aborted' ? 'interrupted' : 'failed' : task.state.status === 'waiting' || task.state.status === 'sleeping' ? 'waiting' : task.state.status === 'running' ? 'running' : 'pending', machineId: attachments.runningMachine(`task:${task.id}`) ?? attachments.runningMachine(`tool:${task.id}`), result: encodedResult.length <= 4096 ? result : { truncated: true, taskId: String(task.id), preview: encodedResult.slice(0, 4096) } };
+  function taskView(task: TaskSummary): TaskView {
+    const outcome = task.outcome?.status;
+    return { id: String(task.id), kind: task.kind, conversationId: task.conversationId, parentId: task.owner, background: task.background, state: outcome ? outcome === 'completed' ? 'completed' : outcome === 'aborted' ? 'interrupted' : 'failed' : task.status === 'waiting' || task.status === 'sleeping' ? 'waiting' : task.status === 'running' ? 'running' : 'pending', machineId: attachments.runningMachine(`task:${task.id}`) ?? attachments.runningMachine(`tool:${task.id}`), result: task.result.length <= TASK_RESULT_PREVIEW ? RuntimeJsonSchema.parse(JSON.parse(task.result)) : { truncated: true, taskId: String(task.id), preview: task.result.slice(0, TASK_RESULT_PREVIEW) } };
   }
   async function refreshTasks(): Promise<void> {
     if (!tasksLoaded) {
       taskViews.clear();
-      // Pi task scans are ascending. Seed the terminal cursor from the indexed newest-128 boundary,
-      // then let the portable SDK decode records. Receipt GC follows materialization independently of this display window.
-      const terminalFloor = options.storage.sql.exec<{ id: number }>(`SELECT id FROM tasks WHERE status='terminal' ORDER BY id DESC LIMIT 1 OFFSET ${TERMINAL_TASK_WINDOW - 1}`).toArray()[0]?.id;
-      for (const status of ['pending', 'running', 'waiting', 'sleeping', 'completing', 'terminal'] as const) {
-        let taskCursor: Cursor | undefined = status === 'terminal' && terminalFloor !== undefined ? { after: terminalFloor - 1 } : undefined;
+      for (const status of ['pending', 'running', 'waiting', 'sleeping', 'completing'] as const) {
+        let taskCursor: Cursor | undefined;
         do {
           const page = await storage.scanTasks({ status }, 128, taskCursor, BACKGROUND_CONTEXT);
-          for (const task of page.items) { taskViews.set(Number(task.id), { status: task.state.status, view: taskView(task) }); noteGeneration(task); }
-          taskCursor = status === 'terminal' ? undefined : page.next;
+          for (const task of page.items) { const summary = taskSummary(task); taskViews.set(summary.id, { status: summary.status, view: taskView(summary) }); noteGeneration(summary); }
+          taskCursor = page.next;
         } while (taskCursor);
+      }
+      // The newest finished tasks, read past pi's task scan, which decodes whole records: a task's input and its result
+      // past the view's preview stay in storage. Receipt GC follows materialization independently of this window.
+      const terminal = options.storage.sql.exec<{ id: number; conversationId: number; kind: string; background: number; owner: number | null; outcome: string; error: string | null; reason: string | null; result: string | null }>(
+        `SELECT id, record->>'$.conversationId' AS conversationId, record->>'$.kind' AS kind, record->>'$.background' AS background, record->>'$.owner' AS owner, record->>'$.state.outcome.status' AS outcome, record->>'$.state.outcome.error.message' AS error, record->>'$.state.outcome.reason' AS reason, substr(record->'$.state.outcome.result', 1, ${TASK_RESULT_PREVIEW + 1}) AS result FROM tasks WHERE status='terminal' ORDER BY id DESC LIMIT ${TERMINAL_TASK_WINDOW}`).toArray();
+      reads.record(terminal);
+      for (const row of terminal) {
+        const summary: TaskSummary = { id: row.id, kind: row.kind, conversationId: String(row.conversationId), owner: row.owner === null ? null : String(row.owner), background: row.background === 1, status: 'terminal', outcome: { status: row.outcome, error: row.error, reason: row.reason }, result: row.result ?? 'null' };
+        taskViews.set(summary.id, { status: 'terminal', view: taskView(summary) });
+        noteGeneration(summary);
       }
       tasksLoaded = true;
     }
-    for (const [id, task] of dirtyTasks) { taskViews.set(id, { status: task.state.status, view: taskView(task) }); noteGeneration(task); }
+    for (const [id, task] of dirtyTasks) { const summary = taskSummary(task); taskViews.set(id, { status: summary.status, view: taskView(summary) }); noteGeneration(summary); }
     dirtyTasks.clear();
     const terminal = [...taskViews].flatMap(([id, task]) => task.status === 'terminal' ? [id] : []).sort((left, right) => left - right);
     for (const id of terminal.slice(0, Math.max(0, terminal.length - TERMINAL_TASK_WINDOW))) taskViews.delete(id);

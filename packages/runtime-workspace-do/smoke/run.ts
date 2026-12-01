@@ -13,8 +13,9 @@ import { searchWasmModule } from './search-wasm.js';
 const identity = { projectId: 'smoke-project', workspaceId: 'smoke-workspace' };
 /** Rows an alarm may read in a workspace with nothing to do: recovery and resume read live state, never history. */
 const IDLE_WAKE_ROWS = 200;
-/** Characters of each task result the fixture's operations return ('full durable receipt ' 1,000 times). */
-const RECEIPT_CHARACTERS = 21_000;
+/** Characters of a finished task's result its view keeps; the fixture's results ('full durable receipt ' 1,000 times,
+ * 21,000 characters) are longer, so each view keeps a preview this long. */
+const TASK_PREVIEW = 4096;
 const directory = await mkdtemp(join(tmpdir(), 'gitspace-runtime-smoke-'));
 let worker: Miniflare | undefined;
 try {
@@ -99,15 +100,16 @@ try {
     // Reopened: 128 finished tasks are kept, each with a 4,096-character preview of its large result; the conversation is
     // unchanged but for the second turn.
     assert(reopened.tasks >= 128);
-    assert(reopened.holders.taskViews! - conversation.holders.taskViews! >= 128 * 4096, `128 large task results added ${reopened.holders.taskViews! - conversation.holders.taskViews!} bytes to the task views`);
+    assert(reopened.holders.taskViews! - conversation.holders.taskViews! >= 128 * TASK_PREVIEW, `128 large task results added ${reopened.holders.taskViews! - conversation.holders.taskViews!} bytes to the task views`);
     assert(Math.abs(reopened.holders.conversationViews! - conversation.holders.conversationViews!) < 100_000, 'Task results were counted in the conversation views');
     // Storage reads by what asked: each rebuild during the turn reads the conversation's newest 256 entries again, and
-    // pi reads all 300 (3 million characters) to build the turn's context. Opening again reads them, and the 128 task
-    // results, only for the first rebuild; a subagent's 2.5 million characters are not read until it changes.
+    // pi reads all 300 (3 million characters) to build the turn's context. Opening again reads them, and of the 128 task
+    // results only the previews the views keep, only for the first rebuild; a subagent's 2.5 million characters are not
+    // read until it changes.
     assert(conversation.reads.rebuild.bytes >= 2_560_000, `The turn's rebuilds read ${conversation.reads.rebuild.bytes} bytes`);
     assert(conversation.reads.other.bytes >= 3_000_000, `The turn's context assembly read ${conversation.reads.other.bytes} bytes`);
-    assert(reopened.reads.rebuild.bytes >= 2_560_000 + 128 * RECEIPT_CHARACTERS, `The reopened runtime's rebuild read ${reopened.reads.rebuild.bytes} bytes`);
-    assert(reopened.reads.rebuild.bytes < 2_560_000 + 128 * RECEIPT_CHARACTERS + 1_000_000, `The reopened runtime's rebuild read ${reopened.reads.rebuild.bytes} bytes, its subagent's entries included`);
+    assert(reopened.reads.rebuild.bytes >= 2_560_000 + 128 * TASK_PREVIEW, `The reopened runtime's rebuild read ${reopened.reads.rebuild.bytes} bytes`);
+    assert(reopened.reads.rebuild.bytes < 2_560_000 + 128 * TASK_PREVIEW + 100_000, `The reopened runtime's rebuild read ${reopened.reads.rebuild.bytes} bytes: more than the task previews, or its subagent's entries`);
     assert(reopened.reads.other.bytes < 100_000, `Opening read ${reopened.reads.other.bytes} bytes outside the rebuild`);
     assert.deepEqual(reopened.reads.transcript, { queries: 0, rows: 0, bytes: 0 });
     // Why each runtime opened: the first had no previous open; the second follows it on the same code with nothing running.
