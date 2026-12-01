@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { CloudWorkspaceDefinition, StackStatus } from '@gitspace/protocol';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { WorkspaceRelations } from '@gitspace/protocol-workspace';
@@ -178,7 +179,7 @@ export async function readProjectBranchTip(env: Env, projectId: string, branch: 
 
 /** The project's base tip: the base workspace's checkpoint head, or the imported base branch before it has one. */
 export async function readCloudBaseTip(env: Env, userId: string, projectId: string, baseBranch: string): Promise<Tip | null> {
-  const saved = await env.SPACE_AUTHORITY.getByName(`${userId}:${projectId}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+  const saved = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
   if (saved) return saved.headCommit === null ? null : { head: saved.headCommit, repositories: [artifactsWorkspaceRepository(projectId)] };
   return readProjectBranchTip(env, projectId, baseBranch);
 }
@@ -207,7 +208,7 @@ export async function behindOrigin(env: Env, userId: string, projectId: string, 
  * are content addresses, so ancestors it forked from may be read from the project repository. Reads the workspace
  * object's stored checkpoint only; no runtime opens. */
 async function readCommittedTip(env: Env, userId: string, projectId: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit'>): Promise<Tip | null> {
-  const saved = await env.SPACE_AUTHORITY.getByName(`${userId}:${workspace.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }));
+  const saved = await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }));
   const head = saved ? saved.headCommit : workspace.sourceCommit;
   return head === null ? null : { head, repositories: [artifactsWorkspaceRepository(workspace.id), artifactsProjectRepository(projectId)] };
 }
@@ -290,7 +291,7 @@ async function stackPosition(authority: DurableObjectStub<ProjectAuthorityDO>, c
 /** A stacked workspace's position against its `stackedOn` parent, from cloud checkpoints and Artifacts history. Null
  * when the workspace is not in the project. */
 export async function readCloudStackStatus(env: Env, userId: string, projectId: string, workspaceId: string): Promise<StackStatus | null> {
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces, relations, stored] = await Promise.all([authority.getProject(), authority.listWorkspaces(), authority.listWorkspaceRelations(), authority.stackComparisons()]);
   if (!project) throw new Error(`Project ${projectId} is unavailable`);
   const workspace = workspaces.find(entry => entry.id === workspaceId && entry.lifecycle !== 'deleting');
@@ -316,7 +317,7 @@ export async function readCloudStackPositions(env: Env, userId: string, project:
     return definition.lifecycle !== 'archived' && parent ? [{ definition, parent }] : [];
   });
   if (!stacked.length) return new Map();
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${project.id}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${project.id}`);
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   const heads = new Map<string, Promise<Tip | null>>();
   const tip = (definition: CloudWorkspaceDefinition) => {
@@ -362,7 +363,7 @@ const BaseReadingSchema = z.object({ source: z.string(), merged: z.boolean(), su
  * nothing. Null when the workspace is not in the project.
  */
 export async function readCloudWorkspaceBase(env: Env, storage: DurableObjectStorage, userId: string, projectId: string, workspaceId: string, head: string | null): Promise<WorkspaceBase | null> {
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces, relations] = await Promise.all([authority.getProject(), authority.listWorkspaces(), authority.listWorkspaceRelations()]);
   if (!project) throw new Error(`Project ${projectId} is unavailable`);
   if (!workspaces.some(entry => entry.id === workspaceId && entry.lifecycle !== 'deleting')) return null;
@@ -370,7 +371,7 @@ export async function readCloudWorkspaceBase(env: Env, storage: DurableObjectSto
   const stackedOn = relations[workspaceId]?.stackedOn ?? null;
   const parent = workspaces.find(entry => entry.id === stackedOn && entry.lifecycle !== 'deleting');
   const [saved, base] = await Promise.all([
-    parent ? env.SPACE_AUTHORITY.getByName(`${userId}:${parent.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: parent.id })) : null,
+    parent ? accountObject(env.SPACE_AUTHORITY, `${userId}:${parent.id}`).runtimeCodeCheckpoint(RuntimeIdentitySchema.parse({ projectId, workspaceId: parent.id })) : null,
     readCloudBaseTip(env, userId, projectId, baseBranch),
   ]);
   // A parent whose checkout is only on a machine has no cloud head: nothing is read for it.

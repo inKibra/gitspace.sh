@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { Result } from 'better-result';
 import { cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type RemoteBranchState } from '@gitspace/protocol';
 import { OriginNeedsMachineError } from './origin-access.js';
@@ -31,9 +32,6 @@ import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectory
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import type { CredentialVaultDO } from './application.js';
-import type { SpaceAuthorityDO } from './space-authority.js';
-import type { FleetCatalogDO } from './fleet-catalog.js';
 import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, emptyRelations, emptyWaiting, normalizeRelations, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
@@ -515,7 +513,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.statusSeed ??= (async () => {
       const workspaces = this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM workspace_projects').toArray();
       await Promise.all(workspaces.map(async ({ workspace_id: workspaceId, project_id: projectId }) => {
-        const status = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspaceId}`).publishedStatus();
+        const status = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).publishedStatus();
         if (status && !this.ctx.storage.sql.exec('SELECT 1 FROM workspace_statuses WHERE workspace_id=?', workspaceId).toArray().length) {
           this.ctx.storage.sql.exec('INSERT INTO workspace_statuses(workspace_id,project_id,summary) VALUES(?,?,?)', workspaceId, projectId, JSON.stringify(status));
         }
@@ -652,18 +650,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         // Only a one-time migration read, never an authority subscription.
         const projects = this.list();
         await Promise.all(projects.map(async (project) => {
-          const publication = await (this.env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>)
-            .getByName(`${this.env.ACCOUNT_ID}:${project.id}`).directoryPublication();
+          const publication = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).directoryPublication();
           if (!publication) return;
           this.publishDirectory(publication);
           await Promise.all(publication.workspaces.map(async (workspace) => {
-            const placement = await (this.env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>)
-              .getByName(`${this.env.ACCOUNT_ID}:${workspace.id}`).directoryPublication();
+            const placement = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.id}`).directoryPublication();
             if (placement) this.publishDirectory(placement);
           }));
         }));
-        this.publishDirectory(await (this.env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>)
-          .getByName(this.env.ACCOUNT_ID).directoryPublication());
+        this.publishDirectory(await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).directoryPublication());
         this.directory.finishHydration();
       })().finally(() => { this.hydration = null; });
     }
@@ -679,7 +674,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const stale = this.directory.projectsWithoutRelations().filter((projectId) => listed.has(projectId));
     await Promise.all(stale.map(async (projectId) => {
       try {
-        const publication = await (this.env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${this.env.ACCOUNT_ID}:${projectId}`).directoryPublication();
+        const publication = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).directoryPublication();
         if (publication) this.publishDirectory(publication);
       } catch (error) {
         console.error(JSON.stringify({ event: 'directory_relations_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
@@ -1320,7 +1315,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     createdBy: string;
   }): Promise<CloudProjectSummary> {
     const project = this.bootstrapProject(input);
-    await (this.env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(this.env.ACCOUNT_ID).ensureProjectInference(project.id);
+    await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).ensureProjectInference(project.id);
     const current = this.requireProject();
     if (current.lifecycle === 'archived' || current.lifecycle === 'deleting') throw new Error(`Cannot bootstrap ${current.lifecycle} project`);
     return current;
@@ -1377,7 +1372,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     );
     return this.requireProject();
     });
-    await (this.env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(this.env.ACCOUNT_ID).ensureProjectInference(project.id);
+    await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).ensureProjectInference(project.id);
     // The built-in project is usable from the first sidebar render: its base workspace exists before anyone opens it.
     this.ensureBaseWorkspace({ userId: this.env.ACCOUNT_ID, projectId: project.id });
     return this.requireProject();
@@ -1452,7 +1447,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         }
         return this.requireProject();
       });
-      await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).put(updated);
+      await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(updated);
       return updated;
     });
     // A failed update fails its caller only; the next one still runs.
@@ -1904,7 +1899,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     await this.clearHostedPointers(null);
     // Revoke canonical authority first: interrupted cleanup can only retain an
     // assignment that blocks profile deletion, never authorize a deleted project.
-    await (this.env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(this.env.ACCOUNT_ID).removeProjectInference(deleted.id);
+    await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).removeProjectInference(deleted.id);
     return deleted;
   }
 
@@ -2337,7 +2332,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       : this.ctx.storage.sql.exec<{ hostname: string; workspace_id: string }>('SELECT hostname, workspace_id FROM hosted_pointers WHERE workspace_id=? UNION SELECT hostname, workspace_id FROM hosted_ingress WHERE workspace_id=?', workspaceId, workspaceId)).toArray();
     await Promise.all(rows.map(row => this.env.HOSTED_ROUTES.getByName(row.hostname).clear(this.env.ACCOUNT_ID, row.workspace_id)));
     const ingress = this.ctx.storage.sql.exec<{ workspace_id: string }>(workspaceId === null ? 'SELECT DISTINCT workspace_id FROM hosted_ingress' : 'SELECT DISTINCT workspace_id FROM hosted_ingress WHERE workspace_id=?', ...(workspaceId === null ? [] : [workspaceId])).toArray();
-    await Promise.all(ingress.map(row => this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).deleteServiceTokens(row.workspace_id)));
+    await Promise.all(ingress.map(row => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).deleteServiceTokens(row.workspace_id)));
     for (const row of rows) {
       this.ctx.storage.sql.exec('DELETE FROM hosted_pointers WHERE hostname=? AND workspace_id=?', row.hostname, row.workspace_id);
       this.ctx.storage.sql.exec('DELETE FROM hosted_ingress WHERE hostname=? AND workspace_id=?', row.hostname, row.workspace_id);

@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { LiveChanges } from './live-changes.js';
 import { notifyBrowsers } from './live-notices.js';
 import { confirmMachinePresence, notifyMachines } from './machine-notices.js';
@@ -6,12 +7,11 @@ import { cloudImageChoiceSchema, cloudImageOperationActive, cloudImageOperationC
 import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { cloudImageProviderCall, prepareCloudImage, resolveCloudImage, runCloudImageOperation, type CloudImageOperationStore } from './sandbox-rollout.js';
 import { controlCloudflareSandboxMachine, createCloudflareSandboxMachine } from './sandbox-provisioner.js';
-import { controlFleetMachine, ownedWorkspaceScopes, type CredentialVaultDO } from './application.js';
+import { controlFleetMachine, ownedWorkspaceScopes } from './application.js';
 import { listMachineAttachments } from './runtime-machine-loss.js';
 import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
 import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
-import type { ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { BudgetedDurableObject } from './storage-quarantine.js';
@@ -518,7 +518,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       if (current) this.saveMachine({ ...current, state: 'error', desiredState: 'offline', lifecycleRevision: current.lifecycleRevision + 1, operationId: null, error: `Sandbox provisioning failed after ${SANDBOX_PROVISIONING_ATTEMPTS} attempts; destroying its cloud machine so it cannot keep billing.` });
     });
     try {
-      await (this.env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(this.env.ACCOUNT_ID).removeManagedDevice(machineId);
+      await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).removeManagedDevice(machineId);
       await controlCloudflareSandboxMachine({ env: this.env, userId: this.env.ACCOUNT_ID, machineId, action: 'destroy' });
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("UPDATE sandbox_provisioning SET phase='released' WHERE machine_id=?", machineId);
@@ -577,10 +577,10 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   async listSpaces(): Promise<PortableSpaceDefinition[]> {
-    const projects = await (this.env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(this.env.ACCOUNT_ID).list();
+    const projects = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list();
     const definitions = await Promise.all(projects.map(async project => ({
       project,
-      workspaces: await (this.env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${this.env.ACCOUNT_ID}:${project.id}`).listWorkspaces(),
+      workspaces: await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).listWorkspaces(),
     })));
     return definitions.flatMap(({ project, workspaces }) => workspaces.map(workspace => ({
       projectId: project.id, projectName: project.name, repositoryReference: project.repositoryReference,
@@ -637,8 +637,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       'SELECT w.project_id,w.workspace_id,a.workspace_id IS NOT NULL AS recorded,a.record_json FROM machine_workspaces w LEFT JOIN machine_assignments a ON a.machine_id=w.machine_id AND a.workspace_id=w.workspace_id WHERE w.machine_id=? ORDER BY w.workspace_id',
       machineId,
     ).toArray();
-    const offered = machineCapabilities((await this.env.TENANT_RELEASES.getByName(this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null);
-    const vault = this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID);
+    const offered = machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null);
+    const vault = accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID);
     const unavailable: string[] = [];
     const listed: Array<MachineWorkspaceAssignments['attachments'][number] & Pick<MachineWorkspaceAssignments, 'source' | 'checkpoint'>> = [];
     for (const row of rows) {
@@ -669,7 +669,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     const key = `${machineId}:${workspace.workspaceId}`;
     if (this.assignmentRequests.has(key)) return;
     const request = (async () => {
-      const { assignments } = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspace.workspaceId}`).runtimeAssignments({ ...workspace, machineId });
+      const { assignments } = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.workspaceId}`).runtimeAssignments({ ...workspace, machineId });
       if (!backfill) return;
       // Revision 0 is below every write of the workspace.
       if (assignments.length === 0) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_assignments(machine_id,workspace_id,project_id,revision,record_json) VALUES(?,?,?,0,?)', machineId, workspace.workspaceId, workspace.projectId, JSON.stringify({ attachments: [], source: null, checkpoint: null }));
@@ -730,7 +730,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       let complete = true;
       for (const space of await this.listSpaces()) {
         try {
-          for (const machineId of await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${space.spaceId}`).runtimeAttachedMachines()) {
+          for (const machineId of await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${space.spaceId}`).runtimeAttachedMachines()) {
             this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, space.spaceId, space.projectId);
           }
         } catch (error) {

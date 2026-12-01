@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { credentialProtocolBase64, deviceCapabilitySchema, encodeBase64Url, type DeviceBinding, type DeviceCapability, type SignedDeviceInvite, type StepUpAction, type VerifiedDevice } from '@gitspace/protocol';
 import { RPC_DEVICE_HEADER, STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import {
@@ -631,7 +632,7 @@ export async function serveMcpAuthorization(request: Request, env: Env, frontend
   }
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const unavailable = oauthError(503, 'temporarily_unavailable', 'GitSpace authorization is briefly unavailable; try again in a minute', { 'retry-after': '30' });
   if (path === '/oauth/register') {
     if (request.method !== 'POST') return oauthResponse(oauthError(405, 'invalid_request', 'Register with POST'));

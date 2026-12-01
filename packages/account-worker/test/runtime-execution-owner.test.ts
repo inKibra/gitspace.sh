@@ -681,7 +681,7 @@ test('space_workspace list and board give every workspace\'s status in one read 
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`board:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const { runtime, invoke, text, services } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
     // No workspace object is read: the rows are the account's and the project's.
-    const workspaceRead = vi.spyOn(env.SPACE_AUTHORITY, 'getByName');
+    const workspaceRead = vi.spyOn(env.SPACE_AUTHORITY, 'get');
     try {
       const listed = z.array(z.object({ id: z.string(), name: z.string(), status: z.unknown() })).parse(JSON.parse(text(await invoke('space_workspace', { method: 'list' }))));
       expect(listed.find(item => item.id === 'billing')?.status).toEqual({
@@ -696,7 +696,7 @@ test('space_workspace list and board give every workspace\'s status in one read 
       // The project agent's turns read the same rows.
       expect((await services.tools.projectBoard?.())?.map(row => row.name)).toEqual(['Billing export', 'Search index']);
       expect(workspaceRead).not.toHaveBeenCalled();
-      const unreachable = vi.spyOn(env.USER_PROJECTS, 'getByName').mockImplementation(() => { throw new Error('Network connection lost.'); });
+      const unreachable = vi.spyOn(env.USER_PROJECTS, 'get').mockImplementation(() => { throw new Error('Network connection lost.'); });
       try {
         const failed = await invoke('space_workspace', { method: 'board' });
         expect(failed.status).toBe('failed');

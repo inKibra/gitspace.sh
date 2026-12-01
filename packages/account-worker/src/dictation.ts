@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { DEFAULT_DICTATION_SELECTOR, DEVICE_SOCKET_PROTOCOL, SERVICE_OFF, parseServiceSelector, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
 import {
@@ -192,7 +193,7 @@ export async function openAiTranscription(vault: DurableObjectStub<CredentialVau
 
 /** The provider the project's profile names for dictation. */
 async function transcriber(socket: WebSocket, env: Env, models: DictationModels, projectId: string): Promise<Transcriber> {
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { profile } = await vault.resolveCloudInference(projectId);
   const value = profile.settings.dictation ?? DEFAULT_DICTATION_SELECTOR;
   if (value === SERVICE_OFF) throw new Error('Dictation is off in this inference profile. Turn it on in Inference → Services.');

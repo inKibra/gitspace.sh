@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { createHmac } from 'node:crypto';
 
 /**
@@ -9,7 +10,7 @@ import { createHmac } from 'node:crypto';
 export interface SealedTokenKind { scope: string; context: string }
 
 async function sealingKey(env: Env, kind: SealedTokenKind): Promise<{ bytes: Uint8Array; key: CryptoKey }> {
-  const bytes = new Uint8Array(await env.CREDENTIALS.getByName(env.ACCOUNT_ID).scopeKey(kind.scope));
+  const bytes = new Uint8Array(await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).scopeKey(kind.scope));
   return { bytes, key: await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']) };
 }
 

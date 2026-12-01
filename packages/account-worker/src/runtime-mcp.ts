@@ -1,9 +1,7 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 import { RuntimeMcpDiscoverArgumentsSchema, RuntimeMcpInvokeArgumentsSchema, RuntimeMcpTaskReferenceSchema, RuntimeJsonSchema, discoveredMcpTools, type RuntimeMcpElicit, type RuntimeMcpHandoff, type RuntimeMcpTaskReference } from '@gitspace/protocol-runtime';
-import type { UserMcpConnectionsDO } from './local-mcp.js';
-import type { ProjectSecretsDO } from './project-secrets.js';
-import type { CredentialVaultDO } from './application.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { callMcpTool, connectMcp, mcpServerIdentity, type McpConnection } from './mcp-client.js';
 import { mcpBackgroundAuth } from './mcp-oauth.js';
@@ -23,8 +21,8 @@ function redacted(value: unknown, secrets: string[]): RuntimeJson {
 /** All credentials are resolved inside the account Worker; none enter tool arguments. */
 export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
   // Stubs per call: these outlive any one, and one that saw an error stays broken.
-  const connections = () => (env.USER_MCP_CONNECTIONS as DurableObjectNamespace<UserMcpConnectionsDO>).getByName(env.ACCOUNT_ID);
-  const authority = () => env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const connections = () => principalObject(env.USER_MCP_CONNECTIONS, env.ACCOUNT_ID);
+  const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   async function admitted(connectionId: string) {
     const [connection, grant, workspace] = await Promise.all([connections().get(env.ACCOUNT_ID, connectionId), authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
     if (!workspace) throw new Error('MCP workspace is unavailable');
@@ -44,14 +42,14 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity) {
     let type: 'http' | 'sse';
     let timeout = connection.timeoutMs;
     if (connection.transport.type === 'composio') {
-      const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(env.ACCOUNT_ID);
+      const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
       const gateway = new ComposioPluginGateway(env, await vault.getProviderSecret('composio'));
       const materialized = await gateway.materialize(env.ACCOUNT_ID, connection.transport);
       ({ headers, url, type } = materialized);
       timeout = materialized.timeoutMs;
     } else {
       const transport = connection.transport;
-      const secrets = (env.PROJECT_SECRETS as DurableObjectNamespace<ProjectSecretsDO>).getByName(env.ACCOUNT_ID);
+      const secrets = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
       const values = await secrets.materialize(identity.projectId, transport.headers.map(binding => binding.secret.name), scope);
       headers = Object.fromEntries(transport.headers.map(binding => {
         const value = values[binding.secret.name];

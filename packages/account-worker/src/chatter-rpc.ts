@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { deviceCanAdminister, scopeAllowsProject, type DeviceCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
 import { CHATTER_PROJECT_STRIP, ChatterFileActionSchema, type ChatterAuthor } from '@gitspace/protocol/chatter-contract';
 import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority';
@@ -18,7 +19,7 @@ class ChatterProjectMissing extends Error {}
  * account's. A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`. */
 export function chatterCloudProcedures(env: Env, userId: string, deviceId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const projects = env.USER_PROJECTS.getByName(userId);
+  const projects = accountObject(env.USER_PROJECTS, userId);
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
   const chatter = async (projectId: string, capabilities: readonly DeviceCapability[]) => {
     const view = await deviceAuthority(env).current();
@@ -27,11 +28,11 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
     if (!device || !capabilities.every(capability => device.capabilities.includes(capability))) throw new Error('Chatter authorization has expired or lacks permission');
     if (!scopeAllowsProject(device.scope, projectId)) throw new Error('Project is outside the device scope');
     if (!(await projects.list()).some(entry => entry.id === projectId)) throw new ChatterProjectMissing();
-    return { object: env.PROJECT_CHATTER.getByName(`${userId}:${projectId}`), device };
+    return { object: accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`), device };
   };
   /** The person who connected this device, as their posts and topic actions name them. */
   const person = async (): Promise<ChatterAuthor> => {
-    const { profile } = await env.USER_SETTINGS.getByName(userId).get(deviceId);
+    const { profile } = await principalObject(env.USER_SETTINGS, userId).get(deviceId);
     return { kind: 'person', id: deviceId, name: profile.displayName.trim() || profile.handle || 'a person' };
   };
 
@@ -101,12 +102,12 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
       let shareDraft: string | null = null;
       if (action.kind === 'file') {
         // Keyed by the topic, so filing it again replaces the account's copy with the newer excerpt.
-        await env.ACCOUNT_STATE.getByName('account').fileIssue({
+        await accountObject(env.ACCOUNT_STATE, 'account').fileIssue({
           id: `chatter:${input.projectId}:${topic.key}`, projectId: input.projectId, workspaceId: input.workspaceId, title: topic.display, excerpt: action.excerpt,
           tool: spot?.tool ?? null, model: 'unattributed', historyRef: spot?.reference ?? `history://${input.workspaceId}`, createdAt: topic.firstAt.toISOString(), filedAt: at, filedBy: deviceId,
         });
       } else {
-        const reference = action.target === 'gitspace' ? GITSPACE_SOURCE_REPOSITORY : (await acrossRelease(() => env.PROJECT_AUTHORITY.getByName(`${userId}:${input.projectId}`).getProject()))?.repositoryReference;
+        const reference = action.target === 'gitspace' ? GITSPACE_SOURCE_REPOSITORY : (await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject()))?.repositoryReference;
         if (!reference) return err(errors.ChatterInvalid({ field: 'target', message: 'The project has no canonical repository' }));
         const repository = new URL(reference.replace(/^git@github\.com:/u, 'https://github.com/').replace(/\.git$/u, ''));
         if (repository.hostname !== 'github.com' || !/^\/[^/]+\/[^/]+\/?$/u.test(repository.pathname)) return err(errors.ChatterInvalid({ field: 'target', message: 'Issue drafts need a GitHub repository' }));
@@ -126,7 +127,7 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
   /** A strip as its volume line and digest name it: the project agent, or a workspace of the project with its phase. */
   const strip = async (projectId: string, id: string): Promise<{ name: string; phase: string | null } | null> => {
     if (id === CHATTER_PROJECT_STRIP) return { name: 'the project agent', phase: null };
-    const workspace = await acrossRelease(() => env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`).getWorkspace(id));
+    const workspace = await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).getWorkspace(id));
     return workspace && workspace.kind === 'worktree' ? { name: workspace.name, phase: workspace.phase ?? null } : null;
   };
   const volumes = server.implement(chatterVolumesContract).handler(async ({ input, errors }) => {

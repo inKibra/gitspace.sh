@@ -162,7 +162,7 @@ describe('signed repository credential authority', () => {
         PROJECT_AUTHORITY: new Proxy(env.PROJECT_AUTHORITY, { get() { throw new Error('The project was consulted'); } }),
       });
       await state.blockConcurrencyWhile(async () => {});
-      const routed = { ...env, SPACE_AUTHORITY: new Proxy(env.SPACE_AUTHORITY, { get: (target, key) => key === 'getByName' ? () => cold : Reflect.get(target, key) }) };
+      const routed = { ...env, SPACE_AUTHORITY: new Proxy(env.SPACE_AUTHORITY, { get: (target, key) => key === 'get' ? () => cold : key === 'idFromName' ? (name: string) => target.idFromName(name) : Reflect.get(target, key) }) };
       const request = (machineId: string, payload: Record<string, unknown>) => runtimeMachineControl(routed, createSignedControlRequest({
         userId: env.ACCOUNT_ID, machineId, operation: 'runtime.repository.credentials', payload: { projectId, scope: 'read', ...payload }, signingPrivateKey: signingKey,
       }));

@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { auth, extractWWWAuthenticateParams, LATEST_PROTOCOL_VERSION, type Client, type OAuthClientInformationMixed, type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type OAuthTokens } from '@modelcontextprotocol/client';
 import { OAuthClientInformationFullSchema, OAuthMetadataSchema, OAuthProtectedResourceMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema } from '@modelcontextprotocol/core';
 import type { McpConnection, McpConnectionStatus } from '@gitspace/protocol';
@@ -84,7 +85,7 @@ class VaultOAuthProvider implements OAuthClientProvider {
 }
 
 async function provider(env: Env, connectionId: string, mode: Mode, signInState: string | null = null): Promise<VaultOAuthProvider> {
-  const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const stored = await vault.getMcpOAuth(connectionId);
   const record = stored === null ? {} : recordSchema.parse(JSON.parse(stored));
   return new VaultOAuthProvider(vault, connectionId, new URL(MCP_OAUTH_CALLBACK_PATH, env.ACCOUNT_URL).href, record, mode, signInState);
@@ -120,7 +121,7 @@ export async function startMcpSignIn(env: Env, connectionId: string, url: string
   const { resourceMetadataUrl } = await probeMcpSignIn(url);
   const result = await auth(signIn, { serverUrl: url, ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}) });
   if (result === 'AUTHORIZED' || !signIn.authorizationUrl) return null;
-  const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   await vault.beginMcpOAuth(connectionId, state, Date.now() + SIGN_IN_SECONDS * 1000);
   return signIn.authorizationUrl.href;
 }

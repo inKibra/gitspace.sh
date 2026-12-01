@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { STAGED_CHOICE_DATA, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
 import type { SentDecisions } from '@gitspace/runtime-workspace-do';
 import type { RuntimeIdentity } from './runtime-services.js';
@@ -14,10 +15,10 @@ function decisionLine(decision: RuntimeMessageDecision): string {
  * The project's notice of a new entry is only logged when it fails. */
 export async function journalMessageDecisions(env: Env, identity: RuntimeIdentity, phase: string, sent: SentDecisions): Promise<void> {
   const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
-  const { profile } = await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).get(sent.deviceId);
+  const { profile } = await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get(sent.deviceId);
   const who = (profile.displayName.trim() || profile.handle || 'A person').slice(0, 512);
-  const space = env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
-  const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const space = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
+  const project = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   // People read the message without its staged choices' data, which only the agent needs.
   const shown = sent.text.replace(STAGED_CHOICE_DATA, '$1');
   for (const [index, decision] of sent.decisions.entries()) {

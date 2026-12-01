@@ -1,10 +1,10 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import {
   cloudImageDiscardReceiptSchema, cloudImagePreparedSchema, cloudImageProviderStatusSchema, cloudImageReferenceSchema,
   type CloudImageChoice, type CloudImageSelection, type CloudImageState,
 } from '@gitspace/protocol/cloud-image';
 import type { FleetMachineDefinition, PortableSpaceDefinition } from './fleet-catalog.js';
-import type { SpaceAuthorityDO } from './space-authority.js';
 import { callProvider, controlCloudflareSandboxMachine, controlCloudflareSandboxReplacement } from './sandbox-provisioner.js';
 import { tenantProvider } from './tenant-platform.js';
 
@@ -58,7 +58,6 @@ export async function runCloudImageOperation(env: Env, store: CloudImageOperatio
   const operation = state.operation!;
   const machineId = state.machineId;
   const path = `/v1/sandboxes/${encodeURIComponent(machineId)}`;
-  const authorities = env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>;
   const attemptStarted = Date.now();
   console.info(JSON.stringify({ event: 'cloud_image_operation', machineId, operationId: operation.id, phase: operation.phase, barrier: operation.barrier, outcome: 'start' }));
   const save = (phase: NonNullable<CloudImageState['operation']>['phase'], barrier = operation.barrier) => {

@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { deviceCanAdminister, DEVICE_SOCKET_PROTOCOL, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
 import {
@@ -92,7 +93,7 @@ export async function serveBrowserWatch(request: Request, env: Env): Promise<Res
   const headers = new Headers(request.headers);
   headers.set(BROWSER_WATCH_VIEWER_HEADER, JSON.stringify(viewer));
   const forwarded = new Request(new URL(BROWSER_WATCH_INTERNAL_PATH, request.url), { method: 'GET', headers });
-  return query.data.source === 'chrome' ? env.RELAY.getByName(env.RELAY_NAME).fetch(forwarded) : env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${projectId}:${workspaceId}`).fetch(forwarded);
+  return query.data.source === 'chrome' ? env.RELAY.getByName(env.RELAY_NAME).fetch(forwarded) : accountObject(env.BROWSER_SESSION, `${env.ACCOUNT_ID}:${projectId}:${workspaceId}`).fetch(forwarded);
 }
 
 /** The viewer the route checked, or null for a request that did not come through it. */

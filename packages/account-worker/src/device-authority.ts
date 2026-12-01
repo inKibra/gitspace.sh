@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { waitUntil } from 'cloudflare:workers';
 import {
   credentialProtocolBase64,
@@ -354,9 +355,9 @@ export class DeviceAuthorityCache {
 }
 
 async function loadDeviceAuthority(env: Env): Promise<DeviceAuthoritySnapshot> {
-  const state = env.ACCOUNT_STATE.getByName('account');
+  const state = accountObject(env.ACCOUNT_STATE, 'account');
   const [registry, authorization, record] = await Promise.all([
-    env.CREDENTIALS.getByName(env.ACCOUNT_ID).deviceRegistrySnapshot(),
+    accountObject(env.CREDENTIALS, env.ACCOUNT_ID).deviceRegistrySnapshot(),
     state.authorization(env.ACCOUNT_ID),
     state.get(env.ACCOUNT_ID),
   ]);

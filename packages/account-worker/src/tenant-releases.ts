@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import {
   canonicalHeadSchema,
   deploymentStatusSchema,
@@ -24,8 +25,6 @@ import {
   workerStartupWarning,
 } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
-import type { FleetCatalogDO } from './fleet-catalog.js';
-import type { CredentialVaultDO } from './application.js';
 import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority';
 import { notifyMachines } from './machine-notices.js';
 import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
@@ -520,7 +519,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   inferenceCutover(): Promise<boolean> {
-    return (this.env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(this.env.ACCOUNT_ID).inferenceCutover();
+    return accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).inferenceCutover();
   }
 
   private requireInferenceCompatibility(version: number | undefined, sha: string, cutover: boolean): void {
@@ -532,7 +531,6 @@ export class TenantReleasesDO extends BudgetedDurableObject {
 
   /** Release acknowledgements are history; only catalog members remain in the current fleet. */
   async status(userId: string, platformWorker: WorkerVersion, requestingMachineId?: string): Promise<DeploymentStatus> {
-    const catalog = this.env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>;
     const fleet = await catalog.get(catalog.idFromName(userId)).listMachines();
     const cutover = await this.inferenceCutover();
     const currentIds = new Set<string>();

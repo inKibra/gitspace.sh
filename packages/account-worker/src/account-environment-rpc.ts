@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
@@ -14,20 +15,18 @@ import {
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import type { ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
-import type { ProjectSecretsDO } from './project-secrets.js';
 import { mintServiceToken, revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from './service-tokens.js';
 
 /** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. */
 export function environmentCloudProcedures(env: Env, userId: string, deviceId: string, currentDevice: () => Promise<VerifiedDevice>, requireLifecycleControl: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const projects = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId);
+  const projects = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (spaceId: string) => {
     const projectId = await projects.locateWorkspace(spaceId);
     if (!projectId) throw new EnvironmentError('NotFound', 'Workspace does not belong to this account', { spaceId });
-    const authority = (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${userId}:${projectId}`);
+    const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
     // The workspace object owns the workspace's environment.
-    return { projectId, authority, space: env.SPACE_AUTHORITY.getByName(`${userId}:${spaceId}`), identity: { projectId, workspaceId: spaceId } };
+    return { projectId, authority, space: accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`), identity: { projectId, workspaceId: spaceId } };
   };
   /** The workspace object's stored environment; it derives the configuration again only when the workspace's files
    * changed since. */
@@ -39,7 +38,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   const view = async (spaceId: string, lifecycle: LifecycleState): Promise<WorkspaceEnvironmentView> => {
     const [global, metadata] = await Promise.all([
       projects.getEnvironmentValues(),
-      (env.PROJECT_SECRETS as DurableObjectNamespace<ProjectSecretsDO>).getByName(userId).listEffective(lifecycle.projectId, spaceId === lifecycle.projectId ? null : spaceId),
+      accountObject(env.PROJECT_SECRETS, userId).listEffective(lifecycle.projectId, spaceId === lifecycle.projectId ? null : spaceId),
     ]);
     lifecycle.values.global = global;
     return {
@@ -61,7 +60,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     try {
       const bundle = parseEnvironmentBundleJson(input.bundleJson);
       const { projectId } = await authorityFor(input.spaceId);
-      await env.SPACE_AUTHORITY.getByName(`${userId}:${input.spaceId}`).runtimeWriteEnvironmentBundle({ projectId, workspaceId: input.spaceId }, `${JSON.stringify(bundle, null, 2)}\n`);
+      await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.spaceId}`).runtimeWriteEnvironmentBundle({ projectId, workspaceId: input.spaceId }, `${JSON.stringify(bundle, null, 2)}\n`);
       return ok(await view(input.spaceId, await currentState(input.spaceId)));
     } catch (error) {
       const failure = environmentFailure(error);
@@ -157,7 +156,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       let run = result.state.runs.find((entry) => entry.id === input.runId);
       if (!run) throw new EnvironmentError('NotFound', 'Lifecycle run does not belong to this workspace', { runId: input.runId });
       // Cancel always ends a run: one whose machine is not connected cannot be stopped there, so it ends now.
-      if (isLifecycleRunActive(run) && !await env.FLEET_CATALOG.getByName(userId).machineConnected(run.machineId)) {
+      if (isLifecycleRunActive(run) && !await accountObject(env.FLEET_CATALOG, userId).machineConnected(run.machineId)) {
         result = await space.mutateLifecycleState(identity, { op: 'interrupt', runId: run.id, reason: 'Cancelled while its machine was offline' }, actor);
         if (result.status === 'error') return err(errors.EnvironmentFailure(result.failure));
         run = result.state.runs.find((entry) => entry.id === input.runId) ?? run;
@@ -174,7 +173,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const request = parseLifecycleRunRequest(candidate);
     assertLifecycleCommandAuthorized(request.phase, { lifecycleControl: deviceCanAdminister(await currentDevice(), 'lifecycle.control') });
     const { projectId } = await authorityFor(spaceId);
-    const result = await env.SPACE_AUTHORITY.getByName(`${userId}:${spaceId}`).runtimeEnvironmentRun({ projectId, workspaceId: spaceId, machineId, request });
+    const result = await accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).runtimeEnvironmentRun({ projectId, workspaceId: spaceId, machineId, request });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);
     return result.run;
   };

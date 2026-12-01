@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { GitDiscoveryError, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
 import { originAccess, OriginNeedsMachineError } from './origin-access.js';
@@ -33,7 +34,7 @@ function projectBranchHeads(project: CloudProjectSummary, workspaces: CloudWorks
 /** Check origin: the origin's branches, read now and recorded on the project. `branches` are the project's branches on
  * the origin as a machine read them for an origin only it reads (`project.remote.branches`); the cloud then reads none. */
 export async function refreshProjectRemote(env: Env, userId: string, projectId: string, branches?: ReadonlyArray<{ branch: string; commit: string }>): Promise<void> {
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces] = await Promise.all([authority.getProject(), authority.listWorkspaces()]);
   if (!project) throw new Error(`Project ${projectId} is unavailable`);
   const heads = branches === undefined

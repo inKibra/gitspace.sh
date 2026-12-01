@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import {
@@ -214,7 +215,7 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
   if (route === 'GET /github/callback') return completeGuideReaderSignIn(request, env, url);
-  const github = env.GITHUB_APP.getByName(env.ACCOUNT_ID);
+  const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   if (route === 'POST /github/webhook') {
     const event = request.headers.get('x-github-event') ?? '';
     const deliveryId = request.headers.get('x-github-delivery') ?? '';
@@ -224,7 +225,7 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
     }
     const body = await readWebhookBody(request);
     if (!body) return new Response('GitHub delivery is too large', { status: 413, headers: { 'cache-control': 'no-store' } });
-    if (!await env.CREDENTIALS.getByName(env.ACCOUNT_ID).verifyGitHubWebhook(body, signature)) {
+    if (!await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).verifyGitHubWebhook(body, signature)) {
       return new Response('GitHub delivery signature rejected', { status: 401, headers: { 'cache-control': 'no-store' } });
     }
     await github.webhook(event, deliveryId, new TextDecoder().decode(body));
@@ -410,7 +411,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * out, and whether the project's repository waits for a machine to copy it in (`awaitsCopy`).
    */
   async projectAccess(projectId: string): Promise<GitHubProjectAccess> {
-    const project = (await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === projectId);
+    const project = (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === projectId);
     if (!project) throw new Error(`Project ${projectId} was not found`);
     const origin = project.repositoryReference;
     if (origin === null) return { state: 'ready' };
@@ -418,7 +419,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const awaitsCopy = await new ArtifactsCodeStore(this.env.ARTIFACTS).awaitsMachineSeed(project.id, project.baseBranch);
     if (repository === null || this.coverage(repository) !== null || await this.publicOnGitHub(repository)) return awaitsCopy ? { state: 'awaits-copy', origin } : { state: 'ready' };
     const organization = repository.slice(0, repository.indexOf('/'));
-    const [bridge, workspaces] = await Promise.all([this.projectBridge(projectId), this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()]);
+    const [bridge, workspaces] = await Promise.all([this.projectBridge(projectId), accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()]);
     const branches = projectBranches(project.baseBranch, workspaces);
     const appName = this.app()?.name ?? null;
     if (appName === null) return { state: 'needs-app', repository, organization, appName, bridge, branches, awaitsCopy };
@@ -433,11 +434,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** The machine a ref import or a checkout's origin fetch goes through: one attached (not detached) to the project's
    * base workspace, an online one first. Its attachments are read without starting the workspace's runtime. */
   private async projectBridge(projectId: string): Promise<GitHubProjectBridge | null> {
-    const attachments = (await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).runtimeAttachmentRecords({ projectId, workspaceId: projectId }))
+    const attachments = (await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).runtimeAttachmentRecords({ projectId, workspaceId: projectId }))
       .filter((attachment) => attachment.state !== 'detached');
     const attachment = attachments.find((candidate) => candidate.online) ?? attachments[0];
     if (!attachment) return null;
-    const machine = await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).getMachine(attachment.machineId);
+    const machine = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(attachment.machineId);
     return { machineId: attachment.machineId, label: machine?.label ?? attachment.machineId, online: attachment.online };
   }
 
@@ -473,7 +474,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.creating = true;
     try {
       const created = await githubRequest(`/app-manifests/${code}/conversions`, { method: 'POST', schema: ManifestConversionSchema });
-      await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).putGitHubApp({
+      await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).putGitHubApp({
         appId: created.id, privateKey: created.pem, webhookSecret: created.webhook_secret, clientSecret: created.client_secret,
       });
       const now = Date.now();
@@ -540,7 +541,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
 
   /** The account owning a project's GitHub repository, which an install started from the project is meant for. */
   private async installTarget(projectId: string): Promise<InstallTarget> {
-    const project = (await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === projectId);
+    const project = (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === projectId);
     const repository = project?.repositoryReference ? githubRepositoryOf(project.repositoryReference) : null;
     if (!project || repository === null) throw new Error('This project has no GitHub repository');
     return { organization: repository.slice(0, repository.indexOf('/')), projectId, repository };
@@ -690,7 +691,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const provided = new Set(this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM automation_defaults WHERE revision >= ?', AUTOMATION_DEFAULTS_REVISION).toArray().map(row => row.project_id));
     const due = [...this.links(await this.repositoryProjects()).keys()].filter(projectId => !provided.has(projectId));
     const results = await Promise.allSettled(due.map(async projectId => {
-      await this.env.PROJECT_AUTOMATIONS.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).addDefaults({ projectId, bot });
+      await accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${projectId}`).addDefaults({ projectId, bot });
       this.ctx.storage.sql.exec('INSERT INTO automation_defaults(project_id, revision) VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision', projectId, AUTOMATION_DEFAULTS_REVISION);
     }));
     for (const [index, result] of results.entries()) {
@@ -838,7 +839,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const key = `${installationId}:*`;
     const held = this.issued.get(key);
     if (held && Date.parse(held.expiresAt) - Date.now() > TOKEN_REUSE_MARGIN_MS) return held.token;
-    const jwt = await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).githubAppJwt();
+    const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
     const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, body: { permissions: { metadata: 'read' } }, schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }) });
     this.issued.set(key, { token: issued.token, expiresAt: issued.expires_at });
     return issued.token;
@@ -876,7 +877,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** Stores a key generated on GitHub once the vault confirmed GitHub accepts it for this App. */
   async rotateKey(privateKey: string): Promise<GitHubState> {
     if (!this.app()) throw new Error('This account has no GitHub App');
-    await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).rotateGitHubAppKey(privateKey);
+    await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).rotateGitHubAppKey(privateKey);
     this.ctx.storage.sql.exec('UPDATE app SET key_updated_at = ?', Date.now());
     this.changed();
     return this.state();
@@ -891,7 +892,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const key = `${installationId}:${repository.toLowerCase()}:${JSON.stringify(permissions)}`;
     const held = this.issued.get(key);
     if (held && Date.parse(held.expiresAt) - Date.now() > TOKEN_REUSE_MARGIN_MS) return held;
-    const jwt = await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).githubAppJwt();
+    const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
     const name = repository.slice(repository.indexOf('/') + 1);
     const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, {
       method: 'POST', token: jwt, body: { repositories: [name], permissions },
@@ -975,11 +976,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('UPDATE deliveries SET event_json = ? WHERE id = ?', JSON.stringify(normalized), deliveryId);
     const repository = normalized.repository.toLowerCase();
     const projects = normalized.watchKey !== null
-      ? (await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).list()).filter((project) => project.lifecycle !== 'deleting').map((project) => ({ id: project.id }))
+      ? (await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list()).filter((project) => project.lifecycle !== 'deleting').map((project) => ({ id: project.id }))
       : (await this.repositoryProjects()).filter((project) => project.repository === repository);
     const bot = app ? `@${app.slug}` : null;
     const results = await Promise.allSettled(projects.map((project) =>
-      this.env.PROJECT_AUTOMATIONS.getByName(`${this.env.ACCOUNT_ID}:${project.id}`).receive({ projectId: project.id, event: normalized, bot })));
+      accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${project.id}`).receive({ projectId: project.id, event: normalized, bot })));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const runs = results.reduce((sum, result) => sum + (result.status === 'fulfilled' ? result.value : 0), 0);
     const sent = `automations: ${runs} ${runs === 1 ? 'run' : 'runs'} in ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
@@ -997,7 +998,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const head = payload.deleted || !pushed.success ? null : pushed.data;
     const projects = (await this.repositoryProjects()).filter((project) => project.repository === repository);
     const results = await Promise.allSettled(projects.map((project) =>
-      this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }])));
+      accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }])));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const moved = `${branch} → ${head === null ? 'deleted' : head.slice(0, 7)} for ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
     return failures.length === 0 ? moved : `${moved}; ${failures.length} failed: ${failures[0]}`;
@@ -1006,7 +1007,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** Reads the installation and its repositories from GitHub and stores them. `claim` records a new installation;
    * otherwise only one still recorded is refreshed. */
   private async syncInstallation(installationId: number, claim: boolean): Promise<void> {
-    const jwt = await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).githubAppJwt();
+    const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
     const installation = await githubRequest(`/app/installations/${installationId}`, { token: jwt, schema: InstallationSchema });
     const access = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, schema: z.object({ token: z.string().min(1) }) });
     const repositories = await installationRepositories(access.token);
@@ -1063,7 +1064,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
 
   /** Uninstalls the App from an installation's account; already gone counts as done. */
   private async deleteOnGitHub(installationId: number): Promise<void> {
-    const token = await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).githubAppJwt();
+    const token = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
     await githubRequest(`/app/installations/${installationId}`, { method: 'DELETE', token, schema: z.null() }).catch((error: unknown) => {
       if (!(error instanceof GitHubApiError && error.status === 404)) throw error;
     });
@@ -1117,7 +1118,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   private async repositoryProjects(): Promise<RepositoryProject[]> {
-    const projects = await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).list('active');
+    const projects = await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).list('active');
     return projects.flatMap((project) => {
       const repository = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
       return repository ? [{ id: project.id, name: project.name, repository: repository.toLowerCase() }] : [];
@@ -1153,7 +1154,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
       if (!after.has(projectId)) notices.push([projectId, `Unlinked from GitHub: ${link.account} no longer covers ${link.repository}.`]);
     }
     for (const [projectId, text] of notices) {
-      this.ctx.waitUntil(this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).runtimeProjectNotice({ projectId, workspaceId: projectId }, text)
+      this.ctx.waitUntil(accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).runtimeProjectNotice({ projectId, workspaceId: projectId }, text)
         .catch((error: unknown) => console.error('GitHub link notice was not sent', { projectId, error })));
     }
     // Every covered project gets the default automations that send events to linked workspaces, once.

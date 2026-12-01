@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl } from '@gitspace/protocol';
@@ -65,14 +66,14 @@ function revise(definition: CloudWorkspaceDefinition, change: Partial<Pick<Cloud
 }
 
 async function requireProject(env: Env, userId: string, projectId: string): Promise<ProjectAuthority> {
-  if (!(await env.USER_PROJECTS.getByName(userId).list()).some(project => project.id === projectId)) throw new CloudLifecycleTargetMissing('project', projectId);
-  return env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  if (!(await accountObject(env.USER_PROJECTS, userId).list()).some(project => project.id === projectId)) throw new CloudLifecycleTargetMissing('project', projectId);
+  return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
 }
 
 async function requireWorktree(env: Env, userId: string, workspaceId: string): Promise<{ authority: ProjectAuthority; definition: CloudWorkspaceDefinition }> {
-  const projectId = await env.USER_PROJECTS.getByName(userId).locateWorkspace(workspaceId);
+  const projectId = await accountObject(env.USER_PROJECTS, userId).locateWorkspace(workspaceId);
   if (!projectId) throw new CloudLifecycleTargetMissing('workspace', workspaceId);
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const definition = await authority.getWorkspace(workspaceId);
   if (!definition) throw new CloudLifecycleTargetMissing('workspace', workspaceId);
   if (definition.kind === 'base') throw new Error('The project base workspace is archived, restored and deleted only with its project');
@@ -141,7 +142,7 @@ interface QueuedRun {
  * Never throws: the project's alarm goes on to the next operation either way. */
 export async function runQueuedOperation(env: Env, operation: CloudProjectOperation, request: unknown): Promise<void> {
   const userId = env.ACCOUNT_ID;
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${operation.projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${operation.projectId}`);
   const progress = operationProgress(authority, operation);
   const started = Date.now();
   const logged = { kind: operation.kind, operationId: operation.id, projectId: operation.projectId, workspaceId: operation.workspaceId };
@@ -172,7 +173,7 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
   } catch (error) {
     if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
   }
-  await env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
+  await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
   const repository = artifactsProjectRepository(project.id);
   const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(repository, ref) : await code.resolveAdvertisedRef(repository, ref);
   if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
@@ -186,7 +187,7 @@ async function resolveSource(env: Env, userId: string, code: ArtifactsCodeStore,
     // The source workspace's checkpoint as its runtime holds it, uncommitted edits included; its own repository holds
     // those commits. A legacy workspace whose migration is staged but not activated has no runtime yet; its uploaded
     // repository already holds the verified closed branch, which a new workspace may start from.
-    const checkpoint = await env.SPACE_AUTHORITY.getByName(`${userId}:${sourceWorkspace.id}`).runtimeRepositoryCheckpoint({ projectId: project.id, workspaceId: sourceWorkspace.id })
+    const checkpoint = await accountObject(env.SPACE_AUTHORITY, `${userId}:${sourceWorkspace.id}`).runtimeRepositoryCheckpoint({ projectId: project.id, workspaceId: sourceWorkspace.id })
       .catch((error: unknown) => {
         if (!(error instanceof Error) || !error.message.startsWith('Legacy migration is staged but not activated')) throw error;
         return null;
@@ -310,7 +311,7 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
     if (resolved.sourceCommit !== null) await code.setBranch(artifactsWorkspaceRepository(resolved.id), resolved.branch, resolved.sourceCommit);
     await advance();
     const workspace = await authority.putWorkspace(revise(resolved, { lifecycle: 'active' }));
-    await env.SPACE_AUTHORITY.getByName(`${userId}:${workspace.id}`).seedWorkspace(workspace, project, source.checkpoint);
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).seedWorkspace(workspace, project, source.checkpoint);
   } catch (error) {
     await markCreationFailed(authority, definition.id);
     throw error;
@@ -343,7 +344,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     sourceKind: input.sourceKind, sourceRef, sourceCommit: null,
     lifecycle: 'provisioning', goalId: null, expectedRevision: 0,
   });
-  await env.USER_PROJECTS.getByName(userId).putWorkspaceLocation(workspaceId, project.id);
+  await accountObject(env.USER_PROJECTS, userId).putWorkspaceLocation(workspaceId, project.id);
   if (dependsOn.length > 0 || sourceWorkspace) {
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
@@ -369,7 +370,7 @@ export async function retryCloudWorkspaceCreation(env: Env, userId: string, work
 
 /** A legacy space held open by a machine is the only placement that can fence a cloud workspace lifecycle change. */
 async function requireReleasedPlacement(env: Env, userId: string, workspaceId: string, expectedGeneration: number | null, absent: number | null): Promise<number> {
-  const space = env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`);
   const placement = await space.get();
   const generation = placement?.generation ?? absent;
   if (generation !== expectedGeneration) throw new Error(`Workspace generation conflict: expected ${expectedGeneration}, actual ${generation}`);
@@ -378,7 +379,7 @@ async function requireReleasedPlacement(env: Env, userId: string, workspaceId: s
 
 /** A legacy space held open by a machine refuses cloud lifecycle changes until it is migrated; returns the generation. */
 async function requireCloudPlacement(env: Env, userId: string, workspaceId: string): Promise<number> {
-  const space = env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`);
   const placement = await space.get();
   if (placement?.machineId && !await space.hasCloudRuntime()) throw new Error('This legacy workspace must be migrated from its machine checkout before cloud lifecycle operations are available.');
   return placement?.generation ?? 0;
@@ -392,14 +393,14 @@ export async function archiveCloudWorkspace(env: Env, userId: string, input: { p
   if (!definition || definition.projectId !== input.projectId || definition.kind !== 'worktree' || definition.lifecycle === 'deleting') throw new CloudLifecycleTargetMissing('workspace', input.spaceId);
   if (definition.lifecycle !== 'active' && definition.lifecycle !== 'failed' && definition.lifecycle !== 'archived') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; retry or delete its creation instead`);
   // A paused workspace refuses every read, its placement too; it is archived without starting (`archivePaused`).
-  if (!(await env.SPACE_AUTHORITY.getByName(`${userId}:${definition.id}`).storageBreakerStatus()).quarantined) await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration, null);
+  if (!(await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).storageBreakerStatus()).quarantined) await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration, null);
   return queueOperation(authority, { projectId: input.projectId, workspaceId: definition.id, kind: 'workspace.archive', steps: labelled(['Stop workspace runtime and archive workspace']), summary: definition.name });
 }
 
 async function runWorkspaceArchive({ env, userId, authority, operation }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle === 'archived') return;
-  const space = env.SPACE_AUTHORITY.getByName(`${userId}:${definition.id}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`);
   if (!(await space.storageBreakerStatus()).quarantined) await requireCloudPlacement(env, userId, definition.id);
   await space.archiveWorkspace(definition);
 }
@@ -426,7 +427,7 @@ async function runWorkspaceRestore({ env, userId, authority, operation, request,
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle === 'archived') {
     await requireCloudPlacement(env, userId, definition.id);
-    await env.SPACE_AUTHORITY.getByName(`${userId}:${definition.id}`).restoreWorkspace(definition);
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).restoreWorkspace(definition);
   } else if (definition.lifecycle !== 'active') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an archived workspace can be restored`);
   const { undoArchive } = RestoreRequestSchema.parse(request ?? {});
   if (undoArchive === undefined) return;
@@ -445,12 +446,12 @@ async function runWorkspaceDelete({ env, userId, authority, operation, advance }
   const workspaceId = operation.workspaceId ?? '';
   const definition = await authority.getWorkspace(workspaceId);
   // Already gone: a run cut off after removing the definition finishes the cleanup.
-  if (definition) await env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`).deleteWorkspace(definition);
+  if (definition) await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).deleteWorkspace(definition);
   await advance();
   await new ArtifactsCodeStore(env.ARTIFACTS).deleteRepository(artifactsWorkspaceRepository(workspaceId));
   await advance();
   if (definition) await authority.removeWorkspace(workspaceId);
-  await env.USER_PROJECTS.getByName(userId).removeWorkspaceLocation(workspaceId);
+  await accountObject(env.USER_PROJECTS, userId).removeWorkspaceLocation(workspaceId);
   // Its drive and workspace objects become unreadable with their key.
   await forgetTenantScope(env, `space:${workspaceId}`);
 }
@@ -481,10 +482,10 @@ async function runProjectArchive({ env, userId, authority, operation, advance }:
   if (!project || project.lifecycle === 'deleting') throw new CloudLifecycleTargetMissing('project', projectId);
   const archiving = await authority.setProjectLifecycle(project.revision, 'archiving');
   for (const workspace of await authority.listWorkspaces()) {
-    if (workspace.lifecycle !== 'deleting') await env.SPACE_AUTHORITY.getByName(`${userId}:${workspace.id}`).applyProjectLifecycle({ projectId, workspaceId: workspace.id }, { lifecycle: 'archived', revision: archiving.revision });
+    if (workspace.lifecycle !== 'deleting') await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).applyProjectLifecycle({ projectId, workspaceId: workspace.id }, { lifecycle: 'archived', revision: archiving.revision });
   }
   await advance();
-  await env.USER_PROJECTS.getByName(userId).put(await authority.setProjectLifecycle(archiving.revision, 'archived'));
+  await accountObject(env.USER_PROJECTS, userId).put(await authority.setProjectLifecycle(archiving.revision, 'archived'));
 }
 
 /** Queues restoring an archived project. */
@@ -503,10 +504,10 @@ async function runProjectRestore({ env, userId, authority, operation, advance }:
   if (!project || project.lifecycle === 'deleting') throw new CloudLifecycleTargetMissing('project', projectId);
   const restoring = await authority.setProjectLifecycle(project.revision, 'restoring');
   for (const workspace of await authority.listWorkspaces()) {
-    if (workspace.lifecycle !== 'deleting') await env.SPACE_AUTHORITY.getByName(`${userId}:${workspace.id}`).applyProjectLifecycle({ projectId, workspaceId: workspace.id }, { lifecycle: 'active', revision: restoring.revision });
+    if (workspace.lifecycle !== 'deleting') await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).applyProjectLifecycle({ projectId, workspaceId: workspace.id }, { lifecycle: 'active', revision: restoring.revision });
   }
   await advance();
-  await env.USER_PROJECTS.getByName(userId).put(await authority.setProjectLifecycle(restoring.revision, 'active'));
+  await accountObject(env.USER_PROJECTS, userId).put(await authority.setProjectLifecycle(restoring.revision, 'active'));
 }
 
 const SetBaseBranchRequestSchema = z.object({ baseBranch: z.string() });
@@ -541,7 +542,7 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
     throw new Error(`Branch ${baseBranch} does not exist in the project repository or its origin`);
   }
   await advance();
-  await env.SPACE_AUTHORITY.getByName(`${userId}:${projectId}`).runtimeSetBaseBranch({ projectId, workspaceId: projectId }, project.revision, baseBranch);
+  await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeSetBaseBranch({ projectId, workspaceId: projectId }, project.revision, baseBranch);
 }
 
 /** The project's origin moves to `repositoryUrl` (a fork, a moved repository); its workspaces keep their branches and
@@ -552,7 +553,7 @@ export async function setCloudProjectRepository(env: Env, userId: string, projec
   const authority = await requireProject(env, userId, projectId);
   const project = await requireProjectAt(authority, projectId, expectedRevision);
   if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectId);
-  const updated = await env.USER_PROJECTS.getByName(userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
+  const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
@@ -593,7 +594,7 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
   const branch = project.baseBranch;
   const identity = { projectId, workspaceId: projectId };
-  const space = env.SPACE_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`);
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   await ensureProjectCodeRepository(env, code, project);
   const repository = artifactsProjectRepository(projectId);
@@ -650,17 +651,17 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   // Each workspace object marks itself unavailable and erases its runtime before the authority tombstone removes its definition.
   for (const workspace of workspaces) {
-    await env.SPACE_AUTHORITY.getByName(`${userId}:${workspace.id}`).runtimeErase({ projectId, workspaceId: workspace.id });
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeErase({ projectId, workspaceId: workspace.id });
     await code.deleteRepository(artifactsWorkspaceRepository(workspace.id));
   }
   await authority.deleteProject(project.revision);
   await advance();
   await code.deleteRepository(artifactsProjectRepository(projectId));
   // Its automations stop with it: their alarm goes, so no schedule fires into the deleted project.
-  await env.PROJECT_AUTOMATIONS.getByName(`${userId}:${projectId}`).erase();
+  await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${projectId}`).erase();
   // Its Chatter goes with it: posts, topics and the expiry alarm.
-  await env.PROJECT_CHATTER.getByName(`${userId}:${projectId}`).erase();
-  await env.USER_PROJECTS.getByName(userId).remove(projectId);
+  await accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`).erase();
+  await accountObject(env.USER_PROJECTS, userId).remove(projectId);
   // Every drive, workspace and LFS object of the project becomes unreadable with its scope's key.
   for (const scope of [`lfs:${projectId}`, `space:${projectId}`, ...workspaces.map(workspace => `space:${workspace.id}`)]) await forgetTenantScope(env, scope);
 }
@@ -693,7 +694,7 @@ export async function importedProjectRepository(env: Env, project: CloudProjectS
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   if (project.repositoryReference === null) { await ensureProjectCodeRepository(env, code, project); return; }
   const imported = await code.projectImported(project.id, project.baseBranch);
-  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${project.id}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${project.id}`);
   const imports = (await authority.visibleOperations()).filter(operation => operation.kind === 'project.import');
   if (imported && !imports.some(operation => operation.state === 'failed')) return;
   const running = imports.find(operation => operation.state === 'queued' || operation.state === 'running');
@@ -708,7 +709,7 @@ export async function importedProjectRepository(env: Env, project: CloudProjectS
 /** A project a machine copied in after its import was refused: an import completing from that copy supersedes the
  * refusal. Nothing happens to a project whose repository still waits for its copy. */
 export async function settleCopiedProject(env: Env, projectId: string): Promise<void> {
-  const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getProject();
+  const project = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).getProject();
   if (!project || project.repositoryReference === null) return;
   if (!await new ArtifactsCodeStore(env.ARTIFACTS).projectImported(project.id, project.baseBranch)) return;
   await importedProjectRepository(env, project);
@@ -750,7 +751,7 @@ export async function dismissCloudOperation(env: Env, userId: string, projectId:
 /** Moves a workspace's phase within the phase rule: the workspace object applies it, then its project records it.
  * `expected` is the phase the mover last read; a phase that changed since is refused. */
 export async function setCloudWorkspacePhase(env: Env, userId: string, identity: RuntimeIdentity, phase: WorkspacePhase, expected?: WorkspacePhase): Promise<CloudWorkspaceDefinition> {
-  return env.SPACE_AUTHORITY.getByName(`${userId}:${identity.workspaceId}`).setWorkspacePhase(identity, phase, expected);
+  return accountObject(env.SPACE_AUTHORITY, `${userId}:${identity.workspaceId}`).setWorkspacePhase(identity, phase, expected);
 }
 
 /** How long a caller that needs a change done before it goes on (an agent's tool call, an automation) waits for it. */
@@ -771,7 +772,7 @@ async function settledOperation(authority: ProjectAuthority, operationId: string
 
 /** Waits for an operation its caller needs done before it goes on; throws its failure, or that it is still running. */
 export async function completedOperation(env: Env, operation: CloudProjectOperation): Promise<void> {
-  const settled = await settledOperation(env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${operation.projectId}`), operation.id);
+  const settled = await settledOperation(accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${operation.projectId}`), operation.id);
   if (settled.state === 'succeeded') return;
   throw new Error(settled.error ?? `${settled.kind} is still ${settled.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`);
 }
@@ -780,7 +781,7 @@ export async function completedOperation(env: Env, operation: CloudProjectOperat
  * records, written as `actorId`; the others act on `workspaceId`, or the agent's own workspace, within the agent's project. */
 export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, request: z.infer<typeof RuntimeWorkspaceMutationArgumentsSchema>, actorId: string): Promise<unknown> {
   const userId = env.ACCOUNT_ID;
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${identity.projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   if (request.method === 'create') {
     const { method: _method, workspaceId: _workspaceId, on: _on, goal, workflow, rubric, ...workspace } = request;
     const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId });
@@ -792,7 +793,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
       return { ...created, identity: owned, ready: false, initialized: [], error: { operation: 'workspace.create', message: operation.error ?? `Creation is still ${operation.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`,
         recovery: operation.state === 'failed' ? 'Retry the creation (retryCreate) or delete the workspace; do not create it again.' : 'Read the workspace later; do not create it again.' } };
     }
-    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([userId, owned.projectId, owned.spaceId]));
+    const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([userId, owned.projectId, owned.spaceId]));
     const initialized: string[] = [];
     let initializing = 'goal';
     const publish = async (entity: string, value: { id: string; revision: number }) => {

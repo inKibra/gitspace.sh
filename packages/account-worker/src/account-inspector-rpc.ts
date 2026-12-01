@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
 import { deviceHasCapability, requireDeviceAdministration, type VerifiedDevice } from '@gitspace/protocol/device-grant';
@@ -63,8 +64,6 @@ import { serverRpc } from 'result-rpc/server';
 import { InspectorConflictError, InspectorStateError } from './space-context.js';
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
-import type { FleetCatalogDO } from './fleet-catalog.js';
-import type { SpaceAuthorityDO } from './space-authority.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
 import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryStatus, cloudRepositoryTree, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
@@ -75,7 +74,7 @@ const LIVE_REPOSITORY_UNAVAILABLE = 'Live repository and services are unavailabl
 
 /** A repository file as it is now in the workspace, or as it was at `commit`. */
 async function repositoryFileAt(env: Env, userId: string, source: InspectorCloudContext, path: string, commit: string | null) {
-  if (!await env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`).hasCloudRuntime()) throw new InspectorStateError(LIVE_REPOSITORY_UNAVAILABLE);
+  if (!await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).hasCloudRuntime()) throw new InspectorStateError(LIVE_REPOSITORY_UNAVAILABLE);
   if (commit === null) return withCloudCheckout(env, userId, source, 'current', null, checkout => cloudRepositoryFile(env, userId, checkout, 'current', path));
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) throw new InspectorStateError('A commit is named by its full hash');
   return withPinnedCloudCheckout(env, source, commit, commit, checkout => cloudRepositoryFile(env, userId, checkout, 'current', path));
@@ -101,10 +100,10 @@ async function readCloudResource(env: Env, userId: string, source: InspectorClou
 
 export function inspectorCloudProcedures(env: Env, userId: string, currentDevice: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const catalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
   const availability = server.implement(inspectorAvailabilityContract).handler(async ({ input, errors }) => {
     try {
-      const placement = await (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${input.workspaceId ?? input.projectId}`).get();
+      const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.workspaceId ?? input.projectId}`).get();
       if (!placement || placement.projectId !== input.projectId || placement.state !== 'open' || !placement.machineId) return ok({ runtimeAvailable: false });
       const machine = await catalog.getMachine(placement.machineId);
       return ok({ runtimeAvailable: Boolean(machine?.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint) });
@@ -351,7 +350,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
     try {
       const source = await readInspectorContext(env, userId, input.input.spaceId, input.input.projectId, input.expectedGeneration);
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
-      await env.SPACE_AUTHORITY.getByName(`${userId}:${source.identity.spaceId}`).runtimeEnsureGuideCommits({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, { baseCommit: input.input.guide.baseCommit, headCommit: input.input.guide.headCommit });
+      await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`).runtimeEnsureGuideCommits({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, { baseCommit: input.input.guide.baseCommit, headCommit: input.input.guide.headCommit });
       const value = await source.context.putChangeGuide({ ...input.input, ...source.identity });
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
@@ -671,7 +670,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, currentDevice
   /** Null for a legacy space without cloud runtime state; otherwise `read` runs against its checkout. */
   const withRepositoryCheckout = async <T>(input: { spaceId: string; expectedGeneration: number; mode: RepositoryMode; baseRef?: string | null }, read: (checkout: CloudCheckout) => Promise<T>) => {
     const source = await readInspectorContext(env, userId, input.spaceId, undefined, input.expectedGeneration);
-    if (!await env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`).hasCloudRuntime()) return null;
+    if (!await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).hasCloudRuntime()) return null;
     return withCloudCheckout(env, userId, source, input.mode, input.baseRef ?? null, read);
   };
   const repositoryTree = server.implement(inspectorRepositoryTreeContract).stream(async function* ({ input, errors, signal }) {

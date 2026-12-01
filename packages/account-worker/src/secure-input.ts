@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { RuntimeSecureInputPageRequestSchema, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputQuestion, type RuntimeSecureInputView } from '@gitspace/protocol-runtime';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
@@ -53,7 +54,7 @@ export async function secureInputAuthorized(env: Env, request: Request, body: Ui
   if (!parsed.success) return failure(400, 'SECURE_INPUT_INVALID', 'Invalid secure-input request');
   const page = parsed.data;
   if (page.op === 'decline') return { deviceId, page };
-  const stepped = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).consumeStepUp({
+  const stepped = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).consumeStepUp({
     deviceId, action: { purpose: page.op === 'view' ? 'secure-input.open' : 'secure-input.answer', targets: [page.id] }, proof: request.headers.get(STEP_UP_HEADER),
   });
   if (stepped.status === 'error') return failure(403, stepped.error.code, stepped.error.message);
@@ -120,11 +121,11 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   const signedIn = await secureInputAuthorized(env, request, body);
   if (signedIn instanceof Response) return signedIn;
   const { page } = signedIn;
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const record = await vault.secureInputRequest(page.id);
   if (!record) return failure(REFUSED.unknown.status, REFUSED.unknown.code, REFUSED.unknown.message);
   const identity = { projectId: record.projectId, workspaceId: record.workspaceId };
-  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${record.workspaceId}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${record.workspaceId}`);
   const expired = Date.parse(record.request.expiresAt) <= Date.now();
   const state = record.state === 'used' ? 'used' : expired ? 'expired' : await space.secureInputOpen(identity, record.questionId, record.id) ? 'open' : 'closed';
   const { request: asked } = record;

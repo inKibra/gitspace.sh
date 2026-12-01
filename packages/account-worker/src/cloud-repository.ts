@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository } from '@gitspace/runtime-workspace-do';
 import { RuntimeIdentitySchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
@@ -127,7 +128,7 @@ async function mergeBaseWith(env: Env, objects: GitObjects, projectId: string, h
 /** Base mode compares against the merge base of HEAD and `baseRef`, the project's base branch unless a caller names one. */
 async function readCloudCheckout(env: Env, userId: string, source: InspectorCloudContext, mode: RepositoryMode, baseRef: string | null, objects: GitObjects): Promise<CloudCheckout> {
   const identity = RuntimeIdentitySchema.parse({ projectId: source.project.id, workspaceId: source.workspace.id });
-  const checkpoint = await env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`).runtimeRepositoryCheckpoint(identity);
+  const checkpoint = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeRepositoryCheckpoint(identity);
   // A just-initialized scratch workspace has no HEAD yet: its initial index commit stands in for it.
   const headCommit = checkpoint.headCommit ?? checkpoint.indexCommit;
   const baseCommit = mode === 'base' && source.workspace.kind !== 'base' && checkpoint.headCommit

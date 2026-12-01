@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { Tool, ToolCall } from '@earendil-works/pi-ai';
 import { canonicalDriveResourceUrl, parseResourceUri } from '@gitspace/protocol/resource-uri';
@@ -50,7 +51,7 @@ export function createGhostTools(input: { env: Env; target: GhostTarget; driveAs
   const cap = target.until === null ? null : (target.until + 1) * GHOST_ENTRY_ORDINALS;
   const transcript = (range: RuntimeTranscriptRange) => {
     const bounded = cap === null ? range : { ...range, before: Math.min(range.before ?? cap, cap) };
-    return env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeTranscript({ ...identity, conversationId: target.conversationId }, 'ndjson', bounded);
+    return accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeTranscript({ ...identity, conversationId: target.conversationId }, 'ndjson', bounded);
   };
   const past = (ordinal: number): void => {
     if (cap !== null && ordinal >= cap) throw new Error(`This ghost reads this session only up to entry ${target.until}: entry ${entryOf(ordinal)} is after it.`);
@@ -104,7 +105,7 @@ export function createGhostTools(input: { env: Env; target: GhostTarget; driveAs
           workspaceIds: [target.workspaceId],
           conversationId: target.conversationId,
           ...(cap === null ? {} : { before: cap }),
-          search: (_workspaceId, search) => env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeHistorySearch(identity, search),
+          search: (_workspaceId, search) => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeHistorySearch(identity, search),
         }, input.judge, request.cursor);
         const results = found.results.map(result => ({ entry: entryOf(result.ordinal), ...result }));
         return { text: JSON.stringify({ ...found, results }), read: { kind: 'search', query: request.query, hits: results.length } };
@@ -124,7 +125,7 @@ export function createGhostTools(input: { env: Env; target: GhostTarget; driveAs
       const location = parseToolResultReference(request.path);
       if (location) {
         if (location.workspaceId !== target.workspaceId || location.conversationId !== target.conversationId) throw new Error('This ghost reads only its own session\'s kept tool outputs');
-        const text = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeToolResult(identity, { conversationId: location.conversationId, callId: location.callId }, RuntimeToolResultRequestSchema.parse({ tool: 'read', args: request }));
+        const text = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.workspaceId}`).runtimeToolResult(identity, { conversationId: location.conversationId, callId: location.callId }, RuntimeToolResultRequestSchema.parse({ tool: 'read', args: request }));
         return { text, read: { kind: 'drive', url: request.path, generation: null } };
       }
       const url = driveUrl(request.path);

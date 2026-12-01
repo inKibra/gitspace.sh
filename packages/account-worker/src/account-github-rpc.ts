@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext, VerifiedDevice } from '@gitspace/protocol';
 import {
   githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonSetContract,
@@ -13,7 +14,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
  * GitSpace do, so they require account administration. */
 export function githubCloudProcedures(env: Env, requireAdministration: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const github = env.GITHUB_APP.getByName(env.ACCOUNT_ID);
+  const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const state = server.implement(githubStateContract).handler(async ({ errors }) => {
     try { return ok(await github.state()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read GitHub App', message: message(error) })); }

@@ -1,3 +1,4 @@
+import { principalObject } from './account-objects.js';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -134,7 +135,7 @@ function refusal(status: number, code: string, message: string): BrowserRequestF
 
 /** The account's display name from its settings, or null while none is set. */
 async function accountDisplayName(env: Env): Promise<string | null> {
-  return (await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).get('share-link')).profile.displayName.trim() || null;
+  return (await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get('share-link')).profile.displayName.trim() || null;
 }
 
 /** The account as the relay's shares see it: links on `ACCOUNT_URL`, shared by its display name (else its handle). */

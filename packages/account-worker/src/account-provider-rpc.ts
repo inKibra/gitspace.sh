@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext, ProviderView, VerifiedDevice } from '@gitspace/protocol';
 import {
   listProvidersContract, setProviderApiKeyContract, logoutProviderContract,
@@ -14,7 +15,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 /** Provider management never routes through a machine or exports refresh credentials. */
 export function providerCloudProcedures(env: Env, userId: string, requireAdministration: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const vault = env.CREDENTIALS.getByName(userId);
+  const vault = accountObject(env.CREDENTIALS, userId);
   /** Changes the accounts of the provider's credential store, then answers the provider as it now is. */
   async function changed(input: { profileId: string; providerId: string }, change: (credentialProvider: string) => Promise<void>): Promise<ProviderView> {
     await requireAdministration();

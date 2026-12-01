@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { createDocumentMarkdown } from './document-markdown.js';
 import { createChatAttachmentRenditions } from './chat-attachments.js';
@@ -48,7 +49,7 @@ export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeS
  * runs as a project operation this waits on. */
 export async function ensureRuntimeCodeRepository(env: Env, userId: string, identity: RuntimeIdentity) {
   if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different account');
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${identity.projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   const project = await authority.getProject();
   if (!project || project.id !== identity.projectId) throw new Error('Project is unavailable');
   if (identity.workspaceId !== project.id && !await authority.getWorkspace(identity.workspaceId)) throw new Error('Workspace is not owned by this project');
@@ -103,7 +104,7 @@ export async function createAccountWorkspaceRuntime(
   const retrying = tasksTable ? ctx.storage.sql.exec<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM tasks WHERE status != 'terminal' AND background = 0").toArray().map(row => String(row.conversation_id)) : [];
   const images = await createRuntimeImages(env, identity.workspaceId);
   const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity.workspaceId));
-  const configuration = await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).getRuntime();
+  const configuration = await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
   const settings = { ...RUNTIME_SETTING_DEFAULTS, ...parseRuntimeSettings(JSON.parse(configuration.content || '{}')) };
   const judge = (conversationId: string, state: string, questions: Record<string, string>) => historyJudgment(args => inference.modelHelper({ conversationId, operation: 'judge', args }), state, questions);
   const code = new ArtifactsCodeStore(env.ARTIFACTS, ctx.storage);
@@ -136,14 +137,14 @@ export async function createAccountWorkspaceRuntime(
   const reportFailure = runtimeFailureReporter(env, identity);
   // A watched turn reports to the workspace that started it, the project's base or a stack's head; the report wakes that
   // workspace through its own alarm, never inline (`WorkspaceRuntime.workspaceReport`).
-  const watch = projectWatchHooks(ctx.storage, identity, (report, onDone, to) => waitUntil('project report', env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${to}`).runtimeWorkspaceReport({ projectId: identity.projectId, workspaceId: to }, report, onDone).catch((error: unknown) => console.error('Workspace report was not sent', { workspaceId: identity.workspaceId, to, error }))));
-  const automationTurns = automationTurnHooks(ctx.storage, identity, report => env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).runTurnChanged(report), waitUntil);
+  const watch = projectWatchHooks(ctx.storage, identity, (report, onDone, to) => waitUntil('project report', accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${to}`).runtimeWorkspaceReport({ projectId: identity.projectId, workspaceId: to }, report, onDone).catch((error: unknown) => console.error('Workspace report was not sent', { workspaceId: identity.workspaceId, to, error }))));
+  const automationTurns = automationTurnHooks(ctx.storage, identity, report => accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).runTurnChanged(report), waitUntil);
   // The account's copy of this workspace's status: the sidebar's and the project agent's board. A send that fails stays
   // owed (retried, and sent again by every publication until one arrives); before, a failed send left the account on the
   // previous state, since this object's own copy already held the new one. The first publication of an instance is sent
   // whatever its copy says: a send lost before it (cut off by a reset or a restart) left the account behind.
   const status = createLatestSender<WorkspaceStatusSend>(payload => {
-    const sent = env.USER_PROJECTS.getByName(env.ACCOUNT_ID).setWorkspaceStatus(payload);
+    const sent = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).setWorkspaceStatus(payload);
     waitUntil('workspace status', sent.catch(() => {}));
     return sent;
   }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }));
@@ -158,11 +159,11 @@ export async function createAccountWorkspaceRuntime(
     async recordDecision(decision) {
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
-        const entry = await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId])).appendJournalEntry({
+        const entry = await accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId])).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
           outcome: null, decisions: decision.decisions, evidence: [], createdBy: decision.deviceId,
         });
-        await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId: owned.spaceId } });
+        await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId: owned.spaceId } });
       } catch (error) { console.error('Plan decision was not journaled', { workspaceId: identity.workspaceId, conversationId: decision.conversationId, error }); }
     },
     /** The decisions a person sent with a message are journaled in the workspace's phase (a base space's: `project`); a
@@ -206,7 +207,7 @@ export async function createAccountWorkspaceRuntime(
     async retainLfs(checkpoint, publicationId) {
       // Stubs are made per call here: this runtime outlives any one of them, and one that saw an error (the project
       // object resetting for a release) stays broken, failing every later snapshot commit until the workspace restarts.
-      const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+      const project = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
       await project.lfsRetain({ snapshotId: `runtime:${identity.workspaceId}:${checkpoint.worktreeCommit}`, workspaceId: identity.workspaceId, kind: 'runtime', objects: checkpoint.lfs?.objects ?? [] });
       if (publicationId) await project.lfsReleasePublication(publicationId);
       else await lfs.releasePublication();
@@ -230,8 +231,8 @@ export async function createAccountWorkspaceRuntime(
     browsers: () => workspaceBrowsersDocument(ctx.storage),
     onReport: (error, source) => { waitUntil('runtime failure', reportFailure(source, error)); },
     attachments: {
-      seal: (secret, scope) => env.CREDENTIALS.getByName(env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
-      open: (ciphertext, scope) => env.CREDENTIALS.getByName(env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
+      seal: (secret, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
+      open: (ciphertext, scope) => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
       dispatch: input => dispatchRuntimeAttachment(env, input),
     },
   });
@@ -243,7 +244,7 @@ export async function createAccountWorkspaceRuntime(
 
 /** Every machine executes through the tenant relay tunnel; a missing tunnel fails at once. */
 export async function dispatchRuntimeAttachment(env: Env, input: Parameters<AttachmentServices['dispatch']>[0]): Promise<Response> {
-  const machine = await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).getMachine(input.machineId);
+  const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(input.machineId);
   if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') throw new ExecutorNotConnected(input.machineId);
   const path = '/runtime/execute';
   const request = new Request(new URL(`/tunnel/${encodeURIComponent(input.machineId)}${path}`, env.RELAY_URL), {

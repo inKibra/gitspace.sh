@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
@@ -105,7 +106,7 @@ async function newRefreshToken(): Promise<{ token: string; hash: string }> {
  */
 export async function mintServiceToken(env: Env, workspaceId: string, request: ServiceTokenRequest): Promise<ServiceTokenGrant> {
   const jti = crypto.randomUUID();
-  const signed = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).signServiceToken({
+  const signed = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).signServiceToken({
     workspaceId, service: request.service, ...(request.port ? { port: request.port } : {}), subject: request.subject,
     ttlSeconds: request.ttlSeconds ?? SERVICE_TOKEN_MAX_TTL_S, jti,
   });
@@ -124,7 +125,7 @@ export async function mintServiceToken(env: Env, workspaceId: string, request: S
 
 /** The service's keys from the vault and the unexpired tokens of each of its URLs from their registries. */
 export async function serviceTokensView(env: Env, workspaceId: string, service: string): Promise<ServiceTokensView> {
-  const state = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).serviceTokenKeys(workspaceId, service);
+  const state = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).serviceTokenKeys(workspaceId, service);
   const tokens = await Promise.all(state.urls.map(async url => (await env.HOSTED_ROUTES.getByName(url.hostname).managedTokens(env.ACCOUNT_ID, workspaceId))
     .map(token => ({ ...token, url: `https://${url.hostname}` }))));
   return {
@@ -137,14 +138,14 @@ export async function serviceTokensView(env: Env, workspaceId: string, service: 
 
 /** A new key signs from now and every earlier key of the service stops verifying, which ends every token it signed. */
 export async function rotateServiceTokenKey(env: Env, workspaceId: string, service: string): Promise<ServiceTokensView> {
-  const state = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).rotateServiceTokenKey(workspaceId, service);
+  const state = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).rotateServiceTokenKey(workspaceId, service);
   await Promise.all(state.urls.map(url => env.HOSTED_ROUTES.getByName(url.hostname).updateManagedKeys(env.ACCOUNT_ID, workspaceId, state.keys)));
   return serviceTokensView(env, workspaceId, service);
 }
 
 /** Ends one issued token and, when it came with a refresh token, its whole refresh chain. */
 export async function revokeServiceToken(env: Env, workspaceId: string, service: string, url: string, id: string): Promise<ServiceTokensView> {
-  const state = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).serviceTokenKeys(workspaceId, service);
+  const state = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).serviceTokenKeys(workspaceId, service);
   const hostname = state.urls.find(entry => `https://${entry.hostname}` === url)?.hostname;
   if (!hostname) throw new Error(`${url} is not a workspace URL of ${service}`);
   if (!await env.HOSTED_ROUTES.getByName(hostname).revokeManaged(env.ACCOUNT_ID, workspaceId, id)) throw new Error('That token is not listed for this service; it may have expired');
@@ -174,7 +175,7 @@ export async function serveServiceTokenRefresh(env: Env, request: Request): Prom
   const jti = crypto.randomUUID();
   let signed: SignedServiceToken;
   try {
-    signed = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).signServiceToken({ workspaceId: found.workspaceId, service: found.service, port: found.port, subject: found.subject, ttlSeconds: SERVICE_TOKEN_MAX_TTL_S, jti });
+    signed = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).signServiceToken({ workspaceId: found.workspaceId, service: found.service, port: found.port, subject: found.subject, ttlSeconds: SERVICE_TOKEN_MAX_TTL_S, jti });
   } catch { return invalid(); }
   if (signed.hostname !== hostname) return invalid();
   const next = await newRefreshToken();

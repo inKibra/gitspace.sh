@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import {
   appendJournalEntryInputSchema, attachRequirementEvidenceInputSchema, changeGuideAgentDraftSchema,
@@ -20,12 +21,12 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
   }).passthrough().parse(input.args);
   if (projectId !== undefined && projectId !== identity.projectId) throw new Error('Workspace target must belong to the current project');
   if (spaceId !== undefined) throw new Error('Use workspaceId; spaceId is supplied by the host');
-  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   const target = workspaceId ?? identity.workspaceId;
   const definitions = await authority.listWorkspaces();
   if (target !== identity.projectId && !definitions.some(workspace => workspace.id === target && workspace.projectId === identity.projectId)) throw new Error('Workspace does not exist in current project');
   const owned = { projectId: identity.projectId, spaceId: target };
-  const context = env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
+  const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
   const key = `${input.tool}.${method}`;
   if (key === 'space_workflow.waiveGate' || key === 'space_guide.approve' || key === 'space_rubric.judge') {
     throw new Error('This decision requires authenticated account administration; agents cannot claim human approval');
@@ -39,7 +40,7 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
   };
   /** The workspace's code as a journal phase records it: its placement generation and its published branch HEAD. */
   const repository = async () => {
-    const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target}`);
+    const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`);
     const [placement, report] = await Promise.all([space.get(), space.workspaceReport()]);
     const headCommit = report?.code?.headCommit;
     if (!headCommit) throw new Error(`Workspace ${target} has no commit yet, so a journal phase cannot record its code`);
@@ -64,7 +65,7 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
       const guide = changeGuideAgentDraftSchema.parse(payload.guide);
       const parsed = putChangeGuideInputSchema.parse({ ...args, guide: { ...guide, createdBy: actorId } });
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
-      await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target}`).runtimeEnsureGuideCommits({ projectId: identity.projectId, workspaceId: target }, { baseCommit: parsed.guide.baseCommit, headCommit: parsed.guide.headCommit });
+      await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`).runtimeEnsureGuideCommits({ projectId: identity.projectId, workspaceId: target }, { baseCommit: parsed.guide.baseCommit, headCommit: parsed.guide.headCommit });
       const stored = await publish('change-guide', await context.putChangeGuide(parsed));
       const toAdd = guideVisualGaps(guide);
       return toAdd.length > 0 ? { toAdd, ...stored } : stored;

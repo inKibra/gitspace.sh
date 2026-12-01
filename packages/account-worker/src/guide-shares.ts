@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { sharedGuideSchema, type SharedGuideDenied } from '@gitspace/protocol/inspector-contract';
@@ -5,7 +6,6 @@ import type { GuideShareView } from '@gitspace/protocol/rpc-contract';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
 import { cloudRepositoryDiff, withGuideCheckout } from './cloud-repository.js';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
-import type { ProjectAuthorityDO } from './project-authority.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
 export const GUIDE_SHARE_MAX_BYTES = 1_500_000;
@@ -47,7 +47,7 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
   if (baseCommit === null) throw new Error('This Change Guide predates recorded base commits. Regenerate it to share it.');
   const repository = source.project.repositoryReference === null ? null : githubRepositoryOf(source.project.repositoryReference);
   if (!repository) throw new Error('Only a Change Guide for a GitHub repository can be shared');
-  const isPublic = await env.GITHUB_APP.getByName(env.ACCOUNT_ID).repositoryIsPublic(repository);
+  const isPublic = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryIsPublic(repository);
   const record = await source.authority.createGuideShare({
     token: base64url(crypto.getRandomValues(new Uint8Array(32))), workspaceId: source.workspace.id,
     access: isPublic ? 'public' : 'github', guideRevision: guide.revision,
@@ -73,7 +73,7 @@ function cookie(request: Request, name: string): string | null {
 /** Null when the signed-in reader can read `repository` on GitHub. */
 async function readerDenied(request: Request, env: Env, repository: string, sharePath: string): Promise<SharedGuideDenied | null> {
   const sealed = cookie(request, READER_COOKIE);
-  const reader = sealed ? await env.CREDENTIALS.getByName(env.ACCOUNT_ID).openGitHubReader(sealed) : null;
+  const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   const signIn = `/v1${sharePath}/sign-in`;
   if (!reader) return { denied: 'sign-in', repository, signIn, login: null };
   try {
@@ -98,14 +98,14 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   if (!match) return new Response('Not found', { status: 404, headers: NO_STORE });
   const projectId = decodeURIComponent(match[1]!);
   const token = match[2]!;
-  const authority = (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
   const record = await authority.getGuideShare(token);
   if (!record) return Response.json({ error: 'This link expired or was revoked' }, { status: 404, headers: NO_STORE });
   const sharePath = `/shared-guides/${match[1]}/${token}`;
   if (match[3] === '/sign-in') {
     const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const authorize = new URL('https://github.com/login/oauth/authorize');
-    authorize.searchParams.set('client_id', await env.GITHUB_APP.getByName(env.ACCOUNT_ID).readerClientId());
+    authorize.searchParams.set('client_id', await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId());
     authorize.searchParams.set('redirect_uri', new URL('/github/callback', env.ACCOUNT_URL).href);
     authorize.searchParams.set('state', state);
     const headers = new Headers({ ...NO_STORE, location: authorize.href });
@@ -144,8 +144,8 @@ export async function completeGuideReaderSignIn(request: Request, env: Env, url:
   }
   let reader: { sealed: string; expiresAt: number };
   try {
-    reader = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).sealGitHubReader(
-      await env.GITHUB_APP.getByName(env.ACCOUNT_ID).readerClientId(), code, new URL('/github/callback', env.ACCOUNT_URL).href,
+    reader = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).sealGitHubReader(
+      await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId(), code, new URL('/github/callback', env.ACCOUNT_URL).href,
     );
   } catch (error) {
     return new Response(error instanceof Error ? error.message : String(error), { status: 400, headers: NO_STORE });

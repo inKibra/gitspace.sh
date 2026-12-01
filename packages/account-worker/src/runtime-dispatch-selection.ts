@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { RuntimeDispatchSelectionSchema, RuntimeMachineIdSchema, type RuntimeAttachment } from '@gitspace/protocol-runtime';
 import { isAttachmentReady, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
@@ -22,7 +23,7 @@ export function createDispatchSelector(options: { storage: DurableObjectStorage;
     if (typeof selector === 'string') {
       let machineId = candidates.find(item => item.machineId === selector)?.machineId;
       if (!machineId) {
-        const fleet = await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).listMachines();
+        const fleet = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines();
         const named = fleet.filter(item => item.id === selector || item.label === selector);
         if (named.length > 1) throw new Error('Machine label is ambiguous; use its id');
         machineId = named[0] ? RuntimeMachineIdSchema.parse(named[0].id) : undefined;

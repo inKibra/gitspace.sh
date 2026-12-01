@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema, type CloudProjectOperation, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
@@ -5,7 +6,6 @@ import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { emptyRelations, SpaceAuthorityRecordSchema, WorkspaceRelationsSchema, type WorkspaceRelations } from '@gitspace/protocol-workspace';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { CloudProjectSummary } from '@gitspace/protocol';
-import type { UserProjectIndexDO } from './project-authority.js';
 
 export const directoryPublicationSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('project'), cursor: streamCursorSchema, project: cloudProjectSummarySchema, workspaces: z.array(cloudWorkspaceDefinitionSchema), operations: z.array(cloudProjectOperationSchema).default([]),
@@ -42,7 +42,7 @@ export class DirectoryPublisher {
   publish(source: DirectorySource): void {
     const publication = this.next(source);
     // Never fails the source's change: the next change sends the whole entry again.
-    this.ctx.waitUntil(Promise.resolve().then(() => (this.env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(this.env.ACCOUNT_ID).publishDirectory(publication))
+    this.ctx.waitUntil(Promise.resolve().then(() => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).publishDirectory(publication))
       .then(() => undefined, (error: unknown) => console.error(JSON.stringify({ event: 'directory_publication_failed', source: source.source, message: error instanceof Error ? error.message : String(error) }))));
   }
 }

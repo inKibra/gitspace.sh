@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { cloudResourceId, normalizeRemoteRepositoryUrl, type CloudProjectOperation, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import type { SpaceView } from '@gitspace/protocol/rpc-contract';
@@ -61,8 +62,8 @@ export async function createCloudProject(env: Env, userId: string, input: { name
   if (!baseBranch) throw new Error("GitSpace can't read this repository's default branch, so it may be private. Enter its base branch to import it.");
   if (baseBranch.startsWith('-') || /[\s\u0000-\u001f\u007f]/u.test(baseBranch)) throw new Error('Enter a valid base branch name.');
   const projectId = cloudResourceId(name);
-  const index = env.USER_PROJECTS.getByName(userId);
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const index = accountObject(env.USER_PROJECTS, userId);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const provisioning = await authority.bootstrap({ id: projectId, name, repositoryReference, baseBranch, createdBy: 'account' });
   if (provisioning.lifecycle !== 'provisioning' || provisioning.revision !== 1) throw new Error(`Project ${projectId} already exists`);
   try {
@@ -79,11 +80,11 @@ export async function createCloudProject(env: Env, userId: string, input: { name
     });
     const active = await authority.setProjectLifecycle(provisioning.revision, 'active');
     // The base workspace object starts from its definition and the active project, never reading its project to seed itself.
-    await env.SPACE_AUTHORITY.getByName(`${userId}:${projectId}`).seedWorkspace(base, active);
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).seedWorkspace(base, active);
     const project = await index.put(active);
     // A repository the GitHub App already covers gives the project its default automations now.
     if (repositoryReference && githubRepositoryOf(repositoryReference) !== null) {
-      await env.GITHUB_APP.getByName(userId).provideAutomationDefaults()
+      await accountObject(env.GITHUB_APP, userId).provideAutomationDefaults()
         .catch((error: unknown) => console.error('Default automations were not added', { projectId, error }));
     }
     return { project, operation };
@@ -129,10 +130,10 @@ export function projectOperationView(operation: CloudProjectOperation) {
  * be read are reported in `statusError`, and a position that cannot be read is null.
  */
 export async function readCloudSpaceView(env: Env, userId: string, projectId: string): Promise<SpaceView> {
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [[project, definitions, relations, operations], statusRead] = await Promise.all([
     readOnceMore(() => Promise.all([authority.getProject(), authority.listWorkspaces(), authority.listWorkspaceRelations(), authority.visibleOperations()])),
-    readOnceMore(() => env.USER_PROJECTS.getByName(userId).projectWorkspaceStatuses(projectId))
+    readOnceMore(() => accountObject(env.USER_PROJECTS, userId).projectWorkspaceStatuses(projectId))
       .then(statuses => ({ statuses, error: null }), (error: unknown) => ({ statuses: Object.fromEntries<{ status: WorkspaceStatusSummary }>([]), error: error instanceof Error ? error.message : String(error) })),
   ]);
   if (!project || project.lifecycle === 'deleting') throw new Error(`Project ${projectId} is unavailable`);

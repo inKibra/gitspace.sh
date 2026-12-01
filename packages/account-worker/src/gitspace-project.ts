@@ -1,8 +1,6 @@
 import { gitSpaceSourceProvenanceSchema, type CloudProjectSummary, type GitSpaceSourceProvenance } from '@gitspace/protocol';
-import type { AccountStateDO } from './account-state.js';
+import { accountObject } from './account-objects.js';
 import { releaseFile } from './channel.js';
-import type { ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
-import type { TenantReleasesDO } from './tenant-releases.js';
 
 /** Cloud-only account invariant. The index reserves identity synchronously before any cross-DO writes. */
 export async function ensureAccountGitSpaceProject(
@@ -18,12 +16,10 @@ export async function ensureAccountGitSpaceProject(
     const project = await authorityNamespace.get(authorityNamespace.idFromName(`${userId}:${reserved.id}`)).ensureGitSpaceProject(reserved);
     await index.putWorkspaceLocation(project.id, project.id);
     // Its release automation, once: GitSpace's releases reach its project agent (docs/TENANT-RELEASES-DESIGN.md §5).
-    await env.PROJECT_AUTOMATIONS.getByName(`${userId}:${project.id}`).addGitSpaceReleases({ projectId: project.id });
+    await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`).addGitSpaceReleases({ projectId: project.id });
     return index.put(project);
   };
   if (existing && existing.lifecycle !== 'cloud-only') return ensure(existing);
-  const releasesNamespace = env.TENANT_RELEASES as DurableObjectNamespace<TenantReleasesDO>;
-  const accountsNamespace = env.ACCOUNT_STATE as DurableObjectNamespace<AccountStateDO>;
   const [frontend, account] = await Promise.all([
     releasesNamespace.get(releasesNamespace.idFromName(userId)).frontend(),
     accountsNamespace.get(accountsNamespace.idFromName('account')).get(userId),

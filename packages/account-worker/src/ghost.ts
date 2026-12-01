@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DEVICE_SOCKET_PROTOCOL, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
@@ -67,7 +68,7 @@ export async function serveGhost(request: Request, env: Env): Promise<Response> 
     archived = (await requireWorkspaceAccess(env, env.ACCOUNT_ID, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)).workspace.lifecycle !== 'active';
   } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', error instanceof Error ? error.message : String(error)); }
   const spec: GhostSpec = { ghostId: crypto.randomUUID(), projectId, workspaceId, conversationId: conversationId ?? null, until: until ?? null, deviceId: device.deviceId, archived };
-  const opened = await env.GHOSTS.getByName(`${env.ACCOUNT_ID}:ghost:${spec.ghostId}`).fetch('https://ghost.internal/open', { headers: { upgrade: 'websocket', [GHOST_SPEC_HEADER]: JSON.stringify(spec) } });
+  const opened = await accountObject(env.GHOSTS, `${env.ACCOUNT_ID}:ghost:${spec.ghostId}`).fetch('https://ghost.internal/open', { headers: { upgrade: 'websocket', [GHOST_SPEC_HEADER]: JSON.stringify(spec) } });
   if (!opened.webSocket) return opened;
   return new Response(null, { status: 101, webSocket: opened.webSocket, headers: { 'sec-websocket-protocol': offered.protocol } });
 }

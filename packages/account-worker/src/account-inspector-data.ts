@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { posix } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -9,8 +10,7 @@ import {
 import type { TranscriptEvent } from '@gitspace/protocol/transcript';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, resourceMediaType } from '@gitspace/protocol/resource-uri';
 import { streamBytes } from '@gitspace/protocol-workspace';
-import type { ArtifactScopeAt, ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
-import type { SpaceAuthorityDO } from './space-authority.js';
+import type { ArtifactScopeAt, ProjectAuthorityDO } from './project-authority.js';
 import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import type { SpaceContextDO } from './space-context.js';
 import type { TranscriptContentRequest, TranscriptPageRequest } from '@gitspace/blocks';
@@ -60,11 +60,11 @@ export interface InspectorCloudContext {
  * names the project. It never opens the workspace's runtime. */
 export async function readInspectorContext(env: Env, userId: string, spaceId: string, projectId?: string, expectedGeneration?: number): Promise<InspectorCloudContext> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Account does not own this inspector scope');
-  const placementRead = (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${spaceId}`).get();
+  const placementRead = accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).get();
   const resolvedProjectId = projectId ?? (await placementRead)?.projectId
-    ?? await (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId).locateWorkspace(spaceId);
+    ?? await accountObject(env.USER_PROJECTS, userId).locateWorkspace(spaceId);
   if (!resolvedProjectId) throw new InspectorWorkspaceMissing(spaceId);
-  const authority = (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${userId}:${resolvedProjectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${resolvedProjectId}`);
   const [placement, project, workspaces] = await Promise.all([placementRead, authority.getProject(), authority.listWorkspaces()]);
   if (placement && placement.projectId !== resolvedProjectId) throw new InspectorWorkspaceMissing(spaceId);
   if (!project) throw new InspectorWorkspaceMissing(spaceId);
@@ -77,7 +77,7 @@ export async function readInspectorContext(env: Env, userId: string, spaceId: st
   const generation = placement?.generation ?? 0;
   if (expectedGeneration !== undefined && generation !== expectedGeneration) throw new InspectorGenerationConflict(spaceId, expectedGeneration, generation);
   const identity = { projectId: project.id, spaceId };
-  const context = (env.SPACE_CONTEXT as DurableObjectNamespace<SpaceContextDO>).getByName(JSON.stringify([userId, project.id, spaceId]));
+  const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([userId, project.id, spaceId]));
   return { identity, project, workspace, workspaces, placement, authority, context };
 }
 
@@ -724,7 +724,7 @@ export async function serveArtifactShare(request: Request, env: Env): Promise<Re
   try {
     const userId = decodeURIComponent(match[1]!);
     const projectId = decodeURIComponent(match[2]!);
-    const authority = (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${userId}:${projectId}`);
+    const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
     const record = await authority.getArtifactShare(match[3]!);
     if (!record) return new Response('Link expired or revoked', { status: 404, headers });
     if (userId !== env.ACCOUNT_ID) return new Response('Shared artifact is unavailable', { status: 404, headers });
@@ -769,7 +769,7 @@ export async function serveArtifactShare(request: Request, env: Env): Promise<Re
 
 /** The workspace's main cloud conversation, read without starting a runtime that never ran; null before it exists. */
 async function mainConversation(env: Env, userId: string, source: InspectorCloudContext): Promise<string | null> {
-  const space = env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`);
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
   if (!await space.hasCloudRuntime()) return null;
   const live = RuntimeSnapshotSchema.parse(await (await space.runtimeSnapshot({ projectId: source.project.id, workspaceId: source.workspace.id })).json());
   return live.conversations.find(item => item.parentId === null)?.id ?? null;
@@ -778,14 +778,14 @@ async function mainConversation(env: Env, userId: string, source: InspectorCloud
 async function conversationSession(env: Env, userId: string, source: InspectorCloudContext, command: RuntimeSessionCommand) {
   const conversationId = await mainConversation(env, userId, source);
   if (!conversationId) throw new Error('This workspace has no conversation yet');
-  const response = await env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`).runtimeSession({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId, command }, { canApprove: false });
+  const response = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeSession({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId, command }, { canApprove: false });
   return RuntimeSessionResultSchema.parse(await response.json());
 }
 
 export async function readInspectorTranscript(env: Env, userId: string, source: InspectorCloudContext): Promise<AsyncIterable<TranscriptEvent>> {
   const conversationId = await mainConversation(env, userId, source);
   if (!conversationId) return (async function* () {})();
-  const response = await env.SPACE_AUTHORITY.getByName(`${userId}:${source.workspace.id}`).runtimeTranscript({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId }, 'ndjson');
+  const response = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeTranscript({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId }, 'ndjson');
   return (async function* () {
     for await (const event of readRuntimeTranscript(response)) yield { ...event, sessionId: conversationId, createdAt: new Date(event.createdAt) };
   })();

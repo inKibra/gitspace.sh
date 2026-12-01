@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type ProjectMcpGrant } from '@gitspace/protocol';
 import {
   listProjectSecretsContract,
@@ -53,14 +54,13 @@ import {
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import { ProjectAuthorityDO, UserProjectIndexDO, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
-import { ProjectSecretsDO } from './project-secrets.js';
-import { UserSkillsDO, SkillRevisionConflict } from './user-skills.js';
-import { UserMcpConnectionsDO, McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
+import { ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
+import { SkillRevisionConflict } from './user-skills.js';
+import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { automationFailureMessage } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { probeMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
-import { signComposioState, type CredentialVaultDO } from './application.js';
+import { signComposioState } from './application.js';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
 import { RuntimeToolResultSchema, RuntimeJsonSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
@@ -75,14 +75,14 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. */
 export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, origin: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const projects = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId);
-  const secrets = (env.PROJECT_SECRETS as DurableObjectNamespace<ProjectSecretsDO>).getByName(userId);
-  const skills = (env.USER_SKILLS as DurableObjectNamespace<UserSkillsDO>).getByName(userId);
-  const connections = (env.USER_MCP_CONNECTIONS as DurableObjectNamespace<UserMcpConnectionsDO>).getByName(userId);
-  const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(userId);
+  const projects = accountObject(env.USER_PROJECTS, userId);
+  const secrets = accountObject(env.PROJECT_SECRETS, userId);
+  const skills = principalObject(env.USER_SKILLS, userId);
+  const connections = principalObject(env.USER_MCP_CONNECTIONS, userId);
+  const vault = accountObject(env.CREDENTIALS, userId);
   const project = async (projectId: string) => {
     if (!(await projects.list()).some(entry => entry.id === projectId)) throw new Error('Project does not belong to this account');
-    return (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${userId}:${projectId}`);
+    return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   };
   const values = async (projectId?: string) => ({ global: await projects.getEnvironmentValues(), project: projectId === undefined ? {} : await (await project(projectId)).getEnvironmentValues() });
   const changeValue = async (scope: 'global' | 'project', projectId: string | undefined, name: string, value: string | null) => {
@@ -390,17 +390,17 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'disconnect', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  const automations = (projectId: string) => env.PROJECT_AUTOMATIONS.getByName(`${userId}:${projectId}`);
+  const automations = (projectId: string) => accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${projectId}`);
   /** The person who connected this device, as a run's `requested_by` names them. */
   const person = async () => {
-    const { profile } = await env.USER_SETTINGS.getByName(userId).get(deviceId);
+    const { profile } = await principalObject(env.USER_SETTINGS, userId).get(deviceId);
     return profile.displayName.trim() || profile.handle || 'a person';
   };
   const failure = (error: unknown) => error instanceof Error ? error.message : String(error);
   const listAutomations = server.implement(listAutomationsContract).handler(async ({ input, errors }) => {
     try {
       const authority = await project(input.projectId);
-      const [listed, bot, summary] = await Promise.all([automations(input.projectId).list(input.projectId), env.GITHUB_APP.getByName(userId).botHandle(), authority.getProject()]);
+      const [listed, bot, summary] = await Promise.all([automations(input.projectId).list(input.projectId), accountObject(env.GITHUB_APP, userId).botHandle(), authority.getProject()]);
       const reference = summary?.repositoryReference ?? null;
       const repository = reference === null ? null : githubRepositoryOf(reference);
       return ok({ ...listed, github: { repository, bot } });
@@ -571,7 +571,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const automationsOverview = server.implement(automationsOverviewContract).handler(async ({ input, errors }) => {
     try {
       // Projects the GitHub App covered before the default automations existed get them on the first overview.
-      await env.GITHUB_APP.getByName(userId).provideAutomationDefaults()
+      await accountObject(env.GITHUB_APP, userId).provideAutomationDefaults()
         .catch((error: unknown) => console.error('Default automations were not added', { error }));
       return ok(await projects.automationOverview(input.limit ?? 50));
     } catch (error) {

@@ -84,7 +84,7 @@ describe('account directory projection', () => {
     const receiver = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     const sender = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${project.id}`);
     await runInDurableObject(sender, async (_instance, state) => {
-      const unavailable = { ...env, USER_PROJECTS: { getByName: () => ({ publishDirectory: async () => { throw new Error('Directory unavailable'); } }) } } as unknown as Env;
+      const unavailable = { ...env, USER_PROJECTS: { idFromName: (name: string) => name, get: () => ({ publishDirectory: async () => { throw new Error('Directory unavailable'); } }) } } as unknown as Env;
       const authority = new ProjectAuthorityDO(state, unavailable);
       await state.blockConcurrencyWhile(async () => {});
       await authority.bootstrap({ ...project, createdBy: machine.id });
@@ -204,7 +204,7 @@ describe('directory WebSocket authentication', () => {
     await index.publishDirectory({ ...source, cursor: 1 });
     const messages = [await opened.events.next(), await opened.events.next()];
     expect(messages).toEqual(expect.arrayContaining([
-      { type: 'message', value: { type: 'directory.projects', projects: [{ ...project, updatedAt: expect.any(String) }] } },
+      { type: 'message', value: { type: 'directory.projects', projects: [{ ...project, repositories: [{ id: 'origin', url: null, path: '.', baseBranch: 'main' }], updatedAt: expect.any(String) }] } },
       { type: 'message', value: { type: 'directory.project', projectId: project.id, revision: 1, workspaces: [{ ...workspace, cloudRuntime: false, relations: none }], placements: [], operations: [] } },
     ]));
     await index.publishDirectory({ ...source, cursor: 2, workspaces: [] });

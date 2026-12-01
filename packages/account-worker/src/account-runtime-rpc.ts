@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { deviceCanAdminister, deviceHasCapability, scopeAllowsWorkspace, type DeviceCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
 import {
   runtimeSnapshotContract, runtimeSubmitContract, runtimeCancelContract,
@@ -48,7 +49,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
       const device = view.device(deviceId, Date.now());
       if (!device || device.kind !== 'browser' || !deviceCanAdminister(device, 'account.admin')) throw new Error('Browser pairing requires a browser administrator');
-      return ok(await env.ACCOUNT_STATE.getByName(userId).browserTrust());
+      return ok(await accountObject(env.ACCOUNT_STATE, userId).browserTrust());
     } catch (error) { return err(errors.OperationFailed({ operation: 'read browser trust root', message: message(error) })); }
   }));
   const draft = server.implement(runtimeDraftContract).handler(observed('runtime.draft', async ({ input, errors }) => {

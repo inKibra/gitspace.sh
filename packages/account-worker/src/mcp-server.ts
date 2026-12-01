@@ -1,5 +1,5 @@
+import { accountObject } from './account-objects.js';
 import { accountAccessResponse, activeAccount } from './account-access.js';
-import type { CredentialVaultDO } from './application.js';
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 
@@ -54,7 +54,7 @@ export async function handleMcpRequest(
   try {
     const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
     if (denied) return denied;
-    const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(env.ACCOUNT_ID);
+    const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
     // The vault checks the token's form: a token connection's 43-character bearer, or `MCP_OAUTH_ACCESS_TOKEN`.
     const bearer = /^Bearer ([A-Za-z0-9_-]{1,64})$/u.exec(request.headers.get('authorization') ?? '')?.[1];
     const access = bearer ? await vault.resolveMcpAccess(bearer) : null;

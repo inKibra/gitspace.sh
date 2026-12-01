@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import {
   AUTOMATION_DEFAULT_SETTINGS,
   AUTOMATION_EVENT_ACTIONS,
@@ -832,7 +833,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (automation.trigger.kind === 'watch') {
         const [event] = await this.watchedEvents(projectId, automation.trigger, 1);
         if (!event) refuse('trigger', `${await this.watchedRepository(projectId, automation.trigger)} has published no ${AUTOMATION_WATCH_LABEL[automation.trigger.on].toLowerCase()} yet`);
-        const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, event, await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).botHandle()));
+        const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, event, await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).botHandle()));
         runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'event', event, replayedBy: input.requestedBy }, plan, now));
       } else {
         const firing: Firing = { trigger: 'manual', requestedBy: input.requestedBy };
@@ -853,7 +854,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const automation = this.automation(row);
       const event = await this.recordedEvent(projectId, input.deliveryId);
       if (!triggerMatches(automation.trigger, event)) refuse('deliveryId', `${automation.name} does not run on ${automationEventName(event)}`);
-      const context = this.eventContext(projectId, event, await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).botHandle());
+      const context = this.eventContext(projectId, event, await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).botHandle());
       const plan = await this.evaluate(projectId, automation, context);
       const runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'event', event, replayedBy: input.requestedBy }, plan, Date.now()));
       await this.changed(projectId);
@@ -931,7 +932,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const settle: Settle | null = prior !== null && check ? { ...prior, suites: null } : prior;
     const message = eventMessage(open.id, automation, events, settle?.suites ?? null);
     if (open.state === 'running') {
-      const updated = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${open.workspace_id}`)
+      const updated = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${open.workspace_id}`)
         .runtimeAutomationUpdate({ projectId, workspaceId: open.workspace_id, requestId: `${AUTOMATION_REQUEST_PREFIX}${open.id}`, text: message })
         .catch((error: unknown) => {
           console.warn(JSON.stringify({ event: 'automation_batch_update_failed', projectId, runId: open.id, message: errorMessage(error) }));
@@ -968,7 +969,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (!first || subject?.kind !== 'pullRequest' || subject.number === null || (!checks && !events.some(event => FEEDBACK_EVENTS[event.event]))) return;
     const named = automationSubjectName(subject);
     const authors = [...new Set(events.flatMap(event => FEEDBACK_EVENTS[event.event] && event.author !== null && isBotLogin(event.author) ? [event.author] : []))];
-    const read: PullRequestSettling | { error: string } = await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors)
+    const read: PullRequestSettling | { error: string } = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestSettling(first.repository, subject.number, authors)
       .then(result => {
         // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
         const copy = structuredClone(result);
@@ -1075,7 +1076,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const unstarted = run.kind === 'start' && !StartSchema.parse(JSON.parse(run.start_json ?? 'null')).created;
       if (run.state === 'queued' || (run.state === 'running' && unstarted)) this.finish(run, 'skipped', 'Cancelled', Date.now());
       else if (run.state === 'running' && run.workspace_id !== null) {
-        const receipt = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${run.workspace_id}`)
+        const receipt = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${run.workspace_id}`)
           .runtimeAutomationCancel({ projectId, workspaceId: run.workspace_id, requestId: `${AUTOMATION_REQUEST_PREFIX}${run.id}` });
         // The workspace may have reported the turn while the cancel was on its way.
         const current = this.requiredRun(run.id);
@@ -1103,7 +1104,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const row = this.requiredAutomation(run.automation_id);
       if (row.proposal_json !== null) refuse('proposal', 'Approve this automation before it runs');
       const automation = this.automation(row);
-      const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, first, await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).botHandle()));
+      const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, first, await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).botHandle()));
       const runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'event', event: first, replayedBy: input.requestedBy }, plan, Date.now(), { events }));
       await this.changed(projectId);
       return this.runView(projectId, this.requiredRun(runId));
@@ -1140,7 +1141,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return [];
-    const events = await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).recordedEvents(repository, input.limit);
+    const events = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvents(repository, input.limit);
     return events.map(event => ({ deliveryId: event.deliveryId, event: automationEventName(event), label: describeAutomationEvent(event), receivedAt: new Date(event.receivedAt) }));
   }
 
@@ -1150,7 +1151,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     const repository = await this.repository(projectId);
     if (repository === null) return { people: [], bots: [] };
-    const recorded = await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS);
+    const recorded = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedAuthors(repository, [...new Set(input.events)], SUGGESTED_AUTHOR_EVENTS);
     const seen = new Map<string, { login: string; count: number; lastSeenAt: Date }>();
     for (const { login, receivedAt } of recorded) {
       const known = seen.get(login.toLowerCase());
@@ -1166,7 +1167,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   async link(input: { projectId: string; subject: AutomationSubjectRef; workspaceId: string; source: 'person' | 'agent'; detail: string }): Promise<AutomationOutcome<AutomationLinkView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
-      const workspace = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(input.workspaceId);
+      const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(input.workspaceId);
       if (!workspace || workspace.kind !== 'worktree' || workspace.lifecycle === 'deleting') refuse('workspaceId', `Workspace ${input.workspaceId} is not a workspace of this project`);
       if (workspace.lifecycle !== 'active' && workspace.lifecycle !== 'archived') refuse('workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; link an active or closed workspace`);
       if (workspace.lifecycle === 'archived') await this.reopen(projectId, workspace.id);
@@ -1221,7 +1222,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (removed) await this.changed(projectId);
         return null;
       }
-      const workspace = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(input.workspaceId);
+      const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(input.workspaceId);
       if (!workspace || workspace.kind !== 'worktree' || workspace.lifecycle === 'deleting') refuse('workspaceId', `Workspace ${input.workspaceId} is not a workspace of this project`);
       const row = this.ctx.storage.sql.exec<ExceptionRow>(`
         INSERT INTO automation_exceptions(automation_id, workspace_id, phase, enabled, at, by) VALUES(?, ?, ?, ?, ?, ?)
@@ -1310,7 +1311,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         else if (workspaceId !== projectId) await this.reopen(projectId, workspaceId, run);
         // Cancelled meanwhile: nothing is delivered.
         if (this.run(run.id)?.state !== 'running') return;
-        const space = this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspaceId}`);
+        const space = accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`);
         const role = run.kind === 'start' ? StartSchema.parse(JSON.parse(run.start_json ?? 'null')).role : null;
         const delivery = { projectId, workspaceId, requestId: `${AUTOMATION_REQUEST_PREFIX}${run.id}`, text: run.message, ...(role === null ? {} : { role }) };
         if (run.kind === 'notice') {
@@ -1350,7 +1351,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return;
       }
     }
-    const existing = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
+    const existing = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
     // The run sends its first turn next, so it waits for the creation to finish.
     if (!existing) await completedOperation(this.env, (await createCloudWorkspace(this.env, this.env.ACCOUNT_ID, { id: workspaceId, projectId, name: start.name, branch: start.name, phase: start.mode, sourceKind: start.sourceKind, sourceRef: start.sourceRef })).operation);
     else if (existing.lifecycle === 'provisioning' || existing.lifecycle === 'failed') await completedOperation(this.env, (await retryCloudWorkspaceCreation(this.env, this.env.ACCOUNT_ID, workspaceId)).operation);
@@ -1367,9 +1368,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   /** A closed (archived) workspace an automation sends to is reopened. */
   private async reopen(projectId: string, workspaceId: string, run?: RunRow): Promise<void> {
-    const workspace = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
+    const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
     if (workspace?.lifecycle !== 'archived') return;
-    const placement = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspaceId}`).get();
+    const placement = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).get();
     await completedOperation(this.env, await restoreCloudWorkspace(this.env, this.env.ACCOUNT_ID, { spaceId: workspaceId, expectedGeneration: placement?.generation ?? 0 }));
     const current = run ? this.run(run.id) : undefined;
     if (current) this.ctx.storage.sql.exec('UPDATE automation_runs SET timeline_json=? WHERE id=?', timelineWith(current, Date.now(), `Reopened ${workspace.name}`), current.id);
@@ -1377,8 +1378,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   /** What one event reads once for every automation it reaches: trust, the linked workspace, a pull request's files. */
   private eventContext(projectId: string, event: AutomationEvent, bot: string | null): EventContext {
-    const github = this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID);
-    const workspaces = once(() => this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
+    const github = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
+    const workspaces = once(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
     return {
       event,
       bot,
@@ -1440,7 +1441,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const pull = event.event === 'pull_request' || event.event === 'pull_request_review' || event.event === 'pull_request_review_comment' ? event.subjects[0] : undefined;
     if (pull?.kind === 'pullRequest' && pull.branch !== null) {
       if (!this.linkRow(automationSubjectKey(pull))) {
-        const workspaces = once(() => this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
+        const workspaces = once(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
         const target = await this.linkedWorkspace([{ ...pull, kind: 'branch' }], workspaces);
         if (target) this.putLink(pull, target.workspaceId, 'branch', `head branch ${pull.branch}`, now);
       }
@@ -1474,7 +1475,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const named = repository ?? await this.repository(projectId);
     if (!row || named === null) return false;
     try {
-      const result = await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).pullRequestState(named, number);
+      const result = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).pullRequestState(named, number);
       // An RPC result holds its call's resources until disposed: keep a plain copy and free them now.
       const read = structuredClone(result);
       result[Symbol.dispose]();
@@ -1548,7 +1549,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           const name = `${action.mode}-${label}`;
           const own: AutomationSubject = { kind: 'branch', number: null, branch: name, title: summary, url: event.fields['release.url'] ?? event.fields['tag.url'] ?? event.fields['deployment.url'] ?? null };
           const starting = this.rows<RunRow>("SELECT * FROM automation_runs WHERE kind='start' AND state IN ('queued', 'running') AND target_name=?", name)[0];
-          if (starting || (await context.linked()) !== null || (await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()).some(workspace => workspace.branch === name && workspace.lifecycle !== 'deleting')) {
+          if (starting || (await context.linked()) !== null || (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()).some(workspace => workspace.branch === name && workspace.lifecycle !== 'deleting')) {
             return { ...failedPlan(`Skipped: workspace ${name} already exists`, 'skipped'), checks, timeline };
           }
           const start: Start = { name, mode: action.mode, role: action.role ?? null, subject: own, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name };
@@ -1615,7 +1616,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async reach(projectId: string, automation: Automation, plan: RunPlan): Promise<RunPlan> {
     if (plan.start !== null) return { ...plan, phase: plan.start.mode };
     if (plan.ended !== null || plan.workspaceId === null || plan.workspaceId === projectId) return plan;
-    const workspace = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(plan.workspaceId);
+    const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(plan.workspaceId);
     if (!workspace) return plan;
     const phase = workspace.phase ?? 'plan';
     const exception = this.rows<ExceptionRow>('SELECT * FROM automation_exceptions WHERE automation_id=? AND workspace_id=? AND phase=?', automation.id, workspace.id, phase)[0];
@@ -1630,7 +1631,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** A draft's test against recorded deliveries: one, or the recent ones its trigger starts on. A watch is tested on
    * what its repository published lately, read now. */
   private async eventTest(projectId: string, automation: Automation, deliveryId: string | null): Promise<AutomationTest> {
-    const github = this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID);
+    const github = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const bot = await github.botHandle();
     const { trigger } = automation;
     let events: AutomationEvent[];
@@ -1787,7 +1788,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       }
       case 'sendToLinked': return 'the linked workspace';
       case 'messageWorkspace': {
-        const workspace = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(action.workspaceId);
+        const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(action.workspaceId);
         if (!workspace || workspace.kind !== 'worktree') refuse('action.workspaceId', `Workspace ${action.workspaceId} is not a workspace of this project`);
         if (workspace.lifecycle !== 'active') refuse('action.workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; choose an active workspace`);
         return workspace.name;
@@ -1797,13 +1798,13 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   /** The model roles the project's inference profile offers: those every profile has, and its own. */
   private async modelRoles(projectId: string): Promise<string[]> {
-    const catalog = await this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).cloudInferenceCatalog(projectId);
+    const catalog = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).cloudInferenceCatalog(projectId);
     return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.profile.settings) : [])])];
   }
 
   /** The project's GitHub repository (`owner/name`), or null when its remote is not on GitHub. */
   private async repository(projectId: string): Promise<string | null> {
-    const reference = (await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getProject())?.repositoryReference ?? null;
+    const reference = (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getProject())?.repositoryReference ?? null;
     return reference === null ? null : githubRepositoryOf(reference);
   }
 
@@ -1816,7 +1817,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (trigger.repository !== null) return trigger.repository;
     const own = await this.repository(projectId);
     if (own === null) return null;
-    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).upstreamOf(own));
+    if (!this.upstreams.has(own.toLowerCase())) this.upstreams.set(own.toLowerCase(), await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).upstreamOf(own));
     return this.upstreams.get(own.toLowerCase()) ?? own;
   }
 
@@ -1824,7 +1825,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async watchedEvents(projectId: string, trigger: Extract<AutomationTrigger, { kind: 'watch' }>, limit = Infinity): Promise<AutomationEvent[]> {
     const repository = await this.watchedRepository(projectId, trigger);
     if (repository === null) refuse('trigger.repository', 'This project has no GitHub repository: name the repository to watch');
-    const items = await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).watchedItems(repository, trigger.on);
+    const items = await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).watchedItems(repository, trigger.on);
     return items.slice(0, limit).map(item => {
       const event = watchedEvent({ repository, item, deliveryId: `watch:${repository}`, receivedAt: Date.now(), fromApp: false });
       return { ...event, deliveryId: `watch:${repository}:${event.watchKey ?? ''}` };
@@ -1888,7 +1889,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   private async recordedEvent(projectId: string, deliveryId: string): Promise<AutomationEvent> {
     const repository = await this.repository(projectId);
-    const event = repository === null ? null : await this.env.GITHUB_APP.getByName(this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId);
+    const event = repository === null ? null : await accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).recordedEvent(repository, deliveryId);
     if (!event) refuse('deliveryId', `GitSpace has no recorded delivery ${deliveryId} for this project's repository`);
     return AutomationEventSchema.parse(event);
   }
@@ -1931,7 +1932,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       failedToday: this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE state='failed' AND finished_at >= ?", day),
     };
     const runs = this.rows<RunRow>('SELECT * FROM automation_runs ORDER BY created_at DESC, rowid DESC LIMIT ?', INDEXED_RUNS).map(row => runRecord(projectId, row));
-    try { await this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs }); }
+    try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs }); }
     catch (error) { console.error(JSON.stringify({ event: 'automation_summary_unsent', projectId, error: errorMessage(error) })); }
     await notifyBrowsers(this.env, [{ ...accountLiveKey('automations'), version: now }]);
   }

@@ -14,6 +14,7 @@
  *   of whole hours: the same for one image all hour, so transcript content read in parts stays one text, and valid two
  *   to three hours. It needs no credentials, so an MCP client fetches it as it is.
  */
+import { accountObject } from './account-objects.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ImageContent } from '@earendil-works/pi-ai';
 import { imageReference, parseImageReference } from '@gitspace/protocol-runtime/image-reference';
@@ -78,7 +79,7 @@ export function storedImages(env: Env, workspaceId: string): StoredImages {
 }
 
 export async function createRuntimeImages(env: Env, workspaceId: string) {
-  const urlKey = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).scopeKey(URL_KEY_SCOPE);
+  const urlKey = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).scopeKey(URL_KEY_SCOPE);
   return {
     ...storedImages(env, workspaceId),
     /** `stored` is `<reference>;<mimeType>`, as a transcript row names a stored image; one this workspace cannot
@@ -101,7 +102,7 @@ export async function serveRuntimeImage(request: Request, env: Env): Promise<Res
   const match = IMAGE_PATH.exec(pathname);
   if (!match) return new Response('Not found', { status: 404 });
   const [, workspaceId, sha256, size, type, expires, mac] = match;
-  const key = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).scopeKey(URL_KEY_SCOPE);
+  const key = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).scopeKey(URL_KEY_SCOPE);
   const expected = createHmac('sha256', key).update(pathname.slice(0, pathname.lastIndexOf('/'))).digest();
   const given = Buffer.from(mac!, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(expected, given)) return new Response('Not found', { status: 404 });

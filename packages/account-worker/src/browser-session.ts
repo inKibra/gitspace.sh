@@ -1,4 +1,5 @@
 /// <reference path="./global-props.d.ts" />
+import { accountObject } from './account-objects.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { BROWSER_RUN_LIMIT_MS, RuntimeBrowserHolderSchema, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserCapture, type RuntimeBrowserHolder, type RuntimeBrowserPreview, type RuntimeSecureInputField, type RuntimeToolResult } from '@gitspace/protocol-runtime';
@@ -157,7 +158,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     if (!workspace) return Promise.reject(new Error('Browser session has no workspace'));
     const opening = (async () => {
       const upstream = await launchCloudBrowser(this.env.BROWSER, AbortSignal.timeout(30_000));
-      const cookies = new CloudServiceCookies(this.env, upstream, workspace, () => this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspace.projectId}`).workspaceServices(workspace.workspaceId));
+      const cookies = new CloudServiceCookies(this.env, upstream, workspace, () => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.projectId}`).workspaceServices(workspace.workspaceId));
       this.upstream = upstream;
       this.cookies = cookies;
       // A dropped connection ends this browser; the next use opens another.
@@ -207,7 +208,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     await this.ctx.storage.delete(HOLDERS_KEY);
     if (!stored.success || !holders.length) return;
     const { projectId, workspaceId } = stored.data;
-    await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspaceId}`).browserCloudReturned({ projectId, workspaceId }, holders, note)
+    await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).browserCloudReturned({ projectId, workspaceId }, holders, note)
       .catch((error: unknown) => console.warn(JSON.stringify({ event: 'browser_cloud_return_failed', workspaceId, error: String(error) })));
   }
 
@@ -516,7 +517,7 @@ export class BrowserSessionCdp extends WorkerEntrypoint<Env, { session: string; 
     const label = new URL(request.url).pathname.split('/').at(-1) ?? '';
     const { session, run, relayToken } = this.ctx.props;
     if (relayToken) return this.env.RELAY.getByName(this.env.RELAY_NAME).fetch(new Request(`https://relay${BROWSER_SCRIPT_PATH}${relayToken}/${label}`, request));
-    return this.env.BROWSER_SESSION.getByName(session).fetch(new Request(`https://browser-session/script/${run}/${label}`, request));
+    return accountObject(this.env.BROWSER_SESSION, session).fetch(new Request(`https://browser-session/script/${run}/${label}`, request));
   }
 }
 
@@ -533,21 +534,21 @@ async function filesReply<Value>(operation: Promise<Value>): Promise<FilesReply<
  * (`props`, set by the session). The session holds what the run may do, and refuses once it ended. */
 export class BrowserSessionFiles extends WorkerEntrypoint<Env, { session: string; run: string }> {
   capture(shot: unknown): Promise<FilesReply<{ captureId: string; url: string }>> {
-    return filesReply(this.env.BROWSER_SESSION.getByName(this.ctx.props.session).scriptCapture(this.ctx.props.run, shot));
+    return filesReply(accountObject(this.env.BROWSER_SESSION, this.ctx.props.session).scriptCapture(this.ctx.props.run, shot));
   }
 
   uploadFiles(urls: unknown): Promise<FilesReply<ScriptUploadFiles>> {
-    return filesReply<ScriptUploadFiles>(this.env.BROWSER_SESSION.getByName(this.ctx.props.session).scriptUploadFiles(this.ctx.props.run, urls));
+    return filesReply<ScriptUploadFiles>(accountObject(this.env.BROWSER_SESSION, this.ctx.props.session).scriptUploadFiles(this.ctx.props.run, urls));
   }
 
   /** The run's downloads, all of them in the order they started, once the list differs from `version` (a count of
    * changes: a start or a settle each add one; 0 before any); after the run ended, at once with `ended` true. */
   downloads(version: unknown): Promise<FilesReply<ScriptDownloads>> {
-    return filesReply<ScriptDownloads>(this.env.BROWSER_SESSION.getByName(this.ctx.props.session).scriptDownloads(this.ctx.props.run, version));
+    return filesReply<ScriptDownloads>(accountObject(this.env.BROWSER_SESSION, this.ctx.props.session).scriptDownloads(this.ctx.props.run, version));
   }
 
   /** Copies the run's saved download `id` to `url` (`drive://workspace/<path>`), answering the copy's address. */
   saveDownload(id: unknown, url: unknown): Promise<FilesReply<{ file: string }>> {
-    return filesReply(this.env.BROWSER_SESSION.getByName(this.ctx.props.session).scriptSaveDownload(this.ctx.props.run, id, url));
+    return filesReply(accountObject(this.env.BROWSER_SESSION, this.ctx.props.session).scriptSaveDownload(this.ctx.props.run, id, url));
   }
 }

@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol';
 import type { WorkspaceBoardRow, WorkspaceJournalLine } from '@gitspace/protocol-runtime';
 import { emptyRelations, mainQuestion, stackTree, type WorkspaceRelations } from '@gitspace/protocol-workspace';
@@ -10,8 +11,8 @@ import { emptyRelations, mainQuestion, stackTree, type WorkspaceRelations } from
  * stack, each workspace stacked on nothing followed by its stack depth-first (`stackTree` over the open workspaces,
  * listed by kind and name), then the archived and deleting ones. */
 export async function readProjectWorkspaces(env: Env, projectId: string): Promise<Array<{ definition: CloudWorkspaceDefinition; board: WorkspaceBoardRow; relations: WorkspaceRelations }>> {
-  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
-  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
   const optional = <T>(source: string, fallback: T) => (error: unknown): T => {
     console.warn(JSON.stringify({ event: 'workspace_board_source_failed', projectId, source, error: error instanceof Error ? error.message : String(error) }));
     return fallback;
@@ -21,7 +22,7 @@ export async function readProjectWorkspaces(env: Env, projectId: string): Promis
     authority.listWorkspaceRelations(),
     index.projectWorkspaceStatuses(projectId),
     index.projectWorkspaceJournals(projectId).catch(optional<Record<string, WorkspaceJournalLine[]>>('journals', {})),
-    env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).pullRequestLinks(projectId).catch(optional('pull requests', [])),
+    accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${projectId}`).pullRequestLinks(projectId).catch(optional('pull requests', [])),
   ]);
   const entries = definitions.map(definition => {
     const stored = statuses[definition.id];

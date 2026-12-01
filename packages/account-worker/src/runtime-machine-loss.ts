@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
 
 /**
@@ -5,9 +6,9 @@ import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
  * claim it holds is released. Idempotent. One unreachable workspace never blocks the removal.
  */
 export async function releaseMachineAttachments(env: Env, userId: string, machineId: string, reason: 'machine-destroyed' | 'machine-revoked'): Promise<void> {
-  for (const space of await env.FLEET_CATALOG.getByName(userId).listSpaces()) {
+  for (const space of await accountObject(env.FLEET_CATALOG, userId).listSpaces()) {
     try {
-      const authority = env.SPACE_AUTHORITY.getByName(`${userId}:${space.spaceId}`);
+      const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${space.spaceId}`);
       await authority.runtimeRemoveMachine(machineId);
       await authority.releaseLostLifecycleClaims({ projectId: space.projectId, workspaceId: space.spaceId }, { machineId, reason });
     } catch (error) {
@@ -19,8 +20,8 @@ export async function releaseMachineAttachments(env: Env, userId: string, machin
 /** Every attachment record of the machine across the account's workspaces, read without starting any runtime. */
 export async function listMachineAttachments(env: Env, userId: string, machineId: string): Promise<RuntimeAttachment[]> {
   const attachments: RuntimeAttachment[] = [];
-  for (const space of await env.FLEET_CATALOG.getByName(userId).listSpaces()) {
-    attachments.push(...await env.SPACE_AUTHORITY.getByName(`${userId}:${space.spaceId}`).runtimeMachineAttachments(machineId));
+  for (const space of await accountObject(env.FLEET_CATALOG, userId).listSpaces()) {
+    attachments.push(...await accountObject(env.SPACE_AUTHORITY, `${userId}:${space.spaceId}`).runtimeMachineAttachments(machineId));
   }
   return attachments;
 }

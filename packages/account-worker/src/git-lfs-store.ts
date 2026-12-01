@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { createHash } from 'node:crypto';
 import { GitLfsObjectSchema, projectStorageRoot, streamBytes, type GitLfsObject, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { tenantStore, type TenantStore } from './tenant-store.js';
@@ -76,13 +77,13 @@ export class AccountGitLfsStore implements GitLfsStore {
 
 export async function createAccountGitLfsStore(env: Env, userId: string, projectId: string, publicationId: string): Promise<AccountGitLfsStore> {
   if (userId !== env.ACCOUNT_ID) throw new Error('LFS account identity mismatch');
-  const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const project = await authority.getProject();
   if (!project || project.id !== projectId || project.lifecycle === 'deleting') throw new Error('LFS project is unavailable');
   return new AccountGitLfsStore(
     tenantStore(env), projectId,
     // A stub per call: the store lives as long as a workspace runtime, and a stub that saw an error stays broken.
-    object => env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`).lfsPin({ publicationId, objects: [object] }),
-    () => env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`).lfsReleasePublication(publicationId),
+    object => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).lfsPin({ publicationId, objects: [object] }),
+    () => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).lfsReleasePublication(publicationId),
   );
 }

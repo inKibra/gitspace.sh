@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { machineNativePlatformSchema } from '@gitspace/protocol/deployment';
 import { formatInstallMetadata, installScript } from '@gitspace/protocol/install-script';
 import { nativeMirrorKey, portableFileKey, portableManifestSchema, type PortableManifest } from '@gitspace/protocol/machine-release';
@@ -10,7 +11,7 @@ const CLIENT_PATH = 'cli/gitspace.js';
 /** The release new computers install (`TenantReleasesDO.installRelease`) and its portable manifest, as the account holds
  * it: in its storage, or in the channel for a published release. */
 async function installSource(env: Env): Promise<{ sha: string; manifest: PortableManifest; manifestSha256: string; portableKey: string } | null> {
-  const release = await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).installRelease();
+  const release = await accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).installRelease();
   if (!release) return null;
   const file = await releaseFile(env, env.ACCOUNT_ID, release.portable.key, 'GET');
   if (!file?.body) return null;

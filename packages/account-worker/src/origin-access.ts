@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { githubRepositoryOf, type GitHubRepositoryAccess } from '@gitspace/protocol/github';
 import type { GitHttpAuth, OriginCredentials } from '@gitspace/runtime-workspace-do';
 
@@ -14,7 +15,7 @@ export async function originAccess(env: Env, reference: string): Promise<OriginA
   const repository = githubRepositoryOf(reference);
   if (repository === null) return { kind: 'public', remote: reference.trim() };
   const remote = `https://github.com/${repository}.git`;
-  const github = env.GITHUB_APP.getByName(env.ACCOUNT_ID);
+  const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   if (await github.coverage(repository) === null) return { kind: 'public', remote };
   return {
     kind: 'github-app', repository, remote,

@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { Message, Models } from '@earendil-works/pi-ai';
 import { DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch, type WebSearchProvider } from 'agents/websearch';
@@ -36,7 +37,7 @@ export async function historyJudgment(judge: (args: z.infer<typeof RuntimeJsonSc
 export function recordDecisionUsage(env: Env, profileId: string, decision: ProfileDecision): void {
   const usage: ServiceUsage = { service: 'decision', profileId, model: decision.model, requests: 1, input: decision.usage?.input ?? 0, output: decision.usage?.output ?? 0, costUsd: decision.usage?.costUsd ?? 0 };
   // The vault method is new in this release.
-  void acrossRelease(() => env.CREDENTIALS.getByName(env.ACCOUNT_ID).recordServiceUsage(usage))
+  void acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).recordServiceUsage(usage))
     .catch((error: unknown) => console.error(JSON.stringify({ event: 'decision_usage_unrecorded', model: decision.model, message: error instanceof Error ? error.message : String(error) })));
 }
 /** Cloudflare's Web Search API providers, by the selector's option. */
@@ -55,7 +56,7 @@ const key = (kind: string, ...parts: string[]) => `runtime-inference:${JSON.stri
  * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens. */
 export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner) {
   // A stub per call: this outlives any one, and one that saw an error stays broken.
-  const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const scopes = new WeakMap<AbortSignal, { admission: Admission; models: Models }>();
   /** Requests a hook stopped, by signal, and why: the request fails with that reason instead of running. */
   const refusals = new WeakMap<AbortSignal, string>();

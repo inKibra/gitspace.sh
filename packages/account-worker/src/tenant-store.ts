@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { createHash, type Hash } from 'node:crypto';
 import { TENANT_OBJECT_PART_BYTES } from '@gitspace/protocol';
 import { collectBytes, streamBytes } from '@gitspace/protocol-workspace';
@@ -306,7 +307,7 @@ export function tenantStore(env: Env): TenantStore {
     const cacheKey = `${env.ACCOUNT_ID}\n${scope}`;
     let key = scopeKeys.get(cacheKey);
     if (!key) {
-      key = (async () => new Uint8Array(await env.CREDENTIALS.getByName(env.ACCOUNT_ID).scopeKey(scope)))();
+      key = (async () => new Uint8Array(await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).scopeKey(scope)))();
       scopeKeys.set(cacheKey, key);
       key.catch(() => scopeKeys.delete(cacheKey));
     }
@@ -316,5 +317,5 @@ export function tenantStore(env: Env): TenantStore {
 
 export async function forgetTenantScope(env: Env, scope: string): Promise<void> {
   scopeKeys.delete(`${env.ACCOUNT_ID}\n${scope}`);
-  await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forgetScope(scope);
+  await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).forgetScope(scope);
 }

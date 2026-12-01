@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
 import { APPROVE, REJECT, type AskAnswerSource } from '@gitspace/blocks';
@@ -133,7 +134,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   const mcp = createCloudRuntimeMcp(env, identity);
   const codemode = createCloudCodemode({ loader: env.CODEMODE_LOADER, storage: ctx.storage, model: options.model, images: ctx.exports.ImageReader({ props: { workspaceId: identity.workspaceId } }) });
   // A stub per call: one that saw an error, such as the project object resetting for a release, stays broken.
-  const authority = () => env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   const source = () => readInspectorContext(env, env.ACCOUNT_ID, identity.workspaceId, identity.projectId);
   /** The project's workspaces as the board shows them, stack by stack in the sidebar's order; the base workspace is the
    * project agent's own. */
@@ -210,7 +211,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_fts');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_indexed');
   async function enabledSkills() {
-    const skills = await env.USER_SKILLS.getByName(env.ACCOUNT_ID).list();
+    const skills = await principalObject(env.USER_SKILLS, env.ACCOUNT_ID).list();
     const base = identity.workspaceId === baseWorkspaceId;
     return skills.filter(skill => {
       if (!skill.enabled || skill.exceptions.includes(identity.projectId)) return false;
@@ -248,7 +249,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (location.workspaceId === identity.workspaceId) text = await options.runtime().toolResults.answer(key, request);
     else {
       await requireProjectWorkspace(location.workspaceId);
-      text = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${location.workspaceId}`).runtimeToolResult({ projectId: identity.projectId, workspaceId: location.workspaceId }, key, request);
+      text = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${location.workspaceId}`).runtimeToolResult({ projectId: identity.projectId, workspaceId: location.workspaceId }, key, request);
     }
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text }] };
   }
@@ -259,7 +260,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   async function attachMachine(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
-    const [machines, platforms] = await Promise.all([env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).listMachines(), env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machinePlatforms()]);
+    const [machines, platforms] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machinePlatforms()]);
     const fleet = machines.filter(machine => machine.desiredState !== 'removed');
     // An attachment here may have learned more, such as a paired browser.
     const offers = (machineId: string) => {
@@ -278,7 +279,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A machine already setting up for this workspace is the one to wait for.
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
-      const defaultId = (await env.USER_SETTINGS.getByName(env.ACCOUNT_ID).get('runtime')).defaults.machineId;
+      const defaultId = (await principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).get('runtime')).defaults.machineId;
       const online = fleet.filter(machine => machine.state === 'online' && offers(machine.id)).sort((left, right) => Number(right.id === defaultId) - Number(left.id === defaultId));
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
@@ -429,7 +430,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * whose resources every workspace of the project may use. */
   async function assertAgentMayDestroy(): Promise<void> {
     const workspace = identity.workspaceId === baseWorkspaceId ? null
-      : (await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).listWorkspaces()).find(entry => entry.id === identity.workspaceId);
+      : (await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).listWorkspaces()).find(entry => entry.id === identity.workspaceId);
     if (!workspace || workspace.kind === 'base') throw new Error('Agents cannot destroy the project\'s base workspace resources; that requires the user in the Environment tab');
   }
   async function environment(input: Invocation) {
@@ -437,7 +438,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const method = args.method;
     if (method === 'get') {
       const lifecycle = await options.environment.currentLifecycleState(identity);
-      lifecycle.values.global = await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).getEnvironmentValues();
+      lifecycle.values.global = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).getEnvironmentValues();
       return completed(input, projectEnvironmentState(lifecycle));
     }
     if (method === 'runLog' || method === 'log') {
@@ -584,7 +585,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     return completed(input, { ...machine, cloudVersion: cloud?.worktreeCommit ?? null, conflicts: cloud?.conflicts ?? [], notOnMachine: behind.changes, notOnMachineTruncated: behind.truncated });
   }
   /** The project's Chatter; a stub per call, as for the project object. */
-  const chatter = () => env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const chatter = () => accountObject(env.PROJECT_CHATTER, `${env.ACCOUNT_ID}:${identity.projectId}`);
   /**
    * `chatter_post` (docs/CHATTER-DESIGN.md §6): a post under this workspace's name and phase, or the project agent's in
    * the base workspace. One hand-off check on the profile's Decisions service asks whether it hands another workspace
@@ -759,7 +760,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }
     const asker = { projectId: identity.projectId, workspaceId: identity.workspaceId, conversationId: input.conversationId };
     // The ghost's object method is new in this release.
-    const reply = await acrossRelease(async () => await env.GHOSTS.getByName(`${env.ACCOUNT_ID}:ghost:${ghostId}`).ask({ ghostId, asker, question: args.question, open }))
+    const reply = await acrossRelease(async () => await accountObject(env.GHOSTS, `${env.ACCOUNT_ID}:ghost:${ghostId}`).ask({ ghostId, asker, question: args.question, open }))
       .catch((error: unknown) => { if (open) live.delete(ghostId); throw error; });
     if (reply.status === 'faded') {
       live.delete(ghostId);
@@ -824,7 +825,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         }
         // Every machine of the account, with this workspace's attachment of it; one whose heartbeat lapsed is reported offline first.
         await confirmMachinePresence(env, options.runtime().attachments.list().filter(item => isAttachmentOnline(item)).map(item => item.machineId));
-        const [machines, platforms] = await Promise.all([env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).listMachines(), env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).machinePlatforms()]);
+        const [machines, platforms] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machinePlatforms()]);
         const attachments = options.runtime().attachments.list().filter(item => item.state !== 'detached');
         return completed(input, machines.filter(machine => machine.desiredState !== 'removed').map(machine => {
           const attachment = attachments.filter(item => item.machineId === machine.id).sort((left, right) => right.generation - left.generation)[0];
@@ -890,7 +891,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             // The stored report only: no workspace runtime opens and no agent is woken to answer.
             const workspace = await authority().getWorkspace(args.workspaceId);
             if (!workspace || workspace.kind !== 'worktree' || workspace.lifecycle === 'deleting') throw new Error(`Workspace ${args.workspaceId} is not in this project`);
-            const report = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspace.id}`).workspaceReport();
+            const report = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspace.id}`).workspaceReport();
             // A cut reply says how long it is and the history_read call for the whole.
             const row = { id: workspace.id, name: workspace.name, branch: workspace.branch, lifecycle: workspace.lifecycle, report: report && { ...report, lastReply: report.lastReply === null ? null : cutForAgent(report.lastReply, REPLY_SHOWN, { workspaceId: workspace.id, source: report.lastReplySource }) } };
             // Its position against the project base, walked in cloud history.
@@ -911,13 +912,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             // Stored rows, plus the running turn's newest messages; the workspace's runtime opens only while it runs.
             const target = await authority().getWorkspace(args.workspaceId);
             if (!target || target.kind !== 'worktree') throw new Error(`Workspace ${args.workspaceId} is not a workspace in this project`);
-            return completed(input, { workspaceId: target.id, name: target.name, ...await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.id}`).projectProgress({ projectId: identity.projectId, workspaceId: target.id }) });
+            return completed(input, { workspaceId: target.id, name: target.name, ...await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).projectProgress({ projectId: identity.projectId, workspaceId: target.id }) });
           }
           case 'questions': {
             const target = await authority().getWorkspace(args.workspaceId);
             if (!target || target.kind !== 'worktree') throw new Error(`Workspace ${args.workspaceId} is not a workspace in this project`);
             (await leader()).check(target, 'read the questions of');
-            return completed(input, { workspaceId: target.id, name: target.name, questions: await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.id}`).projectQuestions({ projectId: identity.projectId, workspaceId: target.id }) });
+            return completed(input, { workspaceId: target.id, name: target.name, questions: await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).projectQuestions({ projectId: identity.projectId, workspaceId: target.id }) });
           }
           case 'answer': {
             const lead = await leader();
@@ -925,7 +926,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
               const target = await authority().getWorkspace(workspaceId);
               if (!target || target.kind !== 'worktree') throw new Error(`Workspace ${workspaceId} is not a workspace in this project`);
               lead.check(target, 'answer for');
-              return { name: target.name, questions: await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.id}`).projectQuestions({ projectId: identity.projectId, workspaceId: target.id }) };
+              return { name: target.name, questions: await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).projectQuestions({ projectId: identity.projectId, workspaceId: target.id }) };
             } });
             return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: posted.text }] };
           }
@@ -937,21 +938,21 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             if (target.lifecycle !== 'active') throw new Error(`Workspace ${target.name} is ${target.lifecycle}; only an active workspace can be started`);
             // The attempt names the request, so a retried call delivers the instruction once; only the turn it starts
             // reports, to this workspace.
-            const accepted = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${target.id}`).runtimeStartFromProject({ projectId: identity.projectId, workspaceId: target.id }, {
+            const accepted = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).runtimeStartFromProject({ projectId: identity.projectId, workspaceId: target.id }, {
               name: target.name, from: identity.workspaceId, requestId: `start:${input.attemptId}`, whenBusy: args.when === 'queue' ? 'followUp' : 'steer', onDone: args.onDone,
               text: `Instruction from ${lead.by.by === 'stack-head' ? `${lead.by.name}, the head of your stack` : 'the project agent'}:\n\n${args.instruction}`,
             });
             // `historyFrom` reads the instruction and everything the workspace does after it: history_read { workspaceId, offset: historyFrom }.
             return completed(input, { workspaceId: target.id, name: target.name, conversationId: accepted.conversationId ?? null, historyFrom: accepted.historyFrom ?? null });
           }
-          case 'links': return completed(input, (await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).list(identity.projectId)).links);
+          case 'links': return completed(input, (await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).list(identity.projectId)).links);
           case 'link': {
             // Any agent of the project links this workspace or a named one; the project agent names one.
             const workspaceId = args.workspaceId ?? identity.workspaceId;
             const by = identity.workspaceId === baseWorkspaceId ? 'the project agent' : `the agent of ${(await authority().getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId}`;
-            return completed(input, automationValue(await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).link({ projectId: identity.projectId, subject: args.subject, workspaceId, source: 'agent', detail: by })));
+            return completed(input, automationValue(await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).link({ projectId: identity.projectId, subject: args.subject, workspaceId, source: 'agent', detail: by })));
           }
-          case 'unlink': return completed(input, { unlinked: await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).unlink({ projectId: identity.projectId, subject: args.subject }) });
+          case 'unlink': return completed(input, { unlinked: await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).unlink({ projectId: identity.projectId, subject: args.subject }) });
           default: return completed(input, await changeAgentWorkspace(env, identity, args, `conversation:${input.conversationId}`));
         }
       }
@@ -959,7 +960,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         // Only the project agent manages automations: a workspace an automation started cannot make more.
         if (identity.workspaceId !== baseWorkspaceId) throw new Error('Only the project agent can change automations');
         const args = RuntimeAutomationsArgumentsSchema.parse(input.args);
-        const automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+        const automations = accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`);
         const projectId = identity.projectId;
         switch (args.method) {
           case 'list': return completed(input, await automations.list(projectId));
@@ -1024,7 +1025,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const args = object.parse(input.args);
         const transcript = async (workspaceId: string, conversationId: string | undefined, range: RuntimeTranscriptRange) => {
           if (workspaceId === identity.workspaceId) return options.runtime().transcript(conversationId, 'ndjson', range);
-          const response = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`).runtimeTranscript({ ...RuntimeIdentitySchema.parse({ projectId: identity.projectId, workspaceId }), conversationId }, 'ndjson', range);
+          const response = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`).runtimeTranscript({ ...RuntimeIdentitySchema.parse({ projectId: identity.projectId, workspaceId }), conversationId }, 'ndjson', range);
           return response;
         };
         if (input.tool === 'history_read') {
@@ -1046,7 +1047,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           workspaceIds,
           ...(request.conversationId === undefined ? {} : { conversationId: request.conversationId }),
           search: (workspaceId, search) => workspaceId === identity.workspaceId ? options.runtime().historySearch(search)
-            : env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`).runtimeHistorySearch(RuntimeIdentitySchema.parse({ projectId: identity.projectId, workspaceId }), search),
+            : accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`).runtimeHistorySearch(RuntimeIdentitySchema.parse({ projectId: identity.projectId, workspaceId }), search),
         }, (state, questions) => options.judge(input.conversationId, state, questions), request.cursor));
       }
       if (input.tool === 'web_search') return completed(input, await options.webSearch({ ...input, args: RuntimeWebSearchArgumentsSchema.parse(input.args) }));
@@ -1184,7 +1185,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         return [repository, ui ? UI_BLOCK_BRIEF : '', serviceSummary, skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')].filter(Boolean).join('\n\n');
       }
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
-      const context = env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
+      const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
       const [repository, skills, goal, workflow, rubric] = await Promise.all([
         committed, enabledSkills(), context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned),
       ]);

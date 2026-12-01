@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { domainsFromSettings, hostedServiceSuffix } from '@gitspace/protocol-environment/domains';
 import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller } from '@gitspace/protocol/service-access';
 import type { HostedRouteTarget } from './hosted-route-registry.js';
@@ -47,7 +48,7 @@ export async function fetchInternalService(env: Env, rawCaller: ServiceCaller, r
   headers.delete('x-gitspace-websocket-probe');
   headers.set('x-forwarded-host', url.hostname);
   headers.set(INTERNAL_SIGNED_TARGET, target);
-  headers.set(SERVICE_ASSERTION_HEADER, await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).signServiceRequest({ version: 1, accountId: env.ACCOUNT_ID, hostname: url.hostname, machineId: route.machineId, caller, method: request.method, target, issuedAt: Date.now(), expiresAt: Date.now() + 30_000, nonce: crypto.randomUUID() }));
+  headers.set(SERVICE_ASSERTION_HEADER, await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).signServiceRequest({ version: 1, accountId: env.ACCOUNT_ID, hostname: url.hostname, machineId: route.machineId, caller, method: request.method, target, issuedAt: Date.now(), expiresAt: Date.now() + 30_000, nonce: crypto.randomUUID() }));
   url.pathname = `/tunnel/${encodeURIComponent(route.machineId)}${url.pathname}`;
   return forwardTunnelRequest(new Request(url, { method: request.method, headers, body: request.body, redirect: 'manual', signal: request.signal }), env, { machineId: route.machineId, path: target });
 }

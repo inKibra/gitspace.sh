@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { ReleaseRecord } from '@gitspace/protocol/deployment';
 import { platformDeploy, type WorkerSwap } from './tenant-platform.js';
 import type { BudgetedDurableObject } from './storage-quarantine.js';
@@ -19,7 +20,7 @@ type ReleaseObject = [DurableObjectNamespace<BudgetedDurableObject>, string];
  * itself is told last, once every other object has answered: its caller finishes the launch before this.
  */
 export async function restartObjectsForRelease(env: Env, userId: string, sha: string): Promise<void> {
-  const [spaces, projects] = await Promise.all([env.FLEET_CATALOG.getByName(userId).listSpaces(), env.USER_PROJECTS.getByName(userId).list()]);
+  const [spaces, projects] = await Promise.all([accountObject(env.FLEET_CATALOG, userId).listSpaces(), accountObject(env.USER_PROJECTS, userId).list()]);
   const objects: ReleaseObject[] = [
     [env.RELAY, env.RELAY_NAME], [env.CREDENTIALS, userId], [env.USER_STORAGE, userId], [env.FLEET_CATALOG, userId], [env.USER_SETTINGS, userId],
     [env.PROJECT_SECRETS, userId], [env.USER_SKILLS, userId], [env.USER_PROJECTS, userId], [env.USER_MCP_CONNECTIONS, userId], [env.GITHUB_APP, userId],

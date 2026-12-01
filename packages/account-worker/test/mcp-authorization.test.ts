@@ -318,9 +318,9 @@ describe('OAuth for /mcp', () => {
 
   it('answers "try again" on every OAuth route while the vault still runs a build without the OAuth methods', async () => {
     const laptop = await signedIn();
-    const vault = env.CREDENTIALS.getByName.bind(env.CREDENTIALS);
+    const vault = env.CREDENTIALS.get.bind(env.CREDENTIALS);
     // As right after a deploy: the vault object still serves the previous build's code.
-    const stale = vi.spyOn(env.CREDENTIALS, 'getByName').mockImplementation((name) => new Proxy(vault(name), {
+    const stale = vi.spyOn(env.CREDENTIALS, 'get').mockImplementation((id) => new Proxy(vault(id), {
       get(target, property) {
         if (typeof property === 'string' && property.startsWith('mcpOAuth')) return () => Promise.reject(new Error(`The RPC receiver does not implement the method "${property}".`));
         const value: unknown = Reflect.get(target, property);

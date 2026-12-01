@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -64,7 +65,7 @@ export abstract class BudgetedDurableObject extends DurableObject<Env> {
 
   #recordQuarantine(status: StorageBreakerStatus): void {
     const object = this.#identity;
-    this.ctx.waitUntil(this.env.ACCOUNT_STATE.getByName('account').recordStorageIncident({ ...object, kind: 'quarantine', reason: status.reason ?? '', at: status.since ?? new Date().toISOString() })
+    this.ctx.waitUntil(accountObject(this.env.ACCOUNT_STATE, 'account').recordStorageIncident({ ...object, kind: 'quarantine', reason: status.reason ?? '', at: status.since ?? new Date().toISOString() })
       .catch((error: unknown) => console.error(JSON.stringify({ event: 'storage_incident_unrecorded', ...object, error: error instanceof Error ? error.message : String(error) }))));
   }
 
@@ -155,7 +156,7 @@ export async function platformStorageControl(request: Request, env: Env): Promis
   const input = parsed.data;
   const object = budgetedObject(env, input.objectId);
   if (!object) return Response.json({ error: 'No Durable Object of this account has that id' }, { status: 404 });
-  const incident = (kind: StorageIncidentReport['kind'], reason: string, className: string) => env.ACCOUNT_STATE.getByName('account')
+  const incident = (kind: StorageIncidentReport['kind'], reason: string, className: string) => accountObject(env.ACCOUNT_STATE, 'account')
     .recordStorageIncident({ objectId: input.objectId, className, name: null, kind, reason, at: new Date().toISOString() })
     .catch((error: unknown) => console.error(JSON.stringify({ event: 'storage_incident_unrecorded', objectId: input.objectId, error: error instanceof Error ? error.message : String(error) })));
   switch (input.action) {
@@ -171,12 +172,12 @@ export async function platformStorageControl(request: Request, env: Env): Promis
     }
     case 'resume': {
       const status = await object.resumeStorage();
-      await env.ACCOUNT_STATE.getByName('account').resolveStorageIncident(input.objectId, 'cleared').catch(() => {});
+      await accountObject(env.ACCOUNT_STATE, 'account').resolveStorageIncident(input.objectId, 'cleared').catch(() => {});
       return Response.json(status);
     }
     // A failure answers 500: the watchdog keeps the alert open and reports it healthy again on its next run.
     case 'healthy': {
-      await env.ACCOUNT_STATE.getByName('account').resolveStorageIncident(input.objectId, 'healthy');
+      await accountObject(env.ACCOUNT_STATE, 'account').resolveStorageIncident(input.objectId, 'healthy');
       return new Response(null, { status: 204 });
     }
   }
@@ -191,7 +192,7 @@ export async function platformStorageControl(request: Request, env: Env): Promis
 export async function namedIncidents(env: Env, incidents: StorageIncident[]): Promise<StorageIncident[]> {
   if (incidents.every(incident => incident.name !== null || incident.resolvedAt !== null)) return incidents;
   let locations: { workspaceId: string; projectId: string }[];
-  try { locations = await acrossRelease(() => env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceLocations()); }
+  try { locations = await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).workspaceLocations()); }
   catch (error) {
     console.error(JSON.stringify({ event: 'storage_incident_names_unread', error: error instanceof Error ? error.message : String(error) }));
     return incidents;
@@ -212,7 +213,7 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
 /** The account's storage incidents, and pausing, inspecting and resuming an object (account administration). */
 export function storageIncidentProcedures(env: Env, requireAdministration: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const account = env.ACCOUNT_STATE.getByName('account');
+  const account = accountObject(env.ACCOUNT_STATE, 'account');
   const list = server.implement(storageIncidentsListContract).handler(async ({ errors }) => {
     try { return ok(await namedIncidents(env, await account.listStorageIncidents())); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read storage incidents', message: error instanceof Error ? error.message : String(error) })); }

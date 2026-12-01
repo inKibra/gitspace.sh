@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { createHash } from 'node:crypto';
 import { deviceHasCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
 import { DEFAULT_INFERENCE_PROFILE_ID, DEFAULT_SPEECH_SELECTOR, SERVICE_OFF, parseSpeechSelector, speechVoices, type InferenceProfile, type SpeechClipResult } from '@gitspace/protocol/inference';
@@ -122,7 +123,7 @@ export function speechCloudProcedures(env: Env, userId: string, deviceId: string
   const server = serverRpc.context<GitSpaceRpcContext>();
   const clip = server.implement(speechClipContract).handler(async ({ input, errors }) => {
     try {
-      const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+      const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
       const workspace = input.workspace ? RuntimeIdentitySchema.parse(input.workspace) : null;
       let profile: InferenceProfile | undefined;
       if (workspace) {

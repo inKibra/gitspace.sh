@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { accountUrl, DOMAINS_PATH, domainsFromSettings } from '@gitspace/protocol-environment/domains';
 import { accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -597,8 +598,8 @@ export class UserRelayDO extends BudgetedDurableObject {
     }
     let unreached: { projectId: string; workspaceId: string }[] = [];
     try {
-      const workspaces = await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).machinePresence(machineId, connected);
-      const failed = await Promise.all(workspaces.map(workspace => this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspace.workspaceId}`).runtimeMachinePresence(machineId, connected).then(() => false, (error: unknown) => {
+      const workspaces = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).machinePresence(machineId, connected);
+      const failed = await Promise.all(workspaces.map(workspace => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.workspaceId}`).runtimeMachinePresence(machineId, connected).then(() => false, (error: unknown) => {
         console.error(JSON.stringify({ event: 'relay_presence_workspace_failed', machineId, workspaceId: workspace.workspaceId, message: error instanceof Error ? error.message : String(error) }));
         return true;
       })));
@@ -631,7 +632,7 @@ export class UserRelayDO extends BudgetedDurableObject {
   private async sweepPresence(): Promise<void> {
     if (await this.ctx.storage.get(PRESENCE_SEEDED) !== true) {
       // Machines marked online before the relay owned presence are reported connected, so a gone one goes offline.
-      for (const machine of await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).listMachines()) {
+      for (const machine of await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).listMachines()) {
         if (machine.state === 'online') this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_presence(machine_id) VALUES(?)', machine.id);
       }
       await this.ctx.storage.put(PRESENCE_SEEDED, true);
@@ -815,7 +816,7 @@ export class UserRelayDO extends BudgetedDurableObject {
       const rejected = await currentMachineAuthority(this.env, machineGrant, 'space.control');
       if (rejected || authorizedUntil <= Date.now()) return rejected ?? jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant has expired');
       const version = new URL(request.url).searchParams.get('machineProtocol');
-      await this.env.TENANT_RELEASES.getByName(this.env.ACCOUNT_ID).machineProtocol(machineGrant.grant.machineId, machineProtocolInputSchema.parse({ version: version === null ? null : Number(version), platform: new URL(request.url).searchParams.get('machinePlatform') }));
+      await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineProtocol(machineGrant.grant.machineId, machineProtocolInputSchema.parse({ version: version === null ? null : Number(version), platform: new URL(request.url).searchParams.get('machinePlatform') }));
     }
 
     const tag = endpointTag(parsed.data);
@@ -1296,7 +1297,7 @@ export default {
         const ticket = await relay.serviceApprove({ ...parsed.data, deviceId: auth.value.device.deviceId });
         return Response.json({ status: 'ok', value: { callback: `https://${parsed.data.hostname}/__gitspace/auth?ticket=${encodeURIComponent(ticket)}` } });
       }
-      if (url.pathname.endsWith('/pair')) return Response.json({ status: 'ok', value: await relay.browserRelayPair(await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).browserTrust()) });
+      if (url.pathname.endsWith('/pair')) return Response.json({ status: 'ok', value: await relay.browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust()) });
       if (url.pathname.endsWith('/status')) return Response.json({ status: 'ok', value: await relay.browserRelayStatus() });
       let raw: unknown;
       try { raw = JSON.parse(new TextDecoder().decode(body)); } catch { return jsonError(400, 'PAIRING_REQUEST_INVALID', 'Invalid browser pairing request'); }
@@ -1330,7 +1331,7 @@ export default {
       const target = `${request.method}\n${url.pathname}${url.search}`;
       const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), target, machineId, now));
       if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-      if (url.pathname.endsWith('/trust')) return Response.json(await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).browserTrust());
+      if (url.pathname.endsWith('/trust')) return Response.json(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust());
       const targetUrl = url.searchParams.get('url');
       if (!targetUrl) return jsonError(400, 'SERVICE_URL_REQUIRED', 'Service URL required');
       const headers = new Headers(request.headers);

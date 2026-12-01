@@ -5,6 +5,7 @@ import {
   createDeviceBinding, credentialAuthorityGrantPayload, credentialProtocolBase64, signDeviceInvite, signRpcRequest,
   verifyCredentialAuthorityGrant, type CredentialAuthorityGrant, type DeviceGrantRecord, type SignedCredentialAuthorityGrant,
 } from '@gitspace/protocol';
+import { domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/domains';
 import { CredentialVaultDO } from '../src/index.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 
@@ -22,14 +23,14 @@ const machineKey = new Uint8Array(32).fill(33);
 const otherKey = new Uint8Array(32).fill(44);
 const base = 'https://auth.test/v1/machine-pairings/';
 
-async function account(): Promise<TestAccount> {
+async function account(settingsHandle = true): Promise<TestAccount> {
   const userId = env.ACCOUNT_ID;
   const handle = env.TENANT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
   await vault.bootstrap({ userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(rootKey)), vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(55)) });
   const settings = env.USER_SETTINGS.getByName(userId);
   const current = await settings.get('pairing-test');
-  await settings.setHandle('pairing-test', current.revision, handle);
+  if (settingsHandle) await settings.setHandle('pairing-test', current.revision, handle);
   const invite = signDeviceInvite({
     version: 1, userId, inviteId: crypto.randomUUID(), kind: 'browser', label: 'Browser', scope: { kind: 'user' },
     capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control', 'devices.manage', 'deployment.control'],
@@ -110,6 +111,16 @@ describe('browser-approved machine pairing', () => {
     await owner.vault.revokeDeviceGrant(owner.deviceId);
     expect((await SELF.fetch(signedRequest('poll', body, pairing.pairingId, machineKey))).status).toBe(403);
     expect((await relayAuthority()).status).toBe(401);
+  });
+
+  it('gives the enrolled machine the account relay URL when the settings profile has no handle', async () => {
+    const owner = await account(false);
+    const pairing = await created(owner);
+    const grant = await approved(owner, pairing);
+    const polled = await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey));
+    expect(polled.status).toBe(200);
+    expect((await env.FLEET_CATALOG.getByName(owner.userId).getMachine(grant.grant.machineId))?.rpcEndpoint)
+      .toBe(`${relayUrl(domainsFromSettings(env), env.TENANT_ID)}/tunnel/${encodeURIComponent(grant.grant.machineId)}/rpc`);
   });
 
   it('rejects cross-account, cancelled, expired and revoked-machine delivery', async () => {

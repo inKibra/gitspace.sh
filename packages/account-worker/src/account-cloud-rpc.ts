@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
@@ -27,11 +28,9 @@ import { contractDigest, err, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
 import { ComposioPluginGateway } from './composio-plugins.js';
-import type { FleetCatalogDO, FleetMachineDefinition } from './fleet-catalog.js';
-import { controlFleetMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultDO } from './application.js';
+import type { FleetMachineDefinition } from './fleet-catalog.js';
+import { controlFleetMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch } from './application.js';
 import type { DeploymentStatus } from '@gitspace/protocol/deployment';
-import type { ProjectAuthorityDO, UserProjectIndexDO } from './project-authority.js';
-import type { UserSettingsDO } from './user-settings.js';
 import { inspectorCloudProcedures } from './account-inspector-rpc.js';
 import { chatterCloudProcedures } from './chatter-rpc.js';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
@@ -87,9 +86,9 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 
 function accountRouter(env: Env, userId: string, deviceId: string, origin: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  const vault = (env.CREDENTIALS as DurableObjectNamespace<CredentialVaultDO>).getByName(userId);
-  const settings = (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(userId);
-  const catalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  const vault = accountObject(env.CREDENTIALS, userId);
+  const settings = principalObject(env.USER_SETTINGS, userId);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
   const deviceRecords = async () => {
     const [root, records] = await Promise.all([vault.rootPublicKey(), vault.listDeviceGrants()]);
     if (!root) throw new Error('Account credential authority is not configured');
@@ -247,7 +246,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, origin: strin
   });
   const projects = server.implement(listProjectsContract).handler(async ({ input, errors }) => {
     try {
-      const index = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId);
+      const index = accountObject(env.USER_PROJECTS, userId);
       const lifecycle = input.lifecycle === 'all' ? undefined : input.lifecycle;
       let listed = await index.list(lifecycle);
       // A new account's first listing creates the built-in GitSpace project, which is never archived; later listings only read.
@@ -258,10 +257,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, origin: strin
       return ok(listed.map((project) => ({ ...project, updatedAt: new Date(project.updatedAt), archivedAt: project.archivedAt ? new Date(project.archivedAt) : null })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'list projects', message: message(error) })); }
   });
-  const projectIndex = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId);
+  const projectIndex = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (projectId: string) => {
     if (!(await projectIndex.list()).some((project) => project.id === projectId)) throw new Error('Project does not belong to this account');
-    return (env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>).getByName(`${userId}:${projectId}`);
+    return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   };
   // The wire view omits each release's worker upload metadata.
   const deploymentView = (status: DeploymentStatus) => ({
@@ -352,7 +351,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, origin: strin
     try {
       const projectId = await projectIndex.locateWorkspace(input.spaceId);
       if (!projectId) throw new Error('Workspace does not belong to this account');
-      return ok(await env.SPACE_AUTHORITY.getByName(`${userId}:${input.spaceId}`).getLifecycleState({ projectId, workspaceId: input.spaceId }));
+      return ok(await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.spaceId}`).getLifecycleState({ projectId, workspaceId: input.spaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read environment', message: message(error) })); }
   });
 
@@ -501,11 +500,11 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (targets.some((other) => other?.kind !== 'terminal' || other.spaceId !== target.spaceId || other.machineId !== target.machineId)) {
       return reject(400, 'RPC_MIXED_TERMINAL_BATCH', 'Terminal operations for different workspaces or machines require separate signed batches');
     }
-    const authority = env.SPACE_AUTHORITY.getByName(`${userId}:${target.spaceId}`);
+    const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${target.spaceId}`);
     if (!await authority.runtimeTerminalMachine(target.machineId)) {
       return reject(409, 'TERMINAL_MACHINE_NOT_ATTACHED', `Machine ${target.machineId} is not a ready cache of this workspace; attach it to open terminals there`);
     }
-    const machine = await env.FLEET_CATALOG.getByName(userId).getMachine(target.machineId);
+    const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (machine?.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'TERMINAL_MACHINE_OFFLINE', `Machine ${target.machineId} is not online`);
     return { kind: 'machine', procedures, machine };
   }
@@ -518,7 +517,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const target = targets[0];
     if (target?.kind !== 'machine') return reject(400, 'LAUNCH_MACHINE_REQUIRED', 'A launch or a project copy must name the machine that runs it');
     if (targets.some((other) => other?.kind !== 'machine' || other.machineId !== target.machineId)) return reject(400, 'RPC_MIXED_MACHINE_BATCH', 'Operations on different machines require separate signed batches');
-    const machine = await env.FLEET_CATALOG.getByName(userId).getMachine(target.machineId);
+    const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this account`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
     return { kind: 'machine', procedures, machine };

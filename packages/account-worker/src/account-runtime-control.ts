@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { SignedControlRequest } from '@gitspace/protocol/credential-vault';
 import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInputSchema, RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
@@ -21,7 +22,7 @@ async function projectRepositoryCredentials(env: Env, userId: string, machine: s
   const base = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
   const access = await requireWorkspaceAccess(env, userId, base, input.scope === 'write');
   // Seeding the project repository reads the project itself; workspace leases need only the workspace.
-  const project = await env.PROJECT_AUTHORITY.getByName(`${userId}:${input.projectId}`).getProject();
+  const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject();
   if (!project) throw new Error('Runtime project is unavailable');
   if (project.repositoryReference === null) throw new Error('Only imported projects are seeded from a machine');
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
@@ -73,7 +74,7 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
     .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
   if (!attachment || attachment.state === 'detached') throw new Error('Origin access requires a current assigned checkout');
   if (write && attachment.state !== 'ready') throw new Error('This attachment cannot push to its origin');
-  const project = await env.PROJECT_AUTHORITY.getByName(`${userId}:${input.projectId}`).getProject();
+  const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getProject();
   if (!project) throw new Error('Runtime project is unavailable');
   const origin = project.repositoryReference === null ? null : await originAccess(env, project.repositoryReference);
   if (!token) return origin?.kind === 'github-app' ? { kind: 'github-app', repository: origin.repository } : { kind: 'ssh' };
@@ -82,7 +83,7 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
     if (repository === null) throw new Error('This project\'s origin is not on GitHub, so no GitHub App token reaches it');
     throw new Error(`A GitHub App token for ${repository} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
   }
-  return env.GITHUB_APP.getByName(env.ACCOUNT_ID).repositoryToken(origin.repository, token.access);
+  return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access);
 }
 
 /** A runtime request this slow points at a cold or stuck workspace object; faster ones are not logged. */
@@ -126,14 +127,14 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       return access.authority.runtimeAssignments({ ...input.workspace, ...input });
     }
     // The fleet catalog holds every workspace's assignments of the machine; no workspace object is read.
-    return env.FLEET_CATALOG.getByName(userId).machineAssignments(machine);
+    return accountObject(env.FLEET_CATALOG, userId).machineAssignments(machine);
   }
   if (operation === 'runtime.checkouts.retired') {
     const input = RuntimeRetiredCheckoutsInputSchema.parse(payload);
     if (input.machineId !== machine) throw new Error('Checkout owner does not match the authenticated machine');
     const byProject = new Map<string, string[]>();
     for (const { projectId, workspaceId } of input.checkouts) byProject.set(projectId, [...byProject.get(projectId) ?? [], workspaceId]);
-    const retired = await Promise.all([...byProject].map(([projectId, workspaceIds]) => env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`).retiredWorkspaces(workspaceIds)));
+    const retired = await Promise.all([...byProject].map(([projectId, workspaceIds]) => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).retiredWorkspaces(workspaceIds)));
     return { retired: retired.flat() };
   }
   if (operation === 'runtime.repository.credentials') {

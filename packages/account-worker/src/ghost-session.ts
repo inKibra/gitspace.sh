@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import type { AssistantMessage, Context, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
@@ -262,7 +263,7 @@ export function openGhost(input: { ctx: DurableObjectState; env: Env; spec: Ghos
     close() { if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'The ghost ended'); },
     alarm: { set: at => ctx.storage.setAlarm(at), clear: () => ctx.storage.deleteAlarm() },
     // The account's usage, under ghosts: the vault method is new in this release.
-    recordUsage: usage => acrossRelease(() => env.CREDENTIALS.getByName(env.ACCOUNT_ID).recordServiceUsage(usage)),
+    recordUsage: usage => acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).recordServiceUsage(usage)),
     ended: input.ended,
   });
   socket.addEventListener('message', event => session.receive(event.data));
@@ -292,7 +293,7 @@ export async function openAgentGhost(input: { ctx: DurableObjectState; env: Env;
     close() {},
     alarm: { set: at => ctx.storage.setAlarm(at), clear: () => ctx.storage.deleteAlarm() },
     // The asking workspace's usage, under ghosts: the vault method is new in this release.
-    recordUsage: usage => acrossRelease(() => env.CREDENTIALS.getByName(env.ACCOUNT_ID).recordServiceUsage({ ...usage, workspaceId: asker.workspaceId })),
+    recordUsage: usage => acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).recordServiceUsage({ ...usage, workspaceId: asker.workspaceId })),
     ended: input.ended,
   });
   let ready: GhostReady;
@@ -339,8 +340,8 @@ type GhostOpening = { asker: GhostReady['asker']; projectId: string; workspaceId
 
 async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady> {
   const identity = RuntimeIdentitySchema.parse({ projectId: opening.projectId, workspaceId: opening.workspaceId });
-  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${opening.workspaceId}`);
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${opening.workspaceId}`);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const [snapshot, inference] = await Promise.all([space.runtimeSnapshot(identity).then(async response => RuntimeSnapshotSchema.parse(await response.json())), vault.ensureInference()]);
   const first = snapshot.conversations.find(candidate => candidate.parentId === null);
   const conversation = opening.conversationId === null ? first : snapshot.conversations.find(candidate => candidate.id === opening.conversationId);

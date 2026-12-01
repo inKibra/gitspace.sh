@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { createHash } from 'node:crypto';
 import { artifactManifestSchema, artifactObjectKey } from '@gitspace/protocol';
 import type { ArtifactManifest } from '@gitspace/protocol';
@@ -330,8 +331,8 @@ export class StorageMigrationDO extends BudgetedDurableObject {
   /** A drive object carries no scope of its own: the account's drive manifests and copy records name it. */
   private async referencesStep(): Promise<boolean> {
     const userId = this.env.ACCOUNT_ID;
-    for (const project of await this.env.USER_PROJECTS.getByName(userId).list()) {
-      const authority = this.env.PROJECT_AUTHORITY.getByName(`${userId}:${project.id}`);
+    for (const project of await accountObject(this.env.USER_PROJECTS, userId).list()) {
+      const authority = accountObject(this.env.PROJECT_AUTHORITY, `${userId}:${project.id}`);
       const [scopes, copies, workspaces] = await Promise.all([authority.listArtifactScopes(), authority.listArtifactCopies(), authority.listWorkspaces()]);
       this.addScopes([`space:${project.id}`, ...workspaces.map(workspace => `space:${workspace.id}`), ...scopes.map(scope => scope.id)]);
       for (const copy of copies) {
@@ -445,7 +446,7 @@ export class StorageMigrationDO extends BudgetedDurableObject {
 
   /** The tenant key the old format used directly for checkpoint objects, and derived drive and LFS keys from. */
   private oldKey(): Promise<Uint8Array> {
-    this.legacyKey ??= this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).legacyArtifactKey(this.env.ACCOUNT_ID);
+    this.legacyKey ??= accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).legacyArtifactKey(this.env.ACCOUNT_ID);
     return this.legacyKey;
   }
 

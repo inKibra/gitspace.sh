@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { acrossRelease } from './release-worker.js';
 import type { RuntimeIdentity } from './runtime-services.js';
 
@@ -9,7 +10,7 @@ import type { RuntimeIdentity } from './runtime-services.js';
  */
 export function runtimeFailureReporter(env: Env, identity: RuntimeIdentity): (source: string, error: unknown) => Promise<void> {
   // Stubs per call: one that saw an error, such as an object resetting for a release, stays broken.
-  const authority = () => env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
+  const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   let name: Promise<string> | undefined;
   const baseWorkspaceId: string = identity.projectId;
   return async (source, error) => {
@@ -20,7 +21,7 @@ export function runtimeFailureReporter(env: Env, identity: RuntimeIdentity): (so
         : acrossRelease(() => authority().getWorkspace(identity.workspaceId)).then(workspace => workspace?.name ?? identity.workspaceId))
         .catch(() => { name = undefined; return identity.workspaceId; });
       const workspace = { id: identity.workspaceId, name: await name };
-      await acrossRelease(async () => { await env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`).runtimeFailure({ projectId: identity.projectId, workspace, source, message }); });
+      await acrossRelease(async () => { await accountObject(env.PROJECT_CHATTER, `${env.ACCOUNT_ID}:${identity.projectId}`).runtimeFailure({ projectId: identity.projectId, workspace, source, message }); });
     } catch (failure) {
       console.error(JSON.stringify({ event: 'runtime_failure_unposted', workspaceId: identity.workspaceId, source, message, error: failure instanceof Error ? failure.message : String(failure) }));
     }

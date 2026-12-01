@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { accountHostname, accountUrl, domainsFromSettings, handleOfAccountHostname, hostedServiceSuffix, relayUrl as relayUrlOf, withDomainsPage } from '@gitspace/protocol-environment/domains';
 import { setBedrockProviderModule } from '@earendil-works/pi-ai/api/bedrock-converse-stream.lazy';
 import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
@@ -108,14 +109,12 @@ import { ComposioPluginGateway } from './composio-plugins.js';
 import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp-oauth.js';
 import { githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { githubRoute } from './github-app.js';
-import { ProjectSecretsDO } from './project-secrets.js';
 import {
   InspectorConflictError,
   InspectorStateError,
 } from './space-context.js';
 import {
   ProjectAuthorityDO,
-  UserProjectIndexDO,
 } from './project-authority.js';
 export * from './project-authority.js';
 export * from './storage.js';
@@ -134,12 +133,8 @@ export * from './hosted-route-registry.js';
 export * from './account-state.js';
 export * from './github-app.js';
 export { TenantReleasesDO } from './tenant-releases.js';
-import type { TenantReleasesDO } from './tenant-releases.js';
-import { SpaceAuthorityDO } from './space-authority.js';
-import { UserStorageDO } from './storage.js';
 import { FleetCatalogDO, type FleetMachineDefinition, type PortableSpaceDefinition } from './fleet-catalog.js';
-import { SettingsRevisionConflict, UserSettingsDO } from './user-settings.js';
-import { AccountStateDO } from './account-state.js';
+import { SettingsRevisionConflict } from './user-settings.js';
 import { tenantPlatformJson, tenantProvider, tenantWorkerVersion } from './tenant-platform.js';
 import { accountDistributionResponse } from './distribution.js';
 import { admitPortableRelease } from './portable-release.js';
@@ -853,9 +848,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private async migrateInference(): Promise<InferenceState> {
     const config = this.config();
     if (!config) throw new Error('Account credential vault is unavailable');
-    const settings = (this.env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(config.user_id);
+    const settings = principalObject(this.env.USER_SETTINGS, config.user_id);
     const prepared = await settings.prepareInferenceMigration();
-    const projects = await (this.env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(config.user_id).list();
+    const projects = await accountObject(this.env.USER_PROJECTS, config.user_id).list();
     this.ctx.storage.transactionSync(() => {
       const scoped = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inference_credentials'").toArray().length > 0;
       if (!scoped) {
@@ -909,7 +904,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const config = this.config();
     if (config) {
       const revision = this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_migration WHERE id = 1').one().revision;
-      this.ctx.waitUntil((this.env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(config.user_id).inferenceChanged(revision));
+      this.ctx.waitUntil(principalObject(this.env.USER_SETTINGS, config.user_id).inferenceChanged(revision));
     }
   }
 
@@ -1514,11 +1509,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const signed = signedCredentialAuthorityGrantSchema.parse(JSON.parse(row.grant_json));
     const authorized = this.verifier().authorizeRelayGrant(signed, 'space.control', Date.now());
     if (authorized.status === 'error') return { status: 'error', error: authorized.error };
-    const settings = await (this.env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(config.user_id).get(machine.machineId);
-    const handle = settings.profile.handle;
+    const handle = (await accountObject(this.env.ACCOUNT_STATE, 'account').get(config.user_id))?.handle;
     if (!handle) return publicError('ACCOUNT_UNPROVISIONED', 'Account tenant is not provisioned');
     const relayUrl = relayUrlOf(domainsFromSettings(this.env), handle);
-    if (row.state === 'approved') await (this.env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(config.user_id).putMachine({
+    if (row.state === 'approved') await accountObject(this.env.FLEET_CATALOG, config.user_id).putMachine({
       id: machine.machineId, label: machine.label, state: 'offline', rpcEndpoint: `${relayUrl}/tunnel/${encodeURIComponent(machine.machineId)}/rpc`,
       kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: signed.grant.generation, operationId: null, error: null,
     });
@@ -2868,9 +2862,9 @@ function projectSecrets(env: Env, userId: string) {
 }
 
 async function requireConfigurationProject(env: Env, userId: string, projectId: string) {
-  const projects = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(userId);
+  const projects = accountObject(env.USER_PROJECTS, userId);
   if (!(await projects.list()).some(project => project.id === projectId)) throw new Error('Project does not belong to this account');
-  return projectAuthority(env, userId, projectId);
+  return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
 }
 
 async function requireSecretContext(env: Env, userId: string, projectId: string, workspaceId: unknown): Promise<string | null> {
@@ -2882,22 +2876,14 @@ async function requireSecretContext(env: Env, userId: string, projectId: string,
   return workspaceId;
 }
 
-function accountState(env: Env) {
-  const namespace = env.ACCOUNT_STATE as DurableObjectNamespace<AccountStateDO>;
   return namespace.get(namespace.idFromName('account'));
-}
-
 
 function userMcpConnections(env: Env, userId: string) {
   const namespace = env.USER_MCP_CONNECTIONS as DurableObjectNamespace<UserMcpConnectionsDO>;
   return namespace.get(namespace.idFromName(userId));
 }
 
-function projectAuthority(env: Env, userId: string, projectId: string) {
-  const namespace = env.PROJECT_AUTHORITY as DurableObjectNamespace<ProjectAuthorityDO>;
   return namespace.get(namespace.idFromName(`${userId}:${projectId}`));
-}
-
 function composioStatePayload(principalId: string, state: string): ArrayBuffer {
   return new TextEncoder().encode(`${principalId}\n${state}`).buffer;
 }
@@ -2994,10 +2980,10 @@ export async function discardTenantLaunch(env: Env, userId: string, launchId: st
 /** Reads the head of the GitSpace project's base branch from the project's repository, as Check origin does, and keeps
  * it as the canonical head; status serves the kept head. */
 export async function checkCanonicalHead(env: Env, userId: string): Promise<DeploymentStatus> {
-  const listed = (await env.USER_PROJECTS.getByName(userId).list()).find(project => project.role === GITSPACE_SOURCE_PROJECT_ROLE);
+  const listed = (await accountObject(env.USER_PROJECTS, userId).list()).find(project => project.role === GITSPACE_SOURCE_PROJECT_ROLE);
   if (!listed) throw new Error('This account has no GitSpace project');
   await refreshProjectRemote(env, userId, listed.id);
-  const project = await env.PROJECT_AUTHORITY.getByName(`${userId}:${listed.id}`).getProject();
+  const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${listed.id}`).getProject();
   if (!project?.repositoryReference) throw new Error('The GitSpace project has no repository');
   if (!project.remote?.head) throw new Error(`${project.repositoryReference} has no ${project.baseBranch} branch`);
   await tenantReleases(env, userId).recordCanonicalHead({ repository: project.repositoryReference, branch: project.baseBranch, commit: project.remote.head, checkedAt: project.remote.checkedAt });
@@ -3080,7 +3066,7 @@ function accountHandleForHostname(env: Pick<Env, 'ACCOUNT_DOMAIN' | 'SERVICE_DOM
 async function releaseFrontendResponse(request: Request, env: Env, pathname: string): Promise<Response | null> {
   const handle = accountHandleForHostname(env, new URL(request.url).hostname);
   if (!handle) return null;
-  const account = await accountState(env).getByHandle(handle);
+  const account = await accountObject(env.ACCOUNT_STATE, 'account').getByHandle(handle);
   if (!account) return new Response('Account not found', { status: 404 });
   const denied = accountAccessResponse(await activeAccount(env, account.userId));
   if (denied) return denied;
@@ -3299,7 +3285,7 @@ async function dataObjectResponse(request: Request, env: Env, keyFromPath: strin
 async function dataScopeDenied(env: Env, signed: SignedControlRequest, namespace: TenantNamespace): Promise<Response | null> {
   const write = DATA_WRITE_OPERATIONS[signed.operation] === true;
   if (namespace.kind === 'lfs') {
-    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${namespace.projectId}`);
+    const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${namespace.projectId}`);
     const project = await authority.getProject();
     if (!project || project.id !== namespace.projectId || project.lifecycle === 'deleting') return dataError(403, 'DATA_SCOPE_DENIED', 'LFS project is unavailable');
     const publishes = signed.operation === 'data.put' || signed.operation === 'data.multipart.create';
@@ -3324,7 +3310,7 @@ async function dataScopeDenied(env: Env, signed: SignedControlRequest, namespace
   if (namespace.kind === 'space' || namespace.workspaceId === workspaceId) return null;
   if (!write && namespace.workspaceId === projectId) return null;
   if (!write && workspaceId === projectId) {
-    const definition = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(namespace.workspaceId);
+    const definition = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).getWorkspace(namespace.workspaceId);
     if (definition?.projectId === projectId) return null;
   }
   return dataError(403, 'DATA_SCOPE_DENIED', 'This workspace cannot reach that drive');
@@ -3469,7 +3455,7 @@ async function releaseDataObjectResponse(request: Request, env: Env, signed: Sig
     // Machines name every release's files `releases/<sha>/…`; a published release's are in the channel.
     const named = /^releases\/([^/]+)\/(.+)$/u.exec(keyFromPath);
     if (!named) return new Response(null, { status: 404 });
-    const published = await env.TENANT_RELEASES.getByName(env.ACCOUNT_ID).publishedRelease(named[1]!);
+    const published = await accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).publishedRelease(named[1]!);
     if (!published) return new Response(null, { status: 404 });
     // A published release lists its frontend in its pinned manifest and has no frontend manifest file. A machine reads
     // one unnamed by digest before it takes any release (`ReleaseFollower.launchFrontend`), so it is made from that list.
@@ -3518,9 +3504,8 @@ function catalogMachinePayload(payload: Record<string, unknown>): FleetMachineDe
 }
 
 export async function assertMachineHasNoOpenSpaces(env: Env, userId: string, catalog: { listSpaces(): Promise<PortableSpaceDefinition[]> }, machineId: string): Promise<void> {
-  const namespace = env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>;
   for (const definition of await catalog.listSpaces()) {
-    const authority = namespace.getByName(`${userId}:${definition.spaceId}`);
+    const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`);
     const placement = await authority.get();
     if (placement?.machineId === machineId && placement.state !== 'closed') {
       throw new Error(`Machine ${machineId} still owns open space ${definition.spaceId}`);
@@ -3534,7 +3519,7 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
 }, current: FleetMachineDefinition, observed?: FleetMachineDefinition, action: 'sleep' | 'destroy' = 'sleep', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition> {
   const provider = machineProviderFor(env, userId, current);
   if (provider.id === 'physical') return provider.sleep(current);
-  const durableCatalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  const durableCatalog = accountObject(env.FLEET_CATALOG, userId);
   const pendingDiscard = await durableCatalog.pendingMachineDiscard(current.id);
   // Offline intent is committed only after stopping. An interrupted or failed save
   // must never become permission for a later reconciliation to discard live work.
@@ -3560,7 +3545,7 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
     if (!discard) await assertMachineHasNoOpenSpaces(env, userId, catalog, current.id);
     else {
       for (const definition of await catalog.listSpaces()) {
-        const placement = await (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${definition.spaceId}`).get();
+        const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`).get();
         if (placement?.machineId === current.id && !discard.some(scope => scope.workspaceId === placement.spaceId && scope.projectId === placement.projectId && scope.generation === placement.generation)) {
           throw new Error('Cloud ownership changed after discard confirmation');
         }
@@ -3577,7 +3562,7 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
     const stopped = alreadyStopped ? observed : await provider.sleep(transition);
     if (discard) {
       for (const scope of discard) {
-        const authority = (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${scope.workspaceId}`);
+        const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${scope.workspaceId}`);
         const placement = await authority.get();
         // Stale disk work is discarded locally; it cannot fence a different holder.
         if (placement?.machineId !== current.id) continue;
@@ -3615,7 +3600,7 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
 
 
 async function confirmProvisionedCloudImage(env: Env, userId: string, machine: FleetMachineDefinition): Promise<void> {
-  const catalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
   const image = await catalog.cloudImage(machine.id);
   if (!image || image.operation || image.currentImage !== null || image.desiredImage === null) return;
   const provider = cloudImageProviderStatusSchema.parse(await cloudImageProviderCall(env, `/v1/sandboxes/${encodeURIComponent(machine.id)}/image/status`));
@@ -3630,7 +3615,7 @@ export function controlFleetMachine(env: Env, userId: string, machineId: string,
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume' | 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition | { machineId: string; removed: true }>;
 export async function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume' | 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition | { machineId: string; removed: true }> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
-  const catalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
   if (cloudImageOperationActive(await catalog.cloudImage(machineId))) throw new Error('Recover or cancel this machine’s cloud image operation before changing its lifecycle');
   let existing: FleetMachineDefinition | null = await catalog.getMachine(machineId);
   if (!existing) {
@@ -3693,7 +3678,7 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
 export async function ownedWorkspaceScopes(env: Env, userId: string, catalog: { listSpaces(): Promise<PortableSpaceDefinition[]> }, machineId: string): Promise<MachineDiscardScope[]> {
   const scopes: MachineDiscardScope[] = [];
   for (const definition of await catalog.listSpaces()) {
-    const placement = await (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${definition.spaceId}`).get();
+    const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`).get();
     if (placement?.machineId === machineId && placement.state !== 'closed') scopes.push({ projectId: placement.projectId, workspaceId: placement.spaceId, generation: placement.generation, reason: 'unpublished-local-work' });
   }
   return scopes;
@@ -3716,7 +3701,7 @@ async function forceDestroyCloudMachine(env: Env, userId: string, catalog: Durab
     await credentialVault(env, userId).removeManagedDevice(existing.id);
     await machineProviderFor(env, userId, transition).destroy(transition);
     for (const scope of owned) {
-      const fenced = await (env.SPACE_AUTHORITY as DurableObjectNamespace<SpaceAuthorityDO>).getByName(`${userId}:${scope.workspaceId}`)
+      const fenced = await accountObject(env.SPACE_AUTHORITY, `${userId}:${scope.workspaceId}`)
         .discardStoppedLocalWork({ userId, machineId: existing.id, projectId: scope.projectId, spaceId: scope.workspaceId, expectedGeneration: scope.generation });
       if (fenced.status === 'error') throw new Error(fenced.failure.message);
     }
@@ -3730,9 +3715,8 @@ async function forceDestroyCloudMachine(env: Env, userId: string, catalog: Durab
 }
 export async function provisionManagedSandbox(env: Env, userId: string, controlUrl: string, imageSelection?: CloudImageSelection): Promise<FleetMachineDefinition> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
-  const storageNamespace = env.USER_STORAGE as DurableObjectNamespace<UserStorageDO>;
-  await storageNamespace.getByName(userId).requireReady(userId);
-  const catalog = (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId);
+  await accountObject(env.USER_STORAGE, userId).requireReady(userId);
+  const catalog = accountObject(env.FLEET_CATALOG, userId);
   await catalog.assertCloudMachineCapacity();
   const choice = imageSelection ? await resolveCloudImage(env, cloudImageSelectionSchema.parse(imageSelection)) : await catalog.cloudImageDefault();
   const vault = credentialVault(env, userId);
@@ -3740,8 +3724,8 @@ export async function provisionManagedSandbox(env: Env, userId: string, controlU
   if (!rootPublicKey) throw new Error('Vault is not configured');
   if (!env.GITSPACE_OMP_BROKER_TOKEN) throw new Error('Account credential broker is not configured');
   const machineId = `sandbox-${crypto.randomUUID().slice(0, 8)}`;
-  const accountSettings = await (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(userId).get(machineId);
-  if (!accountSettings.profile.handle) throw new Error('Account tenant is not provisioned');
+  const handle = (await accountObject(env.ACCOUNT_STATE, 'account').get(userId))?.handle;
+  if (!handle) throw new Error('Account tenant is not provisioned');
   const signingPrivateKey = crypto.getRandomValues(new Uint8Array(32));
   const exchangePrivateKey = crypto.getRandomValues(new Uint8Array(32));
   const device = {
@@ -3773,7 +3757,7 @@ export async function provisionManagedSandbox(env: Env, userId: string, controlU
       GITSPACE_MACHINE_GRANT: JSON.stringify(machineGrant),
       GITSPACE_CONTROL_TOKEN: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))),
       GITSPACE_SERVICE_DOMAIN: domainsFromSettings(env).service,
-      GITSPACE_SERVICE_NAMESPACE: accountSettings.profile.handle,
+      GITSPACE_SERVICE_NAMESPACE: handle,
       GITSPACE_MANAGED_SPACE_ROOT: '/workspace/spaces',
       GITSPACE_MIGRATIONS_FOLDER: '/opt/gitspace/drizzle',
       GITSPACE_RPC_PORT: '8081',
@@ -3789,7 +3773,7 @@ export async function provisionManagedSandbox(env: Env, userId: string, controlU
 
 /** Forward once: a transport error cannot prove that the signed operation did not run. */
 export async function proxyAccountMachineRpc(request: Request, env: Env, userId: string, machine: FleetMachineDefinition): Promise<Response> {
-  if (machine.provider === 'cloudflare-sandbox' && (await (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId).cloudImage(machine.id))?.operation?.barrier) {
+  if (machine.provider === 'cloudflare-sandbox' && (await accountObject(env.FLEET_CATALOG, userId).cloudImage(machine.id))?.operation?.barrier) {
     return Response.json(publicError('CLOUD_IMAGE_IN_PROGRESS', 'This cloud machine is checkpointing or recovering'), { status: 503, headers: { 'cache-control': 'private, no-store' } });
   }
   const headers = new Headers(request.headers);
@@ -3829,8 +3813,7 @@ async function routeAccountRpc(request: Request, env: Env): Promise<RoutedAccoun
   const account = await activeAccount(env, userId);
   const denied = accountAccessResponse(account);
   if (denied) return { response: denied };
-  const settings = await (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(userId).get('account-router');
-  const handle = settings.profile.handle;
+  const handle = account.status === 'ok' ? account.value.handle : null;
   const hostname = new URL(request.url).hostname.toLowerCase();
   if (!handle || hostname !== accountHostname(domainsFromSettings(env), handle)) {
     return { response: Response.json(publicError('ACCOUNT_HOST_MISMATCH', 'Request does not belong to this account hostname'), { status: 403 }) };
@@ -3866,7 +3849,7 @@ const worker = {
   async fetch(request: Request, env: Env, diagnostics?: SyncRequestDiagnostics): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/v1/directory/events') {
-      return (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(env.ACCOUNT_ID).fetch(request);
+      return accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).fetch(request);
     }
     if (url.pathname.startsWith('/shared-artifacts/')) return serveArtifactShare(request, env);
     const distribution = await accountDistributionResponse(request, env, url.pathname);
@@ -4042,7 +4025,7 @@ const worker = {
       }
       const denied = accountAccessResponse(await activeAccount(env, userId));
       if (denied) return new Response(denied.body, { status: denied.status, headers: { ...Object.fromEntries(denied.headers), ...cors } });
-      if ((await (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(userId).cloudImage(machineId))?.operation?.barrier) {
+      if ((await accountObject(env.FLEET_CATALOG, userId).cloudImage(machineId))?.operation?.barrier) {
         return Response.json(publicError('CLOUD_IMAGE_IN_PROGRESS', 'This cloud machine is checkpointing or recovering'), { status: 503, headers: cors });
       }
       const headers = new Headers(request.headers);
@@ -4090,7 +4073,7 @@ const worker = {
       if (!userId) return Response.json(publicError('INVALID_RECOVERY', 'Root public key is invalid'), { status: 400 });
       const authorized = await credentialVault(env, userId).authorizeRoot(request.headers.get('authorization'), `${url.pathname}${url.search}`);
       if (authorized.status === 'error') return Response.json(authorized, { status: 401 });
-      const account = await accountState(env).get(userId);
+      const account = await accountObject(env.ACCOUNT_STATE, 'account').get(userId);
       if (!account || account.handle !== body.handle.trim().toLowerCase()) {
         return Response.json(publicError('ACCOUNT_NOT_FOUND', 'No account matches this recovery key and handle'), { status: 404 });
       }
@@ -4126,14 +4109,14 @@ const worker = {
         const vault = credentialVault(env, userId);
         const configured = await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: body.vaultKey });
         if (configured.status === 'error') return Response.json(configured, { status: 409 });
-        const settings = (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(userId);
+        const settings = principalObject(env.USER_SETTINGS, userId);
         const current = await settings.get('account-bootstrap');
         if (current.profile.handle !== env.TENANT_ID) {
           const result = await settings.setHandle('account-bootstrap', current.revision, env.TENANT_ID);
           if (result.status === 'conflict') throw new Error('Account settings changed during bootstrap');
         }
         await projectSecrets(env, userId).bootstrap({ userId, vaultKey: body.vaultKey });
-        const storage = (env.USER_STORAGE as DurableObjectNamespace<UserStorageDO>).getByName(userId);
+        const storage = accountObject(env.USER_STORAGE, userId);
         await storage.beginProvisioning({ userId, gitBucketName: env.STORAGE_BUCKET });
         await storage.markReady({ userId, gitBucketName: env.STORAGE_BUCKET });
         await ensureAccountGitSpaceProject(env, userId);
@@ -4161,10 +4144,10 @@ const worker = {
           const current = await withDeviceAuthority(env, (view, now) => view.authorizeRelayGrant(signedGrant, 'space.control', now));
           if (current.status === 'error') return accountAccessResponse(current)!;
         }
-        const accountSettings = await (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(body.userId).get(signedGrant.grant.machineId);
-        if (!accountSettings.profile.handle) return Response.json(publicError('ACCOUNT_UNPROVISIONED', 'Account tenant is not provisioned'), { status: 409 });
-        const relayUrl = relayUrlOf(domainsFromSettings(env), accountSettings.profile.handle);
-        const machine = await (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(body.userId).putMachine({
+        const handle = (await accountObject(env.ACCOUNT_STATE, 'account').get(body.userId))?.handle;
+        if (!handle) return Response.json(publicError('ACCOUNT_UNPROVISIONED', 'Account tenant is not provisioned'), { status: 409 });
+        const relayUrl = relayUrlOf(domainsFromSettings(env), handle);
+        const machine = await accountObject(env.FLEET_CATALOG, body.userId).putMachine({
           id: signedGrant.grant.machineId,
           label: body.label.slice(0, 160),
           state: 'offline',
@@ -4199,7 +4182,7 @@ const worker = {
         if (denied) return denied;
         await releaseMachineAttachments(env, body.userId, body.machineId, 'machine-revoked');
         await vault.removeManagedDevice(body.machineId);
-        const removed = await (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(body.userId).removeMachine(body.machineId);
+        const removed = await accountObject(env.FLEET_CATALOG, body.userId).removeMachine(body.machineId);
         return Response.json({ status: 'ok', value: { machineId: body.machineId, removed } }, { headers: { 'cache-control': 'private, no-store' } });
       } catch (error) {
         return Response.json(publicError('INVALID_MACHINE', error instanceof Error ? error.message : 'Machine revocation failed'), { status: 400 });
@@ -4224,7 +4207,7 @@ const worker = {
           throw new Error('Development account handle is required');
         }
         if (body.userId !== env.ACCOUNT_ID || body.handle !== env.TENANT_ID || body.rootPublicKey !== env.AUTH_PUBLIC_KEY) throw new Error('Development tenant identity does not match');
-        const settings = (env.USER_SETTINGS as DurableObjectNamespace<UserSettingsDO>).getByName(body.userId);
+        const settings = principalObject(env.USER_SETTINGS, body.userId);
         const current = await settings.get('development-bootstrap');
         if (current.profile.handle !== body.handle) {
           const changed = await settings.setHandle('development-bootstrap', current.revision, body.handle);
@@ -4284,7 +4267,7 @@ const worker = {
       }
     }
     // The settings object admits the socket; its signed proof rides in `Sec-WebSocket-Protocol`.
-    if (url.pathname === '/v1/settings/events') return env.USER_SETTINGS.getByName(env.ACCOUNT_ID).fetch(request);
+    if (url.pathname === '/v1/settings/events') return principalObject(env.USER_SETTINGS, env.ACCOUNT_ID).fetch(request);
     if (url.pathname === '/v1/devices/enroll') {
       // Browsers enroll cross-origin from the machine-served app; the invite is
       // the credential, so the route is open to any origin.
@@ -4422,7 +4405,7 @@ const worker = {
             : { operation: body.operation, ...identity.strict().parse(body.payload) };
           if (body.userId !== env.ACCOUNT_ID) throw new Error('LFS account identity mismatch');
           projectStorageRoot(input.projectId);
-          const authority = env.PROJECT_AUTHORITY.getByName(`${body.userId}:${input.projectId}`);
+          const authority = accountObject(env.PROJECT_AUTHORITY, `${body.userId}:${input.projectId}`);
           const project = await authority.getProject();
           if (!project || project.id !== input.projectId || project.lifecycle === 'deleting') throw new Error('LFS project is unavailable');
           const publicationId = `${body.machineId}:${input.publicationId}`;
@@ -4432,7 +4415,7 @@ const worker = {
         }
         if (body.operation.startsWith('storage.migration.')) {
           if (body.userId !== env.ACCOUNT_ID) throw new Error('Storage migration account identity mismatch');
-          const migration = env.STORAGE_MIGRATION.getByName(body.userId);
+          const migration = accountObject(env.STORAGE_MIGRATION, body.userId);
           let value: unknown;
           switch (body.operation) {
             case 'storage.migration.status':
@@ -4506,12 +4489,12 @@ const worker = {
           // the Chrome's fingerprint on a signed-in device.
           z.object({}).strict().parse(body.payload);
           if (body.userId !== env.ACCOUNT_ID) throw new Error('Browser pairing account identity mismatch');
-          const value = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).browserTrust(), body.machineId);
+          const value = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust(), body.machineId);
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation === 'account.issues.list' || body.operation === 'account.issues.resolve') {
           // Read from the account object alone: listing never opens a workspace or project object.
-          const state = env.ACCOUNT_STATE.getByName('account');
+          const state = accountObject(env.ACCOUNT_STATE, 'account');
           const value = body.operation === 'account.issues.list'
             ? await state.listFiledIssues(FiledIssueListInputSchema.parse(body.payload))
             : await state.resolveFiledIssue(FiledIssueResolveInputSchema.parse(body.payload));
@@ -4612,9 +4595,9 @@ const worker = {
             case 'project.environment.runLog': {
               const spaceId = String(body.payload.spaceId ?? '');
               // The workspace object owns the environment and checks the workspace belongs to the project.
-              const space = env.SPACE_AUTHORITY.getByName(`${body.userId}:${spaceId}`);
+              const space = accountObject(env.SPACE_AUTHORITY, `${body.userId}:${spaceId}`);
               const identity = { projectId, workspaceId: spaceId };
-              const projects = (env.USER_PROJECTS as DurableObjectNamespace<UserProjectIndexDO>).getByName(body.userId);
+              const projects = accountObject(env.USER_PROJECTS, body.userId);
               if (body.operation === 'project.environment.runLog') {
                 value = await space.getLifecycleRunLog(identity, String(body.payload.runId ?? ''), Number(body.payload.offset ?? 0));
                 break;
@@ -4624,7 +4607,7 @@ const worker = {
               else {
                 const input = LifecycleMutationSchema.parse(body.payload.input);
                 const machine = input.op === 'claim'
-                  ? await (env.FLEET_CATALOG as DurableObjectNamespace<FleetCatalogDO>).getByName(body.userId).getMachine(body.machineId)
+                  ? await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId)
                   : null;
                 const attachment = input.op === 'claim' && input.attachment
                   ? (await space.runtimeAttachmentRecords(identity)).find(item => item.attachmentId === input.attachment?.attachmentId && item.generation === input.attachment.generation && item.workspaceId === spaceId)
@@ -4671,7 +4654,7 @@ const worker = {
               if (input.machineId !== body.machineId || !input.hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID)) || ingress.protocol !== 'http:' || ingress.hostname !== '127.0.0.1' || Number(ingress.port) !== input.port || ingress.pathname !== '/' || ingress.search || ingress.username || ingress.password) throw new Error('Invalid tenant service route');
               const workspace = (await authority.listWorkspaces()).find(item => item.id === input.workspaceId);
               if (!workspace) throw new Error('Service workspace does not belong to this project');
-              const machineLabel = (await env.FLEET_CATALOG.getByName(body.userId).getMachine(body.machineId))?.label ?? body.machineId;
+              const machineLabel = (await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId))?.label ?? body.machineId;
               const route = { ...input, updatedAt: new Date().toISOString() };
               const registry = env.HOSTED_ROUTES.getByName(route.hostname);
               const leased = body.operation === 'project.routes.pin'
@@ -4704,7 +4687,7 @@ const worker = {
               const input = HostedIngressRegistrationSchema.parse(body.payload);
               if (input.projectId !== projectId) throw new Error('Signed caller registration names another project');
               if (!(await authority.listWorkspaces()).some(item => item.id === input.workspaceId && item.archivedAt === null)) throw new Error('Signed callers are registered only on an active workspace of this project');
-              const state = await env.SPACE_AUTHORITY.getByName(`${body.userId}:${input.workspaceId}`).getLifecycleState({ projectId, workspaceId: input.workspaceId });
+              const state = await accountObject(env.SPACE_AUTHORITY, `${body.userId}:${input.workspaceId}`).getLifecycleState({ projectId, workspaceId: input.workspaceId });
               const run = state.runs.find(item => item.id === input.runId);
               if (!run || run.machineId !== body.machineId || run.status !== 'running' || (run.phase !== 'cloud/provision' && run.phase !== 'workspace/materialize')) throw new Error('Signed callers are registered only by this machine\'s running provision or materialize run');
               const approved = await executionHash({ kind: 'ingress', command: input.ingress });

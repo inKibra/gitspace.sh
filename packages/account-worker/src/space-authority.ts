@@ -1,3 +1,4 @@
+import { accountObject, principalObject } from './account-objects.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
@@ -248,7 +249,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   private async metadata(identity: RuntimeIdentity): Promise<WorkspaceMetadata> {
     const stored = readWorkspaceMetadata(this.ctx.storage);
     if (stored) return stored;
-    this.seeding ??= this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${identity.projectId}`).workspaceSeed(identity.workspaceId).then(seed => {
+    this.seeding ??= accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`).workspaceSeed(identity.workspaceId).then(seed => {
       if (!seed || seed.project.id !== identity.projectId) throw new Error('Runtime project is unavailable');
       if (!seed.workspace || seed.workspace.projectId !== seed.project.id) throw new Error('Workspace does not belong to the requested project');
       // A creation seed may have landed while this read was in flight; adoption keeps whichever is newer.
@@ -378,7 +379,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   private async machineLabel(machineId: string): Promise<string> {
-    return (await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId;
+    return (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId;
   }
 
   /** Machine removal fan-out: the machine's attachments here are detached before its credentials go. */
@@ -389,13 +390,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     runtime.attachments.remove(RuntimeMachineIdSchema.parse(machineId));
     runtime.publish();
     await this.publishMachineAssignments();
-    await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).detachMachineWorkspace(machineId, identity.workspaceId);
+    await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).detachMachineWorkspace(machineId, identity.workspaceId);
     return runtime.attachments.list().filter(item => item.machineId === machineId);
   }
 
   /** Detached machines leave the fleet's machine index and are told to fetch their assignments. */
   private async releaseMachines(workspace: { projectId: string; workspaceId: string }, machineIds: readonly string[]): Promise<void> {
-    const fleet = this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID);
+    const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
     for (const machineId of machineIds) await fleet.detachMachineWorkspace(machineId, workspace.workspaceId);
     await notifyMachines(this.env, machineIds, ['assignments'], workspace);
   }
@@ -541,7 +542,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const started = Date.now();
     const step = (name: string) => console.log(JSON.stringify({ event: 'base_branch_step', projectId, branch, step: name, ms: Date.now() - started }));
     step('start');
-    const authority = this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`);
+    const authority = accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`);
     const project = await authority.getProject();
     if (!project) throw new Error('Project is unavailable');
     const code = new ArtifactsCodeStore(this.env.ARTIFACTS);
@@ -555,7 +556,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       // A base workspace with no committed checkout yet has nothing to move; its project repository may not exist yet.
       const committed = (await readCurrentCheckpoint(this.ctx.storage))?.headCommit;
       const tip = committed ? await code.resolveRef(source, `refs/heads/${branch}`) : null;
-      if (!committed || tip === null || await baseCheckoutHolds(code, repositories, committed, tip)) return this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).put(project);
+      if (!committed || tip === null || await baseCheckoutHolds(code, repositories, committed, tip)) return accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(project);
     } else if (project.revision !== expectedRevision) throw new Error(`Project revision conflict: expected ${expectedRevision}, actual ${project.revision}`);
     // Cloud-only (the GitSpace project before any machine opens it) is as live as active: its base workspace is in the cloud.
     if (project.lifecycle !== 'active' && project.lifecycle !== 'cloud-only') throw new Error(`Project must be active to change its base branch; it is ${project.lifecycle}`);
@@ -607,7 +608,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         const latest = await authority.getProject();
         if (!latest || (latest.baseBranch !== project.baseBranch && latest.baseBranch !== branch)) throw new Error('Project base branch changed during checkout publication');
         const updated = latest.baseBranch === branch ? latest : await authority.setBaseBranch(latest.revision, branch, head);
-        return this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).put(updated);
+        return accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(updated);
       },
     });
     // The base branch is this workspace's branch: take the definition the project just recorded.
@@ -780,7 +781,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     }
     // Unindexed while the attachments still exist, so an interrupted erase unindexes them again.
     const attached = await this.runtimeAttachedMachines();
-    const fleet = this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID);
+    const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
     for (const machineId of attached) await fleet.detachMachineWorkspace(machineId, tombstone.workspaceId);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -808,7 +809,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** The project records a lifecycle this workspace has already applied to itself; `write` runs the local adoption. */
   private async recordLifecycle(applied: WorkspaceMetadata, lifecycle: WorkspaceLifecycle, write: <T>(work: () => T) => T = work => work()): Promise<CloudWorkspaceDefinition> {
-    const result = await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${applied.projectId}`).commitWorkspaceLifecycle(applied.workspaceId, lifecycle);
+    const result = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${applied.projectId}`).commitWorkspaceLifecycle(applied.workspaceId, lifecycle);
     // An RPC result holds its call's resources until disposed: this keeps a plain copy and frees them now, so the
     // caller never receives a result it would have to dispose.
     const recorded = structuredClone(result);
@@ -887,7 +888,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const identity = RuntimeIdentitySchema.parse(raw);
     const current = authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
     if (current.projectLifecycle === 'archived') throw new Error('Cannot write workspace for archived project');
-    const project = this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${identity.projectId}`);
+    const project = accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`);
     if (current.phase !== phase) {
       const stack = await project.workspaceStackPhases(identity.workspaceId);
       if (expected !== undefined && current.phase !== expected) throw new Error(`${stack.workspace.name} is in ${PHASE_LABEL[current.phase ?? 'plan']} now, not ${PHASE_LABEL[expected]}; nothing was changed`);
@@ -950,7 +951,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   private async environmentReady(raw: unknown) {
     const identity = RuntimeIdentitySchema.parse(raw);
     await this.runtimeAccess(identity, false);
-    const project = this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${identity.projectId}`);
+    const project = accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`);
     if (!this.environment.present()) {
       this.environmentImport ??= (async () => {
         await this.environment.import(identity.projectId, identity.workspaceId, await project.exportEnvironment(identity.workspaceId), after => project.exportEnvironmentLogs(identity.workspaceId, after));
@@ -1033,12 +1034,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ].join('\n\n');
     try {
       const spaceId = identity.workspaceId;
-      const entry = await this.env.SPACE_CONTEXT.getByName(JSON.stringify([this.env.ACCOUNT_ID, identity.projectId, spaceId])).appendJournalEntry({
+      const entry = await accountObject(this.env.SPACE_CONTEXT, JSON.stringify([this.env.ACCOUNT_ID, identity.projectId, spaceId])).appendJournalEntry({
         projectId: identity.projectId, spaceId, id: `cloud-destroy:${crypto.randomUUID()}`, kind: 'narrative', phase: 'cloud/destroy',
         title: succeeded ? 'Deleted this workspace\'s cloud resources' : `cloud/destroy ${run.status}; recorded resources may remain`,
         body, outcome: succeeded ? 'Deleted' : run.failure?.message ?? run.status, decisions: [], evidence: [], createdBy: 'environment',
       });
-      await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${identity.projectId}`).appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId } });
+      await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`).appendEvent({ scope: 'workspace', entity: 'journal', entityId: entry.id, revision: entry.sequence, operation: 'append', payload: { spaceId } });
     } catch (error) {
       console.error(JSON.stringify({ event: 'cloud_destroy_journal_failed', workspaceId: identity.workspaceId, runId: run.id, message: error instanceof Error ? error.message : String(error) }));
     }
@@ -1100,9 +1101,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (!actor.canApprove) throw new Error('Human approval capability required');
       const decision = RuntimeApprovalAnswerSchema.safeParse(input.answer);
       if (!decision.success) throw new Error('An approval answer is { approved, note }');
-      const { profile } = await this.env.USER_SETTINGS.getByName(this.env.ACCOUNT_ID).get(actor.deviceId);
+      const { profile } = await principalObject(this.env.USER_SETTINGS, this.env.ACCOUNT_ID).get(actor.deviceId);
       const text = await settleProjectAnswers({ questionId: asked.id, card: asked.tool.args, decision: decision.data, person: profile.displayName.trim() || profile.handle || 'the user',
-        deliver: (workspaceId, answer) => this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspaceId}`).projectAnswer({ projectId: input.projectId, workspaceId }, answer) });
+        deliver: (workspaceId, answer) => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).projectAnswer({ projectId: input.projectId, workspaceId }, answer) });
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, text);
     }
     const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person });
@@ -1112,7 +1113,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const machineId = z.object({ machine: RuntimeMachineIdSchema }).parse(question.tool.args).machine;
     const { attachment } = await this.runtimeCacheAttachmentRequest({ projectId: input.projectId, workspaceId: input.workspaceId, machineId });
     if (!isAttachmentReady(attachment)) {
-      const label = (await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId;
+      const label = (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId;
       runtime.noticeWhenReady({ attachmentId: attachment.attachmentId, generation: attachment.generation, conversationId: question.conversationId, label });
     }
     return result;
@@ -1137,7 +1138,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * published through the workspace's own machine where missing (`ensureGuideCommits`). */
   async runtimeEnsureGuideCommits(raw: unknown, commits: { baseCommit: string; headCommit: string }): Promise<void> {
     const identity = RuntimeIdentitySchema.parse(raw);
-    const fleet = this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID);
+    const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
     await ensureGuideCommits({
       runtime: () => this.getRuntime(identity), code: new ArtifactsCodeStore(this.env.ARTIFACTS), identity, ...commits,
       machineLabel: async machineId => (await fleet.getMachine(machineId))?.label ?? machineId,
@@ -1156,7 +1157,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative() }).parse(raw);
     const runtime = await this.getRuntime(input);
     if (!runtime.attachments.list().some(item => item.machineId === input.machineId && item.attachmentId === input.attachmentId && item.generation === input.generation && item.state !== 'detached')) throw new Error('Browser authority requires active owned assignment');
-    const { algorithm, publicKey } = await this.env.ACCOUNT_STATE.getByName(this.env.ACCOUNT_ID).browserTrust();
+    const { algorithm, publicKey } = await accountObject(this.env.ACCOUNT_STATE, this.env.ACCOUNT_ID).browserTrust();
     return { algorithm, publicKey };
   }
 
@@ -1215,17 +1216,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       ...stores, ...this.sourceServices(),
       // The worker authenticated this machine's request; only fleet membership is checked here.
       authorizeMachine: async machineId => {
-        const machine = await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).getMachine(machineId);
+        const machine = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId);
         if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
       },
-      capabilities: async machineId => machineCapabilities((await this.env.TENANT_RELEASES.getByName(this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null),
+      capabilities: async machineId => machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[machineId] ?? null),
     });
   }
 
   private sourceServices(): CheckoutSourceServices {
     return {
       code: new ArtifactsCodeStore(this.env.ARTIFACTS),
-      origin: async projectId => (await this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${projectId}`).getProject())?.repositoryReference ?? null,
+      origin: async projectId => (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getProject())?.repositoryReference ?? null,
       sourceFacts: {
         read: async () => CheckoutSourceFactsSchema.nullable().catch(null).parse(await this.ctx.storage.get('assignment.source') ?? null),
         write: facts => this.ctx.storage.put('assignment.source', facts),
@@ -1274,7 +1275,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await this.ctx.storage.put('assignments.revision', revision);
     // Without its source the workspace is written unavailable: the machine keeps its checkout instead of reading the
     // checkpoint this write would have replaced.
-    await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).putMachineAssignments(identity, revision, Object.fromEntries(machineIds.map(machineId => [
+    await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).putMachineAssignments(identity, revision, Object.fromEntries(machineIds.map(machineId => [
       machineId, sourceFailure ? null : { attachments: live.filter(row => row.attachment.machineId === machineId), source, checkpoint },
     ])));
     if (sourceFailure) throw sourceFailure.error;
@@ -1286,10 +1287,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeCacheAttachmentRequestInputSchema.parse(raw);
     const workspace = await this.runtimeAccess(input, true);
     // Indexed before the attachment exists, so a machine-wide assignment read never misses it.
-    const { connected } = await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).attachMachineWorkspace(input.machineId, { projectId: input.projectId, workspaceId: input.workspaceId });
+    const { connected } = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).attachMachineWorkspace(input.machineId, { projectId: input.projectId, workspaceId: input.workspaceId });
     const runtime = await this.getRuntime(input);
     await runtime.cloudFiles.initializeSnapshot();
-    const platform = (await this.env.TENANT_RELEASES.getByName(this.env.ACCOUNT_ID).machinePlatforms())[input.machineId] ?? null;
+    const platform = (await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machinePlatforms())[input.machineId] ?? null;
     const result = await runtime.attachments.requestCache({ ...input, checkout: { kind: 'shared', branch: workspace.branch }, capabilities: machineCapabilities(platform) }, connected);
     runtime.publish();
     // Written before the machine is told, so its machine-wide read finds the new attachment.
@@ -1327,8 +1328,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       if (runtime.projectId !== identity.projectId || runtime.workspaceId !== identity.workspaceId) throw new Error('Runtime actor identity mismatch');
       authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
       const attachments = new AttachmentStore(this.ctx.storage, {
-        seal: (secret, scope) => this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
-        open: (ciphertext, scope) => this.env.CREDENTIALS.getByName(this.env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
+        seal: (secret, scope) => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).sealRuntimeGrant(secret, scope),
+        open: (ciphertext, scope) => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openRuntimeGrant(ciphertext, scope),
         dispatch: dispatch => dispatchRuntimeAttachment(this.env, dispatch),
       });
       result = await this.attachmentControllerOver({ attachments, snapshot: async () => checkpoint }).assignments(input);
@@ -1351,7 +1352,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeHeartbeat(raw: unknown) {
     const input = RuntimeHeartbeatInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
-    const machine = input.browserCapabilities ? await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).getMachine(input.machineId) : undefined;
+    const machine = input.browserCapabilities ? await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(input.machineId) : undefined;
     if (input.browserCapabilities && (machine?.kind !== 'physical' || machine.desiredState === 'removed')) input.browserCapabilities = [];
     // A report that only moves timestamps changes nothing anyone sees: no snapshot rebuild.
     const visible = (value: unknown) => JSON.stringify(value, (key, field: unknown) => key.endsWith('At') ? undefined : field);
@@ -1395,7 +1396,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const attachment = runtime.attachments.detach(input);
     runtime.publish();
     await this.publishMachineAssignments();
-    await this.env.FLEET_CATALOG.getByName(this.env.ACCOUNT_ID).detachMachineWorkspace(input.machineId, input.workspaceId);
+    await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).detachMachineWorkspace(input.machineId, input.workspaceId);
     return { attachment };
   }
 
@@ -1490,7 +1491,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     for (const row of this.ctx.storage.sql.exec<{ snapshot_id: string; inventory: string; attempts: number }>('SELECT snapshot_id,inventory,attempts FROM portable_lfs_outbox WHERE attempts<?', PORTABLE_LFS_MAX_ATTEMPTS).toArray()) {
       try {
         const retained = PortableLfsRetentionSchema.parse(JSON.parse(row.inventory));
-        const project = this.env.PROJECT_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${state.projectId}`);
+        const project = accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${state.projectId}`);
         await project.lfsRetain(retained);
         if (retained.publicationId) await project.lfsReleasePublication(retained.publicationId);
         this.ctx.storage.sql.exec('DELETE FROM portable_lfs_outbox WHERE snapshot_id=? AND inventory=?', row.snapshot_id, row.inventory);

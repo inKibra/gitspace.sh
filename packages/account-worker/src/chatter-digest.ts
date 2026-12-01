@@ -1,3 +1,4 @@
+import { accountObject } from './account-objects.js';
 import { CHATTER_MAX_PICKS, CHATTER_PROJECT_STRIP, defaultChatterLevel, type ChatterAuthor, type ChatterHeard, type ChatterKind, type ChatterLeft, type ChatterLevel } from '@gitspace/protocol/chatter-contract';
 import type { RuntimeDecideArgumentsSchema } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
@@ -256,7 +257,7 @@ export async function projectDecider(env: Env, projectId: string): Promise<Diges
   const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }] = await Promise.all([
     import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'),
   ]);
-  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { profile } = await vault.resolveCloudInference(projectId);
   const held = new Map<string, { credentialId: string }>();
   const pins = { read: async (provider: string) => held.get(provider) ?? null, write: async (provider: string, pin: { credentialId: string }) => { held.set(provider, pin); } };
