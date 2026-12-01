@@ -2,7 +2,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant, type ControlOperation } from '@gitspace/protocol';
 import { RuntimeAttachInputSchema, RuntimeAttachmentReadyInputSchema } from '@gitspace/protocol-runtime';
-import { ArtifactsCodeStore, AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsRepositoryOf, type AttachmentServices } from '@gitspace/runtime-workspace-do';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { GitHubAppDO } from '../src/github-app.js';
@@ -41,7 +42,7 @@ async function attach(machineId: string, generation: number) {
   });
 }
 
-async function fixture(capabilities: Array<'storage.access' | 'space.control'>, repositoryReference: string | null = null, attached = true) {
+async function fixture(capabilities: Array<'storage.access' | 'space.control'>, repositoryReference: string | null = null, attached = true, repositories?: WorkspaceRepository[]) {
   const userId = env.ACCOUNT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
   await vault.bootstrap({ userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(tenantRootPrivateKey)), vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(19)) });
@@ -55,7 +56,7 @@ async function fixture(capabilities: Array<'storage.access' | 'space.control'>, 
   const project = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
   const created = await project.bootstrap({ id: projectId, name: 'Repository authorization', repositoryReference, baseBranch: 'main', createdBy: 'assigned' });
   await project.setProjectLifecycle(created.revision, 'active');
-  const workspace = { id: workspaceId, projectId, kind: 'worktree' as const, name: 'Repository', branch: 'main', phase: null, sourceKind: 'branch' as const, sourceRef: 'main', sourceCommit: null, lifecycle: 'active' as const, goalId: null, expectedRevision: 0 };
+  const workspace = { id: workspaceId, projectId, kind: 'worktree' as const, name: 'Repository', branch: 'main', phase: null, sourceKind: 'branch' as const, sourceRef: 'main', sourceCommit: null, lifecycle: 'active' as const, goalId: null, expectedRevision: 0, ...repositories ? { repositories } : {} };
   await project.putWorkspace(workspace);
   const authority = env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`);
   if (attached) await attach('assigned', 1);
@@ -136,6 +137,28 @@ describe('signed repository credential authority', () => {
     expect(read.status, await read.text()).toBe(200);
     const write = await f.request({ ...binding, scope: 'write' }, 'unassigned');
     expect(write.status, await write.text()).toBe(200);
+  });
+
+  it('leases an extra repository only to a request naming its workspace, and never parses a workspace name further', async () => {
+    const list = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }];
+    const f = await fixture(['storage.access'], null, true, list);
+    const extra = artifactsRepositoryOf(list, workspaceId, 'lib');
+    const unnamed = await f.request({ workspaceId: undefined, generation: undefined, repository: extra });
+    expect(unnamed.status).toBe(400);
+    expect(JSON.stringify(await unnamed.json())).toContain('a lease of any other repository names its workspace');
+    const named = await f.request({ repository: extra });
+    expect({ status: named.status, body: await named.json() }).toEqual({ status: 200, body: { status: 'ok', value: lease } });
+    expect(ArtifactsCodeStore.prototype.credentials).toHaveBeenLastCalledWith(extra, 'read');
+    // The first repository's name still names its workspace.
+    expect((await f.request({ workspaceId: undefined, generation: undefined, repository: `workspace-${workspaceId}` })).status).toBe(200);
+    expect(ArtifactsCodeStore.prototype.credentials).toHaveBeenLastCalledWith(`workspace-${workspaceId}`, 'read');
+    // `workspace-<id>-<repo>` is the name of workspace `<id>-<repo>`, never of a repository `<repo>`.
+    expect((await f.request({ workspaceId: undefined, generation: undefined, repository: `workspace-${workspaceId}-lib` })).status).toBe(400);
+    expect((await f.request({ repository: `workspace-${workspaceId}-lib` })).status).toBe(400);
+    // A missing extra repository is not created from the project.
+    vi.mocked(ArtifactsCodeStore.prototype.credentials).mockRejectedValueOnce(Object.assign(new Error('Repository not found'), { name: 'ArtifactsError', code: 'NOT_FOUND' }));
+    expect((await f.request({ repository: extra })).status).toBe(400);
+    expect(ArtifactsCodeStore.prototype.forkWorkspace).not.toHaveBeenCalled();
   });
 
   it('lets any machine of the account write the project repository only while it waits for a machine to copy it in', async () => {

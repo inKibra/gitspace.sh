@@ -1,7 +1,7 @@
 import { RuntimeAssignmentSchema, RuntimeAttachmentReadyInputSchema, RuntimeAssignmentsInputSchema, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import type { RuntimeAttachment, RuntimeSnapshotCommitInput } from '@gitspace/protocol-runtime';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import type { AttachmentStore, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { artifactsWorkspaceRepository, type AttachmentStore, type ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 
 export const CheckoutSourceFactsSchema = z.object({ commit: z.string(), remote: z.string(), requiresFiltersOrSubmodules: z.boolean() });
@@ -63,9 +63,9 @@ async function requiresFiltersOrSubmodules(code: ArtifactsCodeStore, repository:
   return false;
 }
 
-/** Where a machine's checkout of the workspace's checkpoint comes from. */
+/** Where a machine's checkout of the workspace's checkpoint comes from: the first repository's Artifacts repository. */
 export async function checkoutSource(services: CheckoutSourceServices, identity: Pick<RuntimeAttachment, 'projectId' | 'workspaceId'>, checkpoint: RuntimeSnapshotCommitInput['checkpoint']) {
-  const repository = `workspace-${identity.workspaceId}`;
+  const repository = artifactsWorkspaceRepository(identity.workspaceId);
   let facts = await services.sourceFacts.read();
   if (facts?.commit !== checkpoint.worktreeCommit) {
     const [info, filtered] = await Promise.all([services.code.info(repository), requiresFiltersOrSubmodules(services.code, repository, checkpoint.worktreeCommit)]);

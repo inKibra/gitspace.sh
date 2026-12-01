@@ -7,7 +7,8 @@ import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, Runti
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeAttachmentLeaseSchema, RuntimeGitHubTokenInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { githubRepositoryOf, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
-import { ArtifactsCodeStore, ArtifactsNotFoundSchema, artifactsProjectRepository, artifactsWorkspaceRepository } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, ArtifactsNotFoundSchema, artifactsProjectRepository, artifactsRepositoryOf } from '@gitspace/runtime-workspace-do';
+import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
@@ -140,11 +141,15 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
   if (operation === 'runtime.repository.credentials') {
     const input = RuntimeRepositoryCredentialsInputSchema.parse(payload);
     if (input.repository?.startsWith('project-')) return projectRepositoryCredentials(env, userId, machine, input);
+    // Only `workspace-<id>` names its workspace (the schema refuses any other name without `workspaceId`); an extra
+    // repository's `repo-` name is never parsed, only matched against the names of the named workspace's repositories.
     const workspaceId = input.workspaceId ?? (input.repository?.startsWith('workspace-') ? input.repository.slice('workspace-'.length) : undefined);
     const identity = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId });
-    const repository = artifactsWorkspaceRepository(identity.workspaceId);
-    if (input.repository !== undefined && input.repository !== repository) throw new Error('Repository does not belong to the requested workspace');
     const access = await requireWorkspaceAccess(env, userId, identity, input.scope === 'write');
+    const list = workspaceRepositories(access.workspace);
+    const repo = input.repository === undefined ? list[0] : list.find(entry => artifactsRepositoryOf(list, identity.workspaceId, entry.repoId) === input.repository);
+    if (!repo) throw new Error('Repository does not belong to the requested workspace');
+    const repository = artifactsRepositoryOf(list, identity.workspaceId, repo.repoId);
     if (input.attachmentId !== undefined) {
       const attachments = await access.authority.runtimeAttachmentRecords(identity);
       const attachment = attachments.find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
@@ -157,11 +162,12 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
         && (input.generation === undefined || item.generation === input.generation))) throw new Error('Repository lease requires current checkout ownership');
     }
-    // The workspace repository exists after its first lease: only a missing one is created (forking the project, which
-    // may import the origin and asks the GitHub App whether it covers it). Machines lease it on every sync.
+    // The first repository exists after its first lease: only a missing one is created (forking the project, which
+    // may import the origin and asks the GitHub App whether it covers it). Machines lease it on every sync. An extra
+    // repository is never created here.
     const code = new ArtifactsCodeStore(env.ARTIFACTS);
     return code.credentials(repository, input.scope).catch(async (error: unknown) => {
-      if (!ArtifactsNotFoundSchema.safeParse(error).success) throw error;
+      if (repo !== list[0] || !ArtifactsNotFoundSchema.safeParse(error).success) throw error;
       await ensureRuntimeCodeRepository(env, userId, identity);
       return code.credentials(repository, input.scope);
     });

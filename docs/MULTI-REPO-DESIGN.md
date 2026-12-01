@@ -80,6 +80,19 @@ row**, then read that commit from the repository's Artifacts ref.
 Storage stays on Artifacts. Swapping in GitSpace's own git object store is not part of this design; another project of
 ours already has one.
 
+**Repository names** (decided 2026-11-30, `artifactsRepositoryOf` in `runtime-workspace-do/src/artifacts.ts`):
+
+- A workspace's **first repository** keeps `workspace-<workspaceId>`. Nothing is renamed or migrated.
+- **Every other repository** is `repo-<digest>`: the first 32 hex digits (128 bits) of the SHA-256 of the JSON pair
+  `[workspaceId, repoId]`, 37 characters in all. Artifacts names are letters, digits, `.`, `_` and `-`, starting with a
+  letter or digit; its limits give namespace names 2–63 characters and no separate bound for repository names, so the
+  name stays within 63.
+- **A name carries no identity.** Only `workspace-<id>` and `project-<id>` are read by prefix. A request about any other
+  repository names its workspace (`runtime.repository.credentials` takes `workspaceId`), and the account finds the
+  repository by matching the name against the workspace's list; a `repo-` name without a workspace is refused. A
+  `workspace-` name is never split into a workspace and a repository, so `workspace-a-b` is always workspace `a-b`.
+- The cloud checks out only the first repository until the state row (section 3) holds a checkpoint per repository.
+
 ## 10. Copying through a machine (built, for reference)
 
 A project the cloud can't read (no GitHub App) is read through a **bridge** machine attached to its base workspace:

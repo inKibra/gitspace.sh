@@ -5,7 +5,7 @@ import { collectBytes, GitLfsSnapshotSchema, parseGitLfsPointer, sameGitLfsSnaps
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AttachmentStore } from './attachments.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository } from './artifacts.js';
+import { ArtifactsCodeStore, artifactsRepositoryOf, artifactsWorkspaceRepository } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
 import { locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -50,11 +50,11 @@ export interface CloudRepositories {
   list: readonly WorkspaceRepository[];
   checkout(repo: WorkspaceRepository, workspace: Checkpoint): CloudCheckout;
 }
-/** The cloud holds one checkpoint per workspace, in `workspace-<id>`: it is the first repository's checkout, and no other
- * repository has one. Returns the Artifacts repository holding `repo`'s commits. */
+/** The cloud holds one checkpoint per workspace, in the first repository's Artifacts repository (`artifactsRepositoryOf`):
+ * no other repository has a cloud checkout. Returns the Artifacts repository holding `repo`'s commits. */
 export function cloudRepositoryOf(list: readonly WorkspaceRepository[], workspaceId: string, repo: WorkspaceRepository): string {
   if (repo !== list[0]) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
-  return artifactsWorkspaceRepository(workspaceId);
+  return artifactsRepositoryOf(list, workspaceId, repo.repoId);
 }
 /** Each repository's checkout: the workspace's checkpoint, in the repository `cloudRepositoryOf` names. */
 export function cloudCheckoutOf(list: readonly WorkspaceRepository[], workspaceId: string): CloudRepositories['checkout'] {

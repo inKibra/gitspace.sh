@@ -5,6 +5,9 @@ import { ARTIFACTS_COPY_DEPTH, ArtifactsSnapshotError, copyNegotiation, deleteRe
 import { changedSnapshotEntries, planSnapshotMerge, snapshotEntries } from './artifacts-merge.js';
 import type { RuntimeGitCheckpoint } from './artifacts-snapshot.js';
 export { ArtifactsSnapshotError, type RuntimeGitCheckpoint, type SnapshotMutation, type WriteSnapshotInput } from './artifacts-snapshot.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 
 /** How an origin is read: null for a public origin read without credentials, or the credentials of a covered one,
  * requested only once the origin is actually contacted (issuing them costs a request of their own). */
@@ -90,6 +93,17 @@ export function artifactsProjectRepository(projectId: string): string {
 }
 export function artifactsWorkspaceRepository(workspaceId: string): string {
   return repositorySchema.parse(`workspace-${workspaceId}`);
+}
+/** Hex digits of an extra repository's name: a 128-bit SHA-256 prefix. `repo-` and 32 digits make 37 characters,
+ * within the 63 Artifacts allows a namespace name (its documented limits give no separate bound for repository names). */
+const EXTRA_REPOSITORY_DIGITS = 32;
+/** The Artifacts repository holding one of a workspace's repositories: `workspace-<workspaceId>` for the list's first,
+ * `repo-<digest>` for any other, the digest of the JSON pair `[workspaceId, repoId]`. The name carries no identity:
+ * nothing parses a `repo-` name, and a request about one names its workspace. */
+export function artifactsRepositoryOf(list: readonly WorkspaceRepository[], workspaceId: string, repoId: string): string {
+  if (!list.some(repo => repo.repoId === repoId)) throw new Error(`${repoId} names no repository of the workspace`);
+  if (list[0]?.repoId === repoId) return artifactsWorkspaceRepository(workspaceId);
+  return `repo-${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([workspaceId, repoId])))).slice(0, EXTRA_REPOSITORY_DIGITS)}`;
 }
 
 export type ProjectImportRequiresMachineReason = 'private' | 'too-large' | 'pending';

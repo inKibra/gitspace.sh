@@ -8,12 +8,16 @@ export const RuntimeHeartbeatInputSchema = RuntimeAttachmentLeaseSchema.extend({
 export type RuntimeHeartbeatInput = z.infer<typeof RuntimeHeartbeatInputSchema>;
 export const RuntimeDetachInputSchema = RuntimeAttachmentLeaseSchema;
 /** `repository` is a workspace repository or `project-<projectId>`, which only the open base space
- * holder may lease, to seed the imported base branch; never with workspace or attachment identity. */
+ * holder may lease, to seed the imported base branch; never with workspace or attachment identity. Only the names
+ * `workspace-<workspaceId>` and `project-<projectId>` say whose they are: any other (an extra repository's
+ * `repo-<digest>`) is leased only with its `workspaceId`. */
 export const RuntimeRepositoryCredentialsInputSchema = z.object({
   projectId: RuntimeProjectIdSchema, workspaceId: RuntimeWorkspaceIdSchema.optional(), repository: z.string().min(1).optional(),
   machineId: RuntimeMachineIdSchema.optional(), attachmentId: z.string().min(1).optional(), generation: z.number().int().nonnegative().optional(),
   scope: z.enum(['read', 'write']),
 }).refine(input => input.workspaceId !== undefined || input.repository !== undefined, 'Repository identity is required')
+  .refine(input => input.workspaceId !== undefined || input.repository === undefined || input.repository.startsWith('workspace-') || input.repository.startsWith('project-'),
+    'Only a workspace-<id> or project-<id> repository name says whose it is: a lease of any other repository names its workspace')
   .refine(input => !input.repository?.startsWith('project-')
     || (input.repository === `project-${input.projectId}` && input.workspaceId === undefined && input.attachmentId === undefined), 'A project repository lease names only its own project');
 export type RuntimeRepositoryCredentialsInput = z.infer<typeof RuntimeRepositoryCredentialsInputSchema>;
