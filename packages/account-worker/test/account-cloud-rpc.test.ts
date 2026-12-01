@@ -2952,6 +2952,30 @@ describe('team management', () => {
       expect(await value(lead, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' })).toEqual({ deleted: true });
       expect(await value(engineer, 'secrets.personal.list', {})).toEqual([]);
     });
+
+    it('lets a Lead set an ask’s rule with a step-up naming the ask, not an Engineer; a holder’s narrowing the new rule doesn’t bound is dropped', async () => {
+      const { projectId, lead, engineer } = await secretsProject();
+      const from = new Date().toISOString();
+      await value(lead, 'secrets.asks.set', { projectId, name: 'GITHUB_PASSWORD', description: 'Your GitHub password' });
+      const bound = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
+      for (const [holder, narrowed] of [[engineer, { ...bound, delivery: { kind: 'shell', minutes: 10 } }], [lead, { ...bound, delivery: { kind: 'scripts' } }]] as const) {
+        await value(holder, 'secrets.personal.set', { projectId, name: 'GITHUB_PASSWORD', value: 'holder-value' });
+        await value(holder, 'secrets.personal.rule.set', { projectId, name: 'GITHUB_PASSWORD', rule: narrowed });
+      }
+      const autofill = { ...bound, delivery: { kind: 'autofill', origins: ['github.com'] } };
+      const change = { projectId, name: 'GITHUB_PASSWORD', rule: autofill };
+      expect(await call(engineer, 'secrets.asks.rule.set', change)).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Engineer) can't edit secret rules` } }) });
+      expect((await call(lead, 'secrets.asks.rule.set', change)).text).toContain('use your recovery key, to confirm this');
+      // A step-up for a project secret of the same name confirms nothing here.
+      expect((await call(lead, 'secrets.asks.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'GITHUB_PASSWORD']))).text).toContain('issued for another action');
+      expect((await call(lead, 'secrets.asks.rule.set', { ...change, rule: { ...autofill, shellForbidden: true } }, await stepUp(lead, 'secret.rule.set', ['ask', projectId, 'GITHUB_PASSWORD']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
+      expect(await value(lead, 'secrets.asks.rule.set', change, await stepUp(lead, 'secret.rule.set', ['ask', projectId, 'GITHUB_PASSWORD']))).toMatchObject({ ask: { name: 'GITHUB_PASSWORD', rule: autofill, updatedBy: lead.principalId }, cleared: 1 });
+      expect(await value(engineer, 'secrets.asks.list', { projectId })).toMatchObject([{ name: 'GITHUB_PASSWORD', rule: autofill }]);
+      // The Engineer's shell narrowing would widen an autofill rule, so their value reads the ask's; the Lead's scripts-only stays.
+      expect(await value(engineer, 'secrets.personal.list', {})).toMatchObject([{ name: 'GITHUB_PASSWORD', bound: autofill, narrowed: null }]);
+      expect(await value(lead, 'secrets.personal.list', {})).toMatchObject([{ name: 'GITHUB_PASSWORD', bound: autofill, narrowed: { delivery: { kind: 'scripts' } } }]);
+      expect(await ruleRows(from)).toEqual([[lead.principalId, projectId, 'GITHUB_PASSWORD', 'root']]);
+    });
   });
 
   describe('step-up on every surface', () => {
@@ -3356,8 +3380,10 @@ describe('driving needs the handle', () => {
     await actAs(fixture.deviceId, person.principalId, 'member');
     return { ...fixture, principalId: person.principalId };
   }
+  // The Worker is called directly, as elsewhere in this file: late in this file each `SELF.fetch` spent about 160 ms in
+  // the test harness before reaching the Worker, which put a test of 20 calls past its time limit.
   const call = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => {
-    const response = await SELF.fetch(fixture.request(single(path, input)));
+    const response = await worker.fetch(fixture.request(single(path, input)), env);
     return { status: response.status, text: await response.text() };
   };
   const unheld = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'HANDLE_NOT_HELD', message } }) });
@@ -3488,24 +3514,3 @@ describe('driving needs the handle', () => {
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: spaceId, requestId: `automation:${run.id}` })));
   });
 });
-
-  // The Worker is called directly, as elsewhere in this file: late in this file each `SELF.fetch` spent about 160 ms in
-  // the test harness before reaching the Worker, which put a test of 20 calls past its time limit.
-    const response = await worker.fetch(fixture.request(single(path, input)), env);
-    return { status: response.status, text: await response.text() };
-  it('refuses a non-holder each drive, naming the holder, lets the holder drive, and leaves organizing, reading and commenting to the role', async () => {
-    const refused = unheld(`${rina.principalId} holds Review: ask for the handle`);
-    for (const [path, input] of drives(projectId, spaceId)) {
-      expect(await call(theo, path, input), path).toEqual(refused);
-      expect((await call(rina, path, input)).text, path).not.toContain('HANDLE_NOT_HELD');
-    }
-    for (const command of driveCommands) {
-      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain(`${rina.principalId} holds Review: ask for the handle`);
-      expect((await call(rina, 'runtime.session', session(projectId, spaceId, command))).text, JSON.stringify(command)).toContain('reached the workspace');
-    }
-    // A rename, a browser view and a comment take the role alone (Q-H7, Q-H12).
-    expect((await call(theo, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).text).not.toContain('HANDLE_NOT_HELD');
-    for (const command of [{ type: 'commentLookup', turnIds: [] }, { type: 'browserCommentResolve', threadId: crypto.randomUUID() }]) {
-      expect((await call(theo, 'runtime.session', session(projectId, spaceId, command))).text, command.type).toContain('reached the workspace');
-    }
-  });

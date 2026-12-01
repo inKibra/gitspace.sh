@@ -183,7 +183,7 @@ describe('procedure policy', () => {
     expect(projectActionsFor('secrets.put', {})).toEqual(['secrets.edit']);
   });
 
-  it('names the step-up a base branch, archive, delete or secret rule call spends, its project and the change in words, and none for any other call', () => {
+  it('names the step-up a base branch, archive, delete, secret rule or ask rule call spends, its project and the change in words, and none for any other call', () => {
     const project = { projectId: 'crumb', expectedRevision: 3 };
     const cases: ReadonlyArray<readonly [string, unknown, StepUpAction, string | null, string]> = [
       ['project.setBaseBranch', { ...project, baseBranch: 'develop' }, { purpose: 'project.base-branch.set', targets: ['crumb', 'develop'] }, 'crumb', 'Switch Crumb\'s base branch to develop'],
@@ -191,12 +191,15 @@ describe('procedure policy', () => {
       ['project.delete', project, { purpose: 'project.delete', targets: ['crumb'] }, 'crumb', 'Delete project Crumb and its workspaces'],
       ['secrets.rule.set', { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY', change: { kind: 'rule', rule: {} } }, { purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] }, 'crumb', 'Change the rule for Crumb\'s secret DEPLOY_KEY'],
       ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid the cleared shell for team secret SHARED'],
+      // An ask's rule names `ask`, so a proof for a project secret of the same name confirms nothing.
+      ['secrets.asks.rule.set', { projectId: 'crumb', name: 'GITHUB_TOKEN', rule: {} }, { purpose: 'secret.rule.set', targets: ['ask', 'crumb', 'GITHUB_TOKEN'] }, 'crumb', 'Change the rule for Crumb\'s ask GITHUB_TOKEN'],
     ];
     for (const [path, input, action, projectId, change] of cases) {
       const stepUp = procedureStepUp(path, input);
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
-    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual(['project.archive', 'project.delete', 'project.setBaseBranch', 'secrets.rule.set']);
+    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual(['project.archive', 'project.delete', 'project.setBaseBranch', 'secrets.asks.rule.set', 'secrets.rule.set']);
+    expect(procedureStepUp('secrets.asks.rule.set', { name: 'GITHUB_TOKEN', rule: {} })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     // A call the procedure would refuse still needs a step-up, and no proof names it.
     expect(procedureStepUp('secrets.rule.set', { scope: 'project', name: 'DEPLOY_KEY', change: { kind: 'rule' } })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     expect(procedureStepUp('project.restore', project)).toBeNull();

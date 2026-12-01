@@ -371,8 +371,16 @@ export interface TeamActor {
 const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
 /** A `provider.signin-refused` notice's detail: the provider and the owner's own account whose sign-in it refused. */
 const signInNoticeDetailSchema = z.object({ provider: z.string(), label: z.string() });
-/** A model request's spending as the workspace object reports it (`VaultAccess.recordSpend`). */
-const CredentialSpendSchema = z.object({ profileId: z.string().min(1), credentialId: z.string().min(1), model: z.string().min(1), input: z.number().int().nonnegative(), output: z.number().int().nonnegative(), costUsd: z.number().nonnegative() });
+/** A model request's spending as the workspace object reports it (`VaultAccess.recordSpend`); `attribution` is absent
+ * outside a workspace turn and from a workspace object on the release before it. */
+const CredentialSpendSchema = z.object({
+  profileId: z.string().min(1), credentialId: z.string().min(1), model: z.string().min(1), input: z.number().int().nonnegative(), output: z.number().int().nonnegative(), costUsd: z.number().nonnegative(),
+  attribution: z.object({ principalId: z.string().min(1), projectId: z.string().min(1), workspaceId: z.string().min(1) }).optional(),
+});
+/** Every spend row (`#credentialSpendTable`): `credential_spend_v2`'s, with '' read as null, then the rows written
+ * before attribution, which have no starter, project or workspace. */
+const CREDENTIAL_SPEND_ROWS = `SELECT day, owner_principal, profile_id, model, NULLIF(actor_principal, '') AS actor_principal, NULLIF(project_id, '') AS project_id, NULLIF(workspace_id, '') AS workspace_id, requests, input, output, cost_usd FROM credential_spend_v2
+  UNION ALL SELECT day, owner_principal, profile_id, model, NULL, NULL, NULL, requests, input, output, cost_usd FROM credential_spend`;
 const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
@@ -385,6 +393,15 @@ const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('note.dismissed'), workspace: noticeWorkspaceSchema, excerpt: z.string() }),
 ]);
 export type HandleNotice = z.infer<typeof handleNoticeDetailSchema>;
+/** Who a Needs-you row is for, read against the account when listed: the Owners and Admins (`staff`), the Leads of
+ * `leadsOf`, and `principals`. */
+const attentionAudienceSchema = z.object({ staff: z.boolean(), leadsOf: z.string().nullable(), principals: z.array(z.string()) });
+export type AttentionAudience = z.infer<typeof attentionAudienceSchema>;
+/** A failing automation's row: the latest failed run, and who last enabled it (null before that was recorded). */
+const automationAttentionSchema = z.object({ automationId: z.string(), name: z.string(), runId: z.string(), outcome: z.string(), enabledBy: z.string().nullable() });
+export type AutomationAttention = z.infer<typeof automationAttentionSchema>;
+/** One open Needs-you row as stored: `count` raises since it opened. */
+export interface AttentionRecord { id: string; kind: 'automation'; projectId: string; subjectKey: string; since: string; updatedAt: string; count: number; audience: AttentionAudience; automation: AutomationAttention }
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -436,6 +453,7 @@ interface MachineRow extends Record<string, SqlStorageValue> {
   capabilities_json: string;
   generation: number;
   grant_json: string | null;
+  registered_at: number | null;
 }
 
 /** A row whose stored grant or capabilities no longer parse is not a credential: it authorizes nothing. */
@@ -450,6 +468,7 @@ function machineCredential(row: MachineRow): MachineCredential | null {
     capabilities: capabilities.data,
     generation: row.generation,
     grant: grant ? grant.data : null,
+    ...(grant && row.registered_at !== null ? { registeredAt: row.registered_at } : {}),
   };
 }
 
@@ -827,6 +846,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           actor_principal TEXT NOT NULL, detail_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS principal_notices_by_principal ON principal_notices(principal_id, id);
+        -- Needs-you rows no workspace owns (TEAMS-DESIGN §4): one per subject (an automation is
+        -- 'automation:<project>:<id>'); a raise while open updates it, a resolve closes it, a raise after reopens it.
+        -- audience_json is read against the account's roles and the project's Leads when listed.
+        CREATE TABLE IF NOT EXISTS attention (
+          id TEXT PRIMARY KEY, kind TEXT NOT NULL, project_id TEXT, subject_key TEXT NOT NULL UNIQUE, detail_json TEXT NOT NULL,
+          audience_json TEXT NOT NULL, raised INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          resolved_at INTEGER, resolved_by TEXT, resolution TEXT
+        );
         -- When a device's tab last opened the account directory socket, written at most every five minutes per device.
         CREATE TABLE IF NOT EXISTS device_use (device_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
         -- A team invitation: the browser invitation of the same id holds its link's status, expiry and principal. A
@@ -857,8 +884,20 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!auditColumns.some(column => column.name === 'context_json')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN context_json TEXT');
       if (!auditColumns.some(column => column.name === 'forwarded_at')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN forwarded_at INTEGER');
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS account_audit_outbox ON account_audit(forwarded_at, id)');
+      // Notices gained a cleared time: "Got it" in the Inbox.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principal_notices)').toArray().some(column => column.name === 'cleared_at')) this.ctx.storage.sql.exec('ALTER TABLE principal_notices ADD COLUMN cleared_at INTEGER');
       const columns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(credential_devices)').toArray();
       if (!columns.some((column) => column.name === 'grant_json')) this.ctx.storage.sql.exec('ALTER TABLE credential_devices ADD COLUMN grant_json TEXT');
+      if (!columns.some((column) => column.name === 'registered_at')) {
+        this.ctx.storage.sql.exec('ALTER TABLE credential_devices ADD COLUMN registered_at INTEGER');
+        // A grant row was last written when its grant was registered; removing the machine later empties its
+        // capabilities, so it authorizes nothing whatever this reads.
+        for (const row of this.ctx.storage.sql.exec<{ machine_id: string; updated_at: string }>('SELECT machine_id, updated_at FROM credential_devices WHERE grant_json IS NOT NULL').toArray()) {
+          this.ctx.storage.sql.exec('UPDATE credential_devices SET registered_at = ? WHERE machine_id = ?', Date.parse(row.updated_at), row.machine_id);
+        }
+      }
+      // A device revoked by its person's removal still vouches for what it issued before then (`issuerVouching`).
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(device_grants)').toArray().some((column) => column.name === 'revoked_by_removal')) this.ctx.storage.sql.exec('ALTER TABLE device_grants ADD COLUMN revoked_by_removal INTEGER');
       const legacyColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(oauth_credentials)').toArray();
       if (!legacyColumns.some(column => column.name === 'profile_id')) this.ctx.storage.sql.exec("ALTER TABLE oauth_credentials ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default'");
       // The non-secret account a credential signs in as, so listing providers decrypts nothing; filled on write, or once on first list.
@@ -1297,15 +1336,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
-   * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked.
-   * The row stays, so history keeps their name. */
+   * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked as
+   * a removal, so the team machines they paired and the browsers of people who joined on their invitations keep working
+   * (`issuerVouching`). The row stays, so history keeps their name. */
   async removePrincipal(input: { principalId: string; actor: TeamActor }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
     const changed = this.changePrincipal(input.principalId, 'removed', input.actor);
     if (changed.status === 'error') return changed;
     const verifier = this.verifier();
     const devices = this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === input.principalId);
     for (const record of devices) {
-      const revoked = await this.revokeDeviceGrant(record.binding.deviceId);
+      const revoked = await this.revokeDeviceGrant(record.binding.deviceId, undefined, true);
       if (revoked.status === 'error') return revoked;
     }
     return { status: 'ok', value: { principalId: input.principalId, revokedDevices: devices.length, revokedPasskeys: changed.value.revokedPasskeys } };
@@ -1507,6 +1547,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const detail = { kind: input.kind, id: input.id, label: input.label };
     this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail, confirmedWith: input.confirmedWith });
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
+    this.needsYouChanged();
   }
 
   /** Leaves each of `to` a handle notice from `actor`. */
@@ -1516,15 +1557,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     for (const principalId of input.to) {
       this.ctx.storage.sql.exec('INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, ?, ?, ?)', principalId, at, kind, input.actor, JSON.stringify(detail));
     }
+    this.needsYouChanged();
   }
 
-  /** `principalId`'s notices, newest first; the actor is named by display name, else email, else id. */
-  principalNotices(principalId: string): PrincipalNotice[] {
+  /** `principalId`'s notices, newest first, or only those not cleared; the actor is named by display name, else email,
+   * else id. */
+  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all'): PrincipalNotice[] {
     return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
       SELECT n.id, n.at, n.kind, n.detail_json, COALESCE(p.display_name, p.email, n.actor_principal) AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
-      WHERE n.principal_id = ? ORDER BY n.id DESC LIMIT 100
-    `, principalId).toArray().map((row): PrincipalNotice => {
+      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) ORDER BY n.id DESC LIMIT 100
+    `, principalId, only).toArray().map((row): PrincipalNotice => {
       const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'credential.revoked') {
@@ -1534,6 +1577,51 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'provider.signin-refused') return { ...base, kind: 'provider.signin-refused', account: signInNoticeDetailSchema.parse(detail) };
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
+  }
+
+  /** Clears `principalId`'s own notices among `ids`; answers how many were not cleared before. */
+  clearNotices(principalId: string, ids: readonly number[]): number {
+    if (ids.length === 0) return 0;
+    const cleared = this.ctx.storage.sql.exec(`UPDATE principal_notices SET cleared_at = ? WHERE principal_id = ? AND cleared_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`, Date.now(), principalId, ...ids).rowsWritten;
+    if (cleared > 0) this.needsYouChanged();
+    return cleared;
+  }
+
+  /** Opens the Needs-you row of `subjectKey`, or updates an open one (its detail, its audience, one more raise); a
+   * resolved row opens again from one. */
+  raiseAttention(input: { kind: 'automation'; projectId: string; subjectKey: string; automation: AutomationAttention; audience: AttentionAudience }): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(`
+      INSERT INTO attention(id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(subject_key) DO UPDATE SET kind = excluded.kind, project_id = excluded.project_id, detail_json = excluded.detail_json,
+        audience_json = excluded.audience_json, updated_at = excluded.updated_at,
+        raised = CASE WHEN resolved_at IS NULL THEN raised + 1 ELSE 1 END,
+        created_at = CASE WHEN resolved_at IS NULL THEN created_at ELSE excluded.created_at END,
+        resolved_at = NULL, resolved_by = NULL, resolution = NULL
+    `, crypto.randomUUID(), input.kind, input.projectId, input.subjectKey, JSON.stringify(automationAttentionSchema.parse(input.automation)), JSON.stringify(attentionAudienceSchema.parse(input.audience)), now, now);
+    this.needsYouChanged();
+  }
+
+  /** Resolves the open row of `subjectKey`, when there is one, as `by` (`resolution` says how); true when one closed. */
+  resolveAttention(input: { subjectKey: string; by: string; resolution: string }): boolean {
+    const resolved = this.ctx.storage.sql.exec('UPDATE attention SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE subject_key = ? AND resolved_at IS NULL', Date.now(), input.by, input.resolution, input.subjectKey).rowsWritten > 0;
+    if (resolved) this.needsYouChanged();
+    return resolved;
+  }
+
+  /** Every open Needs-you row, oldest first, with who it is for; the caller filters by the reader. */
+  openAttention(): AttentionRecord[] {
+    return this.ctx.storage.sql.exec<{ id: string; project_id: string; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
+      "SELECT id, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind = 'automation' ORDER BY created_at, id",
+    ).toArray().map((row) => ({
+      id: row.id, kind: 'automation', projectId: row.project_id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
+      count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)), automation: automationAttentionSchema.parse(JSON.parse(row.detail_json)),
+    }));
+  }
+
+  /** Tells the account's open tabs to read Needs you again. */
+  private needsYouChanged(): void {
+    this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('needs-you'), version: Date.now() }]));
   }
 
   /** Records that `deviceId`'s tab opened the account directory socket at `at`. The project index calls it at most
@@ -1781,7 +1869,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const config = this.config();
     if (!config) return null;
     const machines = this.ctx.storage.sql.exec<MachineRow>(
-      'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json FROM credential_devices',
+      'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json, registered_at FROM credential_devices',
     ).toArray().flatMap((row) => machineCredential(row) ?? []);
     const devicePrincipals = this.ctx.storage.sql.exec<{ device_id: string; principal_id: string }>('SELECT device_id, principal_id FROM device_principal')
       .toArray().map((row) => ({ deviceId: row.device_id, principalId: row.principal_id }));
@@ -1797,7 +1885,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       principals: this.principalRecords(),
       machine: (machineId) => {
         const row = this.ctx.storage.sql.exec<MachineRow>(
-          'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json FROM credential_devices WHERE machine_id = ?', machineId,
+          'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json, registered_at FROM credential_devices WHERE machine_id = ?', machineId,
         ).toArray()[0];
         return row ? machineCredential(row) : null;
       },
@@ -1836,7 +1924,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         generation = excluded.generation,
         updated_at = excluded.updated_at
     `, grant.machineId, grant.signingPublicKey, grant.exchangePublicKey, JSON.stringify(grant.capabilities), grant.generation, new Date().toISOString());
-    this.ctx.storage.sql.exec('UPDATE credential_devices SET grant_json = ? WHERE machine_id = ?', JSON.stringify(input), grant.machineId);
+    this.ctx.storage.sql.exec('UPDATE credential_devices SET grant_json = ?, registered_at = ? WHERE machine_id = ?', JSON.stringify(input), Date.now(), grant.machineId);
     this.deviceCredentialsChanged();
     return { status: 'ok', value: { machineId: grant.machineId, generation: grant.generation } };
   }
@@ -1867,7 +1955,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         exchange_public_key = excluded.exchange_public_key, capabilities_json = excluded.capabilities_json,
         generation = excluded.generation, updated_at = excluded.updated_at
     `, input.machineId, input.signingPublicKey, input.exchangePublicKey, JSON.stringify(input.capabilities), generation, new Date().toISOString());
-    this.ctx.storage.sql.exec('UPDATE credential_devices SET grant_json = NULL WHERE machine_id = ?', input.machineId);
+    this.ctx.storage.sql.exec('UPDATE credential_devices SET grant_json = NULL, registered_at = NULL WHERE machine_id = ?', input.machineId);
     this.deviceCredentialsChanged();
     return { status: 'ok', value: { machineId: input.machineId, generation } };
   }
@@ -2464,6 +2552,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     // The whole chain is checked here exactly as machines check it later: root
     // signature, or a delegating issuer that is itself valid and holds what it hands out.
     const rootPublicKey = credentialProtocolBase64.decode(config.root_public_key);
+    // A device revoked by its person's removal vouches only for what it issued before then (`issuerVouching`), never
+    // for a device enrolling now, whatever binding time that device claims.
+    if (input.invite.issuer.kind === 'device' && this.deviceGrant(input.invite.issuer.deviceId)?.revokedAt !== null) return publicError('INVALID_DEVICE_INVITE', 'Device invite is invalid or its issuer cannot delegate it');
     if (!verifyDeviceGrantRecord(record, rootPublicKey, now, (deviceId) => this.deviceGrant(deviceId))) return publicError('INVALID_DEVICE_INVITE', 'Device invite is invalid or its issuer cannot delegate it');
     const invitation = this.browserInvitation(invite.inviteId, now);
     if (invite.kind === 'browser' && input.invite.issuer.kind === 'device' && !invitation) {
@@ -2498,26 +2589,29 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { status: 'ok', value: { deviceId: input.binding.deviceId, expiresAt: deviceGrantExpiresAt(record) } };
   }
   private deviceGrant(deviceId: string): DeviceGrantRecord | null {
-    const row = this.ctx.storage.sql.exec<{ record_json: string; generation: number; revoked_at: number | null }>(
-      'SELECT record_json, generation, revoked_at FROM device_grants WHERE device_id = ?', deviceId,
+    const row = this.ctx.storage.sql.exec<{ record_json: string; generation: number; revoked_at: number | null; revoked_by_removal: number | null }>(
+      'SELECT record_json, generation, revoked_at, revoked_by_removal FROM device_grants WHERE device_id = ?', deviceId,
     ).toArray()[0];
-    return row ? { ...(JSON.parse(row.record_json) as DeviceGrantRecord), generation: row.generation, revokedAt: row.revoked_at } : null;
+    return row ? { ...(JSON.parse(row.record_json) as DeviceGrantRecord), generation: row.generation, revokedAt: row.revoked_at, ...(row.revoked_by_removal ? { revokedByRemoval: true } : {}) } : null;
   }
   listDeviceGrants(): DeviceGrantRecord[] {
-    return this.ctx.storage.sql.exec<{ record_json: string; generation: number; revoked_at: number | null }>(
-      'SELECT record_json, generation, revoked_at FROM device_grants ORDER BY updated_at',
-    ).toArray().map((row) => ({ ...(JSON.parse(row.record_json) as DeviceGrantRecord), generation: row.generation, revokedAt: row.revoked_at }));
+    return this.ctx.storage.sql.exec<{ record_json: string; generation: number; revoked_at: number | null; revoked_by_removal: number | null }>(
+      'SELECT record_json, generation, revoked_at, revoked_by_removal FROM device_grants ORDER BY updated_at',
+    ).toArray().map((row) => ({ ...(JSON.parse(row.record_json) as DeviceGrantRecord), generation: row.generation, revokedAt: row.revoked_at, ...(row.revoked_by_removal ? { revokedByRemoval: true } : {}) }));
   }
   /** Revokes `deviceId`'s grant. `actor`: the principal who asked, audited as `device.revoke` when the grant was live;
-   * absent when the caller audits the revocation itself (a removal, a credential revoke). */
-  async revokeDeviceGrant(deviceId: string, actor?: string): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
-    // Machines paired through this browser lose their credential with it: detach them like any revoked machine.
+   * absent when the caller audits the revocation itself (a removal, a credential revoke). `removal`: its person was
+   * removed, so it still vouches for what it issued to others before now (`issuerVouching`); any other revocation ends
+   * every grant issued through it. */
+  async revokeDeviceGrant(deviceId: string, actor?: string, removal = false): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
+    // Machines paired through this browser lose their credential with it, unless a removal revokes it
+    // (`issuerVouching`): detach them like any revoked machine.
     const paired = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
       .map((row) => row.machine_id).filter((machineId) => this.verifier().machine(machineId, Date.now()) !== null);
     const result = this.ctx.storage.transactionSync(() => {
       const before = this.deviceGrant(deviceId);
       const holder = this.verifier().authorPrincipal(deviceId);
-      const revoked = this.recordDeviceRevocation(deviceId);
+      const revoked = this.recordDeviceRevocation(deviceId, removal);
       if (revoked.status === 'ok' && actor !== undefined && before?.revokedAt === null) {
         this.audit({ actor, action: 'device.revoke', subject: holder, detail: { deviceId, label: before.binding.label } });
       }
@@ -2530,14 +2624,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     return result;
   }
-  private recordDeviceRevocation(deviceId: string): CredentialVaultResult<{ deviceId: string; revokedAt: number }> {
+  private recordDeviceRevocation(deviceId: string, removal = false): CredentialVaultResult<{ deviceId: string; revokedAt: number }> {
     const revokedAt = Date.now();
     const row = this.ctx.storage.sql.exec<{ revoked_at: number | null }>('SELECT revoked_at FROM device_grants WHERE device_id = ?', deviceId).toArray()[0];
     if (!row) return publicError('DEVICE_NOT_FOUND', 'Device is not enrolled');
     if (row.revoked_at !== null) return { status: 'ok', value: { deviceId, revokedAt: row.revoked_at } };
     this.ctx.storage.sql.exec(
-      'UPDATE device_grants SET revoked_at = ?, generation = generation + 1, updated_at = ? WHERE device_id = ?',
-      revokedAt, new Date(revokedAt).toISOString(), deviceId,
+      'UPDATE device_grants SET revoked_at = ?, revoked_by_removal = ?, generation = generation + 1, updated_at = ? WHERE device_id = ?',
+      revokedAt, removal ? 1 : null, new Date(revokedAt).toISOString(), deviceId,
     );
     this.deviceCredentialsChanged();
     return { status: 'ok', value: { deviceId, revokedAt } };
@@ -3007,7 +3101,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       for (const owner of new Set(people)) {
         const member = this.ctx.storage.sql.exec<{ name: string }>("SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
         if (!member) continue;
-        const used = this.ctx.storage.sql.exec<{ spent: number; tokens: number }>('SELECT COALESCE(SUM(cost_usd), 0) AS spent, COALESCE(SUM(input + output), 0) AS tokens FROM credential_spend WHERE day = ? AND owner_principal = ?', today, owner).one();
+        const used = this.ctx.storage.sql.exec<{ spent: number; tokens: number }>(`SELECT COALESCE(SUM(cost_usd), 0) AS spent, COALESCE(SUM(input + output), 0) AS tokens FROM (${CREDENTIAL_SPEND_ROWS}) WHERE day = ? AND owner_principal = ?`, today, owner).one();
         for (const account of await accounts(personalCredentialsId(owner))) {
           if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${account.provider} account` });
         }
@@ -3128,32 +3222,39 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     ).toArray().map(row => ({ day: row.day, service: ServiceUsageSchema.shape.service.parse(row.service), model: row.model, workspaceId: row.workspace_id, requests: row.requests, input: row.input, output: row.output, costUsd: row.cost_usd }));
   }
 
-  /** What each account spent on model requests, by UTC day, account and model (TEAMS-DESIGN §7): `owner_principal` is
-   * the person whose own account it is, null for a profile's; `profile_id` the profile the requests served. */
+  /** What each account spent on model requests, by UTC day, account, model and the turn's starter and workspace
+   * (TEAMS-DESIGN §7): `owner_principal` is the person whose own account it is, null for a profile's; `profile_id` the
+   * profile the requests served; `actor_principal`, `project_id` and `workspace_id` are '' for a request outside a
+   * workspace turn. `credential_spend` holds the rows written before attribution, read with no starter until the 90 days
+   * `credentialSpend` reads have passed. */
   #credentialSpendTable(): void {
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS credential_spend(day TEXT NOT NULL, credential_id TEXT NOT NULL, owner_principal TEXT, profile_id TEXT NOT NULL, model TEXT NOT NULL, requests INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cost_usd REAL NOT NULL, PRIMARY KEY(day, credential_id, model))');
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS credential_spend_v2(day TEXT NOT NULL, credential_id TEXT NOT NULL, owner_principal TEXT, profile_id TEXT NOT NULL, model TEXT NOT NULL, actor_principal TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '', requests INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cost_usd REAL NOT NULL, PRIMARY KEY(day, credential_id, model, actor_principal, project_id, workspace_id))");
   }
 
-  /** A successful model request's spending joins its account's day: tokens and cost, no text. */
+  /** A successful model request's spending joins its account's day under its turn's starter and workspace: tokens and
+   * cost, no text. */
   recordSpend(raw: unknown): void {
     const spend = CredentialSpendSchema.parse(raw);
     const row = this.ctx.storage.sql.exec<{ owner_principal: string | null }>('SELECT owner_principal FROM inference_credentials WHERE rowid = ?', Number(spend.credentialId)).toArray()[0];
     if (!row) return;
     this.#credentialSpendTable();
-    this.ctx.storage.sql.exec(`INSERT INTO credential_spend(day, credential_id, owner_principal, profile_id, model, requests, input, output, cost_usd) VALUES(?,?,?,?,?,1,?,?,?)
-      ON CONFLICT(day, credential_id, model) DO UPDATE SET requests=requests+1, input=input+excluded.input, output=output+excluded.output, cost_usd=cost_usd+excluded.cost_usd`,
-    new Date().toISOString().slice(0, 10), spend.credentialId, row.owner_principal, spend.profileId, spend.model, spend.input, spend.output, spend.costUsd);
+    this.ctx.storage.sql.exec(`INSERT INTO credential_spend_v2(day, credential_id, owner_principal, profile_id, model, actor_principal, project_id, workspace_id, requests, input, output, cost_usd) VALUES(?,?,?,?,?,?,?,?,1,?,?,?)
+      ON CONFLICT(day, credential_id, model, actor_principal, project_id, workspace_id) DO UPDATE SET requests=requests+1, input=input+excluded.input, output=output+excluded.output, cost_usd=cost_usd+excluded.cost_usd`,
+    new Date().toISOString().slice(0, 10), spend.credentialId, row.owner_principal, spend.profileId, spend.model, spend.attribution?.principalId ?? '', spend.attribution?.projectId ?? '', spend.attribution?.workspaceId ?? '', spend.input, spend.output, spend.costUsd);
   }
 
   /** What paid for one profile's model requests over the last `days` UTC days (today included), newest day first: one
-   * row per day, payer (a person's own accounts, or null for the profile's) and model. */
+   * row per day, payer (a person's own accounts, or null for the profile's), model, and the turn's starter (`system`
+   * for a turn no one started), project and workspace, each null when not recorded. */
   credentialSpend(profileId: string, days: number): CredentialSpendRow[] {
     this.#credentialSpendTable();
     const since = new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
-    return this.ctx.storage.sql.exec<{ day: string; owner_principal: string | null; model: string; requests: number; input: number; output: number; cost_usd: number }>(
-      'SELECT day, owner_principal, model, SUM(requests) AS requests, SUM(input) AS input, SUM(output) AS output, SUM(cost_usd) AS cost_usd FROM credential_spend WHERE profile_id = ? AND day >= ? GROUP BY day, owner_principal, model ORDER BY day DESC, cost_usd DESC, model',
+    return this.ctx.storage.sql.exec<{ day: string; owner_principal: string | null; model: string; actor_principal: string | null; project_id: string | null; workspace_id: string | null; requests: number; input: number; output: number; cost_usd: number }>(
+      `SELECT day, owner_principal, model, actor_principal, project_id, workspace_id, SUM(requests) AS requests, SUM(input) AS input, SUM(output) AS output, SUM(cost_usd) AS cost_usd FROM (${CREDENTIAL_SPEND_ROWS})
+      WHERE profile_id = ? AND day >= ? GROUP BY day, owner_principal, model, actor_principal, project_id, workspace_id ORDER BY day DESC, cost_usd DESC, model`,
       profileId, since,
-    ).toArray().map(row => ({ day: row.day, principalId: row.owner_principal, model: row.model, requests: row.requests, input: row.input, output: row.output, costUsd: row.cost_usd }));
+    ).toArray().map(row => ({ day: row.day, principalId: row.owner_principal, model: row.model, actorId: row.actor_principal, projectId: row.project_id, workspaceId: row.workspace_id, requests: row.requests, input: row.input, output: row.output, costUsd: row.cost_usd }));
   }
 
   /** Each account's usage: a report or why its read failed. API keys report none, so they are not read. */
@@ -3225,6 +3326,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (!account) return;
     const detail = { provider: account.provider, label: accountLabel(credentialId, account.account_json ? SignedInAccountSchema.parse(JSON.parse(account.account_json)) : null) };
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'provider.signin-refused', ?, ?)", owner, Date.now(), SYSTEM_ACTOR, JSON.stringify(detail));
+    this.needsYouChanged();
   }
 
   /** Takes an account out until the provider's reset when it named one, up to a week (a used-up weekly window), else
@@ -5487,7 +5589,8 @@ const worker = {
         if (body.operation === 'catalog.machine.put' && body.payload.id !== body.machineId) {
           return Response.json({ status: 'error', error: { code: 'MACHINE_FLEET_CONTROL_DENIED', message: 'A machine credential may only report its own machine.' } }, { status: 403, headers: { 'cache-control': 'no-store' } });
         }
-        const capability = body.operation === 'secrets.materialize' ? 'credential.access'
+        // A cleared shell's values (`runtime.dispatch.secrets`) are plaintext secrets, as a materialize is.
+        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' ? 'credential.access'
           : body.operation.startsWith('runtime.repository.') || body.operation.startsWith('settings.') ? 'storage.access'
           : body.operation.startsWith('runtime.')
             || body.operation.startsWith('catalog.')

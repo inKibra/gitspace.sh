@@ -47,9 +47,10 @@ import { mintServiceToken } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { actingFor, lifecycleRequester, personalPrincipals } from './acting-person.js';
+import { autofillSecret } from './secure-input.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE } from '@gitspace/protocol/deployment';
+import { COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
@@ -234,6 +235,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (!cloud) throw new Error('Cloud working copy is unavailable');
       return await new ArtifactsCodeStore(env.ARTIFACTS).readFile(artifactsWorkspaceRepository(identity.workspaceId), cloud.worktreeCommit, file) ? cloud.worktreeCommit : null;
     },
+    // fill_secret's value, as the person the conversation acts as, through the autofill channel (TEAMS-DESIGN §7).
+    secret: async ({ conversationId, name, origin }) => autofillSecret(env, {
+      actor: await actingFor(ctx.storage, conversationId), projectId: identity.projectId,
+      workspaceId: identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId, name, origin,
+    }),
   });
   const active = new Map<string, AbortController>();
   // Reclaim the retired history search copy; history tools read Pi entries directly.
@@ -434,9 +440,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const person = credits.principal?.principalId;
         const github = person !== undefined && selected.capabilities.includes(PERSON_GITHUB_FEATURE)
           && (await acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).githubPersonTokens(person))).length > 0 ? { github: { mode: 'person' } } : {};
+        // It gets that person's cleared shells open here on a machine that can (`SECRET_SHELL_FEATURE`); the machine
+        // asks for their values by the attempt, and the account checks each again then.
+        const open = person !== undefined && selected.capabilities.includes(SECRET_SHELL_FEATURE)
+          ? await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).liveShells(identity.workspaceId, person)) : [];
+        const shells = open.length > 0 ? { shells: open } : {};
         // A lifecycle run's scripts use secrets as the person who asked for it; a machine reads it from `principal`.
         const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : null;
-        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
+        dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...shells, ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
       } else if (dispatch.requestId !== input.requestId || dispatch.conversationId !== input.conversationId || dispatch.taskId !== input.taskId || dispatch.replay !== input.replay || dispatch.tool !== (input.tool === 'checkpoint_code' ? 'checkpoint' : input.tool) || canonicalJson(dispatch.args) !== canonicalJson(input.args)) {
@@ -1219,7 +1230,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   return {
     browser: browser.manage,
-    tools: { invoke: async input => redactResult(await invoke(input)), prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, images: options.images,
+    tools: { invoke: async input => redactResult(await invoke(input)), prepareBrowser: browser.prepare, takeoverTab: browser.takeoverTab, secureInput: browser.secureInput, fillSecret: browser.fillSecret, images: options.images,
       // The project agent's turns carry the workspace board; a workspace agent's carry its stack board while it heads a
       // stack, and start with a Base line when its base changed, read from the cloud whether its checkout is there or on
       // a machine.

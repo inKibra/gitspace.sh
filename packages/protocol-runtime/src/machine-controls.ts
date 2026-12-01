@@ -31,3 +31,7 @@ export const RuntimeOriginAccessInputSchema = RuntimeAttachmentLeaseSchema.exten
  * dispatch's person's token (`GitHubAttemptToken`): `repository` (`owner/name`) names the origin when git named it,
  * else `repoId` or the first repository's. */
 export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.extend({ access: z.enum(['read', 'write']), attemptId: z.string().min(1).optional(), repository: z.string().min(3).max(141).optional() });
+/** The values of a dispatch's cleared shells (`runtime.dispatch.secrets`): the dispatch this checkout was sent as
+ * `attemptId`. The answer (`RuntimeDispatchSecretsSchema`) maps each secret's name to its value. */
+export const RuntimeDispatchSecretsInputSchema = RuntimeAttachmentLeaseSchema.extend({ attemptId: z.string().min(1) });
+export const RuntimeDispatchSecretsSchema = z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), z.string());

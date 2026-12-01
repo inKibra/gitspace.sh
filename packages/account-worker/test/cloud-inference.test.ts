@@ -440,8 +440,15 @@ describe('Cloud inference credential authority', () => {
       [null, team!.label, null], ['p-maya', 'Maya’s anthropic account', 0], ['p-rina', 'Rina’s anthropic account', 0],
     ]);
     const maya = listed[1]!, rina = listed[2]!;
-    await vault.recordSpend({ profileId: 'default', credentialId: maya.id, model: 'anthropic/claude-test', input: 10, output: 5, costUsd: 2 });
-    await vault.recordSpend({ profileId: 'default', credentialId: team!.id, model: 'anthropic/claude-test', input: 1, output: 1, costUsd: 0.5 });
+    const mayaTurn = { principalId: 'p-maya', projectId: 'bakery', workspaceId: 'menu' };
+    await vault.recordSpend({ profileId: 'default', credentialId: maya.id, model: 'anthropic/claude-test', input: 6, output: 3, costUsd: 1.5, attribution: mayaTurn });
+    await vault.recordSpend({ profileId: 'default', credentialId: maya.id, model: 'anthropic/claude-test', input: 4, output: 2, costUsd: 0.5, attribution: mayaTurn });
+    await vault.recordSpend({ profileId: 'default', credentialId: team!.id, model: 'anthropic/claude-test', input: 1, output: 1, costUsd: 0.5, attribution: { principalId: 'system', projectId: 'bakery', workspaceId: 'menu' } });
+    // A request outside a workspace turn (a ghost's, a digest's) has no starter.
+    await vault.recordSpend({ profileId: 'default', credentialId: team!.id, model: 'anthropic/claude-test', input: 2, output: 2, costUsd: 0.25 });
+    // A row the release before attribution wrote: it counts toward Maya's day and reads with no starter.
+    await runInDurableObject(vault, (_instance, state) => state.storage.sql.exec("INSERT INTO credential_spend(day, credential_id, owner_principal, profile_id, model, requests, input, output, cost_usd) VALUES(?, ?, 'p-maya', 'default', 'anthropic/claude-test', 1, 1, 1, 0.75)", new Date().toISOString().slice(0, 10), maya.id));
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.spentToday ?? null)).toEqual([null, 2.75, 0]);
     const order = async (payers: { actor: string | null; people: string[]; sticky: string | null }) =>
       (await orderedAccounts({ profileId: 'default', provider: 'anthropic', workspaceId: 'workspace', vault: selection(vault), payers })).map(account => account.owner ?? 'team');
     expect(await order({ actor: null, people, sticky: null })).toEqual(['p-rina', 'p-maya', 'team']);
@@ -451,8 +458,10 @@ describe('Cloud inference credential authority', () => {
     await runInDurableObject(vault, instance => expect(instance.cloudResolveCredential({ profileId: personalCredentialsId('p-rina'), credentialId: rina.id, people: ['p-maya'] })).rejects.toThrow('Credential is unavailable'));
     expect((await vault.cloudResolveCredential({ profileId: personalCredentialsId('p-rina'), credentialId: rina.id, people: ['p-rina'] })).credential).toEqual({ type: 'api_key', key: 'p-rina-key' });
     expect(await vault.credentialSpend('default', 1)).toEqual([
-      expect.objectContaining({ principalId: 'p-maya', model: 'anthropic/claude-test', requests: 1, input: 10, output: 5, costUsd: 2 }),
-      expect.objectContaining({ principalId: null, requests: 1, costUsd: 0.5 }),
+      { day: expect.any(String), principalId: 'p-maya', model: 'anthropic/claude-test', actorId: 'p-maya', projectId: 'bakery', workspaceId: 'menu', requests: 2, input: 10, output: 5, costUsd: 2 },
+      { day: expect.any(String), principalId: 'p-maya', model: 'anthropic/claude-test', actorId: null, projectId: null, workspaceId: null, requests: 1, input: 1, output: 1, costUsd: 0.75 },
+      { day: expect.any(String), principalId: null, model: 'anthropic/claude-test', actorId: 'system', projectId: 'bakery', workspaceId: 'menu', requests: 1, input: 1, output: 1, costUsd: 0.5 },
+      { day: expect.any(String), principalId: null, model: 'anthropic/claude-test', actorId: null, projectId: null, workspaceId: null, requests: 1, input: 2, output: 2, costUsd: 0.25 },
     ]);
   });
 

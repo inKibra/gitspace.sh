@@ -260,6 +260,8 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `people.connections` | `rpc.read` | T | - | - | F | Tool | A person's devices, passkeys, MCP clients and plugin sign-ins; no credential material. Own, or anyone's for an Owner or Admin. |
 | `people.revoke` | `devices.manage` | F | T | F | F | Tool | Revokes one device, passkey, MCP client or plugin sign-in of a person. Own, or another's for an Owner or Admin, an Owner's for an Owner only. Devices and passkeys need a `team.credential.revoke` step-up, which only a browser can give; the requesting device is never revoked. Writes a person notice beside the audit row. |
 | `people.notices` | `rpc.read` | T | - | - | F | Tool | The caller's own notices: revocations of what they connected, their own provider accounts a provider refused, and handle requests. |
+| `needsYou.list` | `rpc.read` | T | - | - | F | Tool | The caller's open Needs-you rows (failing automations, for the Owners, the Admins, the project's Leads and whoever enabled it, read against current roles) and their notices not yet cleared. |
+| `needsYou.clear` | `rpc.write` | F | F | T | F | Tool | Clears the caller's own notices from the Inbox; the People page keeps listing them. |
 | `projects.members.list` | `rpc.read` | T | - | - | F | Tool | Members of a project the caller is in; Owners are listed as its implicit Leads. |
 | `projects.members.add`<br>`projects.members.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Manage members in the project, or an Owner or Admin who is in it; an Admin outside it joins first. A Lead cannot change an Admin or an Owner; Owners are never added. Remove is destructive. |
 | `projects.members.setRole` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | As `add`, for an existing member. |
@@ -295,6 +297,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `secrets.personal.delete`<br>`secrets.personal.rule.set` | `rpc.write` | F | T | T | F | Tool | Deletes the caller's own value, or narrows the project's rule for it (`narrowRule`; never wider) or returns it to the project's rule. No passkey: a narrowing only takes reach away. |
 | `secrets.asks.set` | `rpc.write` | F | F | T | F | Tool | A project's Leads (`secrets.rules`) ask each holder for a value, or change what the ask says. |
 | `secrets.asks.delete` | `rpc.write` | F | T | T | F | Tool | A project's Leads (`secrets.rules`) stop asking for a value, which deletes every person's value for it. |
+| `secrets.asks.rule.set` | `rpc.write` | F | T | T | F | Tool | A project's Leads (`secrets.rules`) set the rule that bounds every holder's value for an ask, such as browser autofill on named sites (`fill_secret`, Save as secret); forbidding or allowing its shell is Owners' and Admins'. Spends a `secret.rule.set` step-up targeting `ask`, the project and the name, and records `confirmedWith`. A holder's narrowing that would widen the new rule is dropped (`cleared`). |
 
 ### configuration
 

@@ -26,6 +26,7 @@ import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositor
 import { recordPrompt, SYSTEM_TURN_ACTOR } from '../src/turn-starters.js';
 import { workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
+import { ProjectSecretsDO } from '../src/project-secrets.js';
 import { actAs } from './principals.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
@@ -594,6 +595,43 @@ test('a bash dispatch reaches GitHub as its turn\'s person once they connected G
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   connected.mockRestore();
+});
+
+test('a bash dispatch carries the cleared shells its turn\'s person has open in the workspace, never a co-holder\'s, only to a machine that takes them', async () => {
+  const { identity, people } = await starterProject('starter-shells');
+  // Only the engineer has a shell open here.
+  const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
+    const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
+    const attach = (capabilities: string[]) => {
+      const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'shell-cache', machineId: 'shell-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities, updatedAt: new Date().toISOString(), online: true });
+      ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
+    };
+    const sent = async () => {
+      const result = await invoke('bash', { command: 'npm publish' });
+      expect(result.status, text(result)).toBe('completed');
+      const dispatch = machine.mock.calls.at(-1)?.[0];
+      return dispatch && { person: dispatch.principal?.principalId, shells: dispatch.shells };
+    };
+    try {
+      attach(['bash', 'commit-attribution', 'secret-shell']);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Publish it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => run(String(root.id), 'turn-engineer'));
+      expect(await sent()).toEqual({ person: people.engineer, shells: ['shell-engineer'] });
+      // A machine that does not report the feature would refuse the field.
+      attach(['bash', 'commit-attribution']);
+      expect(await sent()).toEqual({ person: people.engineer, shells: undefined });
+      // The designer's turn here gets none of the engineer's shells.
+      attach(['bash', 'commit-attribution', 'secret-shell']);
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Publish it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
+      expect(await sent()).toEqual({ person: people.designer, shells: undefined });
+      // An automation's turn acts for no one.
+      await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
+      expect(await sent()).toEqual({ person: undefined, shells: undefined });
+    } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  live.mockRestore();
 });
 
 test('a note a holder sent credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {

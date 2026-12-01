@@ -34,6 +34,7 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
 import { machineOperationalTools } from './runtime-operations.js';
 import { driveTransferOperation } from './drive-transfer.js';
@@ -407,7 +408,8 @@ export async function startMachineRuntime() {
     },
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
-      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github }),
+      ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
+        shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema) }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),

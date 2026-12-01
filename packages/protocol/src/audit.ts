@@ -183,6 +183,8 @@ export const PROCEDURE_AUDIT = {
   'people.connections': null,
   'people.revoke': team,
   'people.notices': null,
+  'needsYou.list': null,
+  'needsYou.clear': own,
   'projects.members.list': null,
   'projects.members.add': team,
   'projects.members.setRole': team,
@@ -225,6 +227,8 @@ export const PROCEDURE_AUDIT = {
   'secrets.asks.list': null,
   'secrets.asks.set': resource,
   'secrets.asks.delete': resource,
+  // `secret.rule.set` with scope `ask`, with the step-up that confirmed it.
+  'secrets.asks.rule.set': handler('resource'),
   'configuration.values.get': null,
   'configuration.values.put': setting,
   'configuration.values.delete': setting,
@@ -527,9 +531,10 @@ function accountRoleLabel(value: string): string {
   return isAccountRole(value) ? accountRoleName(value) : value;
 }
 /** “team secret STRIPE_KEY”, “project secret DATABASE_URL”, “their own secret STAGING_LOGIN”, from a secret row's
- * `scope` and `name`. */
+ * `scope` and `name`; “the ask GITHUB_PASSWORD” for the rule a project sets on a value it asks each holder for. */
 function secretLabel(detail: AuditDetail): string {
   const scope = text(detail, 'scope');
+  if (scope === 'ask') return `the ask ${text(detail, 'name')}`;
   return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
 }
 
@@ -588,7 +593,9 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.rotate': said = `Rotated ${secretLabel(detail)}`; break;
     case 'secret.delete': said = `Deleted ${secretLabel(detail)}`; break;
     case 'secret.rule.set': said = `Changed the rule for ${secretLabel(detail)}: ${text(detail, 'rule')}`; break;
-    case 'secret.use': said = `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
+    case 'secret.use': said = text(detail, 'channel') === 'autofill' ? `Filled ${secretLabel(detail)} on ${text(detail, 'autofill')} · value not shown`
+      : text(detail, 'channel') === 'shell' ? `Delivered ${secretLabel(detail)} to a command in a cleared shell`
+      : `Delivered ${secretLabel(detail)} to ${text(detail, 'channel') === 'connection' ? `the MCP connection ${text(detail, 'connection')}` : `the script ${text(detail, 'script')}`}`; break;
     case 'secret.shell.open': said = `Opened a cleared shell with ${secretLabel(detail)} for ${text(detail, 'minutes')} min`; break;
     case 'secret.shell.drop': said = `Closed the cleared shell with ${secretLabel(detail)}`; break;
     case 'secret.autofill': said = `Filled ${secretLabel(detail)} on ${text(detail, 'origin')} · value not shown`; break;

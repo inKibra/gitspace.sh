@@ -1347,6 +1347,7 @@ const accountSecretsApi: Omit<ProjectSecretsProps, 'projects' | 'access'> = {
     list: (projectId) => configurationResult(rpcClient.secrets.asks.list({ projectId })),
     set: (projectId, name, description) => configurationResult(rpcClient.secrets.asks.set({ projectId, name, description })),
     remove: async (projectId, name) => { await configurationResult(rpcClient.secrets.asks.delete({ projectId, name })); },
+    setRule: (projectId, name, rule, proof) => configurationResult((proof ? stepUpRpcClient(proof) : rpcClient).secrets.asks.rule.set({ projectId, name, rule })),
   },
 };
 

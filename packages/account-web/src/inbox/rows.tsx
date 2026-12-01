@@ -4,15 +4,18 @@
 // high with Undo for six seconds; its call goes when that ends (held.ts).
 import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { AskUserQuestions, Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Check, ClipboardCheck, Clock, Flag01, GitBranch01, Hourglass03, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Flag01, GitBranch01, Hourglass03, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
+import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
+import { noticeTitle } from '../PeoplePage.js';
+import { automationsUrl, navigateProductUrl, projectSettingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
-import { actOnTopic, answerLifecycle, pauseObject, resumeObject, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, useInboxSources, type AnswerValue } from './data.js';
+import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, useInboxSources, type AnswerValue } from './data.js';
 import { UNDO_MS, useHeldActions, type HeldActions } from './held.js';
-import { accountItems, approvalGroups, entrySince, issueItems, workspaceItems, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope, type WorkspaceItem } from './model.js';
+import { accountItems, approvalGroups, entrySince, issueItems, noticeItems, workspaceItems, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope, type WorkspaceItem } from './model.js';
 
 /** Opens a workspace beside the board. */
 export type OpenWorkspace = (projectId: string, workspaceId: string) => void;
@@ -203,12 +206,29 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
   return <section data-column-card={id} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card px-3 py-2.5" style={tone ? { boxShadow: `inset 3px 0 0 color-mix(in oklab, ${tone} 70%, transparent)` } : undefined}>{children}</section>;
 }
 
-/** The account's own rows: a machine offline (Start, Move workspace, Dismiss), an object the storage watchdog paused or
- * flagged (Inspect, Pause, Resume, Dismiss). */
+/** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
+ * Automation settings, Run again), an object the storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
   const [inspecting, setInspecting] = useState(false);
+  if (item.kind === 'automation') {
+    const { automation, count, since } = item.item;
+    return <ColumnCard tone={badgeColors.red}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Zap} tone={badgeColors.red} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{automation.name} failed{count > 1 ? ` ${count} times in a row` : ''}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · automation</span> · {automation.enabledBy ? `Enabled by ${automation.enabledBy.name}` : 'Who enabled it is not recorded'} · {automation.outcome}</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="ghost" size="compact" onClick={() => navigateProductUrl(automationsUrl(item.projectId, automation.runId))}>Open log</Button>
+        <Button variant="secondary" size="compact" onClick={() => navigateProductUrl(projectSettingsUrl(item.projectId, 'automations'))}>Automation settings</Button>
+        <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Running again', about: automation.name, run: () => retryAutomationRun(item.projectId, automation.runId) })}>Run again</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));
@@ -248,6 +268,23 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <Button variant="secondary" size="compact" onClick={() => held.hold(item.key, { label: 'Paused', about: label, run: () => pauseObject(incident.objectId, `Paused from the Inbox after an alert: ${incident.reason}`) })}>Pause</Button>
       </>}
       {paused ? <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Resumed', about: label, run: () => resumeObject(incident.objectId) })}>Resume</Button> : null}
+    </div>
+  </Held></ColumnCard>;
+}
+
+/** Something done to the viewer's things or asked of them: listed, never counted; Got it clears it here, and the People
+ * page keeps it. */
+function NoticeRow({ notice, held, now }: { notice: PrincipalNotice; held: HeldActions; now: number }) {
+  const key = `notice:${notice.id}`;
+  const waited = waitedFor(notice.at, now);
+  return <ColumnCard tone={badgeColors.gray}><Held rowKey={key} held={held} now={now}>
+    <div className="flex min-w-0 items-start gap-2.5" data-notice-row={notice.id}>
+      <KindMark icon={Bell01} tone={badgeColors.gray} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[13.5px] font-medium text-foreground">{noticeTitle(notice)}</span>
+        <span className="text-[12px] leading-snug text-muted-foreground">{waited === null ? '' : `${waited} ago · `}not counted</span>
+      </div>
+      <Button variant="ghost" size="compact" onClick={() => held.hold(key, { label: 'Cleared', about: `notice from ${notice.actor}`, run: () => clearNotice(notice.id) })}>Got it</Button>
     </div>
   </Held></ColumnCard>;
 }
@@ -372,7 +409,7 @@ function IssueRow({ issue, held, now, onOpen }: { issue: IssueItem; held: HeldAc
 }
 
 /** The rows heading the Needs you column for the projects in `scope`: the account's, the approvals by declaration, the
- * open issue topics. Nothing when there are none. */
+ * open issue topics, then the viewer's notices. Nothing when there are none. */
 export function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const held = useHeldActions();
@@ -380,7 +417,8 @@ export function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorks
   const [olderOpen, setOlderOpen] = useState(false);
   const groups = approvalGroups(sources, scope);
   const issues = issueItems(sources, scope);
-  const keys = [...account.map(item => item.key), ...groups.flatMap(group => group.entries.map(entry => entry.key)), ...issues.map(issue => issue.key)];
+  const notices = noticeItems(sources, scope);
+  const keys = [...account.map(item => item.key), ...groups.flatMap(group => group.entries.map(entry => entry.key)), ...issues.map(issue => issue.key), ...notices.map(notice => `notice:${notice.id}`)];
   const now = useNow(held, keys);
   if (keys.every(key => held.state(key)?.kind === 'sent')) return null;
   return <div className="flex flex-col gap-2" data-inbox-account="">
@@ -395,5 +433,6 @@ export function AccountRows({ scope, onOpen }: { scope: Scope; onOpen: OpenWorks
     {groups.map(group => ({ group, since: group.entries.map(entrySince).filter(since => since !== null).sort()[0] ?? '' })).sort((left, right) => left.since.localeCompare(right.since))
       .map(({ group }) => <ApprovalGroupCard key={group.key} group={group} held={held} now={now} />)}
     {issues.map(issue => <IssueRow key={issue.key} issue={issue} held={held} now={now} onOpen={onOpen} />)}
+    {notices.map(notice => <NoticeRow key={notice.id} notice={notice} held={held} now={now} />)}
   </div>;
 }

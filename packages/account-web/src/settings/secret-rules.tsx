@@ -1,8 +1,9 @@
-// The rule on each team and project secret, ported from the teams mock's `RuleDialog`: the row's rule line, the Edit
-// rule dialog (who may use it, whether only while holding the workspace, its delivery and, for Owners and Admins,
-// forbidding the cleared shell; then a review of before and after, confirmed with a passkey), and the Forbid shell
-// dialog an Owner or Admin who isn't a project's Lead uses on its secrets. The cloud checks a secret's rule each time
-// it delivers the secret to a lifecycle script or an MCP connection (`ProjectSecretsDO.materialize`).
+// The rule on each team and project secret, and on each value a project asks its holders for, ported from the teams
+// mock's `RuleDialog`: the row's rule line, the Edit rule dialog (who may use it, whether only while holding the
+// workspace, its delivery and, for Owners and Admins, forbidding the cleared shell; then a review of before and after,
+// confirmed with a passkey), and the Forbid shell dialog an Owner or Admin who isn't a project's Lead uses on its
+// secrets. The cloud checks a secret's rule each time it delivers the secret to a lifecycle script, an MCP connection
+// or a browser fill (`ProjectSecretsDO.materialize`).
 import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { Browser, FileCode01, Fingerprint01, ShieldTick, Terminal } from '@untitledui/icons';
 import { useState } from 'react';
@@ -12,6 +13,7 @@ import {
   type Delivery, type DeliveryKind, type SecretNames, type SecretRule, type SecretRuleTarget,
 } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
+import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import { glyph } from '../glyph.js';
 import { useConfirmedChange } from './team-flows.js';
 import { ChipPicker, ChoiceCards, FlowDialog, FlowError, FlowSuccess, Hint, refusalOf, Summary } from './team-kit.js';
@@ -102,12 +104,13 @@ function Change({ from, to }: { from: string; to: string }) {
 const STEPS = ['Who', 'Handle and delivery', 'Review'] as const;
 
 /** Edit rule: who may use the secret (account roles, and the roles of `projects`), the handle and delivery (and, for
- * Owners and Admins, forbidding shells), then a review of before and after; saving takes the viewer's passkey. */
-export function EditRuleDialog({ target, view, projects, roles, names, canForbid, send, onSaved, onClose }: {
-  target: SecretRuleTarget; view: SecretRuleView; projects: readonly { id: string; name: string }[]; roles: readonly { roleId: string; name: string }[]; names: SecretNames;
-  canForbid: boolean; send(change: SecretRuleChange, proof: string | null): Promise<SecretRuleView>; onSaved(view: SecretRuleView): void; onClose(): void;
+ * Owners and Admins, forbidding shells), then a review of before and after against its current `rule`; saving takes
+ * the viewer's passkey, for the action `stepUp` names. `where`: what the secret is, as "Crumb secret". */
+export function EditRuleDialog({ target, where, rule, projects, roles, names, canForbid, stepUp, send, onSaved, onClose }: {
+  target: SecretRuleTarget; where: string; rule: SecretRuleView['rule']; projects: readonly { id: string; name: string }[]; roles: readonly { roleId: string; name: string }[]; names: SecretNames;
+  canForbid: boolean; stepUp(change: SecretRuleChange): StepUpAction | null; send(change: SecretRuleChange, proof: string | null): Promise<Pick<SecretRuleView, 'rule'>>; onSaved(): void; onClose(): void;
 }) {
-  const before = SecretRuleSchema.parse(view.rule);
+  const before = SecretRuleSchema.parse(rule);
   const subject = secretRuleSubject(target);
   const name = target.name;
   const [step, setStep] = useState(0);
@@ -116,11 +119,11 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
   const [saved, setSaved] = useState<SecretRule | null>(null);
   const after = ruleFromDraft(draft, before);
   const edit: SecretRuleChange = { kind: 'rule', rule: after };
-  const change = useConfirmedChange(step === 2 ? procedureStepUp('secrets.rule.set', { ...target, change: edit })?.action ?? null : null, async (proof) => {
+  const change = useConfirmedChange(step === 2 ? stepUp(edit) : null, async (proof) => {
     try {
       const next = await send(edit, proof);
       setSaved(SecretRuleSchema.parse(next.rule));
-      onSaved(next);
+      onSaved();
       return null;
     } catch (error) { return refusalOf(error, 'Save rule'); }
   });
@@ -136,7 +139,6 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
     change.confirm();
   };
   const offered = offeredDeliveries(subject).flatMap((kind) => kind === 'sponsor' ? [] : [kind]);
-  const where = target.scope === 'team' ? 'Team secret' : `${names.project(target.projectId)} secret`;
   return <FlowDialog id="edit-rule" steps={STEPS} step={step} done={saved !== null} onClose={onClose} wide
     title={saved ? `${name}’s rule saved` : `Edit rule · ${name}`}
     description={saved ? undefined : `${where} · who may use it and how it reaches their work.`}
@@ -144,7 +146,7 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
       {step > 0 ? <Button variant="ghost" disabled={change.busy} onClick={() => { change.setError(null); setTried(false); setStep(step - 1); }}>Back</Button> : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
       <Button variant="primary" leadingIcon={step === 2 ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || (step === 2 && !change.ready)} onClick={next}>{step === 2 ? 'Save rule with passkey' : 'Next'}</Button>
     </>}>
-    {saved ? <FlowSuccess title={ruleLine(subject, saved, names)}>Saved and recorded in the audit log. GitSpace checks it from the next time it delivers {name} to a lifecycle script or an MCP connection.</FlowSuccess> : null}
+    {saved ? <FlowSuccess title={ruleLine(subject, saved, names)}>Saved and recorded in the audit log. GitSpace checks it from the next time it delivers {name} to a lifecycle script, an MCP connection or a browser fill.</FlowSuccess> : null}
     {!saved && step === 0 ? <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">Account roles</span>
         <ChipPicker label="Account roles" options={[{ id: 'account:admin', label: 'Owners and Admins' }, { id: 'account:member', label: 'Members' }]} picked={draft.roles} onChange={(picked) => setDraft({ ...draft, roles: picked })} /></div>
@@ -174,7 +176,7 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
         ['Delivery', <Change key="delivery" from={deliveryLine(before.delivery)} to={deliveryLine(after.delivery)} />],
         ['Shell delivery', <Change key="shell" from={before.shellForbidden ? 'Forbidden by an Admin' : 'Allowed'} to={after.shellForbidden ? 'Forbidden by an Admin' : 'Allowed'} />],
       ]} />
-      <Hint>GitSpace checks this rule each time it delivers {name} to a lifecycle script or an MCP connection. Saving needs your passkey.</Hint>
+      <Hint>GitSpace checks this rule each time it delivers {name} to a lifecycle script, an MCP connection or a browser fill. Saving needs your passkey.</Hint>
       {change.prompt}
     </> : null}
     {!saved && change.error ? <FlowError>{change.error}</FlowError> : null}

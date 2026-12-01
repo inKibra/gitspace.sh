@@ -115,8 +115,8 @@ export interface PersonPageProps {
 }
 
 const NOTICE_NOUN: Readonly<Record<RevokeTarget['kind'], string>> = { device: 'device', passkey: 'passkey', 'mcp-client': 'MCP client', plugin: 'plugin sign-in' };
-/** One notice as a sentence. */
-function noticeTitle(notice: PrincipalNotice): string {
+/** One notice as a sentence, as the People page and the Inbox show it. */
+export function noticeTitle(notice: PrincipalNotice): string {
   switch (notice.kind) {
     case 'credential.revoked': return `${notice.actor} revoked your ${NOTICE_NOUN[notice.credential.kind]} ${notice.credential.label}`;
     case 'provider.signin-refused': return `The provider refused your own ${notice.account.provider} account ${notice.account.label}; it pays for nothing until you sign it in again in My inference`;

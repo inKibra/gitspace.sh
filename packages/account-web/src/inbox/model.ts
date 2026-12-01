@@ -3,7 +3,7 @@
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
 import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
-import type { StorageIncidentView } from '@gitspace/protocol/rpc-contract';
+import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
@@ -27,13 +27,15 @@ export interface ApprovalEntry {
 /** The approvals declared in one place of a project: on its base branch, or in one workspace. */
 export interface ApprovalGroup { key: string; projectId: string; place: { kind: 'base' } | { kind: 'workspace'; workspaceId: string }; entries: readonly ApprovalEntry[] }
 
-/** A row no one workspace owns: a machine that should be online and is not, or an object the storage watchdog stopped
- * or flagged: one row per object, its newest incident with how many are open, about the workspace or project the
- * object belongs to when its name says so. An alert whose newest occurrence is over two days old is `stale`: folded
- * and not counted; a paused object never is, since it blocks work. */
+/** A row no one workspace owns: a machine that should be online and is not, an object the storage watchdog stopped
+ * or flagged (one row per object, its newest incident with how many are open, about the workspace or project the
+ * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
+ * failing automation; the server has already chosen who sees it). An alert whose newest occurrence is over two days
+ * old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
-  | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean };
+  | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
+  | { key: string; kind: 'automation'; projectId: string; item: NeedsYouItem; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -59,6 +61,8 @@ export interface InboxSources {
   dismissedMachines: ReadonlySet<string>;
   /** The principal looking; null before it is known, and then every item is addressed to them. */
   viewer: string | null;
+  /** The viewer's Needs-you rows and notices not yet cleared, as the server read them. */
+  needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -151,7 +155,8 @@ function incidentPlace(name: string | null, directory: InboxSources['directory']
 }
 
 /** The account's rows in the scope, in order: paused objects, machines that should be online and are offline or failed
- * (with the workspaces held on them or whose setup failed there), then the alerts, newest first, stale ones last. */
+ * (with the workspaces held on them or whose setup failed there), failing automations, then the alerts, newest first,
+ * stale ones last. */
 export function accountItems(sources: InboxSources, scope: Scope, now: number): AccountItem[] {
   const machines: AccountItem[] = (sources.directory?.machines ?? []).flatMap(machine => {
     if (machine.desiredState !== 'online' || (machine.state !== 'offline' && machine.state !== 'error') || sources.dismissedMachines.has(machine.id)) return [];
@@ -173,7 +178,15 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     const paused = open.some(incident => incident.kind === 'quarantine');
     return [{ key: `incident:${newest.objectId}`, kind: 'incident', ...place, incident: newest, count: open.length, paused, stale: !paused && !fresh(newest.at, now) }];
   }).sort((left, right) => right.incident.at.localeCompare(left.incident.at));
-  return [...incidents.filter(item => item.paused), ...machines, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  const automations = sources.needsYou.items.filter(item => inScope(scope, item.projectId))
+    .map((item): AccountItem => ({ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }));
+  return [...incidents.filter(item => item.paused), ...machines, ...automations, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+}
+
+/** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its
+ * project's scope; any other is in every scope. */
+export function noticeItems(sources: InboxSources, scope: Scope): PrincipalNotice[] {
+  return sources.needsYou.notices.filter(notice => inScope(scope, 'workspace' in notice ? notice.workspace.projectId : null));
 }
 
 /** The open issues of the projects in the scope, newest first: one per topic key, across projects. */

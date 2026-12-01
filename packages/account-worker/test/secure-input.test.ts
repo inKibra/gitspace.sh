@@ -4,13 +4,15 @@ import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
-import { browserBase64, RuntimeAskSecureInputArgumentsSchema, SECURE_INPUT_API_PATH, SECURE_INPUT_ID, signRuntimeAccountBrowserAuthorization, signRuntimeBrowserAuthorityCertificate, type RuntimeBrowserHolder, type RuntimeProjectBrowserSettings, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import { browserBase64, RuntimeAskSecureInputArgumentsSchema, RuntimeFillSecretArgumentsSchema, SECURE_INPUT_API_PATH, SECURE_INPUT_ID, signRuntimeAccountBrowserAuthorization, signRuntimeBrowserAuthorityCertificate, type RuntimeBrowserHolder, type RuntimeProjectBrowserSettings, type RuntimeSecureFillResult, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { BrowserChannel } from '../src/browser-cdp.js';
 import { CdpBrowserShim } from '../src/browser-shim.js';
 import { BrowserSessionDO } from '../src/browser-session.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { BROWSER_GROUP_ROWS, createRuntimeBrowserAuthority, type RuntimeBrowserAuthorityOptions } from '../src/runtime-browser.js';
-import type { SecureInputRecord } from '../src/secure-input.js';
+import { autofillSecret, type SecureInputRecord } from '../src/secure-input.js';
+import type { ActingPerson } from '../src/acting-person.js';
 import { hostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
 import { browser, enrollPasskey, passkeyChallenge, passkeyProof, type TestBrowser } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
@@ -42,14 +44,14 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
   const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, ...chrome }] };
   const recorded: Omit<SecureInputRecord, 'state'>[] = [];
   const held: RuntimeBrowserHolder[] = [];
-  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], revision: null }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
+  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], revision: null }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
     env: {
       ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'relay',
       CREDENTIALS: { getByName: () => ({ secureInputRecord(record: Omit<SecureInputRecord, 'state'>) { recorded.push(record); } }) },
       ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
       FLEET_CATALOG: { getByName: () => ({ getMachine: async () => null }) },
-      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused }) },
-      BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: async () => held, takeOver: unused, resume: unused,
+      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused }) },
+      BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: async () => held, takeOver: unused, resume: unused, secureFill: unused,
         async overview() { return { tabs: [{ targetId: 'login', url: 'https://accounts.example.com/login?next=1', title: 'Log in' }], running: 0, held }; } }) },
     },
     runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }) });
@@ -78,6 +80,146 @@ test('a tab elsewhere than the origin, a site the workspace has not approved, or
   await expect((await asking({ secureInput: false })).ask({ source: 'relay', targetId: 'sign-in', origin: 'https://github.com' })).rejects.toThrow('update the extension (5.14 or later)');
   await expect((await asking({ connected: false })).ask({ source: 'relay', targetId: 'sign-in', origin: 'https://github.com' })).rejects.toThrow('is offline');
   expect(f.recorded).toEqual([]);
+});
+
+// ── Autofill: fill_secret fills a stored secret under its rule, and no one is asked ──
+
+/** The value GitSpace stores: nothing but the fill itself may carry it. */
+const STORED = 'stored-github-password-7f3a9c';
+/** A project ("Crumb") and its workspace with a cloud tab on GitHub's sign-in and one on GitLab's; a project secret
+ * GITHUB_PASSWORD whose rule fills it by browser autofill on github.com for Leads and Engineers, only while holding; an
+ * Engineer who holds the workspace (`holder`), an Engineer who does not (`away`) and a Designer. `fill(actor, args)`
+ * is fill_secret as the workspace runs it for a conversation acting as `actor`; `filled` the values the cloud browser
+ * was given. */
+async function autofilling() {
+  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
+  const projectId = `project-${crypto.randomUUID()}`, workspaceId = `space-${crypto.randomUUID()}`;
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.bootstrap({ id: projectId, name: 'Crumb', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(await authority.setProjectLifecycle(project.revision, 'active'));
+  for (const [id, kind] of [[projectId, 'base'], [workspaceId, 'worktree']] as const) {
+    await authority.putWorkspace({ id, projectId, kind, name: kind === 'base' ? 'Project' : 'Sign-in', branch: kind === 'base' ? 'main' : 'sign-in', phase: kind === 'base' ? null : 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await index.putWorkspaceLocation(id, projectId);
+  }
+  const people = { holder: `p-engineer-${crypto.randomUUID()}`, away: `p-engineer-${crypto.randomUUID()}`, designer: `p-designer-${crypto.randomUUID()}` };
+  await runInDurableObject(vault, (_instance, state) => {
+    for (const principalId of Object.values(people)) state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', ?, ?, 'member', 'active')", principalId, principalId, Date.now());
+  });
+  for (const [principalId, roleId] of [[people.holder, 'engineer'], [people.away, 'engineer'], [people.designer, 'designer']]) await index.putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await index.claimHandle({ workspaceId, principalId: people.holder, via: 'claim' });
+  const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(72)) });
+  await secrets.put({ projectId, name: 'GITHUB_PASSWORD', value: STORED, updatedBy: env.ACCOUNT_ID });
+  const roleIds = (await index.projectRoles()).map((role) => role.roleId);
+  await secrets.setRule({ target: { scope: 'project', projectId, name: 'GITHUB_PASSWORD' }, roleIds, updatedBy: env.ACCOUNT_ID,
+    rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'autofill', origins: ['github.com'] }, shellForbidden: false } });
+  const data = new Map<string, unknown>([['runtime.browser.account.group:cloud', cloudGroupId]]);
+  const storage: RuntimeBrowserAuthorityOptions['storage'] = {
+    async get(key) { return data.get(key); }, async put(key, value) { data.set(key, value); }, async delete(key) { return data.delete(key); },
+    async list({ prefix }) { return new Map([...data].filter(([key]) => key.startsWith(prefix))); },
+    async transaction(change) { return change(storage); },
+  };
+  const tabs = [{ targetId: 'sign-in', url: 'https://github.com/login', title: 'Sign in to GitHub' }, { targetId: 'gitlab', url: 'https://gitlab.com/users/sign_in', title: 'GitLab' }];
+  const filled: unknown[] = [];
+  /** What the cloud browser answers each fill (`answer` changes it). */
+  let browserAnswer: RuntimeSecureFillResult = { filled: true };
+  let actor: ActingPerson = { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
+  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, approvedSites: async () => ({ sites: [], revision: null }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
+    secret: (input) => autofillSecret(env, { actor, projectId, workspaceId, name: input.name, origin: input.origin }),
+    env: {
+      ACCOUNT_ID: env.ACCOUNT_ID, ACCOUNT_URL: env.ACCOUNT_URL, RELAY_NAME: 'relay',
+      ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
+      FLEET_CATALOG: { getByName: () => ({ getMachine: async () => null }) },
+      BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: async () => [], takeOver: unused, resume: unused,
+        async overview() { return { tabs, running: 0, held: [] }; },
+        async secureFill(input) { filled.push(input); return browserAnswer; } }) },
+    },
+    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }) });
+  const fill = (as: ActingPerson, args: object = {}) => {
+    actor = as;
+    return browser.fillSecret({ conversationId: 'main', args: RuntimeFillSecretArgumentsSchema.parse({ secret: 'GITHUB_PASSWORD', source: 'headless', targetId: 'sign-in', origin: 'https://github.com', selector: '#password', ...args }) });
+  };
+  /** The account audit log's rows since `from`. */
+  const audited = async (from: string) => {
+    await vault.forwardAudit();
+    return (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 })).rows;
+  };
+  return { projectId, workspaceId, people, filled, fill, audited, secrets, roleIds, answer: (next: RuntimeSecureFillResult) => { browserAnswer = next; } };
+}
+/** A person's turn, started in GitSpace or through their MCP client (`via`). */
+function turnOf(principalId: string, via: string | null = null): ActingPerson {
+  return { principalId, via, deviceId: via === null ? null : 'client-device', turnId: 'turn', system: false };
+}
+
+test('fill_secret fills a stored secret with no passkey when its rule fills it by browser autofill on the tab\'s site; a person\'s MCP client acts as them; the value is in no result, log or audit row', async () => {
+  const f = await autofilling();
+  const stepUp = vi.spyOn(CredentialVaultDO.prototype, 'consumeStepUp');
+  const lines: unknown[] = [];
+  for (const level of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { lines.push(args); });
+  const from = new Date().toISOString();
+  const result = await f.fill(turnOf(f.people.holder, 'Claude Code'));
+  expect(result).toEqual({ secret: 'GITHUB_PASSWORD', origin: 'https://github.com' });
+  expect(f.filled).toEqual([{ projectId: f.projectId, workspaceId: f.workspaceId, targetId: 'sign-in', origin: 'https://github.com', field: { selector: '#password' }, value: STORED }]);
+  expect(stepUp).not.toHaveBeenCalled();
+  const rows = await f.audited(from);
+  expect(rows.map(({ action, actor, via, viaDevice, projectId, workspaceId, detail }) => ({ action, actor, via, viaDevice, projectId, workspaceId, detail }))).toEqual([{
+    action: 'secret.use', actor: f.people.holder, via: 'Claude Code', viaDevice: 'client-device', projectId: f.projectId, workspaceId: f.workspaceId,
+    detail: { name: 'GITHUB_PASSWORD', scope: 'project', channel: 'autofill', autofill: 'https://github.com' },
+  }]);
+  expect(JSON.stringify([result, rows, lines])).not.toContain(STORED);
+});
+
+test('fill_secret is refused before anything is filled or delivered: on another site, for another role, for an Engineer who does not hold the workspace, and in a turn no person started', async () => {
+  const f = await autofilling();
+  const from = new Date().toISOString();
+  await expect(f.fill(turnOf(f.people.holder), { targetId: 'gitlab', origin: 'https://gitlab.com' })).rejects.toThrow('GITHUB_PASSWORD’s rule fills it only on github.com, not gitlab.com');
+  await expect(f.fill(turnOf(f.people.designer))).rejects.toThrow(`${f.people.designer}’s project role in Crumb (Designer) can’t use GITHUB_PASSWORD`);
+  await expect(f.fill(turnOf(f.people.away))).rejects.toThrow(`GITHUB_PASSWORD’s rule allows it only while holding the workspace, and ${f.people.away} doesn’t hold it`);
+  await expect(f.fill({ principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true })).rejects.toThrow('No person started this turn, so GitSpace fills no secret in it');
+  expect(f.filled).toEqual([]);
+  expect((await f.audited(from)).filter((row) => row.action === 'secret.use')).toEqual([]);
+});
+
+test('fill_secret whose fill the browser refuses fails saying why, returns no value and writes no secret.use row', async () => {
+  const f = await autofilling();
+  f.answer({ refused: 'The tab shows https://evil.example, not https://github.com' });
+  const from = new Date().toISOString();
+  const failed = await f.fill(turnOf(f.people.holder)).then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error));
+  expect(failed).toBe('GitSpace did not fill GITHUB_PASSWORD: The tab shows https://evil.example, not https://github.com');
+  expect(f.filled).toHaveLength(1);
+  expect((await f.audited(from)).filter((row) => row.action === 'secret.use')).toEqual([]);
+});
+
+test('an ask whose rule a Lead set to browser autofill is offered as Save as secret on its site; the value saved there is the holder\'s own, and fill_secret fills it for them alone', async () => {
+  const f = await autofilling();
+  const person = await signedIn();
+  await actAs(person.deviceId, f.people.holder, 'member');
+  // The member has no passkey of their own: the account's recovery key confirms each step.
+  const post = async (body: PageBody) => {
+    const view = await passkeyChallenge(person.phone, body.op === 'view' ? 'secure-input.open' : 'secure-input.answer', [body.id]);
+    if (!view.required) throw new Error('Step-up expected');
+    return page(body, person.phone, encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } }));
+  };
+  const spaces = workspace();
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'GITHUB_TOKEN', description: 'Your GitHub token', updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token', updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAskRule({ projectId: f.projectId, name: 'GITHUB_TOKEN', roleIds: f.roleIds, updatedBy: env.ACCOUNT_ID,
+    rule: { accountRoles: [], projectRoles: [{ projectId: f.projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'autofill', origins: ['github.com'] }, shellForbidden: false } });
+  const asked = await request(person.vault, 'https://github.com', 15 * 60_000, { projectId: f.projectId, workspaceId: f.workspaceId });
+  // Only the ask that autofills on github.com is offered; FIGMA_TOKEN keeps its starting rule (a shell).
+  expect((await post({ op: 'view', id: asked.id })).json).toMatchObject({ value: { asks: [{ name: 'GITHUB_TOKEN', description: 'Your GitHub token' }] } });
+  expect(await post({ op: 'submit', id: asked.id, value: TYPED, save: false, saveAs: 'FIGMA_TOKEN' })).toMatchObject({ status: 400, json: { error: { code: 'SECURE_INPUT_SAVE_AS_UNKNOWN' } } });
+  expect(spaces.fill).not.toHaveBeenCalled();
+  const submitted = await post({ op: 'submit', id: asked.id, value: TYPED, save: false, saveAs: 'GITHUB_TOKEN' });
+  expect(submitted.json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: false, savedAs: 'GITHUB_TOKEN' } });
+  expect(await f.secrets.listPersonal(f.people.holder, [f.projectId])).toMatchObject([{ name: 'FIGMA_TOKEN', value: null }, { name: 'GITHUB_TOKEN', value: { revision: 1 } }]);
+  expect(JSON.stringify(await person.vault.siteCredentialAudit())).not.toContain(TYPED);
+  // The holder's next turn fills their own value with no passkey; the other Engineer has none of their own.
+  expect(await f.fill(turnOf(f.people.holder), { secret: 'GITHUB_TOKEN' })).toEqual({ secret: 'GITHUB_TOKEN', origin: 'https://github.com' });
+  expect(f.filled.map((fill) => z.object({ value: z.string() }).parse(fill).value)).toEqual([TYPED]);
+  await expect(f.fill(turnOf(f.people.away), { secret: 'GITHUB_TOKEN' })).rejects.toThrow('No secret GITHUB_TOKEN reaches this workspace');
 });
 
 // ── The page: a signed-in GitSpace browser answers a request once, after a passkey step-up ──
@@ -113,12 +255,13 @@ async function page(body: object, signer: TestBrowser | null, stepUp: string | n
   const text = await response.text();
   return { status: response.status, text, json: z.looseObject({}).parse(JSON.parse(text)) };
 }
-/** A request the agent made of tab `form` of the cloud browser, as the vault keeps it; `expiresIn` from now. */
-async function request(vault: DurableObjectStub<CredentialVaultDO>, origin = 'https://accounts.example.com', expiresIn = 15 * 60_000): Promise<SecureInputRecord> {
+/** A request the agent made of tab `form` of the cloud browser, as the vault keeps it; `expiresIn` from now; in
+ * `place`, by default a fresh workspace of project `project`. */
+async function request(vault: DurableObjectStub<CredentialVaultDO>, origin = 'https://accounts.example.com', expiresIn = 15 * 60_000, place = { projectId: 'project', workspaceId: `workspace-${crypto.randomUUID()}` }): Promise<SecureInputRecord> {
   const id = browserBase64(crypto.getRandomValues(new Uint8Array(32))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
   const now = Date.now();
   const asked: RuntimeSecureInputQuestion = { requestId: id, url: `${env.ACCOUNT_URL}/secure-input/${id}`, source: 'cloud', pairingId: null, browser: 'Cloud browser', groupId: cloudGroupId, targetId: 'form', title: 'Log in', workspace: 'Workspace', origin, selector: '#password', kind: 'password', purpose: 'Log in as octocat', expiresAt: new Date(now + expiresIn).toISOString(), callId: 'call', askedAt: new Date(now).toISOString() };
-  const record = { id, projectId: 'project', workspaceId: `workspace-${crypto.randomUUID()}`, conversationId: 'main', questionId: `question-${id.slice(0, 6)}`, request: asked };
+  const record = { id, ...place, conversationId: 'main', questionId: `question-${id.slice(0, 6)}`, request: asked };
   await vault.secureInputRecord(record);
   return { ...record, state: 'open' };
 }
@@ -142,7 +285,7 @@ test('the page needs a signed-in GitSpace browser of this account: unsigned or u
   expect(spaces.fill).not.toHaveBeenCalled();
   const viewed = await person.post({ op: 'view', id: asked.id });
   expect(viewed.status).toBe(200);
-  expect(viewed.json).toEqual({ status: 'ok', value: { id: asked.id, state: 'open', workspace: 'Workspace', purpose: 'Log in as octocat', origin: 'https://accounts.example.com', kind: 'password', source: 'cloud', browser: 'Cloud browser', title: 'Log in', expiresAt: asked.request.expiresAt, saved: [] } });
+  expect(viewed.json).toEqual({ status: 'ok', value: { id: asked.id, state: 'open', workspace: 'Workspace', purpose: 'Log in as octocat', origin: 'https://accounts.example.com', kind: 'password', source: 'cloud', browser: 'Cloud browser', title: 'Log in', expiresAt: asked.request.expiresAt, saved: [], asks: [] } });
   expect((await person.post({ op: 'view', id: 'x'.repeat(43) })).status).toBe(404);
 });
 
@@ -169,7 +312,7 @@ test('a submit fills once: a second answer, an expired request and a closed ques
   const asked = await request(person.vault);
   const spaces = workspace();
   const submitted = await person.post({ op: 'submit', id: asked.id, value: TYPED, save: false });
-  expect(submitted.json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: false } });
+  expect(submitted.json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: false, savedAs: null } });
   expect(spaces.fill).toHaveBeenCalledOnce();
   expect(spaces.fill.mock.calls[0]?.[1]).toMatchObject({ id: asked.id, questionId: asked.questionId });
   expect(spaces.fill.mock.calls[0]?.[2]).toBe(TYPED);
@@ -225,7 +368,7 @@ test('a fill and save whose site-credential.use row cannot be written still succ
   const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const origin = `https://${crypto.randomUUID()}.example`;
   const asked = await request(person.vault, origin);
-  expect((await person.post({ op: 'submit', id: asked.id, value: TYPED, save: true })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: true } });
+  expect((await person.post({ op: 'submit', id: asked.id, value: TYPED, save: true })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: true, savedAs: null } });
   expect(spaces.fill).toHaveBeenCalledOnce();
   expect(await person.vault.siteCredentials(origin, 'password')).toHaveLength(1);
   expect((await person.vault.siteCredentialAudit()).map(entry => entry.event).slice(0, 2)).toEqual(['saved', 'filled']);
@@ -251,7 +394,7 @@ test('save is off unless ticked; a saved value is sealed for its origin and kind
   const origin = `https://${crypto.randomUUID()}.example`;
   const spaces = workspace();
   const first = await request(person.vault, origin);
-  expect((await person.post({ op: 'submit', id: first.id, value: TYPED, save: true })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: true } });
+  expect((await person.post({ op: 'submit', id: first.id, value: TYPED, save: true })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: true, savedAs: null } });
   const saved = await person.vault.siteCredentials(origin, 'password');
   expect(saved).toHaveLength(1);
   const credentialId = saved[0]?.credentialId ?? '';
@@ -262,7 +405,7 @@ test('save is off unless ticked; a saved value is sealed for its origin and kind
   // The next request for the origin offers it, and using it fills the saved value.
   const second = await request(person.vault, origin);
   expect((await person.post({ op: 'view', id: second.id })).json).toMatchObject({ value: { saved: [{ credentialId }] } });
-  expect((await person.post({ op: 'useSaved', id: second.id, credentialId })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: false } });
+  expect((await person.post({ op: 'useSaved', id: second.id, credentialId })).json).toEqual({ status: 'ok', value: { outcome: 'provided', saved: false, savedAs: null } });
   expect(spaces.fill.mock.calls.at(-1)?.[2]).toBe(TYPED);
   expect((await person.vault.siteCredentialAudit())[0]).toMatchObject({ event: 'filled', credentialId });
   // A value saved for another origin is not offered, and naming it fills nothing.

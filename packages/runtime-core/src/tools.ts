@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
 import * as Arguments from '@gitspace/protocol-runtime/tool-arguments';
-import { LIFECYCLE_APPROVAL_CHOICES, MCP_ELICITATION_WINDOW_MS, RuntimeContentSchema, RuntimeJsonSchema, RuntimeToolResultSchema, RuntimeBrowserToolArgumentsSchema, RuntimeAskSecureInputArgumentsSchema, RuntimeAskTakeoverArgumentsSchema, RuntimeFullOutputDetailsSchema, RuntimeProposePlanArgumentsSchema, RuntimeTodoArgumentsSchema, SECURE_INPUT_CHOICES, TAKEOVER_CHOICES, TOOL_RESULT_MAX_BYTES, receiptDigest, type RuntimeAskSecureInputArguments, type RuntimeAskTakeoverArguments, type RuntimeBrowserApprovalCard, type RuntimeLifecycleApprovalRequest, type RuntimeMcpElicit, type RuntimeMcpTaskReference, type RuntimePlanStep, type RuntimeSecureInputQuestion, type RuntimeTakeoverTab, type RuntimeToolResult, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
+import { LIFECYCLE_APPROVAL_CHOICES, MCP_ELICITATION_WINDOW_MS, RuntimeContentSchema, RuntimeJsonSchema, RuntimeToolResultSchema, RuntimeBrowserToolArgumentsSchema, RuntimeAskSecureInputArgumentsSchema, RuntimeAskTakeoverArgumentsSchema, RuntimeFillSecretArgumentsSchema, RuntimeFullOutputDetailsSchema, RuntimeProposePlanArgumentsSchema, RuntimeTodoArgumentsSchema, SECURE_INPUT_CHOICES, TAKEOVER_CHOICES, TOOL_RESULT_MAX_BYTES, receiptDigest, type RuntimeAskSecureInputArguments, type RuntimeAskTakeoverArguments, type RuntimeBrowserApprovalCard, type RuntimeFillSecretArguments, type RuntimeLifecycleApprovalRequest, type RuntimeMcpElicit, type RuntimeMcpTaskReference, type RuntimePlanStep, type RuntimeSecretFilled, type RuntimeSecureInputQuestion, type RuntimeTakeoverTab, type RuntimeToolResult, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
 import { appendJournalEntryInputSchema, attachRequirementEvidenceInputSchema, changeGuideAgentDraftSchema, endJournalPhaseInputSchema, goalAgentDraftSchema, markGuideSectionReadInputSchema, moveChangeGuideSectionInputSchema, putChangeGuideInputSchema, putChangeGuideSectionInputSchema, putGoalInputSchema, putRubricInputSchema, putWorkflowInputSchema, removeChangeGuideSectionInputSchema, reviewAnchorContextSchema, rubricAgentDraftSchema, startJournalPhaseInputSchema, workflowAgentDraftSchema, RuntimeWorkspaceArgumentsSchema, RuntimeAutomationsArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { mapBlockColours, validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
 import { PlanDoc, QuestionsDoc, TodosDoc } from './documents.js';
@@ -29,9 +29,9 @@ export type CodemodeToolOutcome =
   | { status: 'failed'; error: string }
   | { status: 'interrupted'; error: string };
 const codemodeExecutorStatus = z.object({ executorStatus: z.union(RuntimeToolResultSchema.options.map(option => option.shape.status)) });
-/** Tools only the model calls: a script never asks a person, plans, keeps a todo list, checkpoints, waits, messages
- * agents, starts another script or corrects a reply's blocks. */
-export const MODEL_ONLY_TOOLS: readonly string[] = ['codemode', 'agents', 'checkpoint', 'rewind', 'wait', 'todo', 'propose_plan', 'ask_takeover', 'ask_secure_input', 'fix_block'];
+/** Tools only the model calls: a script never asks a person, has GitSpace fill a secret, plans, keeps a todo list,
+ * checkpoints, waits, messages agents, starts another script or corrects a reply's blocks. */
+export const MODEL_ONLY_TOOLS: readonly string[] = ['codemode', 'agents', 'checkpoint', 'rewind', 'wait', 'todo', 'propose_plan', 'ask_takeover', 'ask_secure_input', 'fill_secret', 'fix_block'];
 /** Tools a main conversation's model reaches only from codemode, as `tools.<name>(args)`; it is offered every other
  * tool. A subagent has no codemode and is offered every tool its definition lists. `environment`, whose runs may post a
  * card for a person's approval that ends the agent's turn, is offered to the model too. */
@@ -64,6 +64,11 @@ export type ToolServices = {
    * the tab, as its card shows it, and the page a person answers it on; throws why it cannot be asked (no such tab, a
    * tab elsewhere than `origin`, an extension too old). Absent on a host without browsers. */
   secureInput?(input: { conversationId: string; questionId: string; callId: string; args: RuntimeAskSecureInputArguments }): Promise<RuntimeSecureInputQuestion>;
+  /** fill_secret (TEAMS-DESIGN §7, browser autofill): the account fills the stored secret into the tab's field for the
+   * person the conversation acts as, once the secret's rule allows it there, and answers what it filled (never the
+   * value); throws why not (no such tab, a tab elsewhere than `origin`, the rule, an extension too old). Absent on a
+   * host without browsers. */
+  fillSecret?(input: { conversationId: string; args: RuntimeFillSecretArguments }): Promise<RuntimeSecretFilled>;
   /** How long an MCP call waits on a server's question before going on without it; MCP_ELICITATION_WINDOW_MS when
    * absent (tests shorten it). */
   mcpElicitationWindowMs?: number;
@@ -287,6 +292,7 @@ export function runtimeToolParameters(schema: z.ZodType) {
   return { ...object, type: 'object' as const, properties, required: [...required ?? []], additionalProperties: false };
 }
 
+const FILL_SECRET = 'Have GitSpace fill a secret it stores (a password or token, by its name, as GITHUB_PASSWORD) into a field of one tab, without ever seeing it. Name the secret, the tab (source "relay" with pairingId as for web_browser, or "headless" for the cloud browser; targetId as web_browser tabs lists it), the field (selector: a CSS selector of the top page, or ref: a ref from observe or a script\'s view) and origin: the exact origin the tab shows (as https://accounts.example.com). Nobody is asked: GitSpace fills it only when the secret\'s rule fills it by browser autofill on that site, for the person who started this turn (their role, and holding the workspace when the rule says so); a turn no person started fills nothing. Otherwise the call fails saying why: then use ask_secure_input. On the user\'s Chrome the site must be an approved site of the workspace. The result says what was filled; the value is never shown, and the chat reads "Filled <secret> on <site> · value not shown". The filled field is masked; never read its value back (no script, evaluate or observe aimed at it): continue the sign-in. Main agent only.';
 const ASK_TAKEOVER = 'Ask the user to take over one tab for a step only a person should do there: a passkey or security key, a CAPTCHA, a site that blocks scripted input, a payment, or anything that needs their judgment in the page. For a password, one-time code or other secret a field takes, use ask_secure_input instead: take over is the fallback for what a form cannot carry. source "relay" names a tab of the workspace\'s group on the user\'s Chrome (pairingId as for web_browser), source "headless" a tab of the cloud browser; targetId is the tab, as web_browser tabs lists it. reason tells the user, in a sentence or two, what to do there. It posts a card in the chat with your reason, the browser and the tab, and the buttons Take over and Not now; it changes nothing by itself. Your turn ends with the call: nothing waits for the user. When they take the tab you are told, and while they hold it none of your browser commands reach it; when they hand it back, that is your next message (observe the tab again before acting: the page has changed and earlier refs are gone). If they choose Not now or dismiss the card, your next message says so. You never get the tab back by yourself: only the user hands it back. Main agent only; a machine\'s headless browser cannot be taken over.';
 const ASK_SECURE_INPUT = 'Ask a person for a secret one tab needs (a password, a one-time code, or other text such as an API key) without ever seeing it. Name the tab (source "relay" with pairingId as for web_browser, or "headless" for the cloud browser; targetId as web_browser tabs lists it), the field (selector: a CSS selector of the top page, or ref: a ref from observe or a script\'s view), origin: the exact origin the tab must show when the value goes in (as https://accounts.example.com), kind (password, otp or text) and purpose: one sentence the person reads, as "Sign in to GitHub as octocat". It posts a request in the chat and in Needs you (and to the MCP client that started this run, as a link); a signed-in person types the value on GitSpace\'s secure-input page, and GitSpace fills it into that field only if the tab still shows that origin then. Your turn ends with the call: nothing waits. Your next message says the value was provided and filled, or declined (with why: the person declined, or the tab was gone or showed another origin), or that the request expired (after 15 minutes). You never receive the value. The filled field is masked on screen, in screenshots and in captures until the page navigates; masking does not stop a script from reading it, so never read the field\'s value back (no script, evaluate or observe aimed at it). After a fill, continue the sign-in (submit or next) without inspecting the field. A second secret (a one-time code after the password) is a second request. Main agent only.';
 const TODO = 'Set your durable todo list. `items` replaces it with any list (a detour from the plan included). An item with `planStep` names a step of your approved plan, and the item\'s status (pending, active, completed) becomes the step\'s: that is the only way a plan step changes. `{ from: "plan" }` loads the approved plan\'s steps, to start it or resume it after a detour.';
@@ -539,6 +545,14 @@ export function createRuntimeTools(services: ToolServices, operations: JobServic
     // The workspace wakes when the request expires, to close it if nobody answered (`expireSecureInputs`).
     if (secureInput) await operations.wakeAt(Date.parse(secureInput.expiresAt));
     return questionPosted(id, 'your secure-input request');
+  } }));
+  tools.push(defineTool({ name: 'fill_secret', callers: ['model'], description: FILL_SECRET, parameters: runtimeToolParameters(RuntimeFillSecretArgumentsSchema), prepareArguments: input => parseToolArguments('fill_secret', RuntimeFillSecretArgumentsSchema, input), replay: 'safe', async execute(input, api, context) {
+    const args = parseToolArguments('fill_secret', RuntimeFillSecretArgumentsSchema, input);
+    const child = (await api.snapshot(AgentDefinitionContextDoc, api.conversationId, context))?.child;
+    if (child) throw new Error(`Subagent ${child.name} cannot use fill_secret: only the main agent has GitSpace fill a secret. Tell your parent which secret the page needs.`);
+    if (!services.fillSecret) throw new Error('This workspace cannot fill secrets: its host has no browsers.');
+    const filled = await services.fillSecret({ conversationId: String(api.conversationId), args });
+    return { output: [{ type: 'text', text: `Filled ${filled.secret} into the field on ${filled.origin}. Its value is not shown to you: continue the sign-in without reading the field.` }], details: filled };
   } }));
   return tools;
 }

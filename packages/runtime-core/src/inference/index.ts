@@ -4,7 +4,7 @@ import { isModelType } from '@earendil-works/pi-ai';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import type { Credential, ProviderResponse } from '@earendil-works/pi-ai';
 import { limitContextWindows } from './catalog.js';
-import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential } from './selection.js';
+import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution } from './selection.js';
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
 import { contextWindowLimits } from './admission.js';
 import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, requestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
@@ -55,8 +55,8 @@ export type CredentialRotation = {
   paid(provider: string, account: CredentialAccount): Promise<void>;
 };
 /** What one admitted request adds to its profile's catalog. A pinned model resolves as it was admitted even after the
- * catalog changes or drops it. Without `rotation` only the profile's accounts pay. */
-export type VaultModelsScope = { pins: CredentialPins; fastMode?: boolean; pinnedModels?: readonly AnyModel[]; rotation?: CredentialRotation };
+ * catalog changes or drops it. Without `rotation` only the profile's accounts pay; `attribution` goes on each spend. */
+export type VaultModelsScope = { pins: CredentialPins; fastMode?: boolean; pinnedModels?: readonly AnyModel[]; rotation?: CredentialRotation; attribution?: SpendAttribution };
 /** A request's spending, as pi reports it on a result: what is missing counts as none. */
 const SpendingSchema = z.object({ usage: z.object({ input: z.number(), output: z.number(), cacheRead: z.number().default(0), cacheWrite: z.number().default(0), cost: z.object({ total: z.number() }) }) });
 /** A profile's models as one request uses them, with web search by a model's built-in search tool on the profile's
@@ -151,8 +151,8 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     return pinned.map(provider => limitContextWindows(provider, ownLimit));
   }
   /** The catalog as one request uses it: `list`'s models, dispatched with `pins` and Claude Code's request shape; with
-   * `rotation`, people's own accounts may pay. */
-  async function view(list: readonly Provider[], pins: CredentialPins, fastMode: boolean, rotation?: CredentialRotation): Promise<ProfileModels> {
+   * `rotation`, people's own accounts may pay; `attribution` goes on each spend it records. */
+  async function view(list: readonly Provider[], pins: CredentialPins, fastMode: boolean, rotation?: CredentialRotation, attribution?: SpendAttribution): Promise<ProfileModels> {
     // One Claude Code session per view, for every attempt it makes wherever it runs.
     const session = { profileId: options.profileId, sessionId: crypto.randomUUID() };
     const claude = await claudeCode(session);
@@ -242,7 +242,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       await rotation?.paid(model.provider, candidate);
       const usage = SpendingSchema.safeParse(result).data?.usage;
       void options.vault.recordSpend({ profileId: options.profileId, credentialId: candidate.id, model: `${model.provider}/${model.id}`,
-        input: usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0, output: usage?.output ?? 0, costUsd: usage?.cost.total ?? 0 })
+        input: usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0, output: usage?.output ?? 0, costUsd: usage?.cost.total ?? 0, ...(attribution ? { attribution } : {}) })
         .catch((error: unknown) => console.warn(JSON.stringify({ event: 'credential_spend_unrecorded', provider: model.provider, model: model.id, message: error instanceof Error ? error.message : String(error) })));
     }
     async function* streamAttempts(model: AnyModel, invoke: (credential: ResolvedCredential, attempt: Attempt, subscription: boolean) => AsyncIterable<AssistantMessageEvent>, signal?: AbortSignal): AsyncGenerator<AssistantMessageEvent> {
@@ -481,5 +481,5 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
   }
   await refresh({ allowNetwork: false });
   const base = await view(providers, options.pins, false);
-  return { ...base, scope: async request => view(scopedProviders(request.pinnedModels ?? []), request.pins, request.fastMode ?? false, request.rotation) };
+  return { ...base, scope: async request => view(scopedProviders(request.pinnedModels ?? []), request.pins, request.fastMode ?? false, request.rotation, request.attribution) };
 }

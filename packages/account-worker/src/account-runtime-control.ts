@@ -5,7 +5,7 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeGitHubTokenInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -15,6 +15,7 @@ import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
 import { updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease } from './release-worker.js';
+import { deliverShellSecrets } from './secret-delivery.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -197,6 +198,18 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     });
   }
   if (operation === 'runtime.repository.originAccess' || operation === 'runtime.repository.githubToken') return checkoutOrigin(env, userId, machine, operation, payload);
+  if (operation === 'runtime.dispatch.secrets') {
+    // A command's cleared shells (TEAMS-DESIGN §12): only for a dispatch this workspace sent this machine's current
+    // checkout with `shells`, as the person it was sent for, each shell open now and its secret allowed by its rule.
+    const input = RuntimeDispatchSecretsInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new Error('Cleared shell target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new Error('Cleared shells reach only a current assigned checkout');
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input));
+    return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
+  }
   const identity = RuntimeIdentitySchema.parse(payload);
   const access = await requireWorkspaceAccess(env, userId, identity, operation !== 'runtime.snapshot');
   if (operation === 'runtime.attachment.cache.request') {

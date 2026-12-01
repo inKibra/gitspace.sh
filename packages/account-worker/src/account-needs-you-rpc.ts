@@ -1,0 +1,50 @@
+// Needs you beyond the workspaces (TEAMS-DESIGN §4, Teams step 12): the vault's `attention` rows and the caller's
+// notices. Who a row is for is read now, against the caller's account role and their role in the row's project, so
+// a new Lead sees the open rows and a demoted Admin stops seeing them. Notices are the caller's own; "Got it" clears
+// them from the Inbox and the People page keeps listing them.
+import { err, ok } from 'result-rpc';
+import { serverRpc } from 'result-rpc/server';
+import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem } from '@gitspace/protocol/rpc-contract';
+import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
+import { accountObject } from './account-objects.js';
+import type { ProjectViewer } from './project-authority.js';
+
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const vault = accountObject(env.CREDENTIALS, userId);
+  const index = accountObject(env.USER_PROJECTS, userId);
+
+  /** Whether the viewer leads a project (Owners lead every project), read once per project per call. */
+  const leads = new Map<string, Promise<boolean>>();
+  const isLead = (projectId: string): Promise<boolean> => {
+    const known = leads.get(projectId);
+    if (known) return known;
+    const read = index.projectAccess(viewer, projectId).then((access) => access.status === 'member' && access.role.id === DEFAULT_PROJECT_ROLES.lead.id);
+    leads.set(projectId, read);
+    return read;
+  };
+
+  /** The open rows for the viewer: an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`. */
+  const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
+    try {
+      const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
+      const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+      const shown = await Promise.all(rows.map(async (row) => (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
+        || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : []));
+      const items = shown.flat().map(({ id, kind, projectId, since, updatedAt, count, automation: { enabledBy, ...automation } }): NeedsYouItem => ({
+        id, kind, projectId, since, updatedAt, count,
+        automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } },
+      }));
+      return ok({ items, notices });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
+  });
+  const clear = server.implement(clearNeedsYouNoticesContract).handler(async ({ input, errors }) => {
+    try { return ok({ cleared: await vault.clearNotices(viewer.principalId, input.noticeIds) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'clear notices', message: message(error) })); }
+  });
+
+  return { needsYou: { list, clear } };
+}

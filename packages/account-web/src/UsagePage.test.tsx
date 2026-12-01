@@ -32,8 +32,8 @@ function limit(id: string, label: string, used: number): ProviderUsageLimit {
 function spend(day: string, service: ServiceUsageRow['service'], workspaceId: string, costUsd: number): ServiceUsageRow {
   return { day, service, model: 'fast-model', workspaceId, requests: 1, input: 10, output: 5, costUsd };
 }
-function paid(day: string, principalId: string | null, costUsd: number, tokens: number): CredentialSpendRow {
-  return { day, principalId, model: 'anthropic/claude-test', requests: 2, input: tokens - 100, output: 100, costUsd };
+function paid(day: string, principalId: string | null, costUsd: number, tokens: number, actorId?: string | null): CredentialSpendRow {
+  return { day, principalId, model: 'anthropic/claude-test', ...(actorId === undefined ? {} : { actorId }), requests: 2, input: tokens - 100, output: 100, costUsd };
 }
 const NAMES: Readonly<Record<string, string>> = { 'p-maya': 'Maya', 'p-rina': 'Rina' };
 const nameOf = (principalId: string) => NAMES[principalId] ?? 'Someone';
@@ -46,9 +46,9 @@ const profiles: ProfileUsage[] = [
     usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [{ credentialId: 'max', provider: 'anthropic', account: 'max@example.test', fetchedAt: '2026-11-30T11:59:00Z', limits: [limit('session', '5-hour', 95), limit('week', 'Weekly', 40)], notes: [] }],
       errors: [{ credentialId: 'ops', provider: 'openai', account: 'ops@example.test', message: 'token expired' }] },
     services: [spend('2026-11-30', 'ghost', 'bakery-menu', 1.5), spend('2026-11-29', 'decision', '', 0.5), spend('2026-11-30', 'decision', 'removed-space', 0.25)],
-    payers: [paid('2026-11-30', 'p-maya', 0, 12_000), paid('2026-11-29', null, 3, 5_000), paid('2026-11-30', null, 1, 1_000)] },
+    payers: [paid('2026-11-30', 'p-maya', 0, 12_000, 'p-maya'), paid('2026-11-29', null, 3, 5_000), paid('2026-11-30', null, 1, 1_000, 'system')] },
   { id: 'work', name: 'Work', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [spend('2026-11-30', 'ghost', 'bakery', 2)],
-    payers: [paid('2026-11-30', 'p-rina', 0.5, 2_000)] },
+    payers: [paid('2026-11-30', 'p-rina', 0.5, 2_000, 'p-maya')] },
   { id: 'broken', name: 'Broken', error: 'providers.list: vault locked' },
 ];
 
@@ -73,8 +73,13 @@ it('shows each account’s plan windows and what ghosts and decisions spent by p
   expect(rows('By service')).toEqual([['Ghosts', '$3.50', '$3.50'], ['Decisions', '$0.25', '$0.75']]);
   expect(rows('By profile')).toEqual([['Default', '$1.75', '$2.25'], ['Work', '$2.00', '$2.00']]);
   // Who paid for model requests across profiles: the team's accounts, then each holder's own (a subscription costs nothing).
-  expect(rows('Who paid')).toEqual([
+  expect(rows('By payer')).toEqual([
     ['Team’s accounts', '4', '6,000', '$1.00', '$4.00'], ['Rina · own accounts', '2', '2,000', '$0.50', '$0.50'], ['Maya · own accounts', '2', '12,000', '$0.00', '$0.00'],
+  ]);
+  // Who started the turns, whoever paid: Maya's turn on Rina's account is Maya's; a row from before GitSpace kept the
+  // starter, or from a worker that does not send it, is not recorded.
+  expect(rows('By person')).toEqual([
+    ['Not recorded', '2', '5,000', '$0.00', '$3.00'], ['GitSpace automation', '2', '1,000', '$1.00', '$1.00'], ['Maya', '4', '14,000', '$0.50', '$0.50'],
   ]);
 
   await act(() => container.querySelector<HTMLButtonElement>('section[aria-label="By project"] tbody button')!.click());

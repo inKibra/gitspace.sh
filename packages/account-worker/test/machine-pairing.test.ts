@@ -2,21 +2,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env, SELF, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import {
-  createDeviceBinding, credentialAuthorityGrantPayload, credentialProtocolBase64, signDeviceInvite, signRpcRequest,
-  verifyCredentialAuthorityGrant, type CredentialAuthorityGrant, type DeviceGrantRecord, type SignedCredentialAuthorityGrant,
+  BROWSER_GRANT_CAPABILITIES, createDeviceBinding, createSignedControlRequest, credentialAuthorityGrantPayload, credentialProtocolBase64, signDeviceInvite, signRpcRequest,
+  verifyCredentialAuthorityGrant, type CredentialAuthorityGrant, type DeviceGrantRecord, type SignedCredentialAuthorityGrant, type SignedDeviceInvite,
 } from '@gitspace/protocol';
+import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
 import { domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/domains';
 import { RuntimeAttachInputSchema } from '@gitspace/protocol-runtime';
 import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import { parse, stringify } from 'devalue';
 import { CredentialVaultDO } from '../src/index.js';
+import { recoveryProof } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 
 afterEach(() => vi.restoreAllMocks());
 
+/** A browser of the account: the Owner's, enrolled by the root key, or a person's who joined through a team invitation. */
 interface TestAccount {
   userId: string;
   deviceId: string;
+  key: Uint8Array;
   vault: DurableObjectStub<CredentialVaultDO>;
 }
 interface CreatedPairing { pairingId: string; token: string; expiresAt: number }
@@ -26,7 +30,8 @@ const machineKey = new Uint8Array(32).fill(33);
 const otherKey = new Uint8Array(32).fill(44);
 const base = 'https://auth.test/v1/machine-pairings/';
 
-async function account(settingsHandle = true): Promise<TestAccount> {
+/** The Owner's browser, enrolled by the root key; its grant lasts `grantTtlMs` (null: until revoked). */
+async function account(settingsHandle = true, grantTtlMs: number | null = 3_600_000): Promise<TestAccount> {
   const userId = env.ACCOUNT_ID;
   const handle = env.TENANT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
@@ -37,11 +42,11 @@ async function account(settingsHandle = true): Promise<TestAccount> {
   const invite = signDeviceInvite({
     version: 1, userId, inviteId: crypto.randomUUID(), kind: 'browser', label: 'Browser', scope: { kind: 'user' },
     capabilities: ['rpc.read', 'rpc.write', 'session.prompt', 'fleet.control', 'devices.manage', 'deployment.control'],
-    canDelegate: true, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: 'https://auth.test/v1/devices/enroll',
+    canDelegate: true, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs, enrollUrl: 'https://auth.test/v1/devices/enroll',
   }, rootKey);
   const deviceId = crypto.randomUUID();
   await vault.enrollDevice({ invite, binding: createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(browserKey)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: browserKey }) });
-  return { userId, vault, deviceId };
+  return { userId, vault, deviceId, key: browserKey };
 }
 
 function signedRequest(operation: string, body: Record<string, unknown>, deviceId: string, signingPrivateKey: Uint8Array) {
@@ -53,7 +58,7 @@ function signedRequest(operation: string, body: Record<string, unknown>, deviceI
 }
 
 async function created(owner: TestAccount): Promise<CreatedPairing> {
-  const response = await SELF.fetch(signedRequest('create', { userId: owner.userId }, owner.deviceId, browserKey));
+  const response = await SELF.fetch(signedRequest('create', { userId: owner.userId }, owner.deviceId, owner.key));
   expect(response.status).toBe(200);
   return (await response.json() as { value: { pairingId: string; token: string; expiresAt: number } }).value;
 }
@@ -65,11 +70,23 @@ function claimBody(userId: string, pairing: CreatedPairing, signingKey = machine
 
 async function approved(owner: TestAccount, pairing: CreatedPairing) {
   expect((await SELF.fetch(signedRequest('claim', claimBody(owner.userId, pairing), pairing.pairingId, machineKey))).status).toBe(200);
-  const inspected = await SELF.fetch(signedRequest('inspect', { userId: owner.userId, pairingId: pairing.pairingId }, owner.deviceId, browserKey));
+  const inspected = await SELF.fetch(signedRequest('inspect', { userId: owner.userId, pairingId: pairing.pairingId }, owner.deviceId, owner.key));
   const { value } = await inspected.json() as { value: { grant: CredentialAuthorityGrant; issuerChain: DeviceGrantRecord[] } };
-  const grant: SignedCredentialAuthorityGrant = { grant: value.grant, issuerChain: value.issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(value.grant), browserKey)) };
-  expect((await SELF.fetch(signedRequest('approve', { userId: owner.userId, pairingId: pairing.pairingId, grant }, owner.deviceId, browserKey))).status).toBe(200);
+  const grant: SignedCredentialAuthorityGrant = { grant: value.grant, issuerChain: value.issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(value.grant), owner.key)) };
+  expect((await SELF.fetch(signedRequest('approve', { userId: owner.userId, pairingId: pairing.pairingId, grant }, owner.deviceId, owner.key))).status).toBe(200);
   return grant;
+}
+
+/** `POST /rpc` signed by `from`'s browser or client. */
+function rpcResponse(from: TestAccount, path: string, input?: unknown): Promise<Response> {
+  const body = stringify({ v: 1, path, input });
+  const signature = signRpcRequest({ deviceId: from.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: from.key });
+  return SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': from.userId, 'x-gitspace-device': signature } }));
+}
+
+/** `rpcResponse`'s parsed result. */
+async function rpc(from: TestAccount, path: string, input?: unknown) {
+  return parse(await (await rpcResponse(from, path, input)).text());
 }
 
 describe('browser-approved machine pairing', () => {
@@ -152,12 +169,6 @@ describe('removing a paired computer from the account', () => {
     open: async () => { throw new Error('This fixture does not recover execution secrets'); },
     dispatch: async () => { throw new Error('Removal must not dispatch tools'); },
   };
-  function rpc(owner: TestAccount, path: string, input: unknown) {
-    const body = stringify({ v: 1, path, input });
-    const signature = signRpcRequest({ deviceId: owner.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: browserKey });
-    return SELF.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': owner.userId, 'x-gitspace-device': signature } }))
-      .then(async (response) => parse(await response.text()));
-  }
 
   it('detaches a paired machine, removes its device and catalog entry, and ends its relay authority', async () => {
     const owner = await account();
@@ -193,5 +204,109 @@ describe('removing a paired computer from the account', () => {
     await catalog.putMachine({ id: 'sandbox-kept', label: 'Cloud', state: 'online', rpcEndpoint: 'https://sandbox.invalid/rpc', kind: 'sandbox', provider: 'cloudflare-sandbox', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null });
     expect(await rpc(owner, 'machine.remove', { machineId: 'sandbox-kept' })).toMatchObject({ status: 'error' });
     expect(await catalog.getMachine('sandbox-kept')).not.toBeNull();
+  });
+});
+
+describe('removing the person who paired a machine or invited people', () => {
+  const DOMAIN = 'studio.crumbco.example';
+  /** `from`, acting as `principalId`, invites `email` as `accountRole` with a recovery-key step-up, and a new browser
+   * joins on the link: the People page and the join page. */
+  async function joined(from: TestAccount, principalId: string, email: string, accountRole: 'admin' | 'member') {
+    const issuedAt = Date.now();
+    const invite = signDeviceInvite({
+      version: 1, userId: from.userId, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: [...BROWSER_GRANT_CAPABILITIES],
+      canDelegate: true, issuedAt, expiresAt: issuedAt + TEAM_INVITE_TTL_MS, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+    }, from.key, { kind: 'device', deviceId: from.deviceId });
+    const stepUp = await recoveryProof(from, { purpose: 'team.invite.create', targets: [invite.invite.inviteId] });
+    const team = await from.vault.createTeamInvite({ invite, email, accountRole, projects: [], actor: { principalId, deviceId: from.deviceId, stepUp } });
+    if (team.status !== 'ok') throw new Error(team.error.message);
+    return { ...await redeemed(from, invite), principalId: team.value.principalId };
+  }
+  /** `from`'s own second browser: a browser invitation it registers (no passkey is enrolled, so it takes no step-up),
+   * redeemed. */
+  async function ownBrowser(from: TestAccount): Promise<TestAccount> {
+    const issuedAt = Date.now();
+    const invite = signDeviceInvite({
+      version: 1, userId: from.userId, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: [...BROWSER_GRANT_CAPABILITIES],
+      canDelegate: true, issuedAt, expiresAt: issuedAt + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+    }, from.key, { kind: 'device', deviceId: from.deviceId });
+    const path = '/v1/devices/browser-invitations/create';
+    const body = new TextEncoder().encode(JSON.stringify({ userId: from.userId, invite }));
+    const registered = await SELF.fetch(new URL(path, env.ACCOUNT_URL), { method: 'POST', body, headers: {
+      'content-type': 'application/json', 'x-gitspace-user': from.userId,
+      'x-gitspace-device': signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.key, method: 'POST', path, body }),
+    } });
+    expect(registered.status).toBe(200);
+    return redeemed(from, invite);
+  }
+  /** A new browser enrolling on `invite`, as the join page does. */
+  async function redeemed(from: TestAccount, invite: SignedDeviceInvite): Promise<TestAccount> {
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Laptop', boundAt: Date.now(), signingPrivateKey: key });
+    const response = await SELF.fetch(new URL('/v1/devices/enroll', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite, binding }) });
+    expect(response.status).toBe(200);
+    return { userId: from.userId, vault: from.vault, deviceId: binding.deviceId, key };
+  }
+  /** An API client `from`'s browser issues, binding at `boundAt`: the enrollment's result and the client. */
+  async function client(from: TestAccount, boundAt = Date.now()) {
+    const invite = signDeviceInvite({
+      version: 1, userId: from.userId, inviteId: crypto.randomUUID(), kind: 'client', label: 'Release script', scope: { kind: 'user' }, capabilities: ['rpc.read'],
+      canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
+    }, from.key, { kind: 'device', deviceId: from.deviceId });
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const device: TestAccount = { userId: from.userId, vault: from.vault, deviceId: crypto.randomUUID(), key };
+    const enrolled = await from.vault.enrollDevice({ invite, binding: createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: device.deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Release script', boundAt, signingPrivateKey: key }) });
+    return { enrolled, device };
+  }
+  /** The HTTP status each of `devices` gets for one account read. */
+  const answers = async (devices: Record<string, TestAccount>) => Object.fromEntries(await Promise.all(Object.entries(devices)
+    .map(async ([name, device]) => [name, (await rpcResponse(device, 'people.list', {})).status])));
+
+  /** An Owner; an Admin who joined on the Owner's link, has a second browser and an API client, and paired a machine;
+   * Ada, a Member who joined on the Admin's link, with her own API client. */
+  async function team() {
+    const owner = await account(true, null);
+    await owner.vault.addAllowedDomain({ domain: DOMAIN, actor: owner.userId });
+    const admin = await joined(owner, owner.userId, `theo@${DOMAIN}`, 'admin');
+    const ada = await joined(admin, admin.principalId, `ada@${DOMAIN}`, 'member');
+    const pairing = await created(admin);
+    const grant = await approved(admin, pairing);
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    const theirs = { admin, adminBrowser: await ownBrowser(admin), adminClient: (await client(admin)).device };
+    const others = { ada, adaClient: (await client(ada)).device };
+    const machine = async () => ({
+      relay: (await SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, capability: 'space.control' }) })).status,
+      control: (await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId: owner.userId, machineId: grant.grant.machineId, operation: 'settings.get', payload: {}, signingPrivateKey: machineKey })) })).status,
+    });
+    expect(await machine()).toEqual({ relay: 200, control: 200 });
+    expect(await answers({ ...theirs, ...others })).toEqual({ admin: 200, adminBrowser: 200, adminClient: 200, ada: 200, adaClient: 200 });
+    return { owner, admin, ada, grant, theirs, others, machine };
+  }
+
+  it('keeps the machine the removed Admin paired and the people they invited, and ends the Admin\'s own browsers and clients', async () => {
+    const { owner, admin, ada, grant, theirs, others, machine } = await team();
+    expect(await rpc(owner, 'people.remove', { principalId: admin.principalId })).toMatchObject({ status: 'ok', value: { revokedDevices: 3 } });
+
+    expect(await machine()).toEqual({ relay: 200, control: 200 });
+    expect(await env.FLEET_CATALOG.getByName(owner.userId).getMachine(grant.grant.machineId)).not.toBeNull();
+    expect(await answers(others)).toEqual({ ada: 200, adaClient: 200 });
+    expect(await answers(theirs)).toEqual({ admin: 401, adminBrowser: 401, adminClient: 401 });
+    // Ada still issues her own clients; the removed Admin's browser issues nothing, whatever binding time it claims.
+    expect((await client(ada)).enrolled).toMatchObject({ status: 'ok' });
+    expect((await client(admin, Date.now() - 30_000)).enrolled).toMatchObject({ status: 'error', error: { code: 'INVALID_DEVICE_INVITE' } });
+    // Nor does it mint a machine grant the vault would register, or re-sign the paired machine's grant for the relay.
+    const forged = { ...grant.grant, machineId: 'physical-forged', generation: 1 };
+    expect(await owner.vault.registerDevice({ grant: forged, issuerChain: grant.issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(forged), admin.key)) }))
+      .toMatchObject({ status: 'error', error: { code: 'INVALID_DEVICE_GRANT' } });
+    const resigned = { ...grant.grant, expiresAt: (grant.grant.expiresAt ?? 0) - 1 };
+    const relayed = await SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant: { grant: resigned, issuerChain: grant.issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(resigned), admin.key)) }, capability: 'space.control' }) });
+    expect(relayed.status).toBe(401);
+  });
+
+  it('ends everything issued through a browser that is revoked rather than its person removed', async () => {
+    const { owner, admin, others, machine } = await team();
+    expect(await owner.vault.revokeDeviceGrant(admin.deviceId, owner.userId)).toMatchObject({ status: 'ok' });
+    expect(await machine()).toEqual({ relay: 401, control: 401 });
+    expect(await answers(others)).toEqual({ ada: 401, adaClient: 401 });
   });
 });

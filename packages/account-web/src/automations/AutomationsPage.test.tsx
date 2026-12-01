@@ -21,7 +21,7 @@ const proposed: AutomationView = {
   id: 'audit', projectId: 'project', revision: 3, name: 'Nightly dependency audit',
   trigger: { kind: 'schedule', cron: '0 6 * * *' }, conditions: [],
   action: { kind: 'messageProjectAgent', instruction: 'Audit the dependencies.', when: 'steer' },
-  enabled: false, createdBy: 'projectAgent', isDefault: false,
+  enabled: false, createdBy: 'projectAgent', enabledBy: null, isDefault: false,
   proposal: { conversationId: 'conversation', asked: 'Can you audit dependencies every night?', reason: 'Updates land most nights.', tested: [{ label: 'Tue 06:00 UTC', result: 'Would message the project agent', runs: true }], proposedAt: at },
   nextRunAt: null, lastRun: null, createdAt: at, updatedAt: at,
 };
@@ -31,7 +31,7 @@ const review: AutomationView = {
   trigger: { kind: 'github', events: [{ event: 'pull_request', actions: ['opened', 'ready_for_review'] }] },
   conditions: [{ kind: 'baseBranch', mode: 'oneOf', values: ['main'] }, { kind: 'draft', draft: false }],
   action: { kind: 'startWorkspace', mode: 'review', instruction: 'Review {{pull_request.html_url}}.' },
-  enabled: true, createdBy: 'person', isDefault: false, proposal: null,
+  enabled: true, createdBy: 'person', enabledBy: { principalId: 'p-maya', name: 'Maya' }, isDefault: false, proposal: null,
   nextRunAt: null, lastRun: null, createdAt: at, updatedAt: at,
 };
 
@@ -39,7 +39,7 @@ const linked: AutomationView = {
   id: 'feedback', projectId: 'project', revision: 1, name: 'Review feedback',
   trigger: { kind: 'github', events: [{ event: 'pull_request_review_comment', actions: ['created'] }] }, conditions: [],
   action: { kind: 'sendToLinked', wake: false, orProjectAgent: false, instruction: 'Address the review comment.', when: 'steer' },
-  enabled: true, createdBy: 'person', isDefault: true, proposal: null,
+  enabled: true, createdBy: 'person', enabledBy: null, isDefault: true, proposal: null,
   nextRunAt: null, lastRun: null, createdAt: at, updatedAt: at,
 };
 
@@ -138,6 +138,12 @@ it('switches a proposal on at the revision the card shows', async () => {
   expect(container.textContent).toContain('Can you audit dependencies every night?');
   await act(() => button('Switch on').click());
   expect(rpc.approve).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', automationId: 'audit', revision: 3 });
+});
+
+it('names who enabled an automation on its card, and no one when that was not recorded', async () => {
+  await renderProject([review, linked]);
+  expect(container.textContent).toContain('Enabled by Maya');
+  expect(container.textContent?.match(/Enabled by/gu)).toHaveLength(1);
 });
 
 it('refuses a cron expression the parser rejects, with its message, and reads a valid one back', async () => {

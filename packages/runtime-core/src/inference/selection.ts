@@ -31,9 +31,12 @@ export type ResolvedCredential = {
 /** A request the account could not serve: `until` is the provider's reset when its answer named one. `signIn`: the
  * provider refused the account's sign-in, `reason` says how; it stays out until it is signed in again. */
 export type AccountFailure = { profileId: string; credentialId: string; kind: Exclude<AuthFailure, 'none'> | 'signIn'; until?: number; reason: string };
+/** Who and where a request ran for (TEAMS-DESIGN §7): `principalId` started its turn (`system` for a turn no one
+ * started), in `projectId`'s `workspaceId`. */
+export type SpendAttribution = { principalId: string; projectId: string; workspaceId: string };
 /** One successful request's spending on an account: `profileId` is the profile it served, `input` counts cached prompt
- * tokens too. */
-export type CredentialSpend = { profileId: string; credentialId: string; model: string; input: number; output: number; costUsd: number };
+ * tokens too; `attribution` is absent for a request outside a workspace turn. */
+export type CredentialSpend = { profileId: string; credentialId: string; model: string; input: number; output: number; costUsd: number; attribution?: SpendAttribution };
 export type VaultAccess = {
   /** The profile's accounts, then the own accounts of `people` that the profile lets pay (`providers.personal`). */
   list(profileId: string, provider?: string, people?: readonly string[]): Promise<readonly CredentialAccount[]>;

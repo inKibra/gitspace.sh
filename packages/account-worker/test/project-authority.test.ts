@@ -6,6 +6,7 @@ import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { projectEventSchema } from '@gitspace/protocol/project-authority';
+import { auditOutbox } from './fixtures/passkeys.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -585,5 +586,41 @@ describe('UserProjectIndexDO', () => {
       await index.remove('harbor');
       expect(await runInDurableObject(index, (_instance, state) => state.storage.sql.exec("SELECT principal_id FROM project_members WHERE project_id='harbor'").toArray())).toEqual([]);
     });
+  });
+
+  it('letting go of a workspace closes its person\'s cleared shells there; a take-over closes those of who it replaced; leaving the team closes all of theirs', async () => {
+    const vault = await inferenceVault();
+    const projectId = `shells-${crypto.randomUUID()}`, here = `${projectId}-here`, there = `${projectId}-there`;
+    const index = projectEnv.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.put(await projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).bootstrap({ id: projectId, name: 'Shells', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' }));
+    for (const workspaceId of [here, there]) await index.putWorkspaceLocation(workspaceId, projectId);
+    const secrets = env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+    await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(5)) });
+    await secrets.put({ projectId, name: 'TOKEN', value: 'shell-token-value', updatedBy: env.ACCOUNT_ID });
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'TOKEN' }, rule: { accountRoles: ['owner', 'admin', 'member'], projectRoles: [], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: [], updatedBy: env.ACCOUNT_ID });
+    const open = (principalId: string, workspaceId: string) => secrets.openShells({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: 'passkey', user: {
+      actor: { principalId, kind: 'person', accountRole: 'member', projectRole: null, holding: true, device: 'browser' }, name: principalId, roleIds: [], projectName: 'Shells', roleNames: {},
+    } });
+    const openIn = async (workspaceId: string) => (await secrets.listShells(workspaceId)).map((shell) => shell.principalId);
+    await index.claimHandle({ workspaceId: here, principalId: 'p-rina', via: 'claim' });
+    await index.assignHandle({ workspaceId: here, principalId: 'p-maya', by: 'p-rina' });
+    await index.claimHandle({ workspaceId: there, principalId: 'p-rina', via: 'claim' });
+    await open('p-rina', here);
+    await open('p-maya', here);
+    await open('p-rina', there);
+    expect(await openIn(here)).toEqual(['p-rina', 'p-maya']);
+    // Rina lets go here: hers here closes; Maya's here and Rina's elsewhere stay open.
+    expect((await index.releaseHandle({ workspaceId: here, principalId: 'p-rina' })).released).toBe(true);
+    expect(await openIn(here)).toEqual(['p-maya']);
+    expect(await openIn(there)).toEqual(['p-rina']);
+    expect(await secrets.liveShells(here, 'p-rina')).toEqual([]);
+    // Sam takes over from Maya.
+    expect((await index.takeOverHandle({ workspaceId: here, principalId: 'p-sam' })).replaced).toEqual(['p-maya']);
+    expect(await openIn(here)).toEqual([]);
+    // Rina leaves the team.
+    await index.releaseHandles(['p-rina']);
+    expect(await openIn(there)).toEqual([]);
+    const closed = (await auditOutbox(vault)).filter((row) => row.action === 'secret.shell.drop');
+    expect(closed.map(({ actor, subject, detail }) => ({ actor, subject, detail }))).toEqual(['p-rina', 'p-maya', 'p-rina'].map((subject) => ({ actor: 'system', subject, detail: { name: 'TOKEN', scope: 'project', reason: 'let-go' } })));
   });
 });

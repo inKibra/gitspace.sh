@@ -46,7 +46,8 @@ async function post<T>(request: RuntimeSecureInputPageRequest, schema: z.ZodType
 /**
  * The secure-input page (docs/APERTURE-DESIGN.md §10.1), `/secure-input/<id>` on a signed-in GitSpace browser: the
  * request an agent made (its workspace, what the secret is for, the exact origin it is filled into, what it asks for,
- * the browser and tab, the time left), a masked field, Save for the origin (off until ticked), Submit and Decline, and
+ * the browser and tab, the time left), a masked field, Save for the origin (off until ticked), Save as secret for each
+ * value the workspace's project asks you for with browser autofill on this site (one at most), Submit and Decline, and
  * each value saved for the origin. The typed value leaves this page's state the moment it is sent, and when the page is
  * left; it is never put in the address, storage or a message. A request that is not open says why and takes nothing.
  * Opening the request takes a `secure-input.open` step-up; Submit and Use saved value take a `secure-input.answer`
@@ -56,6 +57,7 @@ export function SecureInputPage({ id }: { id: string }) {
   const [view, setView] = useState<{ request: RuntimeSecureInputView } | { error: string } | null>(null);
   const [value, setValue] = useState('');
   const [save, setSave] = useState(false);
+  const [saveAs, setSaveAs] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<RuntimeSecureInputOutcome | null>(null);
@@ -112,7 +114,7 @@ export function SecureInputPage({ id }: { id: string }) {
     const proof = recovered ? Promise.resolve(recovered.proof) : challenge.withPasskey();
     const typed = value;
     setValue('');
-    void send({ op: 'submit', id, value: typed, save }, proof);
+    void send({ op: 'submit', id, value: typed, save, saveAs }, proof);
   }
   const seconds = Math.max(0, Math.ceil(left / 1000));
   return <main className={`${STANDALONE_PAGE} items-center p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6`}>
@@ -143,7 +145,7 @@ export function SecureInputPage({ id }: { id: string }) {
               </dl>
               {outcome ? <div role="status" className="flex flex-col gap-1 text-body text-foreground [overflow-wrap:anywhere]" data-secure-input-outcome={outcome.outcome}>
                 {outcome.outcome === 'provided'
-                  ? <><p>Filled into <span className="font-mono">{request.origin}</span></p>{outcome.saved ? <p>Saved for <span className="font-mono">{request.origin}</span></p> : null}</>
+                  ? <><p>Filled into <span className="font-mono">{request.origin}</span></p>{outcome.saved ? <p>Saved for <span className="font-mono">{request.origin}</span></p> : null}{outcome.savedAs ? <p>Saved as your <span className="font-mono">{outcome.savedAs}</span></p> : null}</>
                   : <p>Not filled: {outcome.reason}</p>}
               </div>
                 : !open ? <p role="status" className="text-body text-muted-foreground">{request.state === 'open' ? NOT_OPEN.expired : NOT_OPEN[request.state]}</p>
@@ -151,8 +153,9 @@ export function SecureInputPage({ id }: { id: string }) {
                     <InputGroup className="w-full">
                       <InputField index={0} label={SECURE_INPUT_KIND_LABEL[request.kind]} type="password" value={value} onChange={setValue} autoComplete={FIELD[request.kind].autoComplete} inputMode={FIELD[request.kind].inputMode} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={SECURE_INPUT_VALUE_MAX} disabled={busy} autoFocus />
                     </InputGroup>
-                    <CheckboxGroup checkedIndices={new Set(save ? [0] : [])}>
+                    <CheckboxGroup checkedIndices={new Set([...save ? [0] : [], ...request.asks.flatMap((ask, index) => ask.name === saveAs ? [index + 1] : [])])}>
                       <CheckboxItem index={0} label={`Save for ${request.origin}`} checked={save} onToggle={() => { if (!busy) setSave(!save); }} />
+                      {request.asks.map((ask, index) => <CheckboxItem key={ask.name} index={index + 1} label={`Save as your ${ask.name} (${ask.description}), filled by browser autofill on ${new URL(request.origin).host}`} checked={ask.name === saveAs} onToggle={() => { if (!busy) setSaveAs(ask.name === saveAs ? null : ask.name); }} />)}
                     </CheckboxGroup>
                     {request.saved.map(entry => <Button key={entry.credentialId} type="button" variant="secondary" className="h-11 w-full sm:h-9" disabled={busy || !canAnswer} onClick={() => {
                       if (!challenge) return;

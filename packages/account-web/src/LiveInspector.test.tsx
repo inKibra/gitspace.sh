@@ -56,7 +56,7 @@ const environment: WorkspaceEnvironmentView = {
   spaceId: 'workspace', projectId: 'project',
   bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: { checks: [], secrets: [], values: [] } }, checks: {}, values: {}, browser: { origins: [] } }),
   selectedProfile: 'base', effective: { name: 'base', checks: [], secrets: [], values: [], notes: [] },
-  configuredSecrets: [], secretMetadata: [], askedSecrets: [], values: { global: {}, project: {}, workspace: {}, effective: {} },
+  configuredSecrets: [], secretMetadata: [], askedSecrets: [], shells: [], shellOffers: [], values: { global: {}, project: {}, workspace: {}, effective: {} },
   executions: [], browserSites: [], runs: [], lifecycle: emptyLifecycleState('project', 'workspace'),
 };
 const scope = (possessedBy: string, generation: number): WorkspaceView => ({

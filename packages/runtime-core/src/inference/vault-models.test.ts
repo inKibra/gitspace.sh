@@ -477,6 +477,15 @@ describe('people paying with their own accounts', () => {
     expect(state.paid).toEqual(['maya', 'maya']);
   });
 
+  it('puts each spend on the turn its view was scoped to, whoever paid', async () => {
+    const test = await fixture({ owned: [maya, rina] });
+    const attribution = { principalId: 'ada', projectId: 'bakery', workspaceId: 'menu' };
+    const view = await test.models.scope({ pins: test.pins, rotation: holding(['ada', 'maya', 'rina']).rotation, attribution });
+    await view.completeSimple(test.chatModel, context);
+    await test.spent(1);
+    expect(test.spends.map(spend => spend.attribution)).toEqual([attribution]);
+  });
+
   it('falls back to the team when every holder\'s account is out', async () => {
     const test = await fixture({ owned: [maya, rina], async reply(request) { return request.key.startsWith('alpha:') || request.key.startsWith('beta:') ? { status: 200 } : { status: 429, error: 'usage limit reached' }; } });
     const view = await test.models.scope({ pins: test.pins, rotation: holding(['ada', 'maya', 'rina']).rotation });

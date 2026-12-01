@@ -4,6 +4,8 @@ import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
 import { stepUpConfirmation } from './passkeys.js';
 import { runtimeBrowserSigning, type RuntimeBrowserKeyStorage, type RuntimeBrowserSigningEnvironment } from './runtime-browser.js';
+import type { ActingPerson } from './acting-person.js';
+import { recordUses, secretUser } from './secret-delivery.js';
 
 /**
  * Secure input on the account's side (docs/APERTURE-DESIGN.md §10.1). The agent's ask_secure_input records a request in
@@ -12,6 +14,8 @@ import { runtimeBrowserSigning, type RuntimeBrowserKeyStorage, type RuntimeBrows
  * a signed-in GitSpace browser after a passkey step-up, takes the value once, and has the workspace fill it into the tab
  * (`secureFillTab`): your Chrome through its extension, or the cloud browser through its session object, each only
  * while the tab shows the request's origin. The workspace's agent hears provided or declined, never the value.
+ * The agent's fill_secret fills a stored secret the same way, with no person asked: the secret's rule on the autofill
+ * channel is the consent (`autofillSecret`, TEAMS-DESIGN §7).
  */
 
 /** A request as the vault keeps it: its workspace, conversation and question, the request as its question shows it,
@@ -32,6 +36,31 @@ function success(value: RuntimeSecureInputView | RuntimeSecureInputOutcome): Res
 export function secureInputField(request: Pick<RuntimeSecureInputQuestion, 'selector' | 'ref'>): RuntimeSecureInputField | null {
   if (request.selector !== undefined) return { selector: request.selector };
   return request.ref !== undefined ? { ref: request.ref } : null;
+}
+
+/** Where one fill goes, as a secure-input request names it: the cloud browser's tab, or a tab of the workspace's group
+ * (`groupId`) on the Chrome `pairingId` (named `browser`); the origin it must show; the field; the kind of value; and the
+ * id the extension's signed command carries (the request's, or a fill_secret call's own). */
+export type SecureFillTarget = Pick<RuntimeSecureInputQuestion, 'source' | 'pairingId' | 'browser' | 'groupId' | 'targetId' | 'origin' | 'selector' | 'ref' | 'kind' | 'requestId'>;
+
+/**
+ * The value of secret `name` for browser autofill on `origin` in `projectId`'s `workspaceId` (null: its project space),
+ * for the person `actor` the conversation acts as, once it passes the secret's rule on the autofill channel for the
+ * origin's host (their roles, holding when the rule says so, a rule that fills it on that site); `used` writes its
+ * `secret.use` row naming the origin, never the value, which the caller does once the browser filled it. A turn no
+ * person started (an automation's, the project agent's, a machine's) fills nothing; a person's MCP client acts as that
+ * person. Throws why not.
+ */
+export async function autofillSecret(env: Env, input: { actor: ActingPerson; projectId: string; workspaceId: string | null; name: string; origin: string }): Promise<{ value: string; used(): Promise<void> }> {
+  const { actor, name } = input;
+  if (actor.system) throw new Error(`No person started this turn, so GitSpace fills no secret in it: ${name} is filled only in a turn a person started`);
+  const user = await secretUser(env, env.ACCOUNT_ID, { principalId: actor.principalId, projectId: input.projectId, workspaceId: input.workspaceId });
+  const delivered = await accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).materialize({ projectId: input.projectId, names: [name], workspaceId: input.workspaceId, user, channel: 'autofill', site: new URL(input.origin).host });
+  const value = delivered.find((secret) => secret.name === name)?.value;
+  if (value === undefined) throw new Error(`No secret ${name} reaches this workspace`);
+  return { value, used: () => recordUses(env, env.ACCOUNT_ID, {
+    actor: { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId }, projectId: input.projectId, workspaceId: input.workspaceId, channel: 'autofill', purpose: input.origin,
+  }, delivered) };
 }
 
 /**
@@ -76,7 +105,7 @@ export type SecureFillEnvironment = RuntimeBrowserSigningEnvironment & {
  * request (as the main conversation `conversationId`), and the relay hands it and the value to the extension. Either
  * fills only while the tab shows the request's origin. The value is not kept.
  */
-export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; env: SecureFillEnvironment; identity: { projectId: string; workspaceId: string }; conversationId: string; request: RuntimeSecureInputQuestion; value: string }): Promise<RuntimeSecureFillResult> {
+export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; env: SecureFillEnvironment; identity: { projectId: string; workspaceId: string }; conversationId: string; request: SecureFillTarget; value: string }): Promise<RuntimeSecureFillResult> {
   const { env, identity, request } = input;
   const field = secureInputField(request);
   if (!field) return { refused: 'The request names no field' };
@@ -109,10 +138,11 @@ const REFUSED: Record<'unknown' | 'expired' | 'used' | 'closed', { status: numbe
 /**
  * `POST /api/secure-input` from the secure-input page (`RuntimeSecureInputPageRequestSchema`), signed by a signed-in
  * GitSpace browser of this account on the account's origin, with a passkey step-up to open or answer
- * (`secureInputAuthorized`). `view` shows the request; `submit`
- * (a typed value, saved in the vault for the origin when `save`), `useSaved` (a value saved for that origin and kind)
- * and `decline` answer it, once: a used, expired or closed request takes no answer, and a leaked link alone reads
- * nothing. Every answer is audited; no answer, error or log carries the value.
+ * (`secureInputAuthorized`). `view` shows the request, with the asks its value can be saved as; `submit`
+ * (a typed value, saved in the vault for the origin when `save`, and as the person's own value for an ask of the
+ * workspace's project when `saveAs`), `useSaved` (a value saved for that origin and kind) and `decline` answer it,
+ * once: a used, expired or closed request takes no answer, and a leaked link alone reads nothing. Every answer is
+ * audited; no answer, error or log carries the value.
  */
 export async function serveSecureInput(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || request.headers.get('origin') !== new URL(env.ACCOUNT_URL).origin) return failure(403, 'ORIGIN_REJECTED', 'Account origin required');
@@ -124,6 +154,7 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   if (signedIn instanceof Response) return signedIn;
   const { page } = signedIn;
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  const secrets = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
   const record = await vault.secureInputRequest(page.id);
   if (!record) return failure(REFUSED.unknown.status, REFUSED.unknown.code, REFUSED.unknown.message);
   const identity = { projectId: record.projectId, workspaceId: record.workspaceId };
@@ -131,9 +162,16 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   const expired = Date.parse(record.request.expiresAt) <= Date.now();
   const state = record.state === 'used' ? 'used' : expired ? 'expired' : await space.secureInputOpen(identity, record.questionId, record.id) ? 'open' : 'closed';
   const { request: asked } = record;
+  /** What the workspace's project asks this person for whose rule (theirs, when they narrowed it) fills it by browser
+   * autofill on the request's host: "Save as secret" stores the typed value as one of these. */
+  const autofillAsks = async () => (await secrets.listPersonal(signedIn.principalId, [record.projectId])).filter((ask) => {
+    const { delivery } = ask.narrowed ?? ask.bound;
+    return delivery.kind === 'autofill' && delivery.origins.includes(new URL(asked.origin).host);
+  });
   if (page.op === 'view') {
     return success({ id: record.id, state, workspace: asked.workspace, purpose: asked.purpose, origin: asked.origin, kind: asked.kind, source: asked.source, browser: asked.browser, title: asked.title, expiresAt: asked.expiresAt,
-      saved: state === 'open' ? await vault.siteCredentials(asked.origin, asked.kind) : [] });
+      saved: state === 'open' ? await vault.siteCredentials(asked.origin, asked.kind) : [],
+      asks: state === 'open' ? (await autofillAsks()).map((ask) => ({ name: ask.name, description: ask.description })) : [] });
   }
   if (state !== 'open') return failure(REFUSED[state].status, REFUSED[state].code, REFUSED[state].message);
   const audit = { origin: asked.origin, requestId: record.id, deviceId: signedIn.deviceId, principalId: signedIn.principalId, projectId: record.projectId, workspaceId: record.workspaceId, confirmedWith: signedIn.confirmedWith };
@@ -152,6 +190,8 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   }
   const value = page.op === 'submit' ? page.value : await vault.openSiteCredential(page.credentialId, asked.origin, asked.kind);
   if (value === null) return failure(404, 'SECURE_INPUT_SAVED_UNKNOWN', `No value is saved under that id for ${asked.origin}`);
+  const saveAs = page.op === 'submit' ? page.saveAs ?? null : null;
+  if (saveAs !== null && !(await autofillAsks()).some((ask) => ask.name === saveAs)) return failure(400, 'SECURE_INPUT_SAVE_AS_UNKNOWN', `The project doesn’t ask you for ${saveAs} with browser autofill on ${new URL(asked.origin).host}`);
   const refused = await claim();
   if (refused) return refused;
   const filled = await space.secureInputFill(identity, record, value);
@@ -163,5 +203,9 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   await vault.auditSiteCredential({ ...audit, event: 'filled', credentialId, detail: null });
   const save = page.op === 'submit' && page.save;
   if (save) await vault.saveSiteCredential({ ...audit, kind: asked.kind, value });
-  return success({ outcome: 'provided', saved: save });
+  if (saveAs !== null) {
+    await secrets.putPersonal({ owner: signedIn.principalId, projectId: record.projectId, name: saveAs, value });
+    await vault.auditSiteCredential({ ...audit, event: 'saved', credentialId: null, detail: `Saved as their own ${saveAs}` });
+  }
+  return success({ outcome: 'provided', saved: save, savedAs: saveAs });
 }

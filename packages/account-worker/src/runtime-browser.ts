@@ -19,8 +19,8 @@ import { COMMENT_CROPS, workspaceCommentThreads, writeWorkspaceComment, type Com
 import type { SessionControlServices } from '@gitspace/runtime-core/session-controls';
 import type { RuntimeAccountBrowserAuthorization, RuntimeAccountBrowserPlacement } from '@gitspace/protocol-runtime';
 import type { RuntimeTakeoverTab } from '@gitspace/protocol-runtime';
-import { SECURE_INPUT_TTL_MS, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
-import type { SecureInputRecord } from './secure-input.js';
+import { SECURE_INPUT_TTL_MS, type RuntimeAskSecureInputArguments, type RuntimeFillSecretArguments, type RuntimeSecretFilled, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
+import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import type { RuntimeBrowserToolArguments } from '@gitspace/protocol-runtime';
 import { capturesText, readCaptureSummary, replayPreface, replayRun, saveCaptureSkill } from './browser-capture-agent.js';
 import { localhostPort, localhostRefusal, machineBrowserNote, type WorkspaceServiceUrl } from './workspace-service-urls.js';
@@ -34,6 +34,7 @@ export interface RuntimeBrowserAuthority {
   manage: NonNullable<SessionControlServices['browser']>;
   takeoverTab: ToolServices['takeoverTab'];
   secureInput: NonNullable<ToolServices['secureInput']>;
+  fillSecret: NonNullable<ToolServices['fillSecret']>;
   /** Resolves when you hand a tab of the workspace's groups back (docs/APERTURE-DESIGN.md §7.2), at once when you do
    * not hold it; rejects when `signal` aborts. Event-driven, within this workspace object. */
   waitForHandback(target: BrowserTabTarget, signal: AbortSignal): Promise<void>;
@@ -67,8 +68,9 @@ type BrowserEnvironment = {
   FLEET_CATALOG: { getByName(name: string): { getMachine(id: string): Promise<Pick<FleetMachineDefinition, 'kind' | 'desiredState'> | null> } };
   /** Each workspace's cloud browser lives in its own object (`BrowserSessionDO`), named `<account>:<project>:<workspace>`. */
   BROWSER_SESSION?: { getByName(name: string): { execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; overview(): Promise<{ tabs: { targetId: string; url: string; title: string }[]; running: number; held: RuntimeBrowserHolder[] }>; preview(targetId: string): Promise<RuntimeBrowserPreview>; closeTab(targetId: string): Promise<void>; captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture>; captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture>;
-    holders(): Promise<RuntimeBrowserHolder[]>; takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange>; resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange> } };
-  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId?: string): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult> }
+    holders(): Promise<RuntimeBrowserHolder[]>; takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange>; resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange>;
+    secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
+  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId?: string): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
     // Capture share links (`browser-capture-share.ts`), kept by the relay.
     & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
     // Browser powers and Everything (`browser-powers.ts`), kept by the relay per approval and per workspace.
@@ -138,6 +140,10 @@ export type RuntimeBrowserAuthorityOptions = {
   /** The working copy's commit holding `file` (a repository path), null when it does not: a capture's skill is saved
    * at it. */
   skillCommit(file: string): Promise<string | null>;
+  /** The value of secret `name` for the person conversation `conversationId` acts as, filled into a tab showing
+   * `origin`, once its rule fills it there by browser autofill (`autofillSecret`), and `used`, which records the fill;
+   * throws why not. */
+  secret(input: { conversationId: string; name: string; origin: string }): Promise<{ value: string; used(): Promise<void> }>;
 };
 export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOptions): RuntimeBrowserAuthority {
   const { storage, env, identity } = options;
@@ -716,14 +722,10 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (!row || !tab) throw new Error(`The workspace's group on Chrome "${browser.name}" has no tab ${args.targetId}: web_browser tabs lists its tabs.`);
     return { source: 'chrome', pairingId: browser.pairingId, browser: browser.name, groupId: row.groupId, targetId: tab.targetId, url: tab.url, title: tab.title, holder: row.held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' };
   }
-  /** ask_secure_input's request (docs/APERTURE-DESIGN.md §10.1): a tab of the workspace's group on your Chrome or on
-   * the cloud browser that shows `origin` now, recorded in the vault for question `questionId` with a random id, the
-   * only thing its page's link carries, until it expires. On your Chrome the origin must be an approved site and the
+  /** The tab a secure fill goes into (docs/APERTURE-DESIGN.md §10.1): a tab of the workspace's group on your Chrome or
+   * on the cloud browser that shows `args.origin` now. On your Chrome the origin must be an approved site and the
    * Chrome online with an extension that fills secure input (5.14 and later). */
-  async function secureInput(input: Parameters<NonNullable<ToolServices['secureInput']>>[0]): Promise<RuntimeSecureInputQuestion> {
-    const { args } = input;
-    if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent asks for secure input.');
-    if (!env.CREDENTIALS) throw new Error('This account has no credential vault');
+  async function fillTab(args: RuntimeAskSecureInputArguments | RuntimeFillSecretArguments) {
     let tab: { source: 'chrome' | 'cloud'; pairingId: string | null; browser: string; groupId: string; url: string; title: string };
     if (args.source === 'headless') {
       const cloud = await cloudTab(args.targetId, 'take secure input');
@@ -741,6 +743,15 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     }
     const shown = URL.parse(tab.url)?.origin;
     if (shown !== args.origin) throw new Error(`Tab ${args.targetId} shows ${shown ?? tab.url}, not ${args.origin}: open the page with the field first, or name the origin the tab shows.`);
+    return tab;
+  }
+  /** ask_secure_input's request (docs/APERTURE-DESIGN.md §10.1): the tab (`fillTab`), recorded in the vault for
+   * question `questionId` with a random id, the only thing its page's link carries, until it expires. */
+  async function secureInput(input: Parameters<NonNullable<ToolServices['secureInput']>>[0]): Promise<RuntimeSecureInputQuestion> {
+    const { args } = input;
+    if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent asks for secure input.');
+    if (!env.CREDENTIALS) throw new Error('This account has no credential vault');
+    const tab = await fillTab(args);
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), now = Date.now();
     const request: RuntimeSecureInputQuestion = {
       requestId: id, url: new URL(`/secure-input/${id}`, env.ACCOUNT_URL).href, source: tab.source, pairingId: tab.pairingId, browser: tab.browser, groupId: tab.groupId,
@@ -753,5 +764,23 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     await acrossRelease(async () => credentials.getByName(env.ACCOUNT_ID).secureInputRecord({ id, ...identity, conversationId: input.conversationId, questionId: input.questionId, request }));
     return request;
   }
-  return { prepare, execute, manage, takeoverTab, secureInput, waitForHandback: (target, signal) => waitForHandback(identity.workspaceId, target, async () => await holder(target) !== undefined, signal) };
+  /** fill_secret (TEAMS-DESIGN §7, browser autofill): the stored secret `args.secret`, once its rule fills it for the
+   * person the conversation acts as on the tab's origin (`options.secret`), filled into the field of the tab
+   * (`fillTab`) as a secure-input answer is (`secureFillTab`), under an id of its own. No one is asked: the rule is the
+   * consent. Answers what it filled, never the value; throws why not. */
+  async function fillSecret(input: { conversationId: string; args: RuntimeFillSecretArguments }): Promise<RuntimeSecretFilled> {
+    const { args } = input;
+    if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent has GitSpace fill a secret.');
+    const tab = await fillTab(args);
+    const { value, used } = await options.secret({ conversationId: input.conversationId, name: args.secret, origin: args.origin });
+    const filled = await secureFillTab({ storage, env, identity, conversationId: input.conversationId, value, request: {
+      source: tab.source, pairingId: tab.pairingId, browser: tab.browser, groupId: tab.groupId, targetId: args.targetId, origin: args.origin,
+      ...(args.selector === undefined ? { ref: args.ref } : { selector: args.selector }), kind: 'password', requestId: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
+    } });
+    // A fill the browser refused used nothing: no `secret.use` row.
+    if ('refused' in filled) throw new Error(`GitSpace did not fill ${args.secret}: ${filled.refused}`);
+    await used();
+    return { secret: args.secret, origin: args.origin };
+  }
+  return { prepare, execute, manage, takeoverTab, secureInput, fillSecret, waitForHandback: (target, signal) => waitForHandback(identity.workspaceId, target, async () => await holder(target) !== undefined, signal) };
 }

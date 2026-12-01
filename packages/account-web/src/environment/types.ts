@@ -75,6 +75,8 @@ export interface EnvironmentViewProps {
   machinesFooter?: ReactNode;
   /** Rendered after Signed callers in the Setup section: a Service tokens panel per service whose approved routes admit tokens. */
   serviceTokens?: ReactNode;
+  /** Rendered after Values: the workspace's cleared shells (`ClearedShells`). */
+  clearedShells?: ReactNode;
   onProfileChange(profile: string): void;
   onConfigure?(): void;
   onAttach(machineId: string): void;

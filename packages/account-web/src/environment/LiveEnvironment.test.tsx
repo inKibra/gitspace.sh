@@ -29,6 +29,7 @@ vi.mock('result-rpc/react', () => ({
 vi.mock('../SynchronizationProvider.js', () => ({
   useAccountMachines: () => ({ state: 'success', value: fleet.machines, refetch: async () => {} }),
   useEnvironmentSynchronization: () => ({ value: undefined }),
+  useViewer: () => ({ principalId: 'p-maya', accountRole: 'member', owner: { principalId: 'p-owner', name: 'Owner' } }),
 }));
 
 const stamp = '2026-10-14T09:00:00.000Z';
@@ -47,6 +48,8 @@ function environment(): WorkspaceEnvironmentView {
     selectedProfile: 'base', effective: { name: 'base', checks: ['node'], secrets: ['NPM_TOKEN'], values: ['ADMIN_EMAILS'], notes: [] },
     configuredSecrets: ['NPM_TOKEN'], secretMetadata: [{ projectId: 'project', name: 'NPM_TOKEN', revision: 1, updatedAt: stamp, updatedBy: 'device', source: 'project' }],
     askedSecrets: [{ name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', filled: true }, { name: 'SENTRY_AUTH_TOKEN', description: 'Your Sentry auth token', filled: false }],
+    shells: [{ id: 'shell-rina', principalId: 'p-rina', person: 'Rina Vale', name: 'NPM_TOKEN', scope: 'project', openedAt: stamp, expiresAt: new Date(Date.now() + 12 * 60_000).toISOString() }],
+    shellOffers: [{ name: 'NPM_TOKEN', scope: 'project', minutes: 15 }],
     values: { global: {}, project: { ADMIN_EMAILS: 'ops@example.com' }, workspace: {}, effective: { ADMIN_EMAILS: 'ops@example.com' } },
     executions: [
       { id: 'node', kind: 'check', label: 'Node 24', command: 'node --version', hash: nodeHash, content: 'node --version', approval: 'project', phase: null, fileName: null },
@@ -252,6 +255,21 @@ it('shows what the project asks the viewer for, set by them or not, and their ow
     expect(card).toContain(`${name}${state}`);
     expect(card).toContain(description);
   }
+});
+
+it('lists the cleared shells open here, with Drop only on the viewer\'s own, and opens one after choosing secrets and minutes', async () => {
+  const view = environment();
+  reads.set('environment', { ...view, shells: [...view.shells, { ...view.shells[0]!, id: 'shell-maya', principalId: 'p-maya', person: 'Maya' }] });
+  await render(snapshot([{ id: 'lab' }]));
+  const shells = document.querySelector('[aria-label="Cleared shells"]')!;
+  const cards = [...shells.querySelectorAll('[aria-label="Cleared shell NPM_TOKEN"]')].map(card => card.textContent ?? '');
+  expect(cards).toEqual([expect.stringContaining('Rina Vale · project secret · only their turns'), expect.stringContaining('Yours · project secret · only your turns')]);
+  expect(cards[0]).not.toContain('Drop');
+  expect(cards[1]).toContain('Drop');
+  expect(cards[0]).toMatch(/1[12] min left/);
+  await act(async () => { [...shells.querySelectorAll('button')].find(button => button.textContent?.includes('Open a cleared shell'))!.click(); });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('NPM_TOKEN · up to 15 min');
 });
 
 it('runs the sync line through the sync operations on that machine', async () => {

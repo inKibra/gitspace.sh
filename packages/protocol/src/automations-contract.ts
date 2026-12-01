@@ -617,6 +617,9 @@ export const AutomationViewCodec = wire.object({
   /** The workspace phases it reaches a workspace in; absent, every phase. */
   phases: wire.optional(wire.array(wire.enum(AUTOMATION_MODES))),
   createdBy: wire.enum(['person', 'projectAgent']),
+  /** Who last enabled it, approved it or saved it enabled, by their name then; null when GitSpace has not recorded
+   * who: saved before it did, a default the GitHub App added, or a proposal. */
+  enabledBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
   /** One of the automations installing the GitHub App adds; editable and removable like any other. */
   isDefault: wire.boolean,
   /** Set while it waits for a person; a proposed automation never runs. */

@@ -77,8 +77,8 @@ describe('ProjectAutomationsDO', () => {
     expect(await automations.approve({ projectId, automationId: proposed.id, revision: 1 })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'revision' } });
     expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: false, proposal: { conversationId: 'conversation-1' } }]);
 
-    const approved = automationValue(await automations.approve({ projectId, automationId: proposed.id, revision: 2 }));
-    expect(approved).toMatchObject({ enabled: true, proposal: null, nextRunAt: new Date(midnight + DAY + 5 * MINUTE) });
+    const approved = automationValue(await automations.approve({ projectId, automationId: proposed.id, revision: 2, by: { principalId: 'p-maya', name: 'Maya' } }));
+    expect(approved).toMatchObject({ enabled: true, proposal: null, nextRunAt: new Date(midnight + DAY + 5 * MINUTE), enabledBy: { principalId: 'p-maya', name: 'Maya' } });
     vi.setSystemTime(midnight + DAY + 5 * MINUTE);
     expect(await runDurableObjectAlarm(automations)).toBe(true);
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: projectId, text: expect.stringContaining('Check in, briefly.') }));
@@ -316,5 +316,32 @@ describe('ProjectAutomationsDO', () => {
       automationValue(await automations.delete({ projectId, automationId: planOnly.id }));
       expect(await automations.exceptions(projectId)).toEqual([expect.objectContaining({ automationId: codeOnly.id, workspaceId, phase: 'review', enabled: false })]);
     });
+  });
+
+  it('raises one Needs-you row for the staff, the Leads and the enabler when a run fails, updates it on the next failure, and resolves it when a run finishes', async () => {
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
+    const { projectId, workspaceId, automations } = await project();
+    const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+    const theo = { principalId: `p-theo-${crypto.randomUUID()}`, name: 'Theo' };
+    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Nightly triage', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Triage.' }, enabled: true }, by: theo }));
+    expect(automation.enabledBy).toEqual(theo);
+    const end = async (outcome: 'finished' | 'failed', text: string) => {
+      const run = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Theo' }));
+      await runDurableObjectAlarm(automations);
+      await automations.runTurnChanged({ projectId, workspaceId, requestId: `automation:${run.id}`, state: 'ended', outcome, text });
+      return run.id;
+    };
+    const open = async () => (await vault.openAttention()).filter(row => row.projectId === projectId);
+    const failed = (runId: string, text: string, count: number) => [expect.objectContaining({
+      kind: 'automation', subjectKey: `automation:${projectId}:${automation.id}`, count, audience: { staff: true, leadsOf: projectId, principals: [theo.principalId] },
+      automation: { automationId: automation.id, name: 'Nightly triage', runId, outcome: `Failed: ${text}`, enabledBy: theo.principalId },
+    })];
+
+    const first = await end('failed', 'the test suite timed out');
+    await vi.waitFor(async () => expect(await open()).toEqual(failed(first, 'the test suite timed out', 1)));
+    const second = await end('failed', 'the lockfile is out of date');
+    await vi.waitFor(async () => expect(await open()).toEqual(failed(second, 'the lockfile is out of date', 2)));
+    await end('finished', 'Triaged.');
+    await vi.waitFor(async () => expect(await open()).toEqual([]));
   });
 });

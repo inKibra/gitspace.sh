@@ -453,9 +453,11 @@ export const EffectiveSecretMetadataCodec = wire.object({
   source: wire.enum(['account', 'project', 'personal']),
 });
 export type EffectiveSecretMetadata = InputOf<typeof EffectiveSecretMetadataCodec>;
-/** A value a project asks each holder for (`secrets.asks.*`): its name, what it is, and how many people set theirs. */
+/** A value a project asks each holder for (`secrets.asks.*`): its name, what it is, how many people set theirs, and the
+ * project's rule for it, which bounds each holder's value. */
 export const SecretAskCodec = wire.object({
   projectId: wire.string, name: wire.string, description: wire.string, updatedAt: wire.string, updatedBy: wire.string, filled: wire.number,
+  rule: SecretRuleCodec,
 });
 export type SecretAsk = InputOf<typeof SecretAskCodec>;
 /** One value a project asks the caller for (`secrets.personal.*`): the ask, their value's metadata (null until they set
@@ -467,6 +469,15 @@ export const PersonalSecretCodec = wire.object({
   narrowed: wire.nullable(SecretRuleCodec),
 });
 export type PersonalSecret = InputOf<typeof PersonalSecretCodec>;
+/** A cleared shell open in a workspace (TEAMS-DESIGN §12): whose (`principalId`, and their name), the secret it holds
+ * (its name and whose it is), and when it opened and closes. */
+export const OpenSecretShellCodec = wire.object({
+  id: wire.string, principalId: wire.string, person: wire.string, name: wire.string, scope: wire.enum(['team', 'project', 'personal']), openedAt: wire.string, expiresAt: wire.string,
+});
+export type OpenSecretShell = InputOf<typeof OpenSecretShellCodec>;
+/** A secret whose rule lets the viewer open it in a cleared shell in the workspace, for at most `minutes`. */
+export const SecretShellOfferCodec = wire.object({ name: wire.string, scope: wire.enum(['team', 'project', 'personal']), minutes: wire.number });
+export type SecretShellOffer = InputOf<typeof SecretShellOfferCodec>;
 /** A value the workspace's project asks the viewer for, and whether they set theirs. */
 export const AskedSecretStateCodec = wire.object({ name: wire.string, description: wire.string, filled: wire.boolean });
 export type AskedSecretState = InputOf<typeof AskedSecretStateCodec>;
@@ -500,6 +511,8 @@ export const WorkspaceEnvironmentViewCodec = wire.object({
     notes: wire.array(wire.string),
   }),
   configuredSecrets: wire.array(wire.string),
+  shells: wire.array(OpenSecretShellCodec),
+  shellOffers: wire.array(SecretShellOfferCodec),
   secretMetadata: wire.array(EffectiveSecretMetadataCodec),
   askedSecrets: wire.array(AskedSecretStateCodec),
   values: wire.object({
@@ -1157,6 +1170,11 @@ export const setSecretAskContract = gitspaceRpc.procedure().input(wire.object({ 
 /** Removes an ask and every person's value for it. */
 export const deleteSecretAskContract = gitspaceRpc.procedure().input(wire.object(PersonalSecretTargetFields))
   .output(wire.object({ deleted: wire.boolean })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Sets the project's rule for an ask, which bounds every holder's value; spends a `secret.rule.set` step-up naming the
+ * ask. A holder's narrowing the new rule no longer bounds (one that would widen it) is dropped, so their value reads
+ * the new rule; `cleared` counts them. */
+export const setSecretAskRuleContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, rule: SecretRuleCodec }))
+  .output(wire.object({ ask: SecretAskCodec, cleared: wire.number })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const getConfigurationValuesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.optional(wire.string) }))
   .output(ConfigurationValuesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putConfigurationValueContract = gitspaceRpc.procedure().input(wire.object({
@@ -1902,9 +1920,13 @@ export const ServiceUsageRowCodec = wire.object({
 });
 export type ServiceUsageRow = InputOf<typeof ServiceUsageRowCodec>;
 /** What paid for a profile's model requests (`credential_spend`, TEAMS-DESIGN §7): a UTC day, the payer (`principalId`,
- * the person whose own accounts paid; null for the profile's), the model and what it spent. Counts only, never text. */
+ * the person whose own accounts paid; null for the profile's), the model, who started the turns (`actorId`, `system`
+ * for turns no one started) in which `projectId`'s `workspaceId`, and what it spent. Counts only, never text. The
+ * starter, project and workspace are null for spending recorded before GitSpace kept them or outside a workspace turn,
+ * and absent from a worker on the release before them. */
 export const CredentialSpendRowCodec = wire.object({
   day: wire.string, principalId: wire.nullable(wire.string), model: wire.string,
+  actorId: wire.optional(wire.nullable(wire.string)), projectId: wire.optional(wire.nullable(wire.string)), workspaceId: wire.optional(wire.nullable(wire.string)),
   requests: wire.integer({ min: 0 }), input: wire.integer({ min: 0 }), output: wire.integer({ min: 0 }), costUsd: wire.number,
 });
 export type CredentialSpendRow = InputOf<typeof CredentialSpendRowCodec>;
@@ -2070,6 +2092,32 @@ export const listPrincipalNoticesContract = gitspaceRpc
   .output(wire.array(PrincipalNoticeCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
+/** One open Needs-you row that no workspace owns (TEAMS-DESIGN §4), shown to the people it is for when read. `since`: when
+ * it opened; `updatedAt`: its latest raise; `count`: how many times it was raised while open. `automation`: an
+ * automation's runs are failing; `runId` and `outcome` are the latest failed run's; `enabledBy` is who last enabled,
+ * approved or changed it, null for an automation saved before GitSpace recorded who. It is for the Owners, the Admins,
+ * the project's Leads and that person, and resolves when a later run of the automation finishes. */
+export const NeedsYouItemCodec = wire.object({
+  id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+  automation: wire.object({ automationId: wire.string, name: wire.string, runId: wire.string, outcome: wire.string, enabledBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })) }),
+});
+export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
+/** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
+ * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops. */
+export const listNeedsYouContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Clears the caller's own notices ("Got it"): they leave the Inbox and stay on the People page. Returns how many were
+ * cleared; ids not the caller's, or cleared already, are skipped. */
+export const clearNeedsYouNoticesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ noticeIds: wire.array(wire.integer({ min: 1 })) }))
+  .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** A person's place in a project. Owners lead every project without a row: `joinedVia: 'owner'`, no `addedBy`. */
 export const ProjectMemberCodec = wire.object({
   principalId: wire.string,
@@ -3585,6 +3633,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
+  needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
   team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
@@ -3598,7 +3647,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
     rule: { get: getSecretRuleContract, set: setSecretRuleContract },
     personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract } },
-    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract },
+    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract } },
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },
   environment: {

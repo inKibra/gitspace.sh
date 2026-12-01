@@ -158,6 +158,8 @@ export const deviceGrantRecordSchema = z.object({
   binding: deviceBindingSchema,
   generation: z.number().int().positive(),
   revokedAt: z.number().int().positive().nullable(),
+  /** Revoked (`revokedAt`) because its person was removed from the account; see `issuerVouching`. */
+  revokedByRemoval: z.literal(true).optional(),
 });
 export type DeviceGrantRecord = z.infer<typeof deviceGrantRecordSchema>;
 
@@ -317,6 +319,16 @@ export function deviceGrantExpiresAt(record: Pick<DeviceGrantRecord, 'invite' | 
  */
 export type DeviceGrantResolver = (deviceId: string) => DeviceGrantRecord | null;
 
+/**
+ * `issuer` as it vouches for a grant admitted at `admittedAt` (a device's `boundAt`, a machine grant's registration). A
+ * device revoked when its person was removed acts no more, but what it issued before then still verifies: a team
+ * machine it paired, another person's browser that joined on its invitation. The removal revokes that person's own
+ * devices, so this keeps only what others hold. Any other revocation ends everything issued through the device.
+ */
+export function issuerVouching(issuer: DeviceGrantRecord, admittedAt: number): DeviceGrantRecord {
+  return issuer.revokedByRemoval && issuer.revokedAt !== null && admittedAt < issuer.revokedAt ? { ...issuer, revokedAt: null } : issuer;
+}
+
 export function verifyDeviceGrantRecord(record: DeviceGrantRecord, rootSigningPublicKey: Uint8Array, now = Date.now(), resolveIssuer?: DeviceGrantResolver, depth = 0): VerifiedDevice | null {
   const parsed = deviceGrantRecordSchema.safeParse(record);
   if (!parsed.success || depth >= MAX_DELEGATION_DEPTH) return null;
@@ -335,10 +347,11 @@ export function verifyDeviceGrantRecord(record: DeviceGrantRecord, rootSigningPu
   } else {
     let issuerKey = rootSigningPublicKey;
     if (issuer.kind === 'device') {
-      // A delegated grant is only as good as its issuer right now: revoking the
-      // browser that minted an API key invalidates the key on the next check.
+      // A delegated grant is only as good as its issuer right now: revoking the browser that minted an API key
+      // invalidates the key on the next check. An issuer revoked by its person's removal still vouches for this
+      // grant when it was bound before then (`issuerVouching`).
       const issuerRecord = resolveIssuer?.(issuer.deviceId) ?? null;
-      const verifiedIssuer = issuerRecord ? verifyDeviceGrantRecord(issuerRecord, rootSigningPublicKey, now, resolveIssuer, depth + 1) : null;
+      const verifiedIssuer = issuerRecord ? verifyDeviceGrantRecord(issuerVouching(issuerRecord, parsed.data.binding.boundAt), rootSigningPublicKey, now, resolveIssuer, depth + 1) : null;
       if (issuerRecord?.invite.invite.userId !== parsed.data.invite.invite.userId) return null;
       if (!verifiedIssuer || !verifiedIssuer.canDelegate || verifiedIssuer.deviceId !== issuer.deviceId) return null;
       if (!scopeContains(verifiedIssuer.scope, parsed.data.invite.invite.scope)) return null;
@@ -434,6 +447,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
    * project id and its name. */
   'secret.rule.set',
+  /** Open a cleared shell (TEAMS-DESIGN §12): `secretShellStepUp`'s targets, the workspace id, the minutes and the
+   * secrets' names. */
+  'secret.shell.open',
   /** Switch a project's base branch; targets: the project id, the new branch. */
   'project.base-branch.set',
   /** Archive a project; target: its id. */

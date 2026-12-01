@@ -1,4 +1,5 @@
 import type { CredentialSpendRow, ProviderUsage, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
 import { AlertCircle, Settings01 } from '@untitledui/icons';
 import type { ReactElement, ReactNode } from 'react';
@@ -65,36 +66,39 @@ function SpendTable({ label, head, rows }: { label: string; head: string; rows: 
 
 type Paid = { key: string; name: string; requests: number; tokens: number; today: number; week: number };
 
-/** What each payer's accounts paid for, across profiles: a person's own accounts, or the profiles' (`principalId` null). */
-function PayerTable({ rows, today, nameOf }: { rows: readonly CredentialSpendRow[]; today: string; nameOf(principalId: string): string }) {
+/** Model requests across profiles, one row per `group` of each spend row: its key and name. */
+function PaidTable({ label, head, rows, today, group }: { label: string; head: string; rows: readonly CredentialSpendRow[]; today: string; group(row: CredentialSpendRow): { key: string; name: string } }) {
   const groups = new Map<string, Paid>();
   for (const row of rows) {
-    const key = row.principalId ?? ':team';
-    const group = groups.get(key) ?? { key, name: row.principalId === null ? 'Team’s accounts' : `${nameOf(row.principalId)} · own accounts`, requests: 0, tokens: 0, today: 0, week: 0 };
-    group.requests += row.requests;
-    group.tokens += row.input + row.output;
-    group.week += row.costUsd;
-    if (row.day === today) group.today += row.costUsd;
-    groups.set(key, group);
+    const { key, name } = group(row);
+    const paid = groups.get(key) ?? { key, name, requests: 0, tokens: 0, today: 0, week: 0 };
+    paid.requests += row.requests;
+    paid.tokens += row.input + row.output;
+    paid.week += row.costUsd;
+    if (row.day === today) paid.today += row.costUsd;
+    groups.set(key, paid);
   }
-  return <Table size="compact">
-    <TableHeader><TableRow><TableHead>Paid by</TableHead><TableHead className="text-right">Requests</TableHead><TableHead className="text-right">Tokens</TableHead><TableHead className="text-right">Today</TableHead><TableHead className="text-right">Last {USAGE_PAGE_DAYS} days</TableHead></TableRow></TableHeader>
-    <TableBody>
-      {[...groups.values()].sort((left, right) => right.week - left.week || right.tokens - left.tokens).map((group, index) => <TableRow key={group.key} index={index} data-payer={group.key}>
-        <TableCell>{group.name}</TableCell>
-        <TableCell className="text-right tabular-nums">{group.requests.toLocaleString('en-US')}</TableCell>
-        <TableCell className="text-right tabular-nums">{group.tokens.toLocaleString('en-US')}</TableCell>
-        <TableCell className="text-right tabular-nums">{usd(group.today)}</TableCell>
-        <TableCell className="text-right tabular-nums">{usd(group.week)}</TableCell>
-      </TableRow>)}
-    </TableBody>
-  </Table>;
+  return <section className="flex min-w-0 flex-col gap-2" aria-label={label}>
+    <h3 className="text-body font-semibold text-foreground">{label}</h3>
+    <Table size="compact">
+      <TableHeader><TableRow><TableHead>{head}</TableHead><TableHead className="text-right">Requests</TableHead><TableHead className="text-right">Tokens</TableHead><TableHead className="text-right">Today</TableHead><TableHead className="text-right">Last {USAGE_PAGE_DAYS} days</TableHead></TableRow></TableHeader>
+      <TableBody>
+        {[...groups.values()].sort((left, right) => right.week - left.week || right.tokens - left.tokens).map((paid, index) => <TableRow key={paid.key} index={index} data-paid={paid.key}>
+          <TableCell>{paid.name}</TableCell>
+          <TableCell className="text-right tabular-nums">{paid.requests.toLocaleString('en-US')}</TableCell>
+          <TableCell className="text-right tabular-nums">{paid.tokens.toLocaleString('en-US')}</TableCell>
+          <TableCell className="text-right tabular-nums">{usd(paid.today)}</TableCell>
+          <TableCell className="text-right tabular-nums">{usd(paid.week)}</TableCell>
+        </TableRow>)}
+      </TableBody>
+    </Table>
+  </section>;
 }
 
 /** How much of the account's plans is used, who paid for model requests and what GitSpace's own Services spent: every
  * profile's signed-in accounts with their usage windows, each payer's requests (a person's own accounts while they hold
- * a workspace, TEAMS-DESIGN §7, or the team's), and the ghosts' and decisions' spend today and this week, by project,
- * service and profile. Profiles and providers are configured in Settings → Inference. */
+ * a workspace, TEAMS-DESIGN §7, or the team's) and each turn starter's, and the ghosts' and decisions' spend today and
+ * this week, by project, service and profile. Profiles and providers are configured in Settings → Inference. */
 export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
   const today = new Date(now).toISOString().slice(0, 10);
   const read = (profiles ?? []).flatMap((profile) => profile.error === null ? [profile] : []);
@@ -154,10 +158,16 @@ export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, 
       <section className="flex flex-col gap-3" aria-label="Who paid">
         <div className="flex flex-col gap-1">
           <h2 className="text-subtitle font-semibold text-foreground">Who paid</h2>
-          <p className="text-caption text-muted-foreground">Whose accounts paid for model requests: a holder’s own while they hold a workspace, else the team’s. A subscription’s requests cost nothing here; its plan pays.</p>
+          <p className="text-caption text-muted-foreground">Whose accounts paid for model requests: a holder’s own while they hold a workspace, else the team’s; and who started the turns they ran for, whoever paid. A subscription’s requests cost nothing here; its plan pays.</p>
         </div>
         {paid.length === 0 ? <p className="text-caption text-muted-foreground">No model request was paid in the last {USAGE_PAGE_DAYS} days.</p>
-          : <PayerTable rows={paid} today={today} nameOf={nameOf} />}
+          : <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <PaidTable label="By payer" head="Paid by" rows={paid} today={today}
+              group={(row) => row.principalId === null ? { key: ':team', name: 'Team’s accounts' } : { key: row.principalId, name: `${nameOf(row.principalId)} · own accounts` }} />
+            <PaidTable label="By person" head="Started by" rows={paid} today={today}
+              group={(row) => row.actorId === undefined || row.actorId === null ? { key: ':unknown', name: 'Not recorded' }
+                : row.actorId === SYSTEM_ACTOR ? { key: SYSTEM_ACTOR, name: 'GitSpace automation' } : { key: row.actorId, name: nameOf(row.actorId) }} />
+          </div>}
       </section>
       <section className="flex flex-col gap-3" aria-label="Ghosts and decisions">
         <div className="flex flex-col gap-1">

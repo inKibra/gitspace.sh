@@ -9,6 +9,8 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { HttpResponse, http } from 'msw';
+import { RuntimeAttachInputSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import { AccountStateDO, AUTHORITY_MAX_STALE_MS } from '../src/account-state.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { network } from './network.js';
@@ -387,6 +389,68 @@ describe('account lifecycle authorization', () => {
     expect(rows.filter((row) => row.action === 'secret.use').map(({ actor, viaDevice, projectId: project, detail }) => ({ actor, viaDevice, project, detail }))).toEqual([
       { actor: a.userId, viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: 'workspace/materialize' } },
       { actor: 'system', viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: '' } },
+    ]);
+  });
+
+  it('answers a command\'s cleared shells only for the attempt the workspace sent this checkout, while each shell is open, with a secret.use row per value', async () => {
+    const a = await account();
+    const projectId = `shell-${crypto.randomUUID()}`, workspaceId = `${projectId}-ws`;
+    const authority = env.PROJECT_AUTHORITY.getByName(`${a.userId}:${projectId}`);
+    const created = await authority.bootstrap({ id: projectId, name: 'Crumb', baseBranch: 'main', repositoryReference: null, createdBy: 'machine' });
+    await env.USER_PROJECTS.getByName(a.userId).put(created);
+    await authority.setProjectLifecycle(created.revision, 'active');
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Shell', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const space = env.SPACE_AUTHORITY.getByName(`${a.userId}:${workspaceId}`);
+    await space.runtimeSnapshot({ projectId, workspaceId });
+    const services: AttachmentServices = { seal: async () => 'sealed', open: async () => { throw new Error('Not recovered here'); }, dispatch: async () => { throw new Error('Nothing is dispatched here'); } };
+    await runInDurableObject(space, async (_instance, state) => {
+      await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    const [attachment] = await space.runtimeAttachmentRecords({ projectId, workspaceId });
+    if (!attachment) throw new Error('The fixture attached no checkout');
+    const secrets = env.PROJECT_SECRETS.getByName(a.userId);
+    await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
+    await secrets.put({ projectId, name: 'TOKEN', value: 'shell-secret-value', updatedBy: a.userId });
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'TOKEN' }, rule: { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: [], updatedBy: a.userId });
+    const [shell] = await secrets.openShells({ projectId, workspaceId, names: ['TOKEN'], minutes: 10, confirmedWith: null, user: {
+      actor: { principalId: a.userId, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Owner', roleIds: [], projectName: 'Crumb', roleNames: {},
+    } });
+    if (!shell) throw new Error('No shell opened');
+    /** A bash dispatch the workspace keeps, as its dispatch builder sends it to this machine's checkout. */
+    const keep = (attemptId: string, sent: Record<string, unknown>) => runInDurableObject(space, (_instance, state) => {
+      const dispatch = RuntimeToolDispatchSchema.parse({
+        version: 1, projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task',
+        requestId: attemptId, attemptId, principal: { principalId: a.userId, git: null }, tool: 'bash', args: { command: 'deploy' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe', ...sent,
+      });
+      state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), Date.parse('2099-01-02T00:00:00.000Z'));
+    });
+    await keep('attempt-shell', { shells: [shell.id] });
+    await keep('attempt-plain', {});
+    await keep('attempt-elsewhere', { shells: [shell.id], attachmentId: 'another-checkout' });
+    const from = new Date().toISOString();
+    const pull = async (attemptId: string, lease: Record<string, unknown> = {}) => (await SELF.fetch('https://auth.test/v1/control', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(a.signed('runtime.dispatch.secrets', { projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, attemptId, ...lease })),
+    })).json();
+    expect(await pull('attempt-shell')).toEqual({ status: 'ok', value: { TOKEN: 'shell-secret-value' } });
+    // A command sent without shells, one sent to another checkout, and one never sent get nothing.
+    for (const attemptId of ['attempt-plain', 'attempt-elsewhere', 'attempt-unknown']) {
+      expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent with cleared shells' } } });
+    }
+    expect(await pull('attempt-shell', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Cleared shells reach only a current assigned checkout' } });
+    // Dropped: the same command's shell is no longer live.
+    await secrets.dropShell({ workspaceId, principalId: a.userId, id: shell.id });
+    expect(await pull('attempt-shell')).toEqual({ status: 'ok', value: {} });
+    // A machine that may read storage but not credentials is refused before anything is read.
+    await a.vault.registerDevice(signCredentialAuthorityGrant({ ...a.grant.grant, machineId: 'storage-only', capabilities: ['storage.access', 'space.control'] }, a.root));
+    const refused = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({
+      userId: a.userId, machineId: 'storage-only', operation: 'runtime.dispatch.secrets', payload: { projectId, workspaceId, machineId: 'storage-only', attachmentId: attachment.attachmentId, generation: 1, attemptId: 'attempt-shell' }, signingPrivateKey: a.signing,
+    })) });
+    expect(refused.status).toBe(401);
+    await a.vault.forwardAudit();
+    const { rows } = await env.AUDIT_LOG.getByName(a.userId).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+    expect(rows.filter((row) => row.action === 'secret.use').map(({ actor, viaDevice, workspaceId: place, detail }) => ({ actor, viaDevice, place, detail }))).toEqual([
+      { actor: a.userId, viaDevice: 'machine', place: workspaceId, detail: { name: 'TOKEN', scope: 'project', channel: 'shell', shell: 'attempt-shell' } },
     ]);
   });
 });

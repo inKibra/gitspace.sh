@@ -137,6 +137,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "people.connections": { "readOnlyHint": true, "openWorldHint": false },
   "people.revoke": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "people.notices": { "readOnlyHint": true, "openWorldHint": false },
+  "needsYou.list": { "readOnlyHint": true, "openWorldHint": false },
+  "needsYou.clear": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "projects.members.list": { "readOnlyHint": true, "openWorldHint": false },
   "projects.members.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "projects.members.setRole": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
@@ -423,6 +425,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": false
   },
   "secrets.asks.delete": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.rule.set": {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,

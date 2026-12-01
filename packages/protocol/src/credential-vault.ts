@@ -2,7 +2,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from 'zod';
-import { deviceGrantRecordSchema, MAX_DELEGATION_DEPTH, verifyDeviceGrantRecord, type DeviceGrantResolver } from './device-grant.js';
+import { deviceGrantRecordSchema, issuerVouching, MAX_DELEGATION_DEPTH, verifyDeviceGrantRecord, type DeviceGrantResolver } from './device-grant.js';
 
 const keySchema = z.string().min(40).max(64);
 const idSchema = z.string().min(1).max(160);
@@ -107,6 +107,9 @@ export const controlOperationSchema = z.enum([
   'runtime.repository.credentials',
   'runtime.repository.originAccess',
   'runtime.repository.githubToken',
+  /** The values of a dispatch's cleared shells (`shells`), by its attempt: answered only for a dispatch the workspace
+   *  sent this machine's attachment, while each shell is open and its person holds the workspace. `credential.access`. */
+  'runtime.dispatch.secrets',
   'runtime.browser.authority',
   'runtime.snapshot',
   'runtime.submit',
@@ -197,11 +200,14 @@ export function signCredentialAuthorityGrant(
   return { grant: parsed, signature: toBase64(ed25519.sign(payload(parsed), rootSigningPrivateKey)) };
 }
 
+/** `registeredAt`: when the vault registered this exact grant. A browser issuer revoked by its person's removal after
+ * then still vouches for it (`issuerVouching`); without it, the issuer must be unrevoked. */
 export function verifyCredentialAuthorityGrant(
   input: SignedCredentialAuthorityGrant,
   rootSigningPublicKey: Uint8Array,
   now = Date.now(),
   resolveCanonicalIssuer?: DeviceGrantResolver,
+  registeredAt?: number,
 ): CredentialAuthorityGrant | null {
   const parsed = signedCredentialAuthorityGrantSchema.safeParse(input);
   if (!parsed.success) return null;
@@ -218,7 +224,7 @@ export function verifyCredentialAuthorityGrant(
         return record?.invite.invite.userId === grant.userId ? record : null;
       };
       const record = resolve(grant.issuerDeviceId);
-      const issuer = record ? verifyDeviceGrantRecord(record, rootSigningPublicKey, now, resolve) : null;
+      const issuer = record ? verifyDeviceGrantRecord(registeredAt === undefined ? record : issuerVouching(record, registeredAt), rootSigningPublicKey, now, resolve) : null;
       // A machine controls account data, credentials and release execution. Only an
       // account-wide delegator with those powers may mint its credential.
       if (!issuer || issuer.kind !== 'browser' || !issuer.canDelegate || issuer.scope.kind !== 'user'

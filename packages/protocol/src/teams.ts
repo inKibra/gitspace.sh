@@ -485,6 +485,7 @@ export const PROCEDURE_POLICY = {
   'secrets.asks.list': visible,
   'secrets.asks.set': SECRET_RULE_POLICY.project.set,
   'secrets.asks.delete': SECRET_RULE_POLICY.project.set,
+  'secrets.asks.rule.set': SECRET_RULE_POLICY.project.set,
   'configuration.values.get': visible,
   'configuration.values.put': settings,
   'configuration.values.delete': settings,
@@ -697,6 +698,9 @@ export const PROCEDURE_POLICY = {
   'people.connections': personal,
   'people.revoke': personal,
   'people.notices': personal,
+  // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
+  'needsYou.list': personal,
+  'needsYou.clear': personal,
   'people.setAccountRole': { account: 'account.team' },
   'people.remove': { account: 'account.team' },
   // Leads manage members, and Owners and Admins in projects they are in: the handler applies `whyMembers`.
@@ -812,6 +816,7 @@ export const PROCEDURE_STEP_UP = {
   'project.archive': 'project.archive',
   'project.delete': 'project.delete',
   'secrets.rule.set': 'secret.rule.set',
+  'secrets.asks.rule.set': 'secret.rule.set',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -828,15 +833,23 @@ const StepUpSecretRuleInput = z.object({
   scope: z.enum(['team', 'project']), projectId: z.string().min(1).optional(), name: z.string().min(1),
   change: z.object({ kind: z.literal('rule') }).or(z.object({ kind: z.literal('shellForbidden'), forbidden: z.boolean() })),
 });
+const StepUpAskRuleInput = z.object({ projectId: z.string().min(1), name: z.string().min(1) });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
 
 /** The step-up `path` needs for `input`, or null when it needs none. Targets: the project id (and, for a base branch,
- * the new branch); for a secret's rule `team` and its name, or `project`, the project id and its name. Input the
- * procedure would refuse names no target, so no proof matches it. */
+ * the new branch); for a secret's rule `team` and its name, or `project`, the project id and its name; for the rule of
+ * a project's ask `ask`, the project id and its name, so no proof for a project secret of the same name confirms it.
+ * Input the procedure would refuse names no target, so no proof matches it. */
 export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
   const refused: ProcedureStepUp = { action: { purpose, targets: [] }, projectId: null, change: () => path };
+  if (path === 'secrets.asks.rule.set') {
+    const parsed = StepUpAskRuleInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { projectId, name } = parsed.data;
+    return { action: { purpose, targets: ['ask', projectId, name] }, projectId, change: (project) => `Change the rule for ${project}'s ask ${name}` };
+  }
   if (path === 'secrets.rule.set') {
     const parsed = StepUpSecretRuleInput.safeParse(input);
     if (!parsed.success || (parsed.data.scope === 'project' && parsed.data.projectId === undefined)) return refused;

@@ -38,9 +38,9 @@ let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  view = { id, state: 'open', workspace: 'checkout-fix', purpose: 'Sign in to GitHub as octocat', origin: 'https://github.com', kind: 'password', source: 'chrome', browser: 'Studio desktop', title: 'Sign in to GitHub · GitHub', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), saved: [] };
+  view = { id, state: 'open', workspace: 'checkout-fix', purpose: 'Sign in to GitHub as octocat', origin: 'https://github.com', kind: 'password', source: 'chrome', browser: 'Studio desktop', title: 'Sign in to GitHub · GitHub', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(), saved: [], asks: [] };
   viewStatus = 200;
-  answer = Promise.resolve({ outcome: 'provided', saved: false });
+  answer = Promise.resolve({ outcome: 'provided', saved: false, savedAs: null });
   requests = [];
   proofs = [];
   stepUps.passkeyAvailable = true;
@@ -107,10 +107,10 @@ it('Submit sends the value unsaved, clears it at once and shows it nowhere; the 
   await type(secret);
   expect(field()?.value).toBe(secret);
   await click('Submit');
-  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false });
+  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false, saveAs: null });
   expect(field()?.value).toBe('');
   expect(document.documentElement.outerHTML).not.toContain(secret);
-  pending.resolve({ outcome: 'provided', saved: false });
+  pending.resolve({ outcome: 'provided', saved: false, savedAs: null });
   await settle();
   expect(container.querySelector('[data-secure-input-outcome]')?.textContent).toBe('Filled into https://github.com');
   expect(field()).toBeNull();
@@ -118,14 +118,30 @@ it('Submit sends the value unsaved, clears it at once and shows it nowhere; the 
 });
 
 it('ticking Save sends save, and the outcome says the value was saved for the origin', async () => {
-  answer = Promise.resolve({ outcome: 'provided', saved: true });
+  answer = Promise.resolve({ outcome: 'provided', saved: true, savedAs: null });
   await render();
   await act(async () => { container.querySelector<HTMLElement>('[role="checkbox"]')!.click(); });
   expect(container.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
   await type(secret);
   await click('Submit');
-  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: true });
+  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: true, saveAs: null });
   expect(container.querySelector('[data-secure-input-outcome]')?.textContent).toBe('Filled into https://github.comSaved for https://github.com');
+});
+
+it('Save as secret offers each ask of the project that autofills on this site, sends the one ticked, and says it was saved as it', async () => {
+  view = { ...view, asks: [{ name: 'GITHUB_PASSWORD', description: 'Your GitHub password' }, { name: 'GITHUB_TOKEN', description: 'A GitHub token' }] };
+  answer = Promise.resolve({ outcome: 'provided', saved: false, savedAs: 'GITHUB_PASSWORD' });
+  await render();
+  const boxes = () => [...container.querySelectorAll<HTMLElement>('[role="checkbox"][aria-label]')];
+  expect(boxes().map(box => box.getAttribute('aria-label'))).toEqual(['Save for https://github.com', 'Save as your GITHUB_PASSWORD (Your GitHub password), filled by browser autofill on github.com', 'Save as your GITHUB_TOKEN (A GitHub token), filled by browser autofill on github.com']);
+  // One ask at most: ticking another moves the tick.
+  await act(async () => { boxes()[2]!.click(); });
+  await act(async () => { boxes()[1]!.click(); });
+  expect(boxes().map(box => box.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
+  await type(secret);
+  await click('Submit');
+  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false, saveAs: 'GITHUB_PASSWORD' });
+  expect(container.querySelector('[data-secure-input-outcome]')?.textContent).toBe('Filled into https://github.comSaved as your GITHUB_PASSWORD');
 });
 
 it('Use saved value fills the value saved for the origin by its credential id', async () => {
@@ -189,7 +205,7 @@ it('Submit and Use saved value send the secure-input.answer proof; Decline sends
   await render();
   await type(secret);
   await click('Submit');
-  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false });
+  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false, saveAs: null });
   expect(proofs.at(-1)).toBe('secure-input.answer:passkey');
 
   await act(async () => root.unmount());
@@ -224,7 +240,7 @@ it('without an enrolled passkey it says so, opens with the recovery key, and ans
   await click('Confirm with recovery key');
   expect(container.textContent).toContain('Recovery key accepted.');
   await click('Submit');
-  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false });
+  expect(requests.at(-1)).toEqual({ op: 'submit', id, value: secret, save: false, saveAs: null });
   expect(proofs.at(-1)).toBe('secure-input.answer:gsr_answer');
 });
 

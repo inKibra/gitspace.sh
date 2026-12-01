@@ -42,23 +42,32 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const { space, identity } = await authorityFor(spaceId);
     return space.currentLifecycleState(identity);
   };
-  /** Account values, the secret names the viewer's scripts may use there (`listEffective` by rule) and whether the
-   * viewer set each value the project asks for join the state; a project's base workspace has the project's id. */
+  /** Account values, the secret names the viewer's scripts may use there (`listEffective` by rule), whether the viewer
+   * set each value the project asks for, the cleared shells open there and the secrets the viewer may open in one from
+   * a browser (`shellOffers`) join the state; a project's base workspace has the project's id. */
   const view = async (spaceId: string, lifecycle: LifecycleState): Promise<WorkspaceEnvironmentView> => {
     const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
     const secrets = accountObject(env.PROJECT_SECRETS, userId);
-    const [global, metadata, asked] = await Promise.all([
+    const user = await secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId });
+    const [global, metadata, asked, shells, offers] = await Promise.all([
       projects.getEnvironmentValues(),
-      secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId })
-        .then((user) => secrets.listEffective(lifecycle.projectId, workspaceId, user)),
+      secrets.listEffective(lifecycle.projectId, workspaceId, user),
       acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId)),
+      acrossRelease(() => secrets.listShells(spaceId)),
+      acrossRelease(() => secrets.shellOffers(lifecycle.projectId, spaceId, { ...user, actor: { ...user.actor, device: 'browser' } })),
     ]);
+    const people = shells.length > 0 ? await accountObject(env.CREDENTIALS, userId).teamPeople() : [];
     lifecycle.values.global = global;
     return {
       ...projectEnvironmentState(lifecycle),
       configuredSecrets: metadata.map((secret) => secret.name),
       secretMetadata: metadata,
       askedSecrets: asked,
+      shells: shells.map((shell) => {
+        const person = people.find((candidate) => candidate.principalId === shell.principalId);
+        return { id: shell.id, principalId: shell.principalId, person: person?.displayName ?? person?.email ?? shell.principalId, name: shell.name, scope: shell.scope, openedAt: shell.openedAt, expiresAt: shell.expiresAt };
+      }),
+      shellOffers: offers,
     };
   };
   const get = server.implement(getWorkspaceEnvironmentContract).handler(async ({ input, errors }) => {

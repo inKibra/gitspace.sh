@@ -61,6 +61,8 @@ import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-cap
 import { serveSecureInput } from './secure-input.js';
 import { serveConfirmation } from './confirm-action.js';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
+import { serveSecretShell } from './secret-shell.js';
+import { SECRET_SHELL_API_PATH } from '@gitspace/protocol/secret-shell';
 import { BROWSER_CAPTURE_SHARE_PATH, type RuntimeBrowserCaptureShareComment } from '@gitspace/protocol-runtime';
 import { BROWSER_WATCH_PATH, DICTATION_PATH, GHOST_PATH, SECURE_INPUT_API_PATH } from '@gitspace/protocol-runtime';
 import { serveDictation, workersAiDictation } from './dictation.js';
@@ -1275,6 +1277,8 @@ export default {
     if (url.pathname === SECURE_INPUT_API_PATH) return serveSecureInput(request, env);
     // The confirmation page's requests, signed by a signed-in GitSpace browser of this account (`confirm-action.ts`).
     if (url.pathname === CONFIRM_API_PATH) return serveConfirmation(request, env);
+    // The Environment panel's cleared shells, from a signed-in GitSpace browser of this account (`secret-shell.ts`).
+    if (url.pathname === SECRET_SHELL_API_PATH) return serveSecretShell(request, env);
     // The composer's dictation socket: a recording in, its text from the profile's dictation provider out.
     if (url.pathname === DICTATION_PATH) return serveDictation(request, env, workersAiDictation(env.AI));
     // A ghost's socket: a read-only, memory-only chat about one session (`ghost.ts`).

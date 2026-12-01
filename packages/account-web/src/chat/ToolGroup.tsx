@@ -2,7 +2,7 @@
 // tiny waterfall), the files the calls edited, and the images they returned. Open, each call is a row on a shared time
 // axis; a selected row shows its diff, its output as a log (or its JSON result as a tree), and its arguments.
 import type { ToolCallBlock, TranscriptItem } from '@gitspace/blocks';
-import { RuntimeBrowserExecutionSchema, RuntimeCodemodeDetailsSchema, type RuntimeCodemodeCall } from '@gitspace/protocol-runtime';
+import { RuntimeBrowserExecutionSchema, RuntimeCodemodeDetailsSchema, RuntimeSecretFilledSchema, type RuntimeCodemodeCall } from '@gitspace/protocol-runtime';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, Tooltip, badgeColors, useShape } from '@gitspace/ui';
 import { Annotation, Check, ChevronDown, ChevronRight, Clock, File02, Loading02, SlashCircle01, XClose } from '@untitledui/icons';
 import { useEffect, useMemo, useState } from 'react';
@@ -43,14 +43,16 @@ export interface GroupCall {
 export type ToolRun<T> = { tools: false; entry: T } | { tools: true; entries: T[] };
 
 /** Custom messages the runtime records as calls, the legacy `todo` call, `ghost_ask` calls (their question and answer
- * show as a card), calls whose takeover, secure-input or lifecycle approval card shows in their place, and calls an MCP
- * server paused for input (their cards follow them) stay rows of their own. */
+ * show as a card), calls whose takeover, secure-input or lifecycle approval card shows in their place, fill_secret
+ * calls that filled (a "Filled … · value not shown" row), and calls an MCP server paused for input (their cards follow
+ * them) stay rows of their own. */
 function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
   if (item.type !== 'tool-call' || item.tool === 'todo' || item.tool === 'ghost_ask' || item.id.includes(':custom:')) return false;
   if (cards?.questions.some((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation?.callId === item.toolCallId)) return false;
   if (item.tool === 'ask_takeover') return !cards?.questions.some((question) => question.kind === 'takeover' && question.takeover?.callId === item.toolCallId);
   if (item.tool === 'ask_secure_input') return !cards?.questions.some((question) => question.kind === 'secure-input' && question.secureInput?.callId === item.toolCallId);
   if (item.tool === 'environment') return !cards?.questions.some((question) => question.kind === 'lifecycle-approval' && question.lifecycle?.callId === item.toolCallId);
+  if (item.tool === 'fill_secret') return !RuntimeSecretFilledSchema.safeParse(item.details).success;
   return true;
 }
 

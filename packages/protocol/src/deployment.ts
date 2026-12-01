@@ -290,9 +290,14 @@ export const COMMIT_ATTRIBUTION_FEATURE = 'commit-attribution';
  * by the attempt too. The cloud sends `github` only to an attachment whose machine reports it; any other keeps its
  * checkout's helper and the App's installation tokens. */
 export const PERSON_GITHUB_FEATURE = 'person-github';
+/** The feature of a machine that runs an agent command in its person's cleared shells (TEAMS-DESIGN §12): for a
+ * dispatch with `shells` it asks the account for those shells' values by the dispatch's attempt, adds them to that
+ * command's environment only, and redacts them from its output. The cloud sends `shells` only to an attachment whose
+ * machine reports it, and opens no shell in a workspace none of whose machines does. */
+export const SECRET_SHELL_FEATURE = 'secret-shell';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

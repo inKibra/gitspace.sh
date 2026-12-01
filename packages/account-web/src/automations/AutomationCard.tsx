@@ -87,6 +87,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
       <CardDescription><span className="flex flex-wrap items-center gap-1.5">
         {proposal ? <><Badge size="compact" color="amber">Proposed</Badge><span>by the project agent · {formatRelativeTime(proposal.proposedAt, now)}</span></>
           : automation.lastRun ? <><span>Last run {formatRelativeTime(automation.lastRun.at, now)}</span><RunBadge state={automation.lastRun.state} /></> : <span>No runs yet</span>}
+        {!proposal && automation.enabledBy ? <span>· Enabled by {automation.enabledBy.name}</span> : null}
       </span></CardDescription>
       {proposal ? null : <CardAction>
         <div className="flex items-center gap-2">

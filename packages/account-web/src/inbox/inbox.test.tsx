@@ -14,8 +14,10 @@ const rpc = vi.hoisted(() => ({
   session: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   answer: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { accepted: true, cursor: 1 } })),
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
+  clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
+  retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct } } }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun } } }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -35,7 +37,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -246,6 +248,37 @@ it('puts paused objects first, then fresh alerts newest first, and folds alerts 
 function issueTopic(key: string, posts: number, repeats: number, authors: { kind: 'workspace' | 'gitspace' | 'person'; id: string }[], minutes: number): ChatterTopic {
   return { key, display: key, firstAt: new Date(NOW - 600 * 60_000), lastAt: new Date(NOW - minutes * 60_000), posts, participants: authors.map(author => ({ ...author, name: author.id })), state: 'open', stateBy: null, stateAt: null, fixedIn: null, repeats, filed: null, marked: null, sameAs: null };
 }
+
+it('shows a failing automation with who enabled it and counts it; Run again runs its failed run again after Undo runs out', async () => {
+  const failing = { id: 'row-1', kind: 'automation' as const, projectId: 'crumb', since: minutesAgo(40), updatedAt: minutesAgo(5), count: 2,
+    automation: { automationId: 'nightly', name: 'Nightly triage', runId: 'run-9', outcome: 'Failed: the lockfile is out of date', enabledBy: { principalId: 'p-theo', name: 'Theo' } } };
+  const unrecorded = { ...failing, id: 'row-2', automation: { ...failing.automation, automationId: 'old', name: 'Old sweep', enabledBy: null } };
+  const value = sources([], { needsYou: { items: [failing, unrecorded], notices: [] } });
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  const cards = [...container.querySelectorAll('[data-needs-you]')].map(card => card.textContent);
+  expect(cards[0]).toContain('Nightly triage failed 2 times in a row');
+  expect(cards[0]).toContain('Crumb · automation · Enabled by Theo · Failed: the lockfile is out of date');
+  expect(cards[1]).toContain('Who enabled it is not recorded');
+  expect(inboxCount(value, null, () => false, NOW)).toBe(2);
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
+
+  act(() => button('Run again').click());
+  expect(container.textContent).toContain('Running again · Nightly triage');
+  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
+  expect(rpc.retryRun).toHaveBeenCalledExactlyOnceWith({ projectId: 'crumb', runId: 'run-9' });
+});
+
+it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
+  const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
+  const value = sources([], { needsYou: { items: [], notices: [notice] } });
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  expect(container.querySelector('[data-notice-row="7"]')?.textContent).toContain('Maya took over Slot holds; you no longer hold it30m ago · not counted');
+  expect(inboxCount(value, null, () => false, NOW)).toBe(0);
+  act(() => button('Got it').click());
+  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
+  expect(rpc.clear).toHaveBeenCalledExactlyOnceWith({ noticeIds: [7] });
+  expect(container.querySelector('[data-notice-row]')).toBeNull();
+});
 
 it('names an issue\'s project, its posts, repeats and the workspaces GitSpace posted for, and groups one issue open in several projects', async () => {
   const failure = 'gitspace.ProcessExit: machine unreachable';

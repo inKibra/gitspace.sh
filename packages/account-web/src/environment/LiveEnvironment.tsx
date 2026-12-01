@@ -6,7 +6,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { navigateProductUrl, settingsUrl } from '../routes.js';
-import { useAccountMachines, useEnvironmentSynchronization } from '../SynchronizationProvider.js';
+import { useAccountMachines, useEnvironmentSynchronization, useViewer } from '../SynchronizationProvider.js';
 import { useToasts } from '../toasts.js';
 import { useRetainedQueryValue, useRetainedRead } from '../useRetainedRead.js';
 import { useWorkspaceRunMachine } from '../useWorkspaceRunMachine.js';
@@ -19,6 +19,7 @@ import { BROWSER_SITE_LEVEL_LABEL, OPTIONAL_STEPS, SETUP_STEPS, STEP_LABEL } fro
 import { ServiceTokens } from './ServiceTokens.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentViewModel, EnvironmentViewProps, ScriptRun } from './types.js';
 import { PayerLine } from '../PayerLine.js';
+import { ClearedShells } from './ClearedShells.js';
 
 const CONFIGURE_ENVIRONMENT_PROMPT = 'Use the workspace-lifecycle skill to help me configure this repository. Inspect the repository and our shared environment ledger, then discuss the local preparation and cloud resources this project needs. Propose the lifecycle phases and profiles. Do not edit files or run lifecycle scripts until I review the plan; approval to edit is not approval to execute.';
 const PLATFORM: Record<string, string> = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' };
@@ -31,6 +32,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
 } & Pick<EnvironmentViewProps, 'browser' | 'onOpenBrowser'>) {
   const identity = RuntimeIdentitySchema.parse({ projectId, workspaceId: spaceId });
   const query = useResultQuery(rpcClient.environment.get, { spaceId });
+  const viewer = useViewer();
   const machinesQuery = useAccountMachines();
   // Keyed by the request: generation or machine changes do not change what environment.get returns.
   const retained = useRetainedRead(query, spaceId);
@@ -163,6 +165,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       busy={busy}
       machinesFooter={heldBack.length ? <p role="alert" className="text-caption text-warning">Uncommitted Git LFS changes are held back on their machine. Commit them before detaching.</p> : null}
       serviceTokens={tokenServices.map(service => <ServiceTokens key={service} spaceId={spaceId} service={service} />)}
+      clearedShells={<ClearedShells projectId={projectId} workspaceId={spaceId} viewerId={viewer?.principalId ?? null} shells={remote.shells} offers={remote.shellOffers} onChanged={() => void query.refetch()} />}
       onProfileChange={profile => mutate(async () => { const result = await rpcClient.environment.setProfile({ spaceId, profile }); if (result.status === 'error') throw result.error; })}
       onConfigure={onAskAgent ? () => mutate(() => onAskAgent(CONFIGURE_ENVIRONMENT_PROMPT)) : undefined}
       onAttach={id => mutate(async () => { const result = await rpcClient.runtime.attachment.cache.request({ ...identity, machineId: RuntimeMachineIdSchema.parse(id) }); if (result.status === 'error') throw result.error; })}

@@ -1,11 +1,12 @@
-import type { ExecutionBlock, TranscriptItem } from '@gitspace/blocks';
+import type { ExecutionBlock, ToolCallBlock, TranscriptItem } from '@gitspace/blocks';
 import { messageComments } from '@gitspace/protocol-runtime/comments';
 import { parseAutomationMessage } from '@gitspace/protocol/automations-contract';
-import { captureMention, captureSummariesIn } from '@gitspace/protocol-runtime';
+import { captureMention, captureSummariesIn, RuntimeSecretFilledSchema } from '@gitspace/protocol-runtime';
 import { chatAttachments, withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
 import { Badge, Button, ChatMessage, ThinkingIndicator, ThinkingStep, ThinkingSteps, ThinkingStepsContent, ThinkingStepsHeader, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, GitBranch01, Link03, ShieldTick } from '@untitledui/icons';
+import { AlertCircle, GitBranch01, Key01, Link03, ShieldTick } from '@untitledui/icons';
 import type { ReactNode } from 'react';
+import { ToolGroup } from './ToolGroup.js';
 import { connectedTabsIn, TabChip } from '../connected-tab.js';
 import { CaptureChip } from '../capture-chip.js';
 import { MessageBlockDocument } from '../blocks/BlockDocument.js';
@@ -77,6 +78,15 @@ function TodoRow({ item, state, onStateChange }: { item: Extract<TranscriptItem,
   </div>;
 }
 
+/** A fill_secret call that filled reads "Filled GITHUB_PASSWORD on github.com · value not shown": its result's details
+ * name the secret and the origin, never the value. Any other (running, refused) shows as the call it is. */
+function FillSecretCall({ block, state, onStateChange }: { block: ToolCallBlock } & ItemInteractionProps) {
+  const filled = RuntimeSecretFilledSchema.safeParse(block.details);
+  return filled.success
+    ? <Notice icon={<Key01 width={16} height={16} strokeWidth={1.5} />} title={`Filled ${filled.data.secret} on ${new URL(filled.data.origin).host}`} detail="value not shown" at={block.endedAt} />
+    : <ToolGroup calls={[{ block, complete: true }]} state={state} onStateChange={onStateChange} />;
+}
+
 export function TranscriptItemView({ item, active, onAnswer, state, onStateChange, renderExecutionHistory }: { item: TranscriptItem; active: boolean; onAnswer?: TurnTranscriptProps['onAnswer']; renderExecutionHistory?: ExecutionHistoryRenderer } & ItemInteractionProps) {
   switch (item.type) {
     case 'message': {
@@ -114,6 +124,7 @@ export function TranscriptItemView({ item, active, onAnswer, state, onStateChang
         : item.tool === 'ghost_ask' ? <GhostAskCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_takeover' ? <AskTakeoverCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_secure_input' ? <AskSecureInputCall block={item} state={state} onStateChange={onStateChange} />
+        : item.tool === 'fill_secret' ? <FillSecretCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'environment' ? <EnvironmentCall block={item} state={state} onStateChange={onStateChange} />
         : <McpElicitationCall block={item} state={state} onStateChange={onStateChange} />;
     case 'execution':

@@ -1309,6 +1309,19 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return dispatch.principal.principalId;
   }
 
+  /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`): the `principal` and
+   * `shells` of a dispatch this workspace keeps for that machine's attachment at its generation. */
+  async runtimeAttemptShells(raw: unknown): Promise<{ principalId: string; shells: string[] }> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
+    // Opening the runtime opens the kept dispatches.
+    await this.getRuntime(input);
+    const dispatch = savedToolDispatch(this.ctx.storage, input.attemptId);
+    if (!dispatch?.shells || !dispatch.principal || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
+      throw new Error('This command was not sent with cleared shells');
+    }
+    return { principalId: dispatch.principal.principalId, shells: dispatch.shells };
+  }
+
   async runtimeSnapshotCommit(raw: unknown) {
     const input = RuntimeSnapshotCommitInputSchema.parse(raw);
     // The failing step is logged with the error: callers see only its message, often the runtime's bare "internal error".

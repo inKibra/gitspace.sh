@@ -52,6 +52,7 @@ import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
+import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
@@ -504,6 +505,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
+    ...needsYouCloudProcedures(env, userId, viewer),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env, principalId),

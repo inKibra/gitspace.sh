@@ -19,8 +19,9 @@ const team: ListedAccountSecret = { name: 'SHARED', revision: 1, updatedAt: stam
 const deployKey: ListedProjectSecret = { projectId: 'crumb', name: 'DEPLOY_KEY', revision: 1, updatedAt: stamp, updatedBy: 'ada', rule: legacy('crumb') };
 const shellKey: ListedProjectSecret = { ...deployKey, name: 'SHELL_KEY', rule: { stored: true, revision: 2, rule: { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false } } };
 
-const figma: SecretAsk = { projectId: 'crumb', name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', updatedAt: stamp, updatedBy: 'ada', filled: 2 };
-const asks = { list: vi.fn<ProjectSecretsProps['asks']['list']>(), set: vi.fn<ProjectSecretsProps['asks']['set']>(), remove: vi.fn<ProjectSecretsProps['asks']['remove']>() };
+const figma: SecretAsk = { projectId: 'crumb', name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', updatedAt: stamp, updatedBy: 'ada', filled: 2,
+  rule: { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false } };
+const asks = { list: vi.fn<ProjectSecretsProps['asks']['list']>(), set: vi.fn<ProjectSecretsProps['asks']['set']>(), remove: vi.fn<ProjectSecretsProps['asks']['remove']>(), setRule: vi.fn<ProjectSecretsProps['asks']['setRule']>() };
 let root: Root;
 let container: HTMLDivElement;
 let animationDescriptor: PropertyDescriptor | undefined;
@@ -35,6 +36,7 @@ beforeEach(() => {
   asks.list.mockReset().mockResolvedValue([figma]);
   asks.set.mockReset().mockImplementation(async (projectId, name, description) => ({ ...figma, projectId, name, description, filled: 0 }));
   asks.remove.mockReset().mockResolvedValue(undefined);
+  asks.setRule.mockReset().mockImplementation(async (_projectId, _name, rule) => ({ ask: { ...figma, rule }, cleared: 0 }));
   passkey.withPasskey.mockReset();
   passkey.withPasskey.mockResolvedValue('proof-1');
   passkey.requestStepUp.mockImplementation(async (action: unknown) => ({ action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: passkey.withPasskey, withRecoveryKey: vi.fn() }));
@@ -98,7 +100,7 @@ it('lets a project’s Lead narrow a rule through Who, delivery and review, conf
   await click(dialog()?.querySelector<HTMLElement>('[data-choice="shell"]'));
   await click(button('Next'));
   expect(dialog()?.textContent).toContain('Leads, Engineers and Viewers in CrumbLeads in Crumb');
-  expect(dialog()?.textContent).toContain('GitSpace checks this rule each time it delivers DEPLOY_KEY to a lifecycle script or an MCP connection.');
+  expect(dialog()?.textContent).toContain('GitSpace checks this rule each time it delivers DEPLOY_KEY to a lifecycle script, an MCP connection or a browser fill.');
   expect(passkey.requestStepUp).toHaveBeenCalledWith({ purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] });
   await click(button('Save rule with passkey'));
   expect(passkey.withPasskey).toHaveBeenCalledOnce();
@@ -106,7 +108,7 @@ it('lets a project’s Lead narrow a rule through Who, delivery and review, conf
     kind: 'rule', rule: { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead'] }], whileHolding: false, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false },
   }, 'proof-1');
   expect(dialog()?.getAttribute('data-flow-step')).toBe('done');
-  expect(dialog()?.textContent).toContain('GitSpace checks it from the next time it delivers DEPLOY_KEY to a lifecycle script or an MCP connection.');
+  expect(dialog()?.textContent).toContain('GitSpace checks it from the next time it delivers DEPLOY_KEY to a lifecycle script, an MCP connection or a browser fill.');
 });
 
 it('refuses a rule with no role, and one that changes nothing, before any passkey', async () => {
@@ -143,7 +145,8 @@ it('lets an Admin who isn’t the Lead forbid a project secret’s shell, moving
 it('lists what a project asks each holder for to everyone, and lets only its Lead add an ask', async () => {
   await open('member', false);
   const section = byLabel('Asked of each holder');
-  expect(section?.textContent).toContain('FIGMA_TOKENYour Figma personal access token2 people');
+  expect(section?.textContent).toContain('FIGMA_TOKENYour Figma personal access tokenLeads and Engineers in Crumb · only while holding · in a cleared shell for 15 min with a passkey2 people');
+  expect(byLabel('Edit the rule for FIGMA_TOKEN')).toBeNull();
   expect(button('Ask holders for a value')).toBeNull();
   expect(byLabel('Stop asking for FIGMA_TOKEN')).toBeNull();
   await act(() => root.unmount());
@@ -162,4 +165,25 @@ it('lists what a project asks each holder for to everyone, and lets only its Lea
   await click(button('Save', dialog() ?? document.body));
   expect(asks.set).toHaveBeenCalledWith('crumb', 'SENTRY_AUTH_TOKEN', 'Your Sentry auth token');
   expect(dialog()).toBeNull();
+});
+
+it('lets a project’s Lead change an ask’s rule to browser autofill on a site, confirmed with a passkey naming the ask', async () => {
+  await open('member', true);
+  await click(byLabel('Edit the rule for FIGMA_TOKEN'));
+  expect(dialog()?.getAttribute('data-flow')).toBe('edit-rule');
+  expect(dialog()?.textContent).toContain('Asked of each holder in Crumb');
+  await click(button('Next'));
+  await click(dialog()?.querySelector<HTMLElement>('[data-choice="autofill"]'));
+  const origins = dialog()?.querySelector<HTMLInputElement>('[data-autofill-origins] input');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(origins, 'www.figma.com');
+    origins?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Next'));
+  expect(passkey.requestStepUp).toHaveBeenCalledWith({ purpose: 'secret.rule.set', targets: ['ask', 'crumb', 'FIGMA_TOKEN'] });
+  await click(button('Save rule with passkey'));
+  const rule = { accountRoles: [], projectRoles: [{ projectId: 'crumb', roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'autofill', origins: ['www.figma.com'] }, shellForbidden: false };
+  expect(asks.setRule).toHaveBeenCalledWith('crumb', 'FIGMA_TOKEN', rule, 'proof-1');
+  expect(dialog()?.getAttribute('data-flow-step')).toBe('done');
+  expect(document.body.querySelector('[data-ask-rule="FIGMA_TOKEN"]')).not.toBeNull();
 });

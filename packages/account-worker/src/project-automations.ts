@@ -388,6 +388,9 @@ function defaultAutomations(bot: string): Array<{ key: string; draft: Automation
   ];
 }
 
+/** The person who enabled an automation, with their name as runs and Needs you show it. */
+interface EnabledBy { principalId: string; name: string }
+
 interface AutomationRow extends Record<string, SqlStorageValue> {
   id: string;
   revision: number;
@@ -410,6 +413,12 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
   updated_at: number;
   /** The workspace phases it reaches a workspace in (`AutomationPhasesSchema`); null, every phase. */
   phases_json: string | null;
+  /** Who last enabled it, approved it or saved it enabled, with their name then; null before GitSpace recorded who,
+   * and for an automation no person enabled (a default, a proposal). */
+  enabled_by: string | null;
+  enabled_by_name: string | null;
+  /** 1 while its latest ended run failed: Needs you has its row open. */
+  failing: number;
 }
 
 /** A run that holds a slot while its agent works (`message`, `start`), or a notice that wakes no agent. */
@@ -585,7 +594,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           next_run_at INTEGER,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL,
-          phases_json TEXT
+          phases_json TEXT,
+          enabled_by TEXT,
+          enabled_by_name TEXT,
+          failing INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -709,6 +721,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     }
     const automations = columns('automations');
     if (automations.length > 0 && !automations.includes('phases_json')) sql.exec('ALTER TABLE automations ADD COLUMN phases_json TEXT');
+    // Objects written before Needs you lack who enabled each automation and whether it is failing.
+    if (automations.length > 0 && !automations.includes('enabled_by')) sql.exec('ALTER TABLE automations ADD COLUMN enabled_by TEXT; ALTER TABLE automations ADD COLUMN enabled_by_name TEXT; ALTER TABLE automations ADD COLUMN failing INTEGER NOT NULL DEFAULT 0');
     const recorded = columns('automation_runs');
     if (recorded.length > 0 && !recorded.includes('phase')) sql.exec('ALTER TABLE automation_runs ADD COLUMN phase TEXT');
     if (recorded.length > 0 && !recorded.includes('skip_reason')) sql.exec('ALTER TABLE automation_runs ADD COLUMN skip_reason TEXT');
@@ -752,24 +766,24 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
-  /** A person's automation: it takes effect at once. */
-  async create(input: { projectId: string; draft: AutomationDraftInput }): Promise<AutomationOutcome<AutomationView>> {
+  /** A person's automation (`by`): it takes effect at once. */
+  async create(input: { projectId: string; draft: AutomationDraftInput; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const draft = checkDraft(input.draft);
-      const id = this.save({ id: null, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: null });
+      const id = this.save({ id: null, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: null, enabledBy: input.by });
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(id));
     });
   }
 
-  /** A person's change: it takes effect at once and clears a proposal. */
-  async update(input: { projectId: string; automationId: string; draft: AutomationDraftInput }): Promise<AutomationOutcome<AutomationView>> {
+  /** A person's change (`by`): it takes effect at once and clears a proposal. */
+  async update(input: { projectId: string; automationId: string; draft: AutomationDraftInput; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const current = this.requiredAutomation(input.automationId);
       const draft = checkDraft(input.draft);
-      this.save({ id: input.automationId, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: current.default_key });
+      this.save({ id: input.automationId, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: current.default_key, enabledBy: input.by });
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(input.automationId));
     });
@@ -787,21 +801,21 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const tested = draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' ? dryRun(draft, targetName, 'a person', now).results
         : [...(await this.eventTest(projectId, { ...draft, targetName, id: '' }, null).catch((error: unknown) => ({ results: [{ label: 'Recorded events', result: `Not tested: ${errorMessage(error)}`, runs: false }] }))).results];
       const proposal = { conversationId: input.conversationId, asked: input.asked, reason: input.reason, tested, proposedAt: now };
-      const id = this.save({ id: input.automationId ?? null, draft, targetName, proposal, createdBy: 'projectAgent', defaultKey: current?.default_key ?? null });
+      const id = this.save({ id: input.automationId ?? null, draft, targetName, proposal, createdBy: 'projectAgent', defaultKey: current?.default_key ?? null, enabledBy: null });
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(id));
     });
   }
 
-  /** A person switches on a proposal at the revision they reviewed; a later change refuses it. */
-  async approve(input: { projectId: string; automationId: string; revision: number }): Promise<AutomationOutcome<AutomationView>> {
+  /** A person (`by`) switches on a proposal at the revision they reviewed; a later change refuses it. */
+  async approve(input: { projectId: string; automationId: string; revision: number; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const automation = this.requiredAutomation(input.automationId);
       if (automation.revision !== input.revision) refuse('revision', `This automation changed since revision ${input.revision}; review revision ${automation.revision} before approving it`);
       if (automation.proposal_json !== null) {
-        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=? WHERE id=?',
-          automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), automation.id);
+        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=? WHERE id=?',
+          automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
         await this.changed(projectId);
       }
       return this.automationView(projectId, this.requiredAutomation(automation.id));
@@ -1080,7 +1094,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.ensureProject(input.projectId);
     if (this.ctx.storage.sql.exec("INSERT OR IGNORE INTO automation_defaults_offered(key) VALUES('gitspace-releases')").rowsWritten === 0) return;
     if (this.rows('SELECT id FROM automations WHERE name=? OR default_key=?', GITSPACE_RELEASES_AUTOMATION.name, 'gitspace-releases').length === 0) {
-      this.save({ id: null, draft: checkDraft(GITSPACE_RELEASES_AUTOMATION), targetName: 'the project agent', proposal: null, createdBy: 'person', defaultKey: 'gitspace-releases' });
+      this.save({ id: null, draft: checkDraft(GITSPACE_RELEASES_AUTOMATION), targetName: 'the project agent', proposal: null, createdBy: 'person', defaultKey: 'gitspace-releases', enabledBy: null });
     }
     await this.changed(projectId);
   }
@@ -1728,6 +1742,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     scheduledFor, now, ended === null ? null : now, plan.phase, ended?.skipReason ?? null,
     ended === null ? batch : null, event === null ? null : JSON.stringify(events), ended === null && batch !== null ? now + BATCH_QUIET_MS : null, whenBusy,
     ended === null && batch !== null && event?.event === 'check_suite' ? event.headSha : null);
+    if (ended?.state === 'failed') this.reportToNeedsYou(automation.id, { state: 'failed', runId: id, name: automation.name, outcome: ended.outcome });
     this.ctx.storage.sql.exec(`
       DELETE FROM automation_runs WHERE automation_id=? AND state IN ('finished', 'skipped', 'failed')
         AND id NOT IN (SELECT id FROM automation_runs WHERE automation_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?)
@@ -1737,6 +1752,30 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
 
   private finish(run: RunRow, state: 'finished' | 'skipped' | 'failed', outcome: string, now: number, label: string = outcome): void {
     this.ctx.storage.sql.exec('UPDATE automation_runs SET state=?, outcome=?, finished_at=?, retry_at=NULL, timeline_json=? WHERE id=?', state, outcome, now, timelineWith(run, now, label), run.id);
+    if (state !== 'skipped') this.reportToNeedsYou(run.automation_id, state === 'failed' ? { state, runId: run.id, name: run.automation_name, outcome } : { state, runId: run.id });
+  }
+
+  /** Tells Needs you about an automation (TEAMS-DESIGN §4): a failed run raises its row, or updates the open one, for
+   * the Owners, the Admins, the project's Leads and whoever last enabled it; a finished run after a failure, or
+   * deleting it while failing, resolves the row. The vault is called after this write, and a failed call is only
+   * logged: it never fails the run. */
+  private reportToNeedsYou(automationId: string, end: { state: 'failed'; runId: string; name: string; outcome: string } | { state: 'finished'; runId: string } | { state: 'deleted' }): void {
+    const projectId = this.rows<{ project_id: string }>('SELECT project_id FROM automation_identity WHERE id=1')[0]?.project_id;
+    const automation = this.rows<{ enabled_by: string | null; failing: number }>('SELECT enabled_by, failing FROM automations WHERE id=?', automationId)[0];
+    if (projectId === undefined || automation === undefined || (end.state !== 'failed' && automation.failing === 0)) return;
+    this.ctx.storage.sql.exec('UPDATE automations SET failing=? WHERE id=?', end.state === 'failed' ? 1 : 0, automationId);
+    const vault = accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID);
+    const subjectKey = `automation:${projectId}:${automationId}`;
+    const enabledBy = automation.enabled_by;
+    const told = end.state === 'failed'
+      ? acrossRelease(() => vault.raiseAttention({
+        kind: 'automation', projectId, subjectKey, automation: { automationId, name: end.name, runId: end.runId, outcome: end.outcome, enabledBy },
+        audience: { staff: true, leadsOf: projectId, principals: enabledBy === null ? [] : [enabledBy] },
+      }))
+      : acrossRelease(() => vault.resolveAttention({ subjectKey, by: end.state === 'finished' ? `automation-run:${end.runId}` : `automation:${automationId}`, resolution: end.state }));
+    this.ctx.waitUntil(told.then(() => undefined, (error: unknown) => {
+      console.error(JSON.stringify({ event: 'needs_you_report_failed', automationId, state: end.state, message: errorMessage(error) }));
+    }));
   }
 
   /** Adds each default automation this project was not yet offered, brings each default no person changed (still at
@@ -1755,7 +1794,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (sql.exec('INSERT OR IGNORE INTO automation_defaults_offered(key) VALUES(?)', entry.key).rowsWritten > 0) {
         changed = true;
         if (this.rows('SELECT id FROM automations WHERE name=? OR default_key=?', entry.draft.name, entry.key).length === 0) {
-          this.save({ id: null, draft: checkDraft(entry.draft), targetName: 'the linked workspace', proposal: null, createdBy: 'person', defaultKey: entry.key });
+          this.save({ id: null, draft: checkDraft(entry.draft), targetName: 'the linked workspace', proposal: null, createdBy: 'person', defaultKey: entry.key, enabledBy: null });
           continue;
         }
       }
@@ -1771,15 +1810,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return changed;
   }
 
-  /** Deletes an automation with its workspace exceptions; its queued runs are skipped. */
+  /** Deletes an automation with its workspace exceptions; its queued runs are skipped, and its Needs-you row resolves. */
   private remove(automationId: string, now: number): void {
     for (const run of this.rows<RunRow>("SELECT * FROM automation_runs WHERE automation_id=? AND state='queued'", automationId)) this.finish(run, 'skipped', 'Skipped: its automation was deleted', now);
+    this.reportToNeedsYou(automationId, { state: 'deleted' });
     this.ctx.storage.sql.exec('DELETE FROM automations WHERE id=?', automationId);
     this.ctx.storage.sql.exec('DELETE FROM automation_exceptions WHERE automation_id=?', automationId);
   }
 
-  /** Writes a checked draft over automation `id`, or as a new automation; returns its id. */
-  private save(input: { id: string | null; draft: AutomationDraft; targetName: string; proposal: StoredProposal | null; createdBy: 'person' | 'projectAgent'; defaultKey: string | null }): string {
+  /** Writes a checked draft over automation `id`, or as a new automation; returns its id. Saved enabled by a person
+   * (`enabledBy`), it records them as who enabled it; otherwise who did stays. */
+  private save(input: { id: string | null; draft: AutomationDraft; targetName: string; proposal: StoredProposal | null; createdBy: 'person' | 'projectAgent'; defaultKey: string | null; enabledBy: EnabledBy | null }): string {
     const { draft } = input;
     const now = Date.now();
     const cron = draft.trigger.kind === 'schedule' ? draft.trigger.cron : null;
@@ -1787,20 +1828,22 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const nextRunAt = cron !== null && enabled ? nextAutomationRunAt(cron, now) : null;
     const proposal = input.proposal === null ? null : JSON.stringify(input.proposal);
     const definition = [JSON.stringify(draft.trigger), JSON.stringify(draft.conditions), JSON.stringify(draft.action), draft.phases === undefined ? null : JSON.stringify(draft.phases)];
+    const by = enabled ? input.enabledBy : null;
     return this.ctx.storage.transactionSync(() => {
       if (this.rows('SELECT id FROM automations WHERE name=? AND id IS NOT ?', draft.name, input.id).length > 0) refuse('name', `An automation named "${draft.name}" already exists`);
       if (input.id === null) {
         const id = crypto.randomUUID();
         this.ctx.storage.sql.exec(`
-          INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at)
-          VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, id, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now);
+          INSERT INTO automations(id, revision, name, trigger_json, conditions_json, action_json, phases_json, cron, target_name, enabled, created_by, default_key, proposal_json, next_run_at, created_at, updated_at, enabled_by, enabled_by_name)
+          VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, id, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, input.createdBy, input.defaultKey, proposal, nextRunAt, now, now, by?.principalId ?? null, by?.name ?? null);
         return id;
       }
       this.ctx.storage.sql.exec(`
-        UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?
+        UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?,
+          enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name)
         WHERE id=?
-      `, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, input.id);
+      `, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, input.id);
       return input.id;
     });
   }
@@ -2018,6 +2061,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       enabled: row.enabled === 1,
       ...(automation.phases === undefined ? {} : { phases: automation.phases }),
       createdBy: row.created_by,
+      enabledBy: row.enabled_by === null ? null : { principalId: row.enabled_by, name: row.enabled_by_name ?? row.enabled_by },
       isDefault: row.default_key !== null,
       proposal: proposal === null ? null : { ...proposal, proposedAt: new Date(proposal.proposedAt) },
       nextRunAt: row.next_run_at === null ? null : new Date(row.next_run_at),

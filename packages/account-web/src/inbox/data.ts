@@ -1,6 +1,7 @@
 // Where the Inbox's rows come from in the tab, and what its actions call. One `InboxProvider` reads the sources once for
 // every row, count and badge under it: the status rows the directory socket keeps, the directory, the storage
-// incidents and each live project's Chatter topics, each read again on its own live notice.
+// incidents, each live project's Chatter topics and the viewer's Needs-you rows and notices, each read again on its
+// own live notice.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
@@ -15,6 +16,7 @@ import type { InboxSources } from './model.js';
 export const InboxSourcesContext = createContext<InboxSources | null>(null);
 
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
+const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
 
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
 const DISMISSED_KEY = 'gitspace.inbox.dismissed-machines';
@@ -46,6 +48,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const rows = useMemo(() => workspaceStatuses.all(), [revision]);
   const directory = useAccountDirectorySnapshot().value ?? null;
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
+  const needsYou = useSynchronizedResource('inbox:needs-you', needsYouSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
   const topicsSource = useMemo(() => liveState(resource, projectIds.map(projectId => projectLiveKey(projectId, 'chatter')), async signal => {
@@ -60,8 +63,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed, readDismissed);
   const viewer = useViewer()?.principalId ?? null;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer,
-  }), [rows, directory, incidents, topics, dismissed, viewer]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer, needsYou: needsYou ?? { items: [], notices: [] },
+  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 
@@ -122,4 +125,14 @@ export async function pauseObject(objectId: string, reason: string): Promise<voi
 
 export async function actOnTopic(projectId: string, key: string, action: ChatterTopicAction): Promise<void> {
   await done(rpcClient.chatter.topicAct({ projectId, key, action }));
+}
+
+/** Clears one of the viewer's notices ("Got it"). */
+export async function clearNotice(noticeId: number): Promise<void> {
+  await done(rpcClient.needsYou.clear({ noticeIds: [noticeId] }));
+}
+
+/** Runs a failed automation run again, as its run detail's Run again does. */
+export async function retryAutomationRun(projectId: string, runId: string): Promise<void> {
+  await done(rpcClient.automations.retryRun({ projectId, runId }));
 }

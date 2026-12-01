@@ -334,4 +334,41 @@ describe('the person an admission runs as', () => {
       expect(await request('automation', 'scheduled')).toEqual([JSON.stringify([])]);
     });
   });
+
+  it('a model request\'s spend names its turn\'s starter, project and workspace; a child\'s its parent\'s starter; the system\'s `system`', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { inference } = await workspaceAdmissions(ctx, identity);
+      vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle').mockReturnValue({ projectId: 'project', access: { status: 'refused', reason: 'not asked' }, holders: [], seeded: true });
+      vi.spyOn(CredentialVaultDO.prototype, 'cloudResolveCredential').mockResolvedValue({ id: 'key', provider: 'openai', revision: 1, credential: { type: 'api_key', key: 'sk-test' } });
+      const recorded: unknown[] = [];
+      vi.spyOn(CredentialVaultDO.prototype, 'recordSpend').mockImplementation(spend => { recorded.push(spend); });
+      // OpenAI's Responses API answers each model request with one text reply.
+      const events = [
+        { type: 'response.created', response: { id: 'resp', status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg', role: 'assistant', status: 'in_progress', content: [] } },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: 'msg', delta: 'Done' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Done', annotations: [] }] } },
+        { type: 'response.completed', response: { id: 'resp', status: 'completed', output: [], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } },
+      ];
+      const catalogFetch = globalThis.fetch;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => String(input instanceof Request ? input.url : input).startsWith('https://api.openai.com/')
+        ? new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
+        : catalogFetch(input, init));
+      const request = async (conversationId: string, requestId: string, parentConversationId?: string) => {
+        const admitted = await inference.admitInference({ conversationId, requestId, ...(parentConversationId === undefined ? {} : { parentConversationId }) });
+        const signal = new AbortController().signal;
+        await inference.bindInferenceConversation(conversationId, signal, [], [requestId], { fastMode: false });
+        const model = inference.models.getModel(admitted.provider, admitted.modelId);
+        if (!model) throw new Error('Admitted model missing');
+        const before = recorded.length;
+        await inference.models.streamSimple(model, { messages: [{ role: 'user', content: 'Go', timestamp: 0 }] }, { signal }).result();
+        await vi.waitFor(() => { if (recorded.length === before) throw new Error('No spend recorded yet'); });
+        return recorded.at(-1);
+      };
+      await recordPrompt(ctx.storage, turns, { requestId: 'turn-maya', text: 'Build it', steer: false, actor: maya, ...identity }, async () => {});
+      expect(await request('root', 'turn-maya')).toMatchObject({ attribution: { principalId: 'person-maya', projectId: 'project', workspaceId: 'workspace' } });
+      expect(await request('child', 'spawn', 'root')).toMatchObject({ attribution: { principalId: 'person-maya', projectId: 'project', workspaceId: 'workspace' } });
+      expect(await request('automation', 'scheduled')).toMatchObject({ attribution: { principalId: 'system', projectId: 'project', workspaceId: 'workspace' } });
+    });
+  });
 });

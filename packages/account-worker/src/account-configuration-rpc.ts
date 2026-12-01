@@ -19,6 +19,7 @@ import {
   listSecretAsksContract,
   setSecretAskContract,
   deleteSecretAskContract,
+  setSecretAskRuleContract,
   getConfigurationValuesContract,
   putConfigurationValueContract,
   deleteConfigurationValueContract,
@@ -61,7 +62,7 @@ import {
   listAutomationExceptionsContract,
   setAutomationExceptionContract,
 } from '@gitspace/protocol/rpc-contract';
-import { ruleLine, secretRuleSubject, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { ruleLine, secretRuleSubject, SecretRuleSchema, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import type { AuditConfirmation } from './audit-batch.js';
 import { appendAuditBestEffort } from './turn-starters.js';
@@ -288,6 +289,34 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       await project(input.projectId); return ok({ deleted: await acrossRelease(() => secrets.deleteAsk(input.projectId, input.name)) });
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'deleteSecretAsk', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  /** The project's rule for an ask, which bounds every holder's value: recorded as a rule change (`secret.rule.set`,
+   * scope `ask`) with the step-up `handleAccountCloudRpc` spent for it and how many holders' wider narrowings it
+   * dropped. Forbidding or allowing its cleared shell stays Owners' and Admins' (`SECRET_RULE_POLICY.shellForbidden`). */
+  const setSecretAskRule = server.implement(setSecretAskRuleContract).handler(async ({ input, errors }) => {
+    try {
+      const [access, roles] = await Promise.all([projects.projectAccess(viewer, input.projectId), projects.projectRoles()]);
+      if (access.status === 'refused') throw new Error(access.reason);
+      const current = (await acrossRelease(() => secrets.listAsks(input.projectId))).find((ask) => ask.name === input.name);
+      if (!current) throw new Error(`The project doesn’t ask holders for ${input.name}`);
+      if (input.rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
+        throw new Error('Only Owners and Admins forbid or allow shell delivery');
+      }
+      if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
+      const saved = await acrossRelease(() => secrets.setAskRule({ ...input, roleIds: roles.map((role) => role.roleId), updatedBy: principalId }));
+      const roleName = new Map(roles.map((role) => [role.roleId, role.name]));
+      const line = ruleLine(secretRuleSubject({ scope: 'project', projectId: input.projectId, name: saved.ask.name }), SecretRuleSchema.parse(saved.ask.rule), {
+        person: (id) => id, project: (id) => id === input.projectId ? access.project : id, projectRole: (id) => roleName.get(id) ?? id,
+      });
+      await appendAuditBestEffort(env, {
+        actor: principalId, action: 'secret.rule.set', subject: null, projectId: input.projectId,
+        detail: { scope: 'ask', name: saved.ask.name, rule: saved.ask.rule.shellForbidden ? `${line} · shell delivery forbidden` : line, cleared: String(saved.cleared) },
+        ...confirmation,
+      });
+      return ok(saved);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setSecretAskRule', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const getValues = server.implement(getConfigurationValuesContract).handler(async ({ input, errors }) => {
@@ -534,7 +563,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const createAutomation = server.implement(createAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).create(input);
+      const outcome = await automations(input.projectId).create({ ...input, by: { principalId, name: await person() } });
       if (outcome.status === 'ok') return ok(outcome.value);
       const refused = outcome.failure;
       return err(refused.kind === 'invalid' ? errors.AutomationInvalid({ field: refused.field, message: refused.message }) : errors.OperationFailed({ operation: 'createAutomation', message: automationFailureMessage(refused) }));
@@ -545,7 +574,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const updateAutomation = server.implement(updateAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).update(input);
+      const outcome = await automations(input.projectId).update({ ...input, by: { principalId, name: await person() } });
       if (outcome.status === 'ok') return ok(outcome.value);
       const refused = outcome.failure;
       if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
@@ -569,7 +598,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const approveAutomation = server.implement(approveAutomationContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
-      const outcome = await automations(input.projectId).approve(input);
+      const outcome = await automations(input.projectId).approve({ ...input, by: { principalId, name: await person() } });
       if (outcome.status === 'ok') return ok(outcome.value);
       const refused = outcome.failure;
       if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
@@ -727,7 +756,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret },
       rule: { get: getSecretRule, set: setSecretRule },
       personal: { list: listPersonalSecrets, set: setPersonalSecret, delete: deletePersonalSecret, rule: { set: setPersonalSecretRule } },
-      asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk },
+      asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk, rule: { set: setSecretAskRule } },
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill },

@@ -130,10 +130,12 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   const admitted = new Map<string, { conversationId: string; models: Promise<ProfileModels>; requests: number }>();
   const latest = new Map<string, string>();
   /** The view a request of `admission` runs with, and its router key: bound to exactly the model it admitted, with the
-   * conversation's credential pins and the workspace's rotation of who pays. */
+   * conversation's credential pins, the workspace's rotation of who pays, and its spending put on the admission's actor
+   * (the system's when it has none) in this workspace. */
   function admittedView(conversationId: string, admission: Admission, fastMode: boolean): { id: string; models: Promise<ProfileModels> } {
     const id = JSON.stringify(['admitted', conversationId, admission.profile.id, admission.profile.revision, admission.requestId, fastMode]);
-    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: [admission.model], fastMode, rotation: rotationFor(conversationId, admission) })) };
+    const attribution = { principalId: admission.actor?.principalId ?? SYSTEM_ACTOR, projectId: identity.projectId, workspaceId: identity.workspaceId };
+    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: [admission.model], fastMode, rotation: rotationFor(conversationId, admission), attribution })) };
   }
   function retain(conversationId: string, admission: Admission, fastMode: boolean) {
     const { id, models } = admittedView(conversationId, admission, fastMode);

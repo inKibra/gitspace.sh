@@ -51,6 +51,9 @@ export interface MachineCredential {
   capabilities: string[];
   generation: number;
   grant: SignedCredentialAuthorityGrant | null;
+  /** When the vault registered `grant`: a browser in its issuer chain revoked by its person's removal after then still
+   * vouches for it (`issuerVouching`). Absent for managed machines. */
+  registeredAt?: number;
 }
 
 /** A person, bot or system the account's devices act as; the account owner's ID is the account ID. */
@@ -162,7 +165,8 @@ export class DeviceVerifier {
     return computed.value;
   }
 
-  /** An enrolled machine whose root-paired grant (if any) still verifies, including issuer revocation and expiry. */
+  /** An enrolled machine whose root-paired grant (if any) still verifies, including issuer revocation and expiry; an
+   * issuer revoked by its person's removal after the grant was registered still vouches for it. */
   machine(machineId: string, now: number): MachineCredential | null {
     const row = this.registry?.machine(machineId) ?? null;
     const rootKey = this.rootKey;
@@ -170,7 +174,7 @@ export class DeviceVerifier {
     if (!row || !grant || !rootKey) return row;
     const chain = this.chain(grant.grant.issuerDeviceId ?? null);
     const valid = this.remember(this.memo?.machines, `${machineId}:${row.generation}${chain.key}`, now, () => {
-      const verified = verifyCredentialAuthorityGrant(grant, rootKey, now, this.resolve);
+      const verified = verifyCredentialAuthorityGrant(grant, rootKey, now, this.resolve, row.registeredAt);
       return { value: verified !== null, until: verified ? Math.min(verified.expiresAt ?? Infinity, chain.expiresAt) : Infinity };
     });
     return valid ? row : null;
@@ -298,8 +302,11 @@ export class DeviceVerifier {
     const rootKey = this.rootKey;
     if (!this.registry || !rootKey) return reject('VAULT_UNCONFIGURED', 'Vault is not configured', true);
     const chain = this.chain(input.grant.issuerDeviceId ?? null);
-    const verified = this.remember(this.memo?.grants, `${JSON.stringify(input)}${chain.key}`, now, () => {
-      const rooted = verifyCredentialAuthorityGrant(input, rootKey, now, this.resolve);
+    // Only the very grant the vault registered is vouched for by an issuer its person's removal revoked since.
+    const stored = this.registry.machine(input.grant.machineId);
+    const registeredAt = stored?.grant?.signature === input.signature ? stored.registeredAt : undefined;
+    const verified = this.remember(this.memo?.grants, `${JSON.stringify(input)}${chain.key}:${registeredAt ?? ''}`, now, () => {
+      const rooted = verifyCredentialAuthorityGrant(input, rootKey, now, this.resolve, registeredAt);
       const managed = rooted ? null : verifyManagedDeviceGrant(input, now);
       const grant = rooted ?? managed;
       return { value: grant ? { grant, managed: managed !== null } : null, until: grant ? Math.min(grant.expiresAt ?? Infinity, rooted ? chain.expiresAt : Infinity) : Infinity };

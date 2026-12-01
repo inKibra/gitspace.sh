@@ -238,6 +238,8 @@ export function EnvironmentView(props: EnvironmentViewProps) {
         </CardGroup> : <p className="text-caption text-muted-foreground">This profile declares no secrets or values.</p>}
       </Section>
 
+      {props.clearedShells}
+
       {model.asked.length ? <Section label="Asked of you" title="Asked of you" action={<Button variant="ghost" size="compact" leadingIcon={KeyIcon} onClick={props.onOpenMySecrets}>Open My secrets</Button>}>
         <p className="text-caption text-muted-foreground">{model.project} asks each holder for their own value of these. Yours is used instead of the project’s or the team’s secret of the same name, only while you hold the workspace and only for your own runs.</p>
         <CardGroup border="outlined" separated proximityHover={false}>

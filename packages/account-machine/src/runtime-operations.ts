@@ -14,7 +14,7 @@ import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-re
 import { workspaceProcessVisible } from './workspace-process.js';
 import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
-import type { GitHubAttemptAccess } from './github-credential-helper.js';
+import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
 
 
 async function runGit(cwd: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
@@ -32,11 +32,15 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
   return target;
 }
 
+/** A command's cleared shells (`shells` on its dispatch, TEAMS-DESIGN §12): their secrets' values by name, which the
+ * account answers by the dispatch's attempt (`runtime.dispatch.secrets`). */
+export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Promise<Record<string, string>>;
+
 /** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
- * as its person (`github` on its dispatch) reaches GitHub as them. */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess }): Record<string, ExecutorOperationHandler> {
-  // Every secret value delivered to a bash command here (`GH_TOKEN`), kept in memory: a command's result and any
-  // command's background logs are redacted for all of them (`redactKnown`).
+ * as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of a command's cleared shells. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets }): Record<string, ExecutorOperationHandler> {
+  // Every secret value delivered to a bash command here (`GH_TOKEN`, a cleared shell's secrets), kept in memory: a
+  // command's result and any command's background logs are redacted for all of them (`redactKnown`).
   const delivered = new Set<string>();
   return {
     // Fetches into a private ref and publishes from there: the base checkout's HEAD, index and branches never change.
@@ -113,7 +117,11 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         const checkout = await checkoutTerminalEnvironment(checkpointRepository(local).root, { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
         const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
         if (github?.token) delivered.add(github.token);
-        const env = commitAttributionEnvironment(dispatch, github ? personGitHubEnvironment(checkout, github) : checkout, options.commitHooks);
+        // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
+        // never their values), so the next command starts without them.
+        const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};
+        for (const value of Object.values(shell)) delivered.add(value);
+        const env = commitAttributionEnvironment(dispatch, { ...github ? personGitHubEnvironment(checkout, github) : checkout, ...shell }, options.commitHooks);
         const result = await runSupervisorCommand({ application: '/bin/bash', args: ['-c', args.command], cwd: args.cwd ? await checkoutPath(local.rootPath, args.cwd) : local.rootPath, env, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
         return [{ type: 'text', text: JSON.stringify({ ...result, output: redactKnown(result.output, delivered) }) }];
       }
