@@ -274,6 +274,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'workspace.setRelations': 'cloud',
   'workspace.rename': 'cloud',
   'workspace.stackStatus': 'cloud',
+  'workspace.shipPlan': 'cloud',
   'terminals.events': 'machine',
   'terminals.live': 'machine',
   'terminals.list': 'machine',

@@ -794,6 +794,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "workspace.shipPlan": {
+    "readOnlyHint": true,
+    "openWorldHint": true
+  },
   "terminals.events": {
     "readOnlyHint": true,
     "openWorldHint": false

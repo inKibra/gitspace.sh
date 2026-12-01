@@ -22,7 +22,7 @@ import {
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
-import { stackStatusContract } from '@gitspace/protocol/rpc-contract';
+import { shipPlanContract, stackStatusContract } from '@gitspace/protocol/rpc-contract';
 import { parse } from 'devalue';
 import { contractDigest, err, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
@@ -43,6 +43,7 @@ import { githubCloudProcedures } from './account-github-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
 import { readCloudStackStatus } from './cloud-stack-status.js';
+import { readCloudShipPlan } from './cloud-ship-plan.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -368,6 +369,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
       return status ? ok(status) : err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read stack status', message: message(error) })); }
   });
+  const shipPlan = server.implement(shipPlanContract).handler(async ({ input, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
+      const plan = projectId ? await readCloudShipPlan(env, userId, projectId, input.workspaceId) : null;
+      return plan ? ok(plan) : err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read ship plan', message: message(error) })); }
+  });
 
 
   const environmentState = server.implement(environmentStateContract).handler(async ({ input, errors }) => {
@@ -483,7 +491,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
     storageIncidents: storageIncidentProcedures(env),

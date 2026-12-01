@@ -486,6 +486,7 @@ export const PROCEDURE_POLICY = {
   'workspace.setRelations': prompt,
   'workspace.rename': prompt,
   'workspace.stackStatus': visible,
+  'workspace.shipPlan': visible,
   'terminals.events': resources,
   'terminals.live': resources,
   'terminals.list': resources,

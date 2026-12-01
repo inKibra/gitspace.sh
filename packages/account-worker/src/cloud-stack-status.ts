@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import type { CloudProjectSummary, CloudWorkspaceDefinition, StackStatus } from '@gitspace/protocol';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, type WorkspaceState } from '@gitspace/protocol-runtime';
 import type { WorkspaceRelations } from '@gitspace/protocol-workspace';
 import type { WorkspaceBase } from '@gitspace/runtime-core';
 import { z } from 'zod';
@@ -183,7 +183,7 @@ export async function readProjectBranchTip(env: Env, projectId: string, branch: 
 type RepositoryTip = { branch: string; tip: Tip | null };
 /** A workspace's tips keyed by `repositoryKey`: the first repository's under `''`, so the first repositories of two
  * workspaces pair whatever their ids. */
-type RepositoryTips = ReadonlyMap<string, RepositoryTip>;
+export type RepositoryTips = ReadonlyMap<string, RepositoryTip>;
 
 const tipOf = (head: string | null, repositories: readonly string[]): Tip | null => head === null ? null : { head, repositories };
 
@@ -236,10 +236,14 @@ export async function behindOrigin(env: Env, userId: string, projectId: string, 
  * its own cloud repository, and its branch is the entry's. Stored state only; no runtime opens.
  */
 async function readCommittedTips(env: Env, userId: string, projectId: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit' | 'branch' | 'repositories'>): Promise<RepositoryTips> {
+  const state = await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeCommittedState(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }), workspaceRepositories(workspace)[0]!);
+  return committedTips(projectId, workspace, state);
+}
+
+/** `readCommittedTips` from the workspace's state's repositories, already read. */
+export function committedTips(projectId: string, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit' | 'branch' | 'repositories'>, state: WorkspaceState['repositories']): RepositoryTips {
   const list = workspaceRepositories(workspace);
-  const first = list[0]!;
-  const state = await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).runtimeCommittedState(RuntimeIdentitySchema.parse({ projectId, workspaceId: workspace.id }), first);
-  const saved = state[first.repoId];
+  const saved = state[list[0]!.repoId];
   const tips = new Map<string, RepositoryTip>([['', { branch: workspace.branch, tip: tipOf(saved ? saved.head : workspace.sourceCommit, [artifactsWorkspaceRepository(workspace.id), artifactsProjectRepository(projectId)]) }]]);
   for (const repo of list.slice(1)) {
     const entry = state[repo.repoId];

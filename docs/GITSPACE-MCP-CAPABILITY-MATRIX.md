@@ -388,6 +388,7 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 | `workspace.archive`<br>`workspace.delete` | `rpc.write` | F | T | T | F | Tool | Can stop work, checkpoint, remove materialization, or delete records. Preserve revisions/generations and distinguish archive from permanent deletion. |
 | `workspace.setPhase`<br>`workspace.setRelations` | `rpc.write` | F | F | T | F | Tool | Reversible phase/dependency selections, subject to dependency phase constraints. The agent is informed of phase changes. |
 | `workspace.stackStatus` | `rpc.read` | T | - | - | F | Tool | Bounded inspection; preserve resource ownership and generation checks. Never implicitly open a space or start its runtime. |
+| `workspace.shipPlan` | `rpc.read` | T | - | - | T | Tool | Read-only Ship preview per repository (changed, blockers, linked pull request) from stored cloud state and history; never pushes, opens a pull request, opens a runtime or asks a machine. Reads GitHub access for GitHub origins. |
 
 ### terminals
 

@@ -272,6 +272,36 @@ export const StackStatusCodec = wire.object({
   repositories: wire.optional(wire.record(StackRepositoryPositionCodec)),
 });
 export type StackStatus = InputOf<typeof StackStatusCodec>;
+/** One repository of a workspace's Ship plan, from its committed cloud state. `changed`: its head has commits its base
+ * tip lacks (with no base tip, any head). `blockedBy`: uncommitted changes, conflicts, or an origin Ship cannot reach
+ * (`origin`: no origin, not one of the project's repositories, or `access` other than `ready` and `awaits-copy`).
+ * `status`: `unchanged` with no commits to ship and a clean worktree, else `blocked` while anything blocks it, else
+ * `ready`. `pullRequest`: the newest pull request linked to the workspace in this repository. */
+export const ShipPlanRepositoryCodec = wire.object({
+  repoId: wire.string,
+  path: wire.string,
+  url: wire.nullable(wire.string),
+  branch: wire.string,
+  head: wire.nullable(wire.string),
+  baseBranch: wire.nullable(wire.string),
+  baseTip: wire.nullable(wire.string),
+  changed: wire.boolean,
+  uncommitted: wire.boolean,
+  conflicts: wire.array(wire.string),
+  /** `github.repositoryAccess`'s state for the repository; null when the project does not list it. */
+  access: wire.nullable(wire.enum(['ready', 'awaits-copy', 'needs-machine', 'needs-app', 'requested', 'not-selected'])),
+  blockedBy: wire.array(wire.enum(['uncommitted', 'conflicts', 'origin'])),
+  pullRequest: wire.nullable(wire.object({
+    number: wire.number,
+    state: wire.nullable(wire.enum(['open', 'draft', 'merged', 'closed'])),
+    checks: wire.nullable(wire.enum(['passing', 'failing', 'pending', 'none'])),
+  })),
+  status: wire.enum(['unchanged', 'ready', 'blocked']),
+});
+export type ShipPlanRepository = InputOf<typeof ShipPlanRepositoryCodec>;
+/** What Ship would do in a workspace, repository by repository in the workspace's order; read only. */
+export const ShipPlanCodec = wire.object({ workspaceId: wire.string, repositories: wire.array(ShipPlanRepositoryCodec) });
+export type ShipPlan = InputOf<typeof ShipPlanCodec>;
 /** A workspace's relations as the project view reads them: its open waits-on and the open workspaces waiting on it
  * (planning labels, which never block anything), what is wrong with its relations, and, when stacked, its branch's
  * position against its parent (null when stacked on nothing or when cloud history can't tell). */
@@ -2026,6 +2056,12 @@ export const stackStatusContract = gitspaceRpc
   .output(StackStatusCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
+export const shipPlanContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string }))
+  .output(ShipPlanCodec)
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
 
 /** A terminal runs on the one machine the caller names. The account forwards these calls only to
  * that machine, and for a cloud workspace only while it is a ready cache attachment of the workspace. */
@@ -3253,6 +3289,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     setRelations: setWorkspaceRelationsContract,
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
+    shipPlan: shipPlanContract,
   },
   terminals: {
     events: terminalEventsContract,

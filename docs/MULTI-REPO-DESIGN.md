@@ -74,6 +74,10 @@ row**, then read that commit from the repository's Artifacts ref.
 
 - **One pull request per changed repository**, linked to each other.
 - **A partial ship** (some pull requests opened, others failed) is shown as such, with **retry**.
+- **Ship plan** (`workspace.shipPlan`, built, read only): each repository in the workspace's state with its head
+  branch, base branch and base tip, whether it changed (its head has commits its base tip lacks), what blocks it
+  (uncommitted changes, conflicts, an origin `github.repositoryAccess` does not reach) and its linked pull request.
+  Pushing and opening pull requests are not built.
 
 ## 9. Storage
 
