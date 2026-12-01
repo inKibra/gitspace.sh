@@ -109,10 +109,10 @@ export interface ProjectViewer {
 
 /** A project role as it crosses an object boundary: its actions as a list, since a set does not. */
 export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: ProjectAction[] };
-/** A principal's standing in one project: its role there, or why it has none. An Owner is Lead in every project. A
- * Member is not told that a project they are not in exists; an Admin, who sees every project's name, is told they are
- * not in it. */
-export type ProjectAccess = { status: 'member'; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+/** A principal's standing in one project: its role there and the project's name, or why it has none. An Owner is Lead
+ * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
+ * name, is told they are not in it. */
+export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
 const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this account';
 
 const PROJECT_ACTIONS: ReadonlySet<string> = new Set(PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action)));
@@ -555,7 +555,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const roleId = viewer.accountRole === 'owner' ? DEFAULT_PROJECT_ROLES.lead.id : this.memberships(viewer.principalId).get(projectId);
     if (roleId === undefined) return { status: 'refused', reason: (viewer.accountRole === 'admin' ? whyMembers({ accountRole: 'admin', projectRole: null }, project.name) : null) ?? PROJECT_NOT_IN_ACCOUNT };
     const { allowed, ...role } = this.projectRole(roleId);
-    return { status: 'member', role: { ...role, allowed: [...allowed] } };
+    return { status: 'member', project: project.name, role: { ...role, allowed: [...allowed] } };
   }
 
   /** The projects `viewer` sees, as `list` reads them. */

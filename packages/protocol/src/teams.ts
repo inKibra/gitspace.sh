@@ -456,6 +456,12 @@ export const PROCEDURE_POLICY = {
   'incidents.record': personal,
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
 
+const POLICY_PATHS: Readonly<Record<string, unknown>> = PROCEDURE_POLICY;
+/** Whether `path` names a public procedure, which every one in the policy table is. */
+export function isGitSpaceProcedurePath(path: string): path is GitSpaceProcedurePath {
+  return Object.hasOwn(POLICY_PATHS, path);
+}
+
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
 

@@ -217,6 +217,21 @@ describe('chatter RPC', () => {
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: 'robin-meadowlark', roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { events: [{ text: 'Only for members.' }] } });
   });
+
+  it('opens a GitHub issue draft only for a project role that edits the project\'s settings', async () => {
+    const projectId = await project();
+    await env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${projectId}`).post({ projectId, id: 'broke', topic: 'proc watch failed', kind: 'tooling', text: 'proc watch lost the process', author: person });
+    const share = { projectId, workspaceId: 'ws-a', key: 'proc watch failed', action: { kind: 'share', target: 'gitspace', redactedExcerpt: 'what failed', confirmed: true } };
+    const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt', 'operator.decide', 'account.admin'];
+    const [engineer, lead] = await Promise.all([device({ kind: 'user' }, capabilities), device({ kind: 'user' }, capabilities)]);
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    for (const [fixture, roleId] of [[engineer, 'engineer'], [lead, 'lead']] as const) {
+      await actAs(fixture.deviceId, `p-${roleId}-${projectId}`, 'member');
+      await index.putProjectMember({ projectId, principalId: `p-${roleId}-${projectId}`, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    }
+    expect(JSON.stringify(await engineer('chatter.fileIssue', share))).toContain(`Your project role in Chatter ${projectId} (Engineer) can't edit project settings`);
+    expect(await lead('chatter.fileIssue', share)).toMatchObject({ status: 'ok', value: { shareDraft: expect.stringContaining('/issues/new') } });
+  });
 });
 
 describe('issues in Chatter', () => {

@@ -12,6 +12,7 @@ import { closeOpenSocket, SHARE_PROTOCOL } from './browser-share.js';
 import type { CdpBrowserShim, CdpEvent, CdpShimClient } from './browser-shim.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
 import { requireVisibleWorkspace } from './runtime-access.js';
+import type { ProjectAction } from '@gitspace/protocol/teams';
 
 /**
  * The Watch dialog's socket (docs/APERTURE-DESIGN.md §7.1–7.2, `BROWSER_WATCH_PATH`): one of the account's signed-in
@@ -31,8 +32,8 @@ import { requireVisibleWorkspace } from './runtime-access.js';
 export const BROWSER_WATCH_INTERNAL_PATH = '/internal/browser-watch';
 export const BROWSER_WATCH_VIEWER_HEADER = 'x-gitspace-watch-viewer';
 /** Who opened a watch socket, as the route checked it. `control`: the device may take over and drive tabs (what Stop,
- * Close tab and Focus in Chrome need: a browser administering the account that talks to agents). `protocol`: the
- * offered `Sec-WebSocket-Protocol` the upgrade answers with. */
+ * Close tab and Focus in Chrome need: a browser administering the account that talks to agents, for a person whose
+ * project role may take over). `protocol`: the offered `Sec-WebSocket-Protocol` the upgrade answers with. */
 const WatchViewer = z.object({ deviceId: z.string().min(1).max(256), control: z.boolean(), protocol: z.string().max(8192), query: RuntimeBrowserWatchQuerySchema });
 type WatchViewer = z.infer<typeof WatchViewer>;
 /** Every watch socket has this tag; the relay's also `browser-watch:<watchId>`, the cloud session's `browser-watch:<targetId>`. */
@@ -88,8 +89,11 @@ export async function serveBrowserWatch(request: Request, env: Env): Promise<Res
   if (!scopeAllowsWorkspace(device.scope, projectId, workspaceId)) return fail(403, 'RPC_FORBIDDEN', 'Workspace is outside the device scope');
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
-  try { await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
-  const viewer: WatchViewer = { deviceId: device.deviceId, control: device.kind === 'browser' && deviceCanAdminister(device, 'account.admin') && device.capabilities.includes('session.prompt'), protocol: offered.protocol, query: query.data };
+  let refusal: (action: ProjectAction) => string | null;
+  try { ({ refusal } = await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
+  // A project's Leads take over and stop its browser tabs (TEAMS-DESIGN §4): taking over is their project role's.
+  const control = device.kind === 'browser' && deviceCanAdminister(device, 'account.admin') && device.capabilities.includes('session.prompt') && refusal('workspace.takeover') === null;
+  const viewer: WatchViewer = { deviceId: device.deviceId, control, protocol: offered.protocol, query: query.data };
   const headers = new Headers(request.headers);
   headers.set(BROWSER_WATCH_VIEWER_HEADER, JSON.stringify(viewer));
   const forwarded = new Request(new URL(BROWSER_WATCH_INTERNAL_PATH, request.url), { method: 'GET', headers });

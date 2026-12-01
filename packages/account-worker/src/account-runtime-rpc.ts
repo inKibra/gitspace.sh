@@ -13,6 +13,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
 import { requireVisibleWorkspace } from './runtime-access.js';
+import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { ProjectViewer } from './project-authority.js';
 import { observeRuntimeRequest } from './account-runtime-control.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
@@ -75,16 +76,31 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const answer = server.implement(runtimeAnswerContract).handler(observed('runtime.answer', async ({ input, errors }) => {
     try {
-      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
-      return ok(await authority.runtimeAnswer(input, { deviceId, principalId, kind: device.kind, canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin'), lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') }));
+      const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
+      // Approving a proposed plan moves the workspace into Code; approving a lifecycle run is an environment approval.
+      return ok(await authority.runtimeAnswer(input, {
+        deviceId, principalId, kind: device.kind,
+        canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && refusal('phase.code') === null,
+        lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') && refusal('environment.approve') === null,
+      }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'answer cloud conversation', message: message(error) })); }
   }));
   const session = server.implement(runtimeSessionContract).handler(observed('runtime.session', async ({ input, errors }) => {
     try {
       const read = ['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'run'].includes(input.command.type);
-      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, read ? 'rpc.read' : 'session.prompt');
+      const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, read ? 'rpc.read' : 'session.prompt');
       if (['setWorkspacePhase', 'saveAgentDefinition', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'].includes(input.command.type)
         && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires account administration');
+      // Until handles exist, `workspace.claim` stands in for driving the agent (TEAMS-DESIGN Q18). A phase move needs
+      // its target phase; the project's Instructions are the environment's; agents, settings and inference are the
+      // project's settings.
+      const command = input.command;
+      const action: ProjectAction | null = read ? null
+        : command.type === 'setWorkspacePhase' ? `phase.${command.phase}`
+          : command.type === 'instructionsChanged' ? 'environment.approve'
+            : ['saveAgentDefinition', 'reloadSettings', 'inferenceChanged'].includes(command.type) ? 'project.settings' : 'workspace.claim';
+      const refused = action === null ? null : refusal(action);
+      if (refused !== null) throw new Error(refused);
       // Only an API client (an MCP access's device) answers as an MCP client, and it always does: a person answers as
       // themselves only from their browser, which is what a question only a person may answer requires.
       if (input.command.type === 'answerAsk' && input.command.answeredBy === 'mcp-client' && device.kind !== 'client') throw new Error('Only an API client answers as an MCP client');
@@ -92,8 +108,11 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       // A prompt's attachments are written into the workspace drive, which takes rpc.write as a drive write does.
       if (answered.type === 'prompt' && answered.attachments && !deviceHasCapability(device, 'rpc.write')) throw new Error('Attaching files writes them to the workspace drive, which requires rpc.write');
       // Loaded here, not at startup: the account worker's startup is near Cloudflare's limit.
-      const command = answered.type === 'prompt' && answered.attachments ? await (await import('./prompt-attachments.js')).resolvePromptAttachments(env, userId, input, answered) : answered;
-      return ok(RuntimeSessionResultSchema.parse(await (await authority.runtimeSession({ ...input, command }, { deviceId, canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') })).json()));
+      const resolved = answered.type === 'prompt' && answered.attachments ? await (await import('./prompt-attachments.js')).resolvePromptAttachments(env, userId, input, answered) : answered;
+      // A prompt's or a staged answer's approval of a proposed plan moves the workspace into Code.
+      const approvesPlan = resolved.type === 'prompt' || resolved.type === 'stageAnswer';
+      const canApprove = deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && (!approvesPlan || refusal('phase.code') === null);
+      return ok(RuntimeSessionResultSchema.parse(await (await authority.runtimeSession({ ...input, command: resolved }, { deviceId, canApprove })).json()));
     } catch (error) { return err(errors.OperationFailed({ operation: 'control cloud session', message: message(error) })); }
   }));
   const services = server.implement(runtimeServicesContract).handler(observed('runtime.services', async ({ input, errors }) => {

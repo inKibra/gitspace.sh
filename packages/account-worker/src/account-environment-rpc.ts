@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
+import { projectRefusal } from './runtime-access.js';
 import {
   executionHash, browserOriginHash, projectEnvironmentState, EnvironmentError, environmentFailure, parseEnvironmentBundleJson, LifecycleMutationSchema,
   assertLifecycleCommandAuthorized, isLifecycleRunActive, parseLifecycleRunRequest, ServiceTokenRequestSchema, type LifecycleMutation, type LifecycleRunRequest, type LifecycleState,
@@ -173,11 +174,13 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     }
   });
   /** Accepted here, then dispatched by the workspace runtime to the cache machine the caller named; the run's
-   * state, log, cancellation and recovery stay in the cloud ledger. No other machine is ever chosen. */
+   * state, log, cancellation and recovery stay in the cloud ledger. No other machine is ever chosen. Lifecycle control
+   * is the device's and, for anyone but an Owner, the environment approval of their project role. */
   const run = async (spaceId: string, machineId: string, candidate: LifecycleRunRequest) => {
     const request = parseLifecycleRunRequest(candidate);
     assertLifecycleCommandAuthorized(request.phase, { lifecycleControl: deviceCanAdminister(await currentDevice(), 'lifecycle.control') });
     const { projectId } = await authorityFor(spaceId);
+    if (viewer.accountRole !== 'owner') assertLifecycleCommandAuthorized(request.phase, { lifecycleControl: projectRefusal(await projects.projectAccess(viewer, projectId), 'environment.approve') === null });
     const result = await accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).runtimeEnvironmentRun({ projectId, workspaceId: spaceId, machineId, request });
     if (result.status === 'error') throw new EnvironmentError(result.failure.code, result.failure.message, result.failure.context);
     return result.run;

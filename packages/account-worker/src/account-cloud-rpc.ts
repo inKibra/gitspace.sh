@@ -46,7 +46,8 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
+import { PROCEDURE_POLICY, isGitSpaceProcedurePath, projectActionsFor, whyAccount, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
+import { projectRefusal } from './runtime-access.js';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
 const MAX_BATCH_ITEMS = 32;
@@ -498,23 +499,56 @@ const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROC
 /** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
  * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
  * device, then its project actions. One refusal refuses the whole batch. */
-function procedurePolicyRefusal(items: readonly { path: string; input: unknown }[], caller: Caller): Refusal | null {
+async function procedurePolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   for (const item of items) {
     const action = policyByPath[item.path]?.account;
     const why = action === undefined ? null : whyAccount(caller.accountRole, action);
     if (why !== null) return { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why };
     const administration = requiredAdministrativeCapability(item.path, item.input);
     if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${item.path} requires account-scoped ${administration}` };
-    const project = projectPolicyRefusal(item.path, item.input, caller);
-    if (project !== null) return project;
   }
-  return null;
+  return projectPolicyRefusal(env, userId, items, caller);
 }
 
-/** The project half of the policy (`PROCEDURE_POLICY[path].project`, refined by `projectActionsFor`) in the project the
- * input names. Project actions are not enforced yet: every call passes here. Which projects a principal sees is checked
- * where each handler reads its project. */
-function projectPolicyRefusal(_path: string, _input: unknown, _caller: Caller): Refusal | null {
+const namedId = z.string().min(1).optional().catch(undefined);
+const NamedTargets = z.object({ projectId: namedId, workspaceId: namedId, spaceId: namedId });
+/** The ids a call names: at its top level, and in an inspector write's `input`. */
+const CallTargets = NamedTargets.extend({ input: NamedTargets.optional().catch(undefined) });
+
+/** The project half of the policy: each call's project actions (`projectActionsFor`) in every project its input names,
+ * by `projectId` or by a workspace id (`workspaceId`, `spaceId`) the index places; a base workspace's id is its
+ * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
+ * every project and is not checked. A project the caller is not in passes here: each handler refuses a project its
+ * caller does not see, in its own words. */
+async function projectPolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
+  if (caller.accountRole === 'owner') return null;
+  const calls = items.flatMap((item) => {
+    const actions = isGitSpaceProcedurePath(item.path) ? projectActionsFor(item.path, item.input) : [];
+    if (actions.length === 0) return [];
+    const named = CallTargets.safeParse(item.input).data;
+    const levels = named === undefined ? [] : [named, named.input];
+    return [{
+      actions,
+      projects: levels.flatMap((level) => level?.projectId ?? []),
+      workspaces: levels.flatMap((level) => [level?.workspaceId, level?.spaceId].filter((id) => id !== undefined)),
+    }];
+  });
+  if (calls.length === 0) return null;
+  const index = accountObject(env.USER_PROJECTS, userId);
+  const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
+  const located = new Map(await Promise.all([...new Set(calls.flatMap((call) => call.workspaces))].map(async (id) => [id, await index.locateWorkspace(id, viewer) ?? id] as const)));
+  const projectsOf = calls.map((call) => new Set([...call.projects, ...call.workspaces.map((id) => located.get(id) ?? id)]));
+  const access = new Map(await Promise.all([...new Set(projectsOf.flatMap((projects) => [...projects]))].map(async (id) => [id, await index.projectAccess(viewer, id)] as const)));
+  for (const [position, call] of calls.entries()) {
+    for (const projectId of projectsOf[position] ?? []) {
+      const held = access.get(projectId);
+      if (held?.status !== 'member') continue;
+      for (const action of call.actions) {
+        const why = projectRefusal(held, action);
+        if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };
+      }
+    }
+  }
   return null;
 }
 
@@ -567,7 +601,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const { code, message: text } = authorized.error;
     return reject(code === 'RPC_FORBIDDEN' ? 403 : code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401, code, text);
   }
-  const refused = procedurePolicyRefusal(items, authorized.value);
+  const refused = await procedurePolicyRefusal(env, userId, items, authorized.value);
   if (refused) return reject(403, refused.code, refused.message);
   const terminals = items.filter((item) => accountRpcAuthority(item.path) === 'machine' && item.path.startsWith('terminals.'));
   if (terminals.length > 0) {

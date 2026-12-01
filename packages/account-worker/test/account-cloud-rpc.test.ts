@@ -26,6 +26,8 @@ import { z } from 'zod';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { UserProjectIndexDO } from '../src/project-authority.js';
+import { actAs } from './principals.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
@@ -1959,5 +1961,105 @@ describe('the account policy by account role', () => {
     const second = await person('member');
     expect(parse(await revoke(second, second.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: second.deviceId } });
     expect(parse(await revoke(owner, admin.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: admin.deviceId } });
+  });
+});
+
+describe('project actions by project role', () => {
+  const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
+  /** A browser of a Member who holds `roleId` in each listed project. */
+  async function member(roles: Array<[projectId: string, roleId: string]>) {
+    const fixture = await account(capabilities);
+    const principalId = `p-${crypto.randomUUID()}`;
+    await actAs(fixture.deviceId, principalId, 'member');
+    for (const [projectId, roleId] of roles) await env.USER_PROJECTS.getByName(fixture.userId).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: fixture.userId });
+    return fixture;
+  }
+  const send = async (fixture: { request: (envelope: unknown) => Request }, envelope: unknown) => {
+    const response = await SELF.fetch(fixture.request(envelope));
+    return { status: response.status, text: await response.text() };
+  };
+  const call = (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => send(fixture, single(path, input));
+  const refusal = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message } }) });
+  const name = (projectId: string) => `Saved inspection ${projectId}`;
+
+  it('lets a Viewer read but not submit or claim, keeps a Designer out of Code, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [viewer, designer, engineer, lead] = await Promise.all(['viewer', 'designer', 'engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
+    const submit = { projectId, workspaceId: spaceId, requestId: 'r-1', text: 'Ship it' };
+    // A branch the contract refuses: past the policy the handler rejects the input, so nothing is created.
+    const intoCode = { projectId, name: 'Parser', branch: 0, phase: 'code' };
+    const settings = { projectId, interval: 'hourly' };
+    const seed = { projectId, machineId: 'no-such-machine' };
+
+    expect(parse((await call(viewer, 'space.view', { projectId, workspaceId: null })).text)).toMatchObject({ status: 'ok' });
+    expect(await call(viewer, 'runtime.submit', submit)).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
+    expect(await call(viewer, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
+    expect(await call(designer, 'workspace.create', intoCode)).toEqual(refusal(`Your project role in ${name(projectId)} (Designer) can't move into Code`));
+    expect((await call(engineer, 'workspace.create', intoCode)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
+    expect(await call(engineer, 'project.remote.setCheckInterval', settings)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`));
+    expect((await call(lead, 'project.remote.setCheckInterval', settings)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
+    // Machine-routed: refused in the cloud before the batch is forwarded; past the policy it meets its routing checks.
+    expect(await call(engineer, 'project.seed', seed)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`));
+    expect(await call(lead, 'project.seed', seed)).toMatchObject({ status: 409, text: expect.stringContaining('LAUNCH_MACHINE_NOT_ENROLLED') });
+
+    // An empty prompt passes the policy and is refused by the contract, so no turn starts.
+    for (const [path, input] of [['runtime.submit', { ...submit, text: '' }], ['workspace.create', intoCode], ['project.remote.setCheckInterval', settings]] as const) {
+      expect((await call(owner, path, input)).text, path).not.toContain('PROJECT_ROLE_FORBIDDEN');
+    }
+    // The Owner leads every project: the policy does not read the project index for them.
+    const indexReads = vi.spyOn(UserProjectIndexDO.prototype, 'projectAccess');
+    expect(await call(owner, 'project.seed', seed)).toMatchObject({ status: 409, text: expect.stringContaining('LAUNCH_MACHINE_NOT_ENROLLED') });
+    expect(indexReads).not.toHaveBeenCalled();
+  });
+
+  it('checks every project a batch names, reading each project once', async () => {
+    const owner = await account(capabilities);
+    const led = await inspectorWorkspace(owner.userId);
+    const viewed = await inspectorWorkspace(owner.userId);
+    const fixture = await member([[led.projectId, 'lead'], [viewed.projectId, 'viewer']]);
+    const rename = (workspaceId: string, id: string) => ({ id, path: 'workspace.rename', input: { workspaceId, name: 'Renamed' } });
+    const indexReads = vi.spyOn(UserProjectIndexDO.prototype, 'projectAccess');
+    const refused = refusal(`Your project role in ${name(viewed.projectId)} (Viewer) can't claim workspaces`);
+    expect(await send(fixture, { v: 1, batch: [rename(led.spaceId, 'a'), rename(viewed.spaceId, 'b')] })).toEqual(refused);
+    expect(indexReads.mock.calls.map(([, projectId]) => projectId).sort()).toEqual([led.projectId, viewed.projectId].sort());
+    expect(await send(fixture, { v: 1, batch: [rename(viewed.spaceId, 'a'), rename(led.spaceId, 'b')] })).toEqual(refused);
+    expect((await send(fixture, { v: 1, batch: [rename(led.spaceId, 'a'), rename(led.projectId, 'b')] })).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
+  });
+
+  it('approves through an answer only with the project role\'s phase and environment actions', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [designer, engineer] = await Promise.all(['designer', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    const answered = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAnswer').mockImplementation(() => Promise.reject(new Error('answered')));
+    const answer = { projectId, workspaceId: spaceId, questionId: 'q-1', answer: { approved: true, note: null } };
+    for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.answer', answer);
+    expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
+  });
+
+  it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Code', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [viewer, designer, engineer] = await Promise.all(['viewer', 'designer', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    const session = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSession').mockImplementation(() => Promise.reject(new Error('reached the session')));
+    const command = (value: unknown) => ({ projectId, workspaceId: spaceId, command: value });
+    const intoCode = command({ type: 'setWorkspacePhase', phase: 'code' });
+    expect((await call(designer, 'runtime.session', intoCode)).text).toContain(`Your project role in ${name(projectId)} (Designer) can't move into Code`);
+    expect((await call(engineer, 'runtime.session', intoCode)).text).toContain('reached the session');
+    expect((await call(engineer, 'runtime.session', command({ type: 'reloadSettings' }))).text).toContain(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`);
+    expect((await call(viewer, 'runtime.session', command({ type: 'prompt', text: 'Go' }))).text).toContain(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`);
+    expect((await call(owner, 'runtime.session', command({ type: 'reloadSettings' }))).text).toContain('reached the session');
+    session.mockClear();
+    for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.session', command({ type: 'prompt', text: 'Approved' }));
+    expect(session.mock.calls.map(([, actor]) => actor.canApprove)).toEqual([false, true, true]);
+  });
+
+  it('runs cloud/destroy only for a project role that approves the environment', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [contributor, engineer] = await Promise.all(['contributor', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    const destroy = { spaceId, machineId: 'no-such-machine', runId: 'destroy', phase: 'cloud/destroy', rerun: null };
+    expect((await call(contributor, 'environment.runPhase', destroy)).text).toContain('Resource destruction requires lifecycle control authorization');
+    for (const fixture of [engineer, owner]) expect((await call(fixture, 'environment.runPhase', destroy)).text).not.toContain('Resource destruction requires lifecycle control authorization');
   });
 });

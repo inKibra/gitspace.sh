@@ -136,6 +136,25 @@ test('the Watch dialog refuses a workspace in a project its person is not in, as
   relayed.mockRestore();
 });
 
+test('the Watch dialog lets a project’s Leads drive its tabs, and other project roles only watch', async () => {
+  const { projectId, workspaceId } = await workspace();
+  const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getProject();
+  if (!project) throw new Error('Project is missing');
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(project);
+  const engineer = await device('Engineer'), lead = await device('Lead'), owner = await device('Owner');
+  for (const [signer, roleId] of [[engineer, 'engineer'], [lead, 'lead']] as const) {
+    await actAs(signer.deviceId, `p-${roleId}-${projectId}`, 'member');
+    await index.putProjectMember({ projectId, principalId: `p-${roleId}-${projectId}`, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  }
+  const relayed = vi.spyOn(UserRelayDO.prototype, 'fetch').mockResolvedValue(new Response(null, { status: 418 }));
+  const query = { source: 'chrome', projectId, workspaceId, groupId: crypto.randomUUID(), targetId: 'tab-1' };
+  for (const signer of [engineer, lead, owner]) expect((await watch(query, signer)).status).toBe(418);
+  const control = relayed.mock.calls.map(([request]) => z.object({ control: z.boolean() }).parse(JSON.parse(new Request(request).headers.get(BROWSER_WATCH_VIEWER_HEADER) ?? 'null')).control);
+  expect(control).toEqual([false, true, true]);
+  relayed.mockRestore();
+});
+
 test('your Chrome’s tab in the Watch dialog: frames go to your signed-in devices, your input only from the device holding the tab, and the screencast stops when the last viewer leaves', async () => {
   const { projectId, workspaceId } = await workspace();
   const laptop = await device('Laptop'), phone = await device('Phone');

@@ -11,6 +11,7 @@ import { serverRpc } from 'result-rpc/server';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { acrossRelease } from './release-worker.js';
 import type { ProjectViewer } from './project-authority.js';
+import { projectRefusal } from './runtime-access.js';
 
 /** The call's project is not one the principal sees: not the account's, or one they are not in. */
 class ChatterProjectMissing extends Error {}
@@ -30,8 +31,9 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
     const device = view.device(deviceId, Date.now());
     if (!device || !capabilities.every(capability => device.capabilities.includes(capability))) throw new Error('Chatter authorization has expired or lacks permission');
     if (!scopeAllowsProject(device.scope, projectId)) throw new Error('Project is outside the device scope');
-    if ((await projects.projectAccess(viewer, projectId)).status !== 'member') throw new ChatterProjectMissing();
-    return { object: accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`), device };
+    const access = await projects.projectAccess(viewer, projectId);
+    if (access.status !== 'member') throw new ChatterProjectMissing();
+    return { object: accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`), device, access };
   };
   /** The person this device acts as, as their posts and topic actions name them. */
   const person = async (): Promise<ChatterAuthor> => {
@@ -92,12 +94,15 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
     }
   });
   /** Filing or a draft decides as the person: the account RPC already required `operator.decide`; a draft leaves the
-   * account, so it also needs account administration. */
+   * account for the project's repository, so it also needs account administration from the device and the project's
+   * settings from the person's project role. */
   const fileIssue = server.implement(chatterFileIssueContract).handler(async ({ input, errors }) => {
     try {
       const action = ChatterFileActionSchema.parse(input.action);
-      const { object, device } = await chatter(input.projectId, ['rpc.write']);
+      const { object, device, access } = await chatter(input.projectId, ['rpc.write']);
       if (action.kind === 'share' && !deviceCanAdminister(device, 'account.admin')) throw new Error('Opening a GitHub issue draft requires account administration');
+      const refused = action.kind === 'share' ? projectRefusal(access, 'project.settings') : null;
+      if (refused !== null) throw new Error(refused);
       const issue = await acrossRelease(() => object.issue(input.key, input.workspaceId));
       if (!issue) return err(errors.TopicNotFound({ projectId: input.projectId, key: input.key }));
       const { topic, spot } = issue;
