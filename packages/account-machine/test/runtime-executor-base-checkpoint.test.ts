@@ -229,3 +229,58 @@ test('a failed attach whose retry cannot read the assignments is tried again lat
   // Two failed attempts and that retry doubled the pause twice from 15 s.
   await clock.pending(60_000);
 }, 30_000);
+
+test('an attach whose check of the existing checkout hangs on a fetch fails at its deadline naming that step', async () => {
+  const { root, repository, checkout } = await project();
+  const older = await commit(repository, 'older\n', 'older');
+  const head = await commit(repository, 'head\n', 'head');
+  await mkdir(checkout, { recursive: true });
+  await git(checkout, 'init', '-b', 'main');
+  await git(checkout, 'fetch', '--depth', '1', repository, older);
+  await git(checkout, 'checkout', '-B', 'main', older);
+  // The cloud repository is reached over a transport that never answers.
+  await git(checkout, 'config', 'url.ssh://unanswered.invalid/project.git.insteadOf', REMOTE);
+  await git(checkout, 'config', 'ssh.variant', 'simple');
+  await git(checkout, 'config', 'core.sshCommand', "sh -c 'sleep 20' --");
+  const started = performance.now();
+  const { announced, state, failure } = await attach(root, await baseCheckpoint(repository, head), { attachDeadlineMs: 3_000 });
+  // Both attempts stopped at their deadline instead of waiting out the transport.
+  expect(performance.now() - started).toBeLessThan(15_000);
+  expect(failure()).toEqual({ operation: 'materialize', message: 'Preparing the checkout took longer than 3 s, while checking the existing checkout against the cloud version', at: expect.any(String) });
+  expect(state()).toBe('attaching');
+  expect(announced).toEqual([]);
+  expect(await git(checkout, 'rev-parse', 'HEAD')).toBe(older);
+}, 30_000);
+
+test('a push from a ready checkout that never finishes fails at its deadline as a publish failure, and is retried', async () => {
+  const { root, repository, checkout } = await project();
+  const head = await commit(repository, 'head\n', 'head');
+  await git(root, 'clone', '--quiet', repository, checkout);
+  const { clock, published, hungPushes, hangPushes, nextPush, edit, state, failure } = await attach(root, await baseCheckpoint(repository, head), { publishDeadlineMs: 2_000 });
+  expect(state()).toBe('ready');
+  expect(published).toEqual([]);
+  hangPushes();
+  const aborted = (signal: AbortSignal) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+    return promise;
+  };
+  let pushed = nextPush();
+  await writeFile(join(checkout, 'tracked.txt'), 'edited on the machine\n');
+  await edit('tracked.txt');
+  // The edit's 200 ms wait and the capture's settle window run on the manual clock; the deadline is real time.
+  const first = await clock.until(pushed, 10_000);
+  await clock.until(aborted(first), 10_000);
+  // The capture records its failure once the abort has reached it.
+  await setImmediate();
+  expect(failure()).toEqual({ operation: 'publish', message: 'Sending the checkout\'s changes took longer than 2 s', at: expect.any(String) });
+  // The first retry, after 5 s, sends the same snapshot again; it hangs too and is stopped the same way.
+  pushed = nextPush();
+  clock.advance(5_000);
+  const second = await clock.until(pushed, 10_000);
+  await clock.until(aborted(second), 10_000);
+  await setImmediate();
+  expect(hungPushes).toEqual([first, second]);
+  expect(new Set(published).size).toBe(1);
+  expect(failure()?.operation).toBe('publish');
+}, 30_000);
