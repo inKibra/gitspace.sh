@@ -55,8 +55,12 @@ export async function downloadQueryObject(root: string, endpoint: string, object
   return bytes;
 }
 
-/** Recover machine-only URL credentials only for the exact confirmed endpoint. */
-export async function hydrationEndpoint(root: string, ref: string | undefined, endpoint: string, git: Git, environment: Record<string, string>): Promise<string> {
+/** The LFS URL the repository itself configures for the recorded `endpoint` (`lfs.url`, `remote.origin.lfsurl`, or the
+ * ref's `.lfsconfig`), with any machine-only URL credentials it carries; undefined when none names it. A recorded
+ * endpoint no configuration names was derived from the origin, possibly as the href of an SSH `git-lfs-authenticate`
+ * whose short-lived header was not kept, so hydration derives the route again from the origin and the credentials
+ * the machine has now. */
+export async function hydrationEndpoint(root: string, ref: string | undefined, endpoint: string, git: Git, environment: Record<string, string>): Promise<string | undefined> {
   const settings = [['--get', 'lfs.url'], ['--get', 'remote.origin.lfsurl'], ...(ref ? [['--blob', `${ref}:.lfsconfig`, '--get', 'lfs.url']] : [])];
   for (const setting of settings) {
     try {
@@ -64,7 +68,7 @@ export async function hydrationEndpoint(root: string, ref: string | undefined, e
       if (cleanUrl(configured) === endpoint) return configured;
     } catch { /* Absent or invalid routes cannot supply endpoint credentials. */ }
   }
-  return endpoint;
+  return undefined;
 }
 function originIdentity(origin: string): string | null {
   try {

@@ -248,7 +248,7 @@ export async function hydrateGitLfs(root: string, refs: string[], snapshot: GitL
       const location = source?.source === 'origin' ? source.location : undefined;
       const environment = await access?.originEnvironment() ?? {};
       const endpoint = location ? await hydrationEndpoint(root, ref, location.endpoint, run, environment) : undefined;
-      const route = location ? ['-c', `remote.origin.url=${location.origin}`, '-c', `lfs.url=${endpoint}`] : [];
+      const route = location ? ['-c', `remote.origin.url=${location.origin}`, ...endpoint ? ['-c', `lfs.url=${endpoint}`] : []] : [];
       const sourceBytes = endpoint && new URL(endpoint).search
         ? await downloadQueryObject(root, endpoint, object, run, environment)
         : gitPayload(root, [...route, '-c', `lfs.storage=${join(routing, 'lfs')}`, '-c', 'remote.lfsdefault=origin', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=', 'lfs', 'smudge'], {

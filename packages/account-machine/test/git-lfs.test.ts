@@ -323,6 +323,29 @@ it('uses rewritten project SSH authentication and caches canonical-origin confir
   } finally { request.mockRestore(); }
 });
 
+it('hydrates an object confirmed through SSH authentication by its origin and the machine\'s credentials, not the recorded href', async () => {
+  const f = fixture();
+  git(f.root, 'config', 'remote.origin.url', 'https://git.invalid/team/repo.git');
+  const ssh = join(f.root, '.git', 'test-ssh');
+  writeFileSync(ssh, `#!/bin/sh\nprintf '%s' '{"href":"https://lfs.invalid/team/repo","header":{"Authorization":"Bearer ssh-token"}}'\n`);
+  chmodSync(ssh, 0o755);
+  const sshRoute = { GIT_SSH_COMMAND: ssh, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.git@git.invalid:.insteadOf', GIT_CONFIG_VALUE_0: 'https://git.invalid/' };
+  const confirmation = spyOn(globalThis, 'fetch').mockImplementation(fetchImplementation(async () => Response.json({ objects: [{ ...f.base.object, actions: { download: { href: 'https://cdn.invalid/payload' } } }] })));
+  let checkpoint: GitIntermediateCheckpoint;
+  try { checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: f.root, spaceId: 'space', revision: 1, lfs: { ...f.lfs, canonicalOrigin: 'https://git.invalid/team/repo.git', originEnvironment: async () => sshRoute } }); }
+  finally { confirmation.mockRestore(); }
+  // The href of an SSH `git-lfs-authenticate` answers only with the header it came with, which was not kept.
+  expect(checkpoint.lfs?.objects).toEqual([{ ...f.base.object, source: 'origin', location: { origin: 'https://git.invalid/team/repo.git', endpoint: 'https://lfs.invalid/team/repo' } }]);
+  const target = mkdtempSync(join(tmpdir(), 'gitspace-lfs-ssh-')); roots.push(target); git(target, 'init', '-b', 'main'); git(target, 'fetch', f.root, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
+  // git-lfs authenticates over SSH itself when it is left to derive the endpoint from the rewritten origin.
+  const bin = join(target, 'tools'); mkdirSync(bin); const executable = join(bin, 'git-lfs');
+  writeFileSync(executable, '#!/bin/sh\n[ "$1" = smudge ] || exit 10\n[ -z "$(git config --get lfs.url)" ] || exit 11\n[ "$(git ls-remote --get-url origin)" = "git@git.invalid:team/repo.git" ] || exit 12\ncat >/dev/null\nprintf "committed bytes"\n');
+  chmodSync(executable, 0o755);
+  const lfs = { store: { has: async () => false, get: async () => null }, originEnvironment: async () => ({ ...sshRoute, PATH: `${bin}:${process.env.PATH ?? ''}` }) };
+  await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint, branch: 'main', lfs });
+  expect(readFileSync(join(target, 'asset.bin'), 'utf8')).toBe('committed bytes');
+});
+
 it('drops discarded rewritten-history pointers but retains reachable deleted-file pointers', async () => {
   const f = fixture();
   await f.capture(1);
