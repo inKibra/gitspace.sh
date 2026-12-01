@@ -51,7 +51,7 @@ async function countedExecutor() {
   const runtime: MachineExecutorRuntime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new CountingCloud({ baseUrl: 'https://notices.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new ArtifactsGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, originEnvironment: unavailable,
+    gitRemote: new ArtifactsGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: unavailable,
     commitSnapshot: unavailable,
   });
   cleanups.push(async () => {

@@ -7,7 +7,7 @@ import { ProtectedTerminalTail, TerminalSnapshotJournal, type TerminalSnapshot }
 import { PROTECTED_LIFECYCLE_SOCKET, protectedLifecycleLive, protectedLifecycleWrapper, sendProtectedLifecycleInput } from './protected-lifecycle.js';
 import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, type ProtectedTerminalBatch } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase } from '@gitspace/protocol-environment';
+import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { checkoutTerminalEnvironment, inheritedCommandEnvironment } from '@gitspace/runtime-machine';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
@@ -88,6 +88,8 @@ export interface WorkspaceCheckouts {
   use(spaceId: string): Promise<void>;
   /** The project's current saved Environment revision's command environment; null while the project has none. */
   environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null>;
+  /** The Signed callers of the project's current saved Environment revision; null while the project has none. */
+  signedCallers(projectId: string): Promise<ServiceIngressGroup[] | null>;
 }
 
 type HubClientFactory = (projectDirectory: string) => Promise<DaemonBrokerClient>;

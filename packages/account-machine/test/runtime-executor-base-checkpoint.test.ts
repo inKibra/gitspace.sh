@@ -122,7 +122,7 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
   runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://base-checkpoint.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate, _previous, signal) => {
       published.push(candidate.checkpointRef);
       commits.push({ signal, failure: runtime?.journal.attachment('attachment')?.attachment.failure ?? null });

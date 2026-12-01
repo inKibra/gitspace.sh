@@ -55,6 +55,7 @@ function checkouts(held = new Map<string, string>(), use: WorkspaceCheckouts['us
     list: () => [...held.keys()],
     use,
     environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
+    signedCallers: async () => null,
   };
 }
 

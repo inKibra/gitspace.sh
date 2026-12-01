@@ -4,7 +4,8 @@ import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
 import { APPROVE, REJECT, type AskAnswerSource } from '@gitspace/blocks';
 import { canonicalJson, isToolResultReference, parseToolResultReference, RuntimeDispatchSelectionSchema, RuntimeIdentitySchema, RuntimeJsonSchema, RuntimeToolDispatchSchema, RuntimeToolResultRequestSchema, RuntimeToolResultSchema, type RuntimeAttachment, type RuntimeSnapshot, type RuntimeToolResult, type RuntimeToolDispatch, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
-import { LifecycleMutationSchema, approvedBrowserSites, projectEnvironmentState, type LifecycleRun } from '@gitspace/protocol-environment';
+import { LifecycleMutationSchema, approvedBrowserSites, lifecyclePhaseRetired, projectEnvironmentState, retiredLifecyclePhaseError, type LifecycleRun } from '@gitspace/protocol-environment';
+import { lifecycleRetired } from './machine-profiles.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
 import type { DocumentMarkdown } from './document-markdown.js';
@@ -575,7 +576,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (method === 'get') {
       const lifecycle = await options.environment.currentLifecycleState(identity);
       lifecycle.values.global = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).getEnvironmentValues();
-      return completed(input, projectEnvironmentState(lifecycle, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null));
+      return completed(input, projectEnvironmentState(lifecycle, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null, await lifecycleRetired(env, identity.projectId, lifecycle)));
     }
     if (method === 'runLog' || method === 'log') {
       const request = args;
@@ -587,6 +588,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (method === 'runPhase' || method === 'runChecks') {
       const { method: ignored, ...candidate } = args;
       const request = RuntimeAgentLifecycleRunArgumentsSchema.parse({ ...candidate, phase: args.method === 'runChecks' ? 'checks' : args.phase });
+      if (lifecyclePhaseRetired(request.phase, true) && await lifecycleRetired(env, identity.projectId, await options.environment.getLifecycleState(identity))) throw retiredLifecyclePhaseError(request.phase);
       if (request.phase === 'cloud/destroy') await assertAgentMayDestroy();
       return executeMachine({ ...input, tool: 'lifecycle', args: RuntimeJsonSchema.parse(request), replay: 'unsafe' }, request.deadlineAt);
     }
@@ -595,7 +597,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A cloud actor has no machine claim and cannot approve, abandon or recover runs.
       const result = await options.environment.mutateLifecycleState(identity, mutation, { machineId: `cloud:${identity.workspaceId}`, actorId: `conversation:${input.conversationId}`, kind: 'client', lifecycleControl: false });
       if (result.status === 'error') throw new Error(result.failure.message);
-      return completed(input, projectEnvironmentState(result.state, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null));
+      return completed(input, projectEnvironmentState(result.state, (await acrossRelease(() => authority().currentEnvironment()))?.n ?? null, await lifecycleRetired(env, identity.projectId, result.state)));
     }
     if (method === 'token') {
       const { method: ignored, ...request } = args;

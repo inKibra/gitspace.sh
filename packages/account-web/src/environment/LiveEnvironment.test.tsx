@@ -60,7 +60,7 @@ function environment(): WorkspaceEnvironmentView {
     ],
     runs: [],
     lifecycle: { ...lifecycle, bundleJson: '{}', approvals: [{ scope: 'project', executionHash: nodeHash, approvedBy: 'device', approvedAt: stamp }, { scope: 'project', executionHash: loginHash, approvedBy: 'device', approvedAt: stamp }] },
-    browserOriginsRevision: null,
+    browserOriginsRevision: null, lifecycleRetired: false,
     browserSites: [],
   };
 }
@@ -68,7 +68,7 @@ function environment(): WorkspaceEnvironmentView {
  * the project's current saved Environment revision. */
 function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, workingCopy: string[], revision: number | null = null): WorkspaceEnvironmentView {
   const bundleJson = JSON.stringify({ ...JSON.parse(view.bundleJson), browser: { origins: workingCopy } });
-  return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision).browserSites };
+  return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision, false).browserSites };
 }
 
 type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null };
@@ -163,6 +163,25 @@ it('lists the named setup steps with approvals and interactive scripts', async (
   expect(rpc.revokeApproval).toHaveBeenCalledWith({ spaceId: 'workspace', scope: 'project', executionHash: loginHash });
   await click('Run checks', step('Checks'));
   expect(rpc.runChecks).toHaveBeenCalledWith({ spaceId: 'workspace', machineId: 'lab', runId: expect.any(String) });
+});
+
+it('shows only the steps machine profiles supply, with no Run for the repository\'s phases, once the project retired its lifecycle', async () => {
+  const view = environment();
+  const destroy = { id: 'cloud/destroy:90-destroy.sh', kind: 'script' as const, label: '90-destroy.sh', command: '90-destroy.sh', hash: loginHash, content: login.content, approval: 'project' as const, phase: 'cloud/destroy' as const, fileName: '90-destroy.sh', interactive: false };
+  reads.set('environment', { ...view, executions: [...view.executions, destroy], lifecycleRetired: true });
+  await render(snapshot([{ id: 'lab' }]));
+  expect(step('Prepare machine')).not.toBeNull();
+  expect(step('Checks')).not.toBeNull();
+  expect(step('Prepare checkout')).toBeNull();
+  expect(buttons('Retire…')).toEqual([]);
+  expect(document.body.textContent).not.toContain(prepare.fileName);
+  // The same workspace before retirement shows the repository's phases and their actions.
+  await act(() => root.unmount());
+  root = createRoot(container);
+  reads.set('environment', { ...view, executions: [...view.executions, destroy] });
+  await render(snapshot([{ id: 'lab' }]));
+  expect(step('Prepare checkout')).not.toBeNull();
+  expect(buttons('Retire…')).toHaveLength(1);
 });
 
 it('asks for approval of the routes services.json opens to signed callers, and revokes it', async () => {

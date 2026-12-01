@@ -219,7 +219,7 @@ export function EnvironmentView(props: EnvironmentViewProps) {
           {model.signedCallers.length ? <div aria-label="Setup step Signed callers" className="flex flex-col">
             <span className="flex min-h-10 items-center text-caption font-medium">Signed callers</span>
             <ul className="flex flex-col">{model.signedCallers.map(entry => <li key={entry.id} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
-              <StatusDot color={entry.approved ? 'green' : 'orange'} /><span className="min-w-0 flex-1">Routes open to registered credentials in <code className="font-mono">.gitspace/services.json</code></span>
+              <StatusDot color={entry.approved ? 'green' : 'orange'} /><span className="min-w-0 flex-1">Routes open to registered credentials in <code className="font-mono">{entry.source}</code></span>
               {entry.approved ? <><Button variant="ghost" size="compact" disabled={busy} onClick={() => props.onOpenScript(entry.id)}>View</Button><Button variant="ghost" size="compact" disabled={busy} onClick={() => props.onRevoke(entry.id)}>Revoke</Button></> : <><Badge size="compact" color="amber">Needs approval</Badge><Button variant="secondary" size="compact" disabled={busy} onClick={() => props.onApprove(entry.id)}>Review & approve</Button></>}
             </li>)}</ul>
           </div> : null}

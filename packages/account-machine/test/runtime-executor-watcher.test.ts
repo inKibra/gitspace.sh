@@ -109,7 +109,7 @@ async function watcherProof(run: (proof: {
       checkpointEvents: (_root, changed) => { watchers++; event = changed; return () => { watchers--; }; },
       environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
       cloud: new LocalCloud({ baseUrl: 'https://proof.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-      gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, originEnvironment: async () => ({}),
+      gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
       lfs: { read: lfs, publish },
       commitSnapshot: async (_local, candidate, previous) => {
         attempts.push(clock.now);

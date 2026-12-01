@@ -57,8 +57,9 @@ export interface EnvironmentViewModel {
   /** The workspace's browser sites: committed ones are approved or need approval; one only the working copy declares
    * is uncommitted and cannot be approved until it is committed. */
   browserSites: readonly BrowserSiteView[];
-  /** The routes `.gitspace/services.json` opens to signed callers: approved like a script, never run. */
-  signedCallers: readonly { id: string; label: string; approved: boolean }[];
+  /** The routes open to signed callers, from `source` (the project's current revision's Signed callers, or with no
+   * revision `.gitspace/services.json`): approved like a script, never run. */
+  signedCallers: readonly { id: string; label: string; source: string; approved: boolean }[];
   /** Conflicted paths in the cloud working copy. */
   conflicts: readonly string[];
   /** The profile's secrets: `source` is the team's (`account`), the project's, or the viewer's own value (`personal`). */

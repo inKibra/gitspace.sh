@@ -508,6 +508,9 @@ export const WorkspaceEnvironmentViewCodec = wire.object({
   /** The project's current saved Environment revision, which declares the browser origins; null while it has none and
    * the committed `.gitspace/bundle.json` declares them. */
   browserOriginsRevision: wire.nullable(wire.number),
+  /** The project's Environment replaced the repository's lifecycle scripts for this workspace: only checks and
+   * machine/prepare from its machine profiles run. False while the workspace holds resources cloud/provision recorded. */
+  lifecycleRetired: wire.boolean,
   browserSites: wire.array(wire.union([
     wire.object({ pattern: wire.string, state: wire.literal('approved'), hash: wire.string, level: wire.enum(['read', 'interact', 'full']) }),
     wire.object({ pattern: wire.string, state: wire.literal('needs-approval'), hash: wire.string }),

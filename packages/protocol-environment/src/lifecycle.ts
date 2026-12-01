@@ -5,7 +5,7 @@ import {
   type LifecyclePhase, type LifecycleRun, type LifecycleRunPhase, type LifecycleState, type LifecycleRunRequest,
 } from './schema.js';
 import type { BrowserSiteLevel } from './browser-site-level.js';
-import { SERVICE_INGRESS_EXECUTION_ID, serviceIngressContent } from './service-ingress.js';
+import { SERVICE_INGRESS_EXECUTION_ID, SIGNED_CALLERS_REVISION_COMMAND, serviceIngressContent, serviceIngressGroupsContent, type ServiceIngressGroup } from './service-ingress.js';
 
 export const LIFECYCLE_PHASES = LifecyclePhaseSchema.options;
 export const BUILT_IN_CHECKS: Readonly<Record<string, string>> = {
@@ -164,8 +164,22 @@ export function latestExecutionRun(state: Pick<LifecycleState, 'runs'>, executio
   }
   return latest;
 }
-export function shouldPrepareEnvironment(state: Pick<LifecycleState, 'policy' | 'provisioned' | 'destroyedAt'>): boolean {
-  return state.policy.automatic && state.provisioned !== null && state.destroyedAt === null;
+/** The phases a project's machine profiles supply once its saved Environment revision replaces the repository's
+ * lifecycle: their checks and their setup scripts. Every other phase runs the repository's `.gitspace/lifecycle`
+ * scripts. */
+export const PROFILE_LIFECYCLE_PHASES = ['machine/prepare', 'checks'] as const satisfies readonly LifecycleRunPhase[];
+/** Whether a workspace no longer runs its repository's `.gitspace/lifecycle` scripts: its project's lifecycle is
+ * retired (`lifecycleRetiredAt`, set by the first saved or approved Environment revision) and the workspace holds no
+ * live resources a `cloud/provision` run recorded, which keep the repository's `cloud/destroy`. */
+export function workspaceLifecycleRetired(state: Pick<LifecycleState, 'provisioned' | 'destroyedAt'>, lifecycleRetiredAt: number | null): boolean {
+  return lifecycleRetiredAt !== null && !(state.provisioned !== null && state.destroyedAt === null);
+}
+export function lifecyclePhaseRetired(phase: LifecycleRunPhase, retired: boolean): boolean {
+  return retired && !PROFILE_LIFECYCLE_PHASES.some((kept) => kept === phase);
+}
+/** Why a retired workspace refuses a run of `phase` (`lifecyclePhaseRetired`). */
+export function retiredLifecyclePhaseError(phase: LifecycleRunPhase): EnvironmentError {
+  return new EnvironmentError('PreconditionFailed', `This project's Environment replaced the repository's lifecycle scripts, so ${phase} no longer runs; only checks and machine/prepare from its machine profiles run`, { phase });
 }
 export function environmentPreparationPhases(phase: LifecyclePhase, detached: boolean): readonly LifecycleRunPhase[] {
   return phase === 'cloud/provision' || detached ? ['machine/prepare', 'checks', phase, ...(phase === 'cloud/provision' ? ['workspace/materialize' as const] : [])] : [phase];
@@ -180,16 +194,19 @@ export function effectiveEnvironmentValues(bundle: EnvironmentBundle, profile: E
 }
 
 /** Every checkout reader derives executions here: a hash approved from one checkout's view is the hash
- * any runner recomputes from identical `.gitspace/lifecycle/<phase>/<file>` content. The signed-caller routes of
- * `.gitspace/services.json` are one `ingress` execution: approved like a script, never run. */
+ * any runner recomputes from identical `.gitspace/lifecycle/<phase>/<file>` content. The signed-caller routes are one
+ * `ingress` execution, approved like a script and never run: a project's current saved revision's Signed callers, or
+ * with no revision (`signedCallers` null) those `.gitspace/services.json` declares. Equal routes hash equally from either. */
 export async function deriveLifecycleExecutions(input: {
   bundle: EnvironmentBundle;
   selectedProfile: string;
   /** Entry names directly inside `.gitspace/lifecycle/<phase>`; absent directories list nothing. */
   list(phase: LifecyclePhase): Promise<readonly string[]>;
   read(phase: LifecyclePhase, fileName: string): Promise<{ command: string; content: string }>;
-  /** `.gitspace/services.json`, or null when absent. */
+  /** `.gitspace/services.json`, or null when absent; not read when `signedCallers` is set. */
   services(): Promise<string | null>;
+  /** The current saved revision's Signed callers; null while the project has no saved revision. */
+  signedCallers: readonly ServiceIngressGroup[] | null;
 }): Promise<LifecycleExecution[]> {
   const { bundle, selectedProfile } = input;
   const checks = await Promise.all(resolveEnvironmentProfile(bundle, selectedProfile).checks.map(async (id): Promise<LifecycleExecution> => {
@@ -206,9 +223,9 @@ export async function deriveLifecycleExecutions(input: {
       return { id: `${phase}:${fileName}`, kind: 'script', label: fileName, command, hash: await executionHash({ kind: 'script', command: content }), phase, fileName, content };
     }),
   )));
-  const ingress = serviceIngressContent(await input.services());
+  const ingress = input.signedCallers === null ? serviceIngressContent(await input.services()) : serviceIngressGroupsContent(input.signedCallers);
   const declared: LifecycleExecution[] = ingress === null ? [] : [{
-    id: SERVICE_INGRESS_EXECUTION_ID, kind: 'ingress', label: 'Signed callers', command: '.gitspace/services.json',
+    id: SERVICE_INGRESS_EXECUTION_ID, kind: 'ingress', label: 'Signed callers', command: input.signedCallers === null ? '.gitspace/services.json' : SIGNED_CALLERS_REVISION_COMMAND,
     hash: await executionHash({ kind: 'ingress', command: ingress }), phase: null, fileName: null, content: ingress,
   }];
   return [...checks, ...scripts.flat(), ...declared];
@@ -230,8 +247,9 @@ export function environmentExecutionViews(lifecycle: LifecycleState) {
   }));
 }
 /** `browserOriginsRevision`: the project's current saved Environment revision, which declares the browser origins;
- * null while it has none and the committed `.gitspace/bundle.json` declares them. */
-export function projectEnvironmentState(lifecycle: LifecycleState, browserOriginsRevision: number | null) {
+ * null while it has none and the committed `.gitspace/bundle.json` declares them. `lifecycleRetired`:
+ * `workspaceLifecycleRetired` for this workspace. */
+export function projectEnvironmentState(lifecycle: LifecycleState, browserOriginsRevision: number | null, lifecycleRetired: boolean) {
   const bundle = lifecycle.bundleJson === null ? loadEnvironmentBundle({ version: 1, profiles: { base: {} } }) : parseEnvironmentBundleJson(lifecycle.bundleJson);
   const selectedProfile = lifecycle.selectedProfile ?? bundle.defaultProfile;
   const effective = resolveEnvironmentProfile(bundle, selectedProfile);
@@ -240,7 +258,7 @@ export function projectEnvironmentState(lifecycle: LifecycleState, browserOrigin
     projectId: lifecycle.projectId, spaceId: lifecycle.spaceId, bundleJson: lifecycle.bundleJson ?? JSON.stringify(bundle), selectedProfile, effective,
     values: { ...lifecycle.values, effective: effectiveEnvironmentValues(bundle, effective, lifecycle.values) },
     executions: environmentExecutionViews(lifecycle),
-    browserOriginsRevision,
+    browserOriginsRevision, lifecycleRetired,
     browserSites: [
       ...lifecycle.browserOrigins.map(({ pattern, hash }): BrowserSiteView => {
         const level = browserOriginLevel(lifecycle, hash);

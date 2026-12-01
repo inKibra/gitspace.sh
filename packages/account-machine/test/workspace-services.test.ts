@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from '../src/workspace-hub.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
+import type { ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, signServiceAssertion } from '@gitspace/protocol/service-access';
@@ -25,8 +26,8 @@ function terminal(spaceId: string, name: string, state: WorkspaceTerminalView['s
 }
 
 /** The checkout of `space-a` at `rootPath`, its root files read at `rootFiles` (its first repository's root);
- * `revision`: project-a's current saved Environment revision's command environment. */
-function checkouts(rootPath: string, rootFiles = rootPath, revision: EnvironmentRevisionTerminal | null = null): WorkspaceCheckouts {
+ * `revision`: project-a's current saved Environment revision's command environment; `signedCallers`: its Signed callers. */
+function checkouts(rootPath: string, rootFiles = rootPath, revision: EnvironmentRevisionTerminal | null = null, signedCallers: ServiceIngressGroup[] | null = null): WorkspaceCheckouts {
   return {
     path: (spaceId) => spaceId === 'space-a' ? rootPath : null,
     rootFiles: (spaceId) => spaceId === 'space-a' ? rootFiles : null,
@@ -34,6 +35,7 @@ function checkouts(rootPath: string, rootFiles = rootPath, revision: Environment
     list: () => ['space-a'],
     use: async () => {},
     environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
+    signedCallers: async (projectId) => projectId === 'project-a' ? signedCallers : null,
   };
 }
 
@@ -212,6 +214,34 @@ describe('WorkspaceServiceManager', () => {
       expect(JSON.parse(env.GITSPACE_SERVICE_URLS_JSON ?? '')).toEqual(urls);
       writeFileSync(join(workspace, '.gitspace', 'services.json'), JSON.stringify({ services: [{ ...web, ingress: [{ method: 'GET', path: '/../private' }] }] }));
       await expect(manager.start('space-a', 'web')).rejects.toMatchObject({ code: 'InvalidConfiguration' });
+    } finally { await manager.dispose(); }
+  });
+
+  it('with a saved revision, tells a declared service the workspace URLs of the services its Signed callers name instead', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-revision-urls-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, '.gitspace'), { recursive: true });
+    writeFileSync(join(workspace, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'web', command: 'bun', ports: [{ name: 'http' }, { name: 'admin' }] }] }));
+    let env: Record<string, string> = {};
+    const terminals = {
+      list: async () => [],
+      startService: async (spaceId: string, serviceName: string, _application: string, _args: string[], _cwd: string, received: Record<string, string>) => {
+        env = received;
+        return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'exited', `gitspace:${spaceId}:service:${serviceName}`);
+      },
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-web', 'exited', 'gitspace:space-a:service:web'),
+    };
+    const route = [{ method: 'POST' as const, path: '/hooks/*' }];
+    const signedCallers = [{ service: 'api', port: 'admin', routes: route }, { service: 'api', port: 'http', routes: route }];
+    const manager = new WorkspaceServiceManager(checkouts(workspace, workspace, { n: 1, terminal: null }, signedCallers), terminals, 'machine-a', join(root, 'runtime'), 'gssh.dev', 'brad', new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+    try {
+      await manager.start('space-a', 'web');
+      // The first port the revision lists keeps the service's name.
+      const urls = { api: 'https://api--space-a--brad-srv.gssh.dev', 'api-http': 'https://api-http--space-a--brad-srv.gssh.dev' };
+      expect(env).toMatchObject({ GITSPACE_SERVICE_NAME: 'web', GITSPACE_SERVICE_URL_API: urls.api, GITSPACE_SERVICE_URL_API_HTTP: urls['api-http'] });
+      expect(env.GITSPACE_SERVICE_URL_WEB).toBeUndefined();
+      expect(JSON.parse(env.GITSPACE_SERVICE_URLS_JSON ?? '')).toEqual(urls);
     } finally { await manager.dispose(); }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { EnvironmentSnapshotSchema, lineDiff, proposalStale, rebase, revisionDiff, snapshotError, type EnvironmentSnapshot } from '../src/environment-revisions.js';
+import { EnvironmentSnapshotSchema, lineDiff, parseSignedCallers, proposalStale, rebase, revisionDiff, signedCallerLines, snapshotError, type EnvironmentSnapshot } from '../src/environment-revisions.js';
 
 const snapshot = (instructions: string, profiles: string[] = [], origins: string[] = []): EnvironmentSnapshot => ({ instructions, profiles, browser: { origins } });
 const lines = (...text: string[]) => text.join('\n');
@@ -49,6 +49,32 @@ describe('environment revisions', () => {
   it('diffs profiles and origins after the Instructions', () => {
     expect(revisionDiff(snapshot('# A', ['node']), snapshot('# A', ['rust'], ['https://a.example']), (id) => id.toUpperCase()))
       .toEqual(['+ Machine profile: RUST', '- Machine profile: NODE', '+ Browser origin: https://a.example']);
+  });
+
+  it('reads Signed callers one route per line, grouped by service port in listed order, and refuses what services.json ingress refuses', () => {
+    expect(parseSignedCallers('api http POST /hooks/* tokens\n\n  api admin GET /status\napi http POST /events\n')).toEqual({ signedCallers: [
+      { service: 'api', port: 'http', routes: [{ method: 'POST', path: '/hooks/*', tokens: true }, { method: 'POST', path: '/events' }] },
+      { service: 'api', port: 'admin', routes: [{ method: 'GET', path: '/status' }] },
+    ] });
+    expect(parseSignedCallers('')).toEqual({ signedCallers: [] });
+    expect(parseSignedCallers('api http POST /hooks/*\napi http TRACE /')).toEqual({ error: expect.stringContaining('Signed callers line 2: the method') });
+    expect(parseSignedCallers('api http GET /a/../b')).toEqual({ error: expect.stringContaining('line 1: use an exact path') });
+    expect(parseSignedCallers('api http GET / always')).toEqual({ error: expect.stringContaining('line 1: write <service> <port> <METHOD> <path>') });
+    expect(parseSignedCallers('API http GET /')).toEqual({ error: expect.stringContaining('lowercase DNS labels') });
+    const parsed = parseSignedCallers('web http GET /health tokens');
+    if ('error' in parsed) throw new Error(parsed.error);
+    expect(signedCallerLines(parsed)).toEqual(['web http GET /health tokens']);
+    expect(EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), signedCallers: [...parsed.signedCallers, ...parsed.signedCallers] }).success).toBe(false);
+  });
+
+  it('re-applies the signed-caller routes a proposal adds and removes, and diffs them after origins', () => {
+    const routes = (text: string) => { const parsed = parseSignedCallers(text); if ('error' in parsed) throw new Error(parsed.error); return parsed.signedCallers; };
+    const base = { ...snapshot('# A'), signedCallers: routes('api http POST /hooks/*') };
+    const proposal = { ...snapshot('# A'), signedCallers: routes('api http POST /hooks/* tokens\napi admin GET /status') };
+    const current = { ...snapshot('# A'), signedCallers: routes('api http POST /hooks/*\nweb http GET /') };
+    expect(signedCallerLines(rebase(base, proposal, current) ?? snapshot(''))).toEqual(['web http GET /', 'api http POST /hooks/* tokens', 'api admin GET /status']);
+    expect(rebase(base, snapshot('# A'), current)).toEqual({ ...snapshot('# A'), signedCallers: routes('web http GET /') });
+    expect(revisionDiff(base, proposal)).toEqual(['+ Signed caller: api http POST /hooks/* tokens', '+ Signed caller: api admin GET /status', '- Signed caller: api http POST /hooks/*']);
   });
 
   it('marks a proposal stale once another revision is current', () => {

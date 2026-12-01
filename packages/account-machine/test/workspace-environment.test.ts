@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { cloudWorkspaceDefinitionSchema, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { applyMachineProfiles, executionHash, machineProfileHash, profileReadinessOfRun, serviceIngressContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type ProjectMachineProfile } from '@gitspace/protocol-environment';
+import { applyMachineProfiles, executionHash, machineProfileHash, profileReadinessOfRun, serviceIngressContent, serviceIngressGroupsContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type ProjectMachineProfile, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { WorkspaceEnvironmentManager, type EnvironmentLifecycleRunner } from '../src/workspace-environment.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
@@ -22,6 +22,12 @@ class Ledger implements EnvironmentLifecycleAuthority {
   /** The project's revision's machine profiles; null: the project has no revision. */
   profiles: ProjectMachineProfile[] | null = null;
   async machineProfiles() { return structuredClone(this.profiles); }
+  /** The project's revision's Signed callers; null: the project has no revision. */
+  revisionSignedCallers: ServiceIngressGroup[] | null = null;
+  async signedCallers() { return structuredClone(this.revisionSignedCallers); }
+  /** When the project's lifecycle was retired; null: not retired. */
+  retiredAt: number | null = null;
+  async lifecycleRetiredAt() { return this.retiredAt; }
   /** Each signed-caller registration with its run's status when it arrived. */
   readonly registrations: Array<{ input: HostedIngressRegistration; status: string | undefined }> = [];
   async registerHostedIngress(input: HostedIngressRegistration) {
@@ -70,7 +76,7 @@ function fixture(script: string, phase = 'cloud/provision') {
     rootFiles: (spaceId) => spaceId === 'workspace-a' ? checkout : null,
     projectId: (spaceId) => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
-    use: async () => {}, environmentRevision: async () => null,
+    use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null,
   };
   const ledger = new Ledger();
   ledger.workspaces.push(cloudWorkspaceDefinitionSchema.parse({
@@ -281,6 +287,70 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     expect(context.ledger.state.runs.find((run) => run.phase === 'machine/prepare')).toMatchObject({ status: 'succeeded', attachment: { attachmentId: 'cache', generation: 1 } });
   });
 
+  /** Prepares a new attachment of a checkout whose repository has an approved workspace/materialize script; returns
+   * the setup steps it recorded, whether the script ran and the signed callers registered. `before` runs after `change`. */
+  async function prepareWithMaterialize(change: (ledger: Ledger) => Promise<void> | void, before?: (context: { checkout: string; manager: WorkspaceEnvironmentManager; ledger: Ledger }) => Promise<void>) {
+    const script = 'printf ran > materialized.txt\n';
+    const context = fixture(script, 'workspace/materialize');
+    context.ledger.state.approvals = [{ scope: 'workspace', executionHash: await executionHash({ kind: 'script', command: script }), approvedBy: 'human-browser', approvedAt: new Date().toISOString() }];
+    await change(context.ledger);
+    await before?.(context);
+    const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project-a', workspaceId: 'workspace-a', attachmentId: 'cache', machineId: 'machine-a', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+    const steps: Array<{ phase: string; state: string }> = [];
+    await context.manager.prepareAttachment({ attachment, rootPath: context.checkout, executionSecret: 'secret', prerequisitesComplete: false }, new AbortController().signal, async (step) => { steps.push({ phase: step.phase, state: step.state }); });
+    return { steps: steps.filter((step) => step.state !== 'running'), materialized: existsSync(join(context.checkout, 'materialized.txt')), runs: context.ledger.state.runs.map((run) => run.phase), registrations: context.ledger.registrations };
+  }
+
+  it('runs the repository\'s three setup phases for a project whose lifecycle is not retired', async () => {
+    const prepared = await prepareWithMaterialize(() => {});
+    expect(prepared.steps.map((step) => step.phase)).toEqual(['machine/prepare', 'checks', 'workspace/materialize']);
+    expect(prepared.materialized).toBe(true);
+  });
+
+  it('runs no phase and records no setup step for a retired project whose machine profiles supply nothing', async () => {
+    const prepared = await prepareWithMaterialize((ledger) => { ledger.retiredAt = 1; ledger.profiles = []; });
+    expect(prepared.steps).toEqual([]);
+    expect(prepared.runs).toEqual([]);
+    expect(prepared.materialized).toBe(false);
+  });
+
+  it('registers a retired project\'s revision Signed callers from its machine/prepare run, ignoring services.json', async () => {
+    const prepared = await prepareWithMaterialize((ledger) => {
+      ledger.retiredAt = 1; ledger.profiles = [];
+      ledger.revisionSignedCallers = [{ service: 'api', port: 'http', routes: [{ method: 'POST', path: '/app/*', tokens: true }] }];
+    }, async (context) => {
+      writeFileSync(join(context.checkout, '.gitspace', 'services.json'), JSON.stringify(SIGNED_SERVICES));
+      await approveActive(context.manager, context.ledger);
+    });
+    expect(prepared.steps).toEqual([{ phase: 'machine/prepare', state: 'succeeded' }]);
+    expect(prepared.materialized).toBe(false);
+    expect(prepared.registrations).toEqual([{ status: 'running', input: {
+      projectId: 'project-a', workspaceId: 'workspace-a', runId: 'attachment:cache:1:machine/prepare',
+      ingress: serviceIngressGroupsContent([{ service: 'api', port: 'http', routes: [{ method: 'POST', path: '/app/*', tokens: true }] }]) ?? '',
+      registrations: [{ hostname: 'api--workspace-a--test-srv.gssh.dev', service: 'api', port: 'http' }],
+    } }]);
+  });
+
+  it('runs only its machine profiles\' setup and checks for a retired project, never the repository\'s materialize', async () => {
+    const prepared = await prepareWithMaterialize(async (ledger) => {
+      const web = { checks: [{ label: 'Tool', command: 'true', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+      ledger.retiredAt = 1;
+      ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }];
+      for (const execution of await applyMachineProfiles([], ledger.profiles)) ledger.state.approvals.push({ scope: 'workspace', executionHash: execution.hash, approvedBy: 'human-browser', approvedAt: new Date().toISOString() });
+    });
+    expect(prepared.steps).toEqual([{ phase: 'machine/prepare', state: 'succeeded' }, { phase: 'checks', state: 'succeeded' }]);
+    expect(prepared.materialized).toBe(false);
+  });
+
+  it('keeps the repository lifecycle for a retired project\'s workspace that holds resources cloud/provision recorded', async () => {
+    const prepared = await prepareWithMaterialize((ledger) => {
+      ledger.retiredAt = 1; ledger.profiles = [];
+      ledger.state.provisioned = { runId: 'provision', profile: 'base', executionHashes: [], machineId: 'machine-a', completedAt: new Date().toISOString() };
+    });
+    expect(prepared.steps.map((step) => step.phase)).toEqual(['machine/prepare', 'checks', 'workspace/materialize']);
+    expect(prepared.materialized).toBe(true);
+  });
+
   it('runs a revision\'s machine profiles in place of the repository\'s checks and setup, with the hashes the cloud derives', async () => {
     const context = fixture('printf repository > repository-setup.txt\n', 'machine/prepare');
     const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
@@ -374,5 +444,33 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     await context.manager.runPhase('workspace-a', 'workspace/materialize');
     expect(context.ledger.state.runs.find((entry) => entry.phase === 'workspace/materialize')?.status).toBe('succeeded');
     expect(context.ledger.registrations).toEqual([]);
+  });
+
+  it('with a saved revision, takes the workspace URLs, the routes and their approval from its Signed callers, not services.json', async () => {
+    const script = `cat > "$GITSPACE_LIFECYCLE_INGRESS" <<'EOF'
+{"credentials":[{"kind":"bearer","service":"api","secret":"TOKEN"}]}
+EOF
+printf '%s\\n' "$GITSPACE_SERVICE_URL_API" "\${GITSPACE_SERVICE_URL_WEB_APP-unset}" "$GITSPACE_SERVICE_URL_HOOKS" > urls.txt
+`;
+    const context = fixture(script, 'workspace/materialize');
+    writeFileSync(join(context.checkout, '.gitspace', 'services.json'), JSON.stringify(SIGNED_SERVICES));
+    const revision = [
+      { service: 'api', port: 'http', routes: [{ method: 'POST' as const, path: '/hooks/*' }] },
+      { service: 'hooks', port: 'http', routes: [{ method: '*' as const, path: '/*' }] },
+    ];
+    context.ledger.revisionSignedCallers = revision;
+    await approveActive(context.manager, context.ledger);
+    const content = serviceIngressGroupsContent(revision) ?? '';
+    expect((await context.manager.view('workspace-a')).executions.filter((execution) => execution.kind === 'ingress')).toMatchObject([{ content, approval: 'workspace' }]);
+    await context.manager.runPhase('workspace-a', 'workspace/materialize');
+    expect(readFileSync(join(context.checkout, 'urls.txt'), 'utf8').split('\n').slice(0, 3)).toEqual(['https://api--workspace-a--test-srv.gssh.dev', 'unset', 'https://hooks--workspace-a--test-srv.gssh.dev']);
+    const run = context.ledger.state.runs.find((entry) => entry.phase === 'workspace/materialize');
+    expect(context.ledger.registrations).toEqual([{ status: 'running', input: {
+      projectId: 'project-a', workspaceId: 'workspace-a', runId: run?.id ?? '', ingress: content,
+      registrations: [
+        { hostname: 'api--workspace-a--test-srv.gssh.dev', service: 'api', port: 'http', credentials: [{ kind: 'bearer', secret: 'TOKEN', sha256: new Bun.CryptoHasher('sha256').update('private-provider-credential').digest('hex') }] },
+        { hostname: 'hooks--workspace-a--test-srv.gssh.dev', service: 'hooks', port: 'http', credentials: [] },
+      ],
+    } }]);
   });
 });

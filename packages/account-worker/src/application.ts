@@ -88,7 +88,7 @@ import {
   inferenceDeleteInputSchema, inferenceAssignInputSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
-import { HostedIngressRegistrationSchema, LifecycleMutationSchema, SERVICE_TOKEN_MAX_TTL_S, ServiceTokenRequestSchema, authorizeLifecycleMachineMutation, environmentFailure, executionHash, parseServiceIngressContent, type LifecycleState } from '@gitspace/protocol-environment';
+import { HostedIngressRegistrationSchema, LifecycleMutationSchema, SERVICE_TOKEN_MAX_TTL_S, ServiceTokenRequestSchema, authorizeLifecycleMachineMutation, environmentFailure, executionHash, parseServiceIngressContent, serviceIngressGroupsContent, type LifecycleState } from '@gitspace/protocol-environment';
 import { createManagedKey, ManagedKeySchema, mintServiceToken, sha256Hex, signManagedToken, type ManagedKey, type SignedServiceToken } from './service-tokens.js';
 import { LiveChanges } from './live-changes.js';
 import { sendSized, tenantNamespace, tenantStore, TenantObjectIntegrityError, verifying, type TenantNamespace } from './tenant-store.js';
@@ -1051,7 +1051,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** A service's workspace URLs that admit tokens and the public keys whose tokens may still be live; changes nothing. */
   serviceTokenKeys(workspaceId: string, service: string): { issuer: string; urls: Array<{ hostname: string; port: string }>; keys: ManagedKey[] } {
     const urls = this.ctx.storage.sql.exec<{ hostname: string; port: string }>('SELECT hostname, port FROM service_token_urls WHERE workspace_id = ? AND service = ? ORDER BY port', workspaceId, service).toArray();
-    if (!urls.length) throw new Error(`${service} has no workspace URL whose routes set "tokens": true; add it to its ingress routes in .gitspace/services.json, approve them in Environment, and run workspace/materialize`);
+    if (!urls.length) throw new Error(`${service} has no workspace URL whose routes set "tokens": true; set tokens on its routes (Project settings › Environment › Signed callers, or with no saved Environment revision its ingress routes in .gitspace/services.json), approve them in Environment, and run machine/prepare (with a saved revision) or workspace/materialize`);
     const keys = this.ctx.storage.sql.exec<ServiceTokenKeyRow>('SELECT kid, public_jwk, created_at, signs_until, verifies_until FROM service_token_keys WHERE workspace_id = ? AND service = ? AND verifies_until > ? ORDER BY created_at DESC', workspaceId, service, new Date().toISOString()).toArray();
     // The issuer names the workspace and service under the account's URL.
     return { issuer: new URL(`/issuers/${encodeURIComponent(workspaceId)}/${service}`, this.env.ACCOUNT_URL).href, urls: urls.map(url => ({ hostname: url.hostname, port: url.port })), keys: keys.map(serviceTokenKey) };
@@ -6287,6 +6287,14 @@ const worker = {
               value = current && await accountObject(env.FLEET_CATALOG, body.userId).projectMachineProfiles(current.snapshot.profiles);
               break;
             }
+            case 'project.environment.signedCallers': {
+              const current = await acrossRelease(() => authority.currentEnvironment());
+              value = current && (current.snapshot.signedCallers ?? []);
+              break;
+            }
+            case 'project.environment.retired':
+              value = await acrossRelease(() => authority.lifecycleRetiredAt());
+              break;
             case 'project.workspaces.list':
               value = await authority.listWorkspaces();
               break;
@@ -6331,15 +6339,20 @@ const worker = {
               value = released;
               break;
             }
-            // Signed callers: the machine running an approved provision or materialize script on the workspace replaces its registrations,
-            // one per workspace URL with approved declared routes. The hosted route registries decide; the project mirrors which URLs to end at archive or delete.
+            // Signed callers: the machine running an approved provision or materialize script on the workspace (or, in a project with a
+            // saved Environment revision, its machine/prepare run) replaces its registrations, one per workspace URL with approved declared
+            // routes, which are the current revision's Signed callers when the project has one. The hosted route registries decide; the
+            // project mirrors which URLs to end at archive or delete.
             case 'project.routes.ingress': {
               const input = HostedIngressRegistrationSchema.parse(body.payload);
               if (input.projectId !== projectId) throw new Error('Signed caller registration names another project');
               if (!(await authority.listWorkspaces()).some(item => item.id === input.workspaceId && item.archivedAt === null)) throw new Error('Signed callers are registered only on an active workspace of this project');
+              const current = await acrossRelease(() => authority.currentEnvironment());
               const state = await accountObject(env.SPACE_AUTHORITY, `${body.userId}:${input.workspaceId}`).getLifecycleState({ projectId, workspaceId: input.workspaceId });
               const run = state.runs.find(item => item.id === input.runId);
-              if (!run || run.machineId !== body.machineId || run.status !== 'running' || (run.phase !== 'cloud/provision' && run.phase !== 'workspace/materialize')) throw new Error('Signed callers are registered only by this machine\'s running provision or materialize run');
+              const registering = run?.phase === 'cloud/provision' || run?.phase === 'workspace/materialize' || (current !== null && run?.phase === 'machine/prepare');
+              if (!run || run.machineId !== body.machineId || run.status !== 'running' || !registering) throw new Error(current === null ? 'Signed callers are registered only by this machine\'s running provision or materialize run' : 'Signed callers are registered only by this machine\'s running machine/prepare, provision or materialize run');
+              if (current !== null && input.ingress !== serviceIngressGroupsContent(current.snapshot.signedCallers ?? [])) throw new Error(`Signed caller routes are not the Signed callers of the project’s current Environment revision (${current.n})`);
               const approved = await executionHash({ kind: 'ingress', command: input.ingress });
               if (!state.approvals.some(approval => approval.executionHash === approved)) throw new Error('Signed caller routes are not approved');
               const declared = new Map(parseServiceIngressContent(input.ingress).map(group => [`${group.service} ${group.port}`, group.routes]));

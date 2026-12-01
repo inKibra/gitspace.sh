@@ -88,6 +88,9 @@ export async function createMachineExecutor(options: {
   /** `repoId` names the workspace repository the checkpoint belongs to; absent for the first. */
   commitSnapshot(local: LocalAttachment, checkpoint: GitIntermediateCheckpoint, previousWorktreeCommit: string | null, signal: AbortSignal, repoId?: string): Promise<GitIntermediateCheckpoint>;
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
+  /** Whether the checkout's workspace no longer runs its repository's `.gitspace/lifecycle` scripts
+   * (`workspaceLifecycleRetired`). */
+  lifecycleRetired(local: LocalAttachment): Promise<boolean>;
   /** How Git reaches remotes other than Artifacts from one repository of a checkout (its origin, its submodules). */
   originEnvironment(checkout: LocalAttachment, target: CheckoutRepository): Promise<Record<string, string>>;
   artifactFsBinary?: string;
@@ -667,7 +670,7 @@ export async function createMachineExecutor(options: {
   /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
    * HEAD, branch, index and files equal its last synced version, no capture of it is unconfirmed, no stash exists, and
    * every local branch is contained in HEAD or in its pushed remote branch (`gitRefsBeyond`). `workspace/dematerialize`
-   * runs only while a workspace is active, so a checkout declaring it is kept. */
+   * runs only while a workspace is active, so a checkout declaring it is kept, unless its workspace's lifecycle is retired. */
   const keepReason = async (local: LocalAttachment): Promise<string | null> => {
     const root = local.rootPath;
     const targets = checkpointRepositories(local);
@@ -678,7 +681,8 @@ export async function createMachineExecutor(options: {
       if (own.dev !== parent.dev) return `${named(target)}it is a mounted filesystem`;
     }
     // Lifecycle scripts are root files, read at the first repository's root (multi-repo flag 6).
-    if (await stat(join(checkpointRepository(local).root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)) return 'it declares workspace/dematerialize scripts';
+    if (await stat(join(checkpointRepository(local).root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)
+      && !await options.lifecycleRetired(local)) return 'it declares workspace/dematerialize scripts';
     for (const target of targets) {
       const key = keyOf(local.attachment, extraRepoId(local, target));
       if (snapshotRow(key)?.pending) return `${named(target)}a capture of it was never confirmed`;

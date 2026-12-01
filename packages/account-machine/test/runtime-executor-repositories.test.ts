@@ -71,7 +71,7 @@ async function editAndSync() {
   const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate, _previous, _signal, repoId) => {
       commits.push(repoId);
       committed.resolve();
@@ -154,7 +154,7 @@ test('a repository whose publication fails leaves another repository of the chec
   const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate, _previous, _signal, repoId) => {
       if (repoId === undefined) throw new Error('The cloud refused the first repository');
       commits.push(repoId);
@@ -227,7 +227,7 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
   const runtime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
     cloud: new LocalCloud({ baseUrl: 'https://repositories.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate) => candidate,
     originEnvironment: async () => ({}),
     checkpointClock: clock, checkpointEvents: () => () => {},
@@ -256,4 +256,70 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
   for (let attempt = 0; attempt < 200 && runtime.journal.attachments().length; attempt++) await Bun.sleep(25);
   expect(runtime.journal.attachments()).toEqual([]);
   expect(rows()).toEqual([]);
+}, 40_000);
+
+/** Attaches a checkout whose repository declares `workspace/dematerialize` scripts, then releases it and archives its
+ * workspace. Resolves whether the checkout was removed, once the machine asked whether its lifecycle is retired. */
+async function retireDeclaringDematerialize(lifecycleRetired: boolean): Promise<boolean> {
+  const root = await mkdtemp(join(tmpdir(), 'runtime-dematerialize-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const checkout = join(root, 'spaces', 'project', 'workspace');
+  await mkdir(join(checkout, '.gitspace', 'lifecycle', 'workspace', 'dematerialize'), { recursive: true });
+  await git(checkout, 'init', '-b', 'main');
+  await writeFile(join(checkout, '.gitspace', 'lifecycle', 'workspace', 'dematerialize', '01-stop.sh'), 'echo stop\n');
+  await git(checkout, 'add', '.');
+  await git(checkout, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.invalid', 'commit', '-m', 'head');
+  const head = await git(checkout, 'rev-parse', 'HEAD');
+  const tree = await git(checkout, 'rev-parse', 'HEAD^{tree}');
+  const checkpoint: GitIntermediateCheckpoint = { checkpointRef: 'refs/gitspace/spaces/workspace/checkpoints/head', branch: 'main', headCommit: head, indexCommit: head, trackedWorktreeCommit: head, worktreeCommit: head, indexTree: tree, worktreeTree: tree };
+  let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: ['read', 'write', 'edit', 'checkpoint'], updatedAt: new Date().toISOString(), failure: null });
+  const source = { ref: checkpoint.checkpointRef, commit: head, requiresFiltersOrSubmodules: false, remote: REMOTE, origin: null };
+  let releasing = false;
+  class LocalCloud extends CloudRuntimeClient {
+    override async call<S extends z.ZodType>(operation: ControlOperation, _payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
+      if (operation === 'runtime.assignments') return schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source, checkpoint }] });
+      if (operation === 'runtime.attachment.ready') {
+        attachment = { ...attachment, state: 'ready' };
+        return schema.parse({ attachment });
+      }
+      if (operation === 'runtime.heartbeat') return schema.parse({ attachment });
+      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: releasing ? ['workspace'] : [] });
+      throw new Error(`Unexpected operation: ${operation}`);
+    }
+  }
+  class LocalGitRemote extends ArtifactsGitRemote {
+    override async publishCheckpoint() {}
+    override async fetchCheckpoint() {}
+  }
+  const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
+  const asked = Promise.withResolvers<void>();
+  const clock = new ManualWorktreeClock();
+  const runtime = await createMachineExecutor({ environmentRevision: async () => null,
+    environmentRoot: join(root, 'runtime'), managedSpaceRoot: join(root, 'spaces'), machineId: 'machine',
+    cloud: new LocalCloud({ baseUrl: 'https://dematerialize.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    lifecycleRetired: async () => { asked.resolve(); return lifecycleRetired; },
+    commitSnapshot: async (_local, candidate) => candidate,
+    originEnvironment: async () => ({}),
+    checkpointClock: clock, checkpointEvents: () => () => {},
+  });
+  cleanups.unshift(() => runtime.close());
+  await clock.until(runtime.sync(), 20_000);
+  expect(attachment.state).toBe('ready');
+  attachment = { ...attachment, state: 'detached' };
+  releasing = true;
+  await clock.until(runtime.sync(), 20_000);
+  await clock.until(asked.promise, 20_000);
+  // The removal runs after the answer and exposes no promise or event (as in the test above), so this polls the
+  // filesystem: until the checkout goes, or for one second to see that it stays.
+  for (let attempt = 0; attempt < 40 && existsSync(checkout); attempt++) await Bun.sleep(25);
+  return !existsSync(checkout);
+}
+
+test('a released checkout declaring workspace/dematerialize scripts is kept while its workspace runs the repository lifecycle', async () => {
+  expect(await retireDeclaringDematerialize(false)).toBe(false);
+}, 40_000);
+
+test('once its project\'s Environment retired the repository lifecycle, a released checkout declaring workspace/dematerialize scripts is removed', async () => {
+  expect(await retireDeclaringDematerialize(true)).toBe(true);
 }, 40_000);

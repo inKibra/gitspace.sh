@@ -136,6 +136,23 @@ it('tells a machine the current saved Environment revision\'s command environmen
   expect(await current()).toEqual({ status: 'ok', value: { n: 2, terminal } });
 });
 
+it('tells a machine the current saved Environment revision\'s Signed callers, none before one is saved, and never a proposal\'s', async () => {
+  const fixture = await account();
+  const projectId = 'signed-callers-project';
+  const authority = env.PROJECT_AUTHORITY.getByName(`${fixture.userId}:${projectId}`);
+  await authority.bootstrap({ id: projectId, name: 'Meadowlark', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' });
+  const current = async () => (await SELF.fetch('https://auth.test/v1/control', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed('project.environment.signedCallers', { projectId })),
+  })).json();
+  expect(await current()).toEqual({ status: 'ok', value: null });
+  await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] } }, summary: 'First', by: 'lead', via: null });
+  expect(await current()).toEqual({ status: 'ok', value: [] });
+  const signedCallers = [{ service: 'api', port: 'http', routes: [{ method: 'POST' as const, path: '/hooks/*', tokens: true as const }] }];
+  await authority.saveEnvironmentRevision({ expected: 1, snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] }, signedCallers }, summary: 'Hooks', by: 'lead', via: null });
+  await authority.proposeEnvironmentRevision({ snapshot: { instructions: '# Meadowlark', profiles: [], browser: { origins: [] } }, summary: 'None', by: 'member', via: null });
+  expect(await current()).toEqual({ status: 'ok', value: signedCallers });
+});
+
 function nextSocketEvent(socket: WebSocket): Promise<{ type: 'close' | 'message'; data?: string; code?: number }> {
   const { promise, resolve } = Promise.withResolvers<{ type: 'close' | 'message'; data?: string; code?: number }>();
   const message = (event: MessageEvent) => { socket.removeEventListener('close', close); resolve({ type: 'message', data: String(event.data) }); };

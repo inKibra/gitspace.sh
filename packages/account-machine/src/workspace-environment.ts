@@ -5,9 +5,9 @@ import { watch, type FSWatcher } from 'node:fs';
 import {
   executionHash, loadEnvironmentBundle, parseEnvironmentBundleJson, parseLifecycleBindingsJson, resolveEnvironmentProfile,
   resolveExecutionApproval, deriveLifecycleExecutions, applyMachineProfiles, PROFILE_EXECUTION_PREFIX, isInteractiveLifecycleScript, skippedInteractiveScriptLine,
-  effectiveEnvironmentValues, assertEnvironmentExecutionReady, environmentPreparationPhases,
+  effectiveEnvironmentValues, assertEnvironmentExecutionReady, environmentPreparationPhases, lifecyclePhaseRetired, workspaceLifecycleRetired,
   EnvironmentError, environmentFailure, isLifecycleRunActive, lifecycleStopReason, sanitizeLifecycleOutput, assertLifecycleRequestIdentity, parseLifecycleRunRequest, LifecycleLogReader,
-  parseIngressFile, parseServiceIngressContent, serviceIngressContent, SERVICE_INGRESS_EXECUTION_ID,
+  parseIngressFile, parseServiceIngressContent, serviceIngressContent, serviceIngressGroupsContent, signedCallerServices, SERVICE_INGRESS_EXECUTION_ID,
   type ApprovalSource, type EffectiveEnvironmentProfile, type EnvironmentBundle, type HostedIngressCredential, type LifecycleBindingUpdates, type LifecycleIncident, type ServiceIngressGroup,
   type EnvironmentLifecycleAuthority, type LifecyclePhase, type LifecycleRun, type LifecycleRunPhase, type LifecycleState, type LifecycleRunRequest,
 } from '@gitspace/protocol-environment';
@@ -71,7 +71,7 @@ export class WorkspaceEnvironmentManager {
     private readonly checkouts: WorkspaceCheckouts,
     private readonly secrets: EnvironmentSecretMaterializer | undefined,
     private readonly runner: EnvironmentLifecycleRunner | undefined,
-    private readonly authority: EnvironmentLifecycleAuthority & Pick<CloudSpaceCheckpointAuthority, 'listProjectWorkspaces' | 'registerHostedIngress' | 'machineProfiles'>,
+    private readonly authority: EnvironmentLifecycleAuthority & Pick<CloudSpaceCheckpointAuthority, 'listProjectWorkspaces' | 'registerHostedIngress' | 'machineProfiles' | 'signedCallers' | 'lifecycleRetiredAt'>,
     private readonly options: { machineId: string; stateRoot: string; services: Pick<WorkspaceServiceManager, 'workspaceUrls'> },
   ) {}
 
@@ -115,7 +115,8 @@ export class WorkspaceEnvironmentManager {
     const workspaceApprovals = new Set(lifecycle.approvals.filter((item) => item.scope === 'workspace').map((item) => item.executionHash));
     const approval = (hash: string) => resolveExecutionApproval({ executionHash: hash, projectApprovals, workspaceApprovals });
     // The same derivation the cloud applies to a cloud workspace's checkpoint: equal content, equal approval hash. The
-    // project's machine profiles replace the repository's checks and `machine/prepare` scripts once it has a revision.
+    // project's machine profiles replace the repository's checks and `machine/prepare` scripts once it has a revision,
+    // and its Signed callers replace `.gitspace/services.json`'s routes.
     const derived = available ? await applyMachineProfiles(await deriveLifecycleExecutions({
       bundle, selectedProfile,
       list: (phase) => readdir(join(space.rootFiles, '.gitspace', 'lifecycle', phase)).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? [] : Promise.reject(error)),
@@ -124,6 +125,7 @@ export class WorkspaceEnvironmentManager {
         return { command, content: await readFile(command, 'utf8') };
       },
       services: () => readServicesJson(space.rootFiles),
+      signedCallers: await this.authority.signedCallers(space.projectId),
     }), await this.authority.machineProfiles(space.projectId)) : null;
     const executions: EnvironmentExecutionView[] = (derived ?? lifecycle.executions).map((execution) => ({
       ...execution, phase: execution.phase ?? undefined, fileName: execution.fileName ?? undefined, approval: approval(execution.hash), ...(execution.kind === 'script' ? { interactive: isInteractiveLifecycleScript(execution.content) } : {}),
@@ -202,10 +204,23 @@ export class WorkspaceEnvironmentManager {
     return result;
   }
 
-  /** Runs every setup phase on a machine cache. A failed phase is recorded on its step and the next phase still runs. */
+  /** `workspaceLifecycleRetired` for the workspace: its repository's `.gitspace/lifecycle` scripts no longer run. */
+  async lifecycleRetired(projectId: string, spaceId: string): Promise<boolean> {
+    const [state, retiredAt] = await Promise.all([this.authority.getLifecycleState(projectId, spaceId), this.authority.lifecycleRetiredAt(projectId)]);
+    return workspaceLifecycleRetired(state, retiredAt);
+  }
+
+  /** Runs every setup phase on a machine cache. A failed phase is recorded on its step and the next phase still runs. A
+   * workspace whose lifecycle is retired runs only the phases its project's machine profiles supply checks or setup
+   * scripts for, and `machine/prepare` also when its revision declares signed callers, which that run registers; it
+   * records no step for the others. */
   async prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress?: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void> {
     const { workspaceId, projectId, attachmentId, generation } = local.attachment;
-    for (const phase of ['machine/prepare', 'checks', 'workspace/materialize'] as const) {
+    const retired = await this.lifecycleRetired(projectId, workspaceId);
+    const executions = retired ? (await this.view(workspaceId, false, local)).executions : [];
+    const phases = (['machine/prepare', 'checks', 'workspace/materialize'] as const).filter(phase => !retired
+      || !lifecyclePhaseRetired(phase, retired) && executions.some(execution => phase === 'checks' ? execution.kind === 'check' : execution.phase === phase || (phase === 'machine/prepare' && execution.kind === 'ingress')));
+    for (const phase of phases) {
       signal.throwIfAborted();
       const runId = `attachment:${attachmentId}:${generation}:${phase}`;
       await progress?.({ phase, state: 'running', runId, error: null });
@@ -279,8 +294,11 @@ export class WorkspaceEnvironmentManager {
       detached: workingDirectory !== undefined, runnerAvailable: this.runner !== undefined, attachment: attachment !== undefined,
     });
     const checkout = workingDirectory ?? space.rootFiles;
-    // The workspace URLs of the checkout's declared services; a broken services.json refuses the run before its claim.
-    const serviceUrls = serviceUrlEnvironment(this.options.services.workspaceUrls(spaceId, parseServiceDefinitions(await readServicesJson(checkout))));
+    // The workspace URLs of the services the project's revision names in its Signed callers, or with no revision of the
+    // checkout's declared services; a broken services.json refuses the run before its claim.
+    const signedCallers = await this.authority.signedCallers(current.projectId);
+    const services = signedCallers === null ? parseServiceDefinitions(await readServicesJson(checkout)) : signedCallerServices(signedCallers);
+    const serviceUrls = serviceUrlEnvironment(this.options.services.workspaceUrls(spaceId, services));
     const secretNames = planned.length > 0 ? [...current.effective.secrets] : [];
     const steps = await Promise.all(planned.map(async (execution): Promise<WorkspaceLifecyclePlanStep> => {
       // A profile's checks and setup come from the cloud with their content; the repository's scripts are files.
@@ -313,8 +331,9 @@ export class WorkspaceEnvironmentManager {
     }
     if (state.claim?.status !== 'claimed') throw new EnvironmentError('RunConflict', state.claim?.reason ?? 'Lifecycle execution is awaiting approval');
     const directory = await mkdtemp(join(tmpdir(), 'gitspace-lifecycle-'));
-    // Only `cloud/provision` and `workspace/materialize` scripts register signed callers.
-    const ingressFile = phase === 'cloud/provision' || phase === 'workspace/materialize' ? join(directory, 'ingress.json') : null;
+    // `cloud/provision` and `workspace/materialize` scripts register signed callers, and in a project with a saved
+    // revision (whose workspaces may no longer run those phases) `machine/prepare` does too.
+    const ingressFile = phase === 'cloud/provision' || phase === 'workspace/materialize' || (signedCallers !== null && phase === 'machine/prepare') ? join(directory, 'ingress.json') : null;
     let secretValues: Record<string, string> = {};
     let started = false;
     let stopped = false;
@@ -442,7 +461,7 @@ export class WorkspaceEnvironmentManager {
     try { bindings = await this.readBindings(directory, redactions); }
     catch (error) { failure ??= error; }
     if (ingressFile && !failure && result?.exitCode === 0) {
-      try { await this.registerIngress({ current, spaceId, runId, checkout, ingressFile, secretValues }); }
+      try { await this.registerIngress({ current, spaceId, runId, checkout, ingressFile, secretValues, signedCallers }); }
       catch (error) {
         failure = environmentFailure(error) ? error : new EnvironmentError('ExecutionFailed', `Signed caller registration failed: ${error instanceof Error ? error.message : String(error)}`, { runId });
       }
@@ -476,20 +495,23 @@ export class WorkspaceEnvironmentManager {
   }
 
   /**
-   * Registers the signed callers a succeeded `cloud/provision` or `workspace/materialize` run wrote to `ingress.json`: one
-   * registration per workspace URL with declared routes, only while those routes (re-read from the checkout) are approved.
-   * A bearer names a secret of the profile and is sent as the SHA-256 of its value. Without `ingress.json`, approved
-   * routes are still registered when any sets `tokens: true`, without `credentials`, so the worker keeps each URL's
-   * registered credentials and admits the service's GitSpace-signed tokens; otherwise nothing is registered.
+   * Registers the signed callers a succeeded `cloud/provision` or `workspace/materialize` run (or, with a saved revision,
+   * `machine/prepare` run) wrote to `ingress.json`: one registration per workspace URL with declared routes, only while
+   * those routes are approved. The routes are the project's current revision's Signed callers (`signedCallers`), or with
+   * no revision re-read from the checkout's `.gitspace/services.json`. A bearer names a secret of the profile and is sent
+   * as the SHA-256 of its value. Without `ingress.json`, approved routes are still registered when any sets
+   * `tokens: true`, without `credentials`, so the worker keeps each URL's registered credentials and admits the
+   * service's GitSpace-signed tokens; otherwise nothing is registered.
    */
-  private async registerIngress(input: { current: WorkspaceEnvironmentView; spaceId: string; runId: string; checkout: string; ingressFile: string; secretValues: Readonly<Record<string, string>> }): Promise<void> {
-    const { current, spaceId } = input;
+  private async registerIngress(input: { current: WorkspaceEnvironmentView; spaceId: string; runId: string; checkout: string; ingressFile: string; secretValues: Readonly<Record<string, string>>; signedCallers: readonly ServiceIngressGroup[] | null }): Promise<void> {
+    const { current, spaceId, signedCallers } = input;
     const source = await readFile(input.ingressFile, 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
     const credentials = source === null ? null : parseIngressFile(source).credentials;
-    const services = await readServicesJson(input.checkout);
-    const content = serviceIngressContent(services);
+    const services = signedCallers === null ? await readServicesJson(input.checkout) : null;
+    const declaredIn = signedCallers === null ? '.gitspace/services.json' : 'the project’s Environment revision';
+    const content = signedCallers === null ? serviceIngressContent(services) : serviceIngressGroupsContent(signedCallers);
     if (content === null) {
-      if (credentials && credentials.length > 0) throw new EnvironmentError('InvalidConfiguration', 'ingress.json registers credentials, but .gitspace/services.json declares no ingress routes');
+      if (credentials && credentials.length > 0) throw new EnvironmentError('InvalidConfiguration', `ingress.json registers credentials, but ${declaredIn} declares no signed caller routes`);
       return;
     }
     const hash = await executionHash({ kind: 'ingress', command: content });
@@ -497,9 +519,9 @@ export class WorkspaceEnvironmentManager {
     const groups = parseServiceIngressContent(content);
     if (credentials === null && (!approved || !groups.some((group) => group.routes.some((route) => route.tokens === true)))) return;
     if (!approved) {
-      throw new EnvironmentError('ApprovalRequired', 'The signed caller routes in .gitspace/services.json need approval before credentials are registered', { executionId: SERVICE_INGRESS_EXECUTION_ID });
+      throw new EnvironmentError('ApprovalRequired', `The signed caller routes in ${declaredIn} need approval before credentials are registered`, { executionId: SERVICE_INGRESS_EXECUTION_ID });
     }
-    const definitions = parseServiceDefinitions(services);
+    const definitions = signedCallers === null ? parseServiceDefinitions(services) : signedCallerServices(signedCallers);
     const hosted = (credentials ?? []).map((credential): { group: ServiceIngressGroup; credential: HostedIngressCredential } => {
       const port = credential.port ?? definitions.find((service) => service.name === credential.service)?.ports.find((item) => item.protocol === 'http')?.name;
       const group = groups.find((item) => item.service === credential.service && item.port === port);

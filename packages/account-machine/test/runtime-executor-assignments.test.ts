@@ -99,7 +99,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   const runtime: MachineExecutorRuntime = await createMachineExecutor({ environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: spaces, machineId: 'machine',
     cloud: new FleetCloud({ baseUrl: 'https://assignments.invalid', userId: 'account', machineId: 'machine', signingPrivateKey: new Uint8Array(32) }),
-    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {},
+    gitRemote: new LocalGitRemote({ credentials: unavailable }), prepareAttachment: async () => {}, lifecycleRetired: async () => false,
     commitSnapshot: async (_local, candidate) => candidate,
     originEnvironment: async () => ({}),
     checkpointClock: clock, checkpointEvents: () => () => {},

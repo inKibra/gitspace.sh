@@ -5,7 +5,7 @@ import type { HostedRouteLease, HostedRoutes, HostedServiceRoute } from '@gitspa
 import { SERVICE_ASSERTION_HEADER, stripGitSpaceCredentials, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from './workspace-hub.js';
 import { checkoutTerminalEnvironment, inheritedCommandEnvironment, type CheckoutRoots } from '@gitspace/runtime-machine';
-import { resolveServiceIngress, type ServiceIngressGroup } from '@gitspace/protocol-environment';
+import { resolveServiceIngress, signedCallerServices, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 
 const MIN_SERVICE_PORT = 17_000;
 const MAX_SERVICE_PORT = 47_000;
@@ -207,8 +207,8 @@ export class WorkspaceServiceManager {
     private readonly routeAuthority: HostedRouteAuthority,
     private readonly trust?: () => Promise<{ accountId: string; publicKey: string }>,
   ) {}
-  /** Every declared `http` port's workspace URL in a workspace; none without public routing. */
-  workspaceUrls(workspaceId: string, definitions: readonly WorkspaceServiceDefinition[]): WorkspaceServiceUrl[] {
+  /** Every listed `http` port's workspace URL in a workspace; none without public routing. */
+  workspaceUrls(workspaceId: string, definitions: readonly Pick<WorkspaceServiceDefinition, 'name' | 'ports'>[]): WorkspaceServiceUrl[] {
     const { publicDomain: domain, publicNamespace: namespace } = this;
     if (!domain || !namespace) return [];
     return definitions.flatMap(definition => {
@@ -220,12 +220,14 @@ export class WorkspaceServiceManager {
     });
   }
   /** A declared service's environment: the project's command environment in the checkout at `roots`
-   * (`checkoutTerminalEnvironment`), its own `env`, then its ports and every workspace URL. */
+   * (`checkoutTerminalEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
+   * current revision names in its Signed callers, or with no revision of every declared service (`definitions`). */
   async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
+    const [revision, signedCallers] = await Promise.all([this.checkouts.environmentRevision(projectId), this.checkouts.signedCallers(projectId)]);
     const env: Record<string, string> = {
-      ...await checkoutTerminalEnvironment(roots, await this.checkouts.environmentRevision(projectId), inheritedCommandEnvironment()), ...definition.env,
+      ...await checkoutTerminalEnvironment(roots, revision, inheritedCommandEnvironment()), ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
-      ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, definitions)),
+      ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers))),
     };
     if (ports[0]) env.PORT = String(ports[0].port);
     for (const port of ports) env[`GITSPACE_PORT_${port.name.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}`] = String(port.port);

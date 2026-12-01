@@ -1,10 +1,10 @@
 // The Environment's import (docs/ENVIRONMENT-DESIGN.md §8, environment map §4g): what the project's first repository
-// declares at its base branch, read from GitSpace's cloud copy, as one proposal. Instructions text, browser origins and
-// the command environment go into the proposal's snapshot. Checks, setup scripts, values and secret names are inert
-// suggestions shown with it: nothing is made from them.
+// declares at its base branch, read from GitSpace's cloud copy, as one proposal. Instructions text, browser origins, the
+// command environment and the signed-caller routes of `.gitspace/services.json` go into the proposal's snapshot. Checks,
+// setup scripts, values and secret names are inert suggestions shown with it: nothing is made from them.
 import { z } from 'zod';
 import { artifactsProjectRepository, type ArtifactsRepositoryReader } from '@gitspace/runtime-workspace-do';
-import { deriveLifecycleExecutions, loadEnvironmentBundle, parseEnvironmentBundleJson, type EnvironmentBundle, type LifecycleExecution } from '@gitspace/protocol-environment';
+import { deriveLifecycleExecutions, loadEnvironmentBundle, parseEnvironmentBundleJson, parseServiceIngressContent, serviceIngressContent, type EnvironmentBundle, type LifecycleExecution, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import type { ProjectRepository } from '@gitspace/protocol';
 import type { EnvironmentImport, EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 import { lifecycleScripts, treeFiles } from './cloud-environment.js';
@@ -42,6 +42,24 @@ function servicesSection(source: string): string | null {
     return `- ${service.name}: \`${[service.command, ...service.args ?? []].join(' ')}\`${ports}`;
   });
   return `## Services from .gitspace/services.json\n\n${lines.join('\n')}`;
+}
+
+/** The ingress routes of `.gitspace/services.json` as Signed callers, each service's ports in the order the file lists
+ * them, so each port's workspace URL keeps its name. */
+function signedCallersOf(source: string): ServiceIngressGroup[] {
+  const content = serviceIngressContent(source);
+  if (content === null) return [];
+  const listed = ServicesListSchema.safeParse(JSON.parse(source));
+  const services = listed.success ? listed.data.services : [];
+  const at = (group: ServiceIngressGroup) => {
+    const service = services.findIndex((item) => item.name === group.service);
+    return [service, services[service]?.ports?.findIndex((port) => port.name === group.port) ?? 0] as const;
+  };
+  return parseServiceIngressContent(content).sort((left, right) => {
+    const [leftService, leftPort] = at(left);
+    const [rightService, rightPort] = at(right);
+    return leftService - rightService || leftPort - rightPort;
+  });
 }
 
 /**
@@ -87,16 +105,19 @@ export async function readEnvironmentImport(input: {
     if (base?.notes?.trim()) sections.push(`## Notes from .gitspace/bundle.json\n\n${base.notes.trim()}`);
     for (const name of Object.keys(bundle?.profiles ?? {})) if (name !== 'base') skipped.push({ what: `.gitspace/bundle.json profile ${name}`, why: 'Only the base profile is imported' });
     const servicesSource = await files.text('.gitspace/services.json');
+    let signedCallers: ServiceIngressGroup[] = [];
     if (servicesSource !== null) {
       read.push('.gitspace/services.json');
       const section = servicesSection(servicesSource);
       if (section) sections.push(section);
+      try { signedCallers = signedCallersOf(servicesSource); }
+      catch (error) { skipped.push({ what: '.gitspace/services.json ingress', why: error instanceof Error ? error.message : String(error) }); }
     }
     let executions: LifecycleExecution[] = [];
     try {
       executions = await deriveLifecycleExecutions({
         bundle: bundle ?? loadEnvironmentBundle({ version: 1, defaultProfile: 'base', profiles: { base: {} } }), selectedProfile: 'base',
-        ...lifecycleScripts(files), services: async () => null,
+        ...lifecycleScripts(files), services: async () => null, signedCallers: null,
       });
     } catch (error) { skipped.push({ what: '.gitspace/lifecycle', why: error instanceof Error ? error.message : String(error) }); }
     const scripts: EnvironmentImport['scripts'] = [];
@@ -112,7 +133,7 @@ export async function readEnvironmentImport(input: {
     return {
       kind: 'found',
       summary: `Imported from ${label}${several}`,
-      snapshot: { instructions, profiles: [], browser: { origins: bundle?.browser.origins ?? [] }, ...bundle?.terminal ? { terminal: bundle.terminal } : {} },
+      snapshot: { instructions, profiles: [], browser: { origins: bundle?.browser.origins ?? [] }, ...bundle?.terminal ? { terminal: bundle.terminal } : {}, ...signedCallers.length ? { signedCallers } : {} },
       imported: {
         repository: label, branch, commit, files: read,
         checks: executions.flatMap((execution) => execution.kind === 'check' ? [{ id: execution.id, label: execution.label, command: execution.command }] : []),

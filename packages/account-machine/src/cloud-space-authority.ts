@@ -32,7 +32,7 @@ import { hashBytes, verifiedBytes, type BlobHash, type DataWorkspace, type Strea
 import type { EffectiveSecretMetadata } from '@gitspace/protocol/rpc-contract';
 import { EnvironmentRevisionTerminalSchema, type EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { cloudResponseRay, withCloudRequestDiagnostics, type UploadDiagnostics } from './cloud-request-diagnostics.js';
-import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
+import { EnvironmentError, EnvironmentFailureSchema, ProjectMachineProfilesSchema, ServiceTokenGrantSchema, SignedCallersSchema, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleMutation, type LifecycleState, type LifecycleRunLog, type ProjectMachineProfile, type ServiceIngressGroup, type ServiceTokenGrant, type ServiceTokenRequest } from '@gitspace/protocol-environment';
 
 export class CloudSpaceAuthorityError extends Error {
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}) {
@@ -475,6 +475,16 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
   /** The current versions of the machine profiles the project's current saved revision names; null while it has none. */
   async machineProfiles(projectId: string): Promise<ProjectMachineProfile[] | null> {
     return ProjectMachineProfilesSchema.parse(await this.call('project.environment.profiles', { projectId }));
+  }
+
+  /** The Signed callers of the project's current saved Environment revision; null while it has none. */
+  async signedCallers(projectId: string): Promise<ServiceIngressGroup[] | null> {
+    return SignedCallersSchema.nullable().parse(await this.call('project.environment.signedCallers', { projectId }));
+  }
+
+  /** When the project's lifecycle was retired (its first saved or approved Environment revision); null until then. */
+  async lifecycleRetiredAt(projectId: string): Promise<number | null> {
+    return z.number().int().nullable().parse(await this.call('project.environment.retired', { projectId }));
   }
 
   listProjectWorkspaces(projectId: string): Promise<CloudWorkspaceDefinition[]> {

@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { EnvironmentError } from './errors.js';
 
 /**
- * Signed callers: `.gitspace/services.json` declares per service the method and path patterns a caller with a registered
- * credential may reach on the service's workspace URLs (approved by content hash like a lifecycle script), and an approved
+ * Signed callers: a project's current saved Environment revision (its Signed callers), or with no revision
+ * `.gitspace/services.json`, declares per service the method and path patterns a caller with a registered credential may
+ * reach on the service's workspace URLs (approved by content hash like a lifecycle script), and an approved
  * `cloud/provision` or `workspace/materialize` script registers the credentials by writing `ingress.json`.
  */
 
@@ -104,10 +105,42 @@ export function serviceIngressContent(source: string | null): string | null {
   }
   const declaring = parsed.data.services.filter((service) => service.ingress !== undefined);
   if (new Set(declaring.map((service) => service.name)).size !== declaring.length) throw new EnvironmentError('InvalidConfiguration', '.gitspace/services.json repeats a service name');
-  const groups = declaring
-    .flatMap((service) => resolveServiceIngress({ name: service.name, ports: (service.ports ?? []).map((port) => ({ name: port.name, protocol: port.protocol ?? 'http' })) }, service.ingress))
-    .sort((left, right) => left.service.localeCompare(right.service) || left.port.localeCompare(right.port));
-  return groups.length ? JSON.stringify(groups, null, 2) : null;
+  return serviceIngressGroupsContent(declaring
+    .flatMap((service) => resolveServiceIngress({ name: service.name, ports: (service.ports ?? []).map((port) => ({ name: port.name, protocol: port.protocol ?? 'http' })) }, service.ingress)));
+}
+
+/** The canonical content of route groups (null when there are none): sorted by service and port, routes by path and
+ * method, a route listed twice admitting tokens when either does. Equal routes give `serviceIngressContent`'s content. */
+export function serviceIngressGroupsContent(groups: readonly ServiceIngressGroup[]): string | null {
+  const merged = new Map<string, ServiceIngressGroup>();
+  for (const group of groups) {
+    const key = `${group.service} ${group.port}`;
+    const routes = new Map((merged.get(key)?.routes ?? []).map((route) => [`${route.path} ${route.method}`, route]));
+    for (const route of group.routes) {
+      const routeKey = `${route.path} ${route.method}`;
+      const tokens = route.tokens === true || routes.get(routeKey)?.tokens === true;
+      routes.set(routeKey, { method: route.method, path: route.path, ...(tokens ? { tokens: true } : {}) });
+    }
+    merged.set(key, { service: group.service, port: group.port, routes: [...routes].sort(([left], [right]) => left.localeCompare(right)).map(([, route]) => route) });
+  }
+  const sorted = [...merged.values()].sort((left, right) => left.service.localeCompare(right.service) || left.port.localeCompare(right.port));
+  return sorted.length ? JSON.stringify(sorted, null, 2) : null;
+}
+
+/** An Environment revision's Signed callers: `services.json` ingress routes grouped by service and `http` port, a
+ * service port listed once. A service's first listed port's workspace URL keeps the service's name; each later port's
+ * adds its own (`<service>-<port>`). */
+export const SignedCallersSchema = z.array(ServiceIngressGroupSchema).max(SERVICE_INGRESS_ROUTE_LIMIT)
+  .refine((groups) => new Set(groups.map((group) => `${group.service} ${group.port}`)).size === groups.length, { message: 'Signed callers list each service port once' });
+
+/** The `command` of the `ingress` execution a revision's Signed callers derive: where they are edited. */
+export const SIGNED_CALLERS_REVISION_COMMAND = 'Project settings › Environment › Signed callers';
+
+/** The services signed callers name, each with its listed ports in order: what workspace URLs are named from. */
+export function signedCallerServices(groups: readonly ServiceIngressGroup[]): Array<{ name: string; ports: Array<{ name: string; protocol: 'http' }> }> {
+  const services = new Map<string, Array<{ name: string; protocol: 'http' }>>();
+  for (const group of groups) services.set(group.service, [...services.get(group.service) ?? [], { name: group.port, protocol: 'http' }]);
+  return [...services].map(([name, ports]) => ({ name, ports }));
 }
 
 export function parseServiceIngressContent(content: string): ServiceIngressGroup[] {

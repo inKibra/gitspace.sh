@@ -132,6 +132,23 @@ it('refuses a secret value in the Instructions, then saves against the current r
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Revision 3 is current');
 });
 
+it('shows the revision\'s Signed callers, refuses a route services.json ingress refuses, and saves edited routes', async () => {
+  const routes = { ...TWO, signedCallers: [{ service: 'api', port: 'http', routes: [{ method: 'POST' as const, path: '/hooks/*', tokens: true as const }] }] };
+  await render('save', viewOf([revision(2, 'saved', routes), revision(1, 'saved', ONE)]));
+  expect([...document.body.querySelectorAll('[aria-label="Signed callers"] li')].map((line) => line.textContent)).toEqual(['api http POST /hooks/* tokens']);
+  rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', routes), revision(2, 'saved', routes)])));
+  await click('Edit');
+  await type('Signed callers', 'api http POST /hooks/* tokens\napi admin TRACE /status');
+  await click('Next');
+  expect(alert()).toContain('Signed callers line 2: the method');
+  await type('Signed callers', 'api http POST /hooks/* tokens\napi admin GET /status');
+  await click('Next');
+  expect(diffLines('added')).toEqual(['+ Signed caller: api admin GET /status']);
+  await type('What changed', 'Status for monitors');
+  await click('Save');
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Status for monitors', snapshot: { ...routes, signedCallers: [...routes.signedCallers, { service: 'api', port: 'admin', routes: [{ method: 'GET', path: '/status' }] }] } });
+});
+
 it('sends a member’s change as a proposal', async () => {
   await render('propose');
   rpc.propose.mockResolvedValue(ok(viewOf([revision(3, 'proposed', TWO, { baseN: 2 }), ...history.revisions])));

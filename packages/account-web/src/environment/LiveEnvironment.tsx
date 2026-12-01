@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeSyncRequestInput, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime';
-import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
+import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -37,7 +37,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   // Keyed by the request: generation or machine changes do not change what environment.get returns.
   const retained = useRetainedRead(query, spaceId);
   const synchronized = useEnvironmentSynchronization(spaceId);
-  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value, retained.value.browserOriginsRevision) } : retained.value };
+  const read = { ...retained, value: retained.value && synchronized.value ? { ...retained.value, ...projectEnvironmentState(synchronized.value, retained.value.browserOriginsRevision, retained.value.lifecycleRetired) } : retained.value };
   const directory = useRetainedQueryValue(machinesQuery, 'machines');
   const runtime = useResultQuery(rpcClient.runtime.snapshot, identity, { enabled: !runtimeContext });
   const savedRuntime = useRetainedQueryValue(runtime, spaceId);
@@ -140,9 +140,11 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     machines,
     attachable: snapshot ? (directory ?? []).filter(entry => !snapshot.attachments.some(attachment => attachment.state !== 'detached' && attachment.machineId === entry.id)).map(entry => ({ id: entry.id, label: `${entry.label} · ${entry.state}` })) : [],
     setupMachineId: machineId ?? null,
-    steps: [...SETUP_STEPS, ...OPTIONAL_STEPS.filter(phase => remote.executions.some(item => item.phase === phase))].map((phase: LifecycleRunPhase) => ({ phase, label: STEP_LABEL[phase], scripts: remote.executions.filter(item => phase === 'checks' ? item.kind === 'check' : item.kind === 'script' && item.phase === phase).map(script) })),
+    // A retired workspace shows only the steps its project's machine profiles supply.
+    steps: [...SETUP_STEPS, ...OPTIONAL_STEPS.filter(phase => remote.executions.some(item => item.phase === phase))].filter(phase => !lifecyclePhaseRetired(phase, remote.lifecycleRetired))
+      .map((phase: LifecycleRunPhase) => ({ phase, label: STEP_LABEL[phase], scripts: remote.executions.filter(item => phase === 'checks' ? item.kind === 'check' : item.kind === 'script' && item.phase === phase).map(script) })),
     browserSites: remote.browserSites,
-    signedCallers: remote.executions.filter(item => item.kind === 'ingress').map(item => ({ id: item.id, label: item.label, approved: item.approval !== null })),
+    signedCallers: remote.executions.filter(item => item.kind === 'ingress').map(item => ({ id: item.id, label: item.label, source: item.command, approved: item.approval !== null })),
     conflicts: workspaceStatus(snapshot).cloud.conflicts,
     secrets: remote.effective.secrets.map(name => ({ name, source: remote.secretMetadata.find(secret => secret.name === name)?.source ?? 'project', granted: remote.configuredSecrets.includes(name) })),
     asked: remote.askedSecrets,

@@ -3014,6 +3014,11 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return current ? environmentRevisionOf(current) : null;
   }
 
+  /** When the project's lifecycle was retired (its first saved or approved Environment revision); null until then. */
+  lifecycleRetiredAt(): number | null {
+    return this.ctx.storage.sql.exec<{ lifecycle_retired_at: number | null }>(`SELECT lifecycle_retired_at FROM ${ENVIRONMENT_REVISION_STATE} WHERE id=1`).one().lifecycle_retired_at;
+  }
+
   /** Records a route the hosted route registry accepted, with the pointer it holds for a workspace URL. A machine URL keeps its first live owner. */
   leaseHostedRoute(input: Omit<HostedServiceRoute, 'updatedAt'>, pointer: HostedServicePointer | null): HostedServiceRoute {
     return this.commit('service', input.workspaceId, () => {

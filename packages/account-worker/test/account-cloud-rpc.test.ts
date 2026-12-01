@@ -11,7 +11,7 @@ import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directo
 import { createGitSpaceClient } from '@gitspace/protocol/client';
 import { spaceCheckpointManifestKey, spaceGitCheckpointRef, spaceOmpCheckpointKey, type SpaceCheckpointManifest, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import type { ProviderView, ReleaseArtifact } from '@gitspace/protocol';
-import { executionHash, loadEnvironmentBundle, serviceIngressContent, type LifecycleRun } from '@gitspace/protocol-environment';
+import { SIGNED_CALLERS_REVISION_COMMAND, executionHash, loadEnvironmentBundle, serviceIngressContent, type LifecycleRun } from '@gitspace/protocol-environment';
 import { gitspaceContract, projectOriginBranchesContract, rpcErrors, UserSettingsViewCodec, type GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
 import { decodeTranscriptChunks, type TranscriptChunk, type TranscriptEvent } from '@gitspace/protocol/transcript';
@@ -355,10 +355,10 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     ]));
   });
 
-  it('derives the routes a checkpoint\'s services.json opens to signed callers as one execution to approve', async () => {
+  it('derives the routes a checkpoint\'s services.json opens to signed callers as one execution to approve, and a saved revision\'s Signed callers in their place', async () => {
     emptyCommittedSource();
     const fixture = await account(['rpc.read', 'rpc.write']);
-    const { spaceId, placement } = await inspectorWorkspace(fixture.userId);
+    const { spaceId, placement, authority } = await inspectorWorkspace(fixture.userId);
     const id = (digit: string) => digit.repeat(40);
     const checkpoint = { checkpointRef: `refs/gitspace/spaces/${spaceId}/checkpoints`, headCommit: id('1'), branch: 'review', indexCommit: id('2'), trackedWorktreeCommit: id('3'), worktreeCommit: id('4'), indexTree: id('5'), worktreeTree: id('6') };
     const services = JSON.stringify({ services: [{ name: 'api', command: 'bun run api', ports: [{ name: 'http' }], ingress: [{ method: 'POST', path: '/hooks/*' }] }] });
@@ -374,6 +374,14 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     expect(parse(await (await SELF.fetch(fixture.request(single('environment.get', { spaceId })))).text())).toMatchObject({ status: 'ok', value: {
       executions: [{ id: 'ingress', kind: 'ingress', command: '.gitspace/services.json', content, hash: await executionHash({ kind: 'ingress', command: content }), approval: null }],
     } });
+    // A saved revision's Signed callers replace the checkpoint's: same routes, same hash, so an approval carries over.
+    const signedCallers = [{ service: 'api', port: 'http', routes: [{ method: 'POST' as const, path: '/hooks/*' }] }];
+    await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Review', profiles: [], browser: { origins: [] }, signedCallers }, summary: 'Hooks', by: 'lead', via: null });
+    expect(parse(await (await SELF.fetch(fixture.request(single('environment.get', { spaceId })))).text())).toMatchObject({ status: 'ok', value: {
+      executions: [{ id: 'ingress', kind: 'ingress', command: SIGNED_CALLERS_REVISION_COMMAND, content, hash: await executionHash({ kind: 'ingress', command: content }) }],
+    } });
+    await authority.saveEnvironmentRevision({ expected: 1, snapshot: { instructions: '# Review', profiles: [], browser: { origins: [] } }, summary: 'None', by: 'lead', via: null });
+    expect(parse(await (await SELF.fetch(fixture.request(single('environment.get', { spaceId })))).text())).toMatchObject({ status: 'ok', value: { executions: [] } });
   });
 
   it('rejects API clients granting approval even when they hold account write access', async () => {

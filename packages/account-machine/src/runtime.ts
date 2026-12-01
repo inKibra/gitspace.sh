@@ -115,6 +115,7 @@ export async function startMachineRuntime() {
     list: () => [...new Set((executorRuntime?.journal.attachments() ?? []).filter(local => local.attachment.state === 'ready').map(local => local.attachment.workspaceId))],
     use: async spaceId => { if (executorRuntime) await executorRuntime.useWorkspace(spaceId); },
     environmentRevision: projectId => authority.environmentRevision(projectId),
+    signedCallers: projectId => authority.signedCallers(projectId),
   };
   // Every checkout this machine holds, so a covered origin's credential helper answers only for a live grant.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
@@ -417,6 +418,7 @@ export async function startMachineRuntime() {
       await gitIdentity.apply(await settings.getUserSettings(), [local]);
       await environments.prepareAttachment(local, signal, progress);
     },
+    lifecycleRetired: local => environments.lifecycleRetired(local.attachment.projectId, local.attachment.workspaceId),
     ...(process.env.GITSPACE_ARTIFACTFS_BINARY ? { artifactFsBinary: process.env.GITSPACE_ARTIFACTFS_BINARY } : {}),
     operations: {
       ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,

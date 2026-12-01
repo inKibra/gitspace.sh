@@ -282,4 +282,45 @@ describe('signed caller registration', () => {
     await authority.deleteProject((await authority.getProject())!.revision);
     expect(await ingress(other)).toBeNull();
   });
+
+  it('with a saved revision, accepts only its Signed callers, also from this machine\'s machine/prepare run', async () => {
+    const revisionProject = 'ingress-revision-project';
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${revisionProject}`);
+    await authority.bootstrap({ id: revisionProject, name: 'Ingress revision', repositoryReference: null, baseBranch: 'main', createdBy: 'desktop' });
+    const hostname = `api--ws-r--${env.TENANT_ID}-srv.gssh.dev`;
+    const registerIn = (runId: string, routes = content) => control('project.routes.ingress', {
+      projectId: revisionProject, workspaceId: 'ws-r', runId, ingress: routes,
+      registrations: [{ hostname, service: 'api', port: 'http', credentials: [{ kind: 'bearer', secret: 'HOOK_TOKEN', sha256: 'a'.repeat(64) }] }],
+    });
+    await authority.putWorkspace({ id: 'ws-r', projectId: revisionProject, kind: 'worktree', name: 'ws-r', branch: 'ws-r', phase: null, sourceKind: 'branch', sourceRef: 'ws-r', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:ws-r`);
+    const mutate = async (input: LifecycleMutation, actor: LifecycleActor) => {
+      const result = await space.mutateLifecycleState({ projectId: revisionProject, workspaceId: 'ws-r' }, input, actor);
+      if (result.status === 'error') throw new Error(result.failure.message);
+    };
+    // Both contents are approved: only the revision decides which one registers.
+    for (const routes of [content, unapproved]) {
+      const hash = await executionHash({ kind: 'ingress', command: routes });
+      await mutate({ op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions: [{ id: 'ingress', kind: 'ingress', label: 'Signed callers', command: '.gitspace/services.json', hash, phase: null, fileName: null, content: routes }] }, machineActor('desktop'));
+      await mutate({ op: 'approval', scope: 'workspace', executionHash: hash, approved: true }, human);
+    }
+    const start = async (runId: string, phase: 'machine/prepare') => {
+      await mutate({ op: 'claim', runId, phase, profile: 'base', executionHashes: [], generation: null, rerun: true }, machineActor('desktop'));
+      await mutate({ op: 'start', runId }, machineActor('desktop'));
+    };
+    await start('prepare-before', 'machine/prepare');
+    // With no revision a machine/prepare run registers nothing.
+    expect(await registerIn('prepare-before')).toMatchObject({ status: 'error', error: { message: expect.stringContaining('provision or materialize run') } });
+    await mutate({ op: 'finish', runId: 'prepare-before', status: 'succeeded', exitCode: 0, results: [], output: '', bindings: {} }, machineActor('desktop'));
+    await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Ingress', profiles: [], browser: { origins: [] }, signedCallers: [{ service: 'api', port: 'http', routes: [{ method: 'POST', path: '/hooks/*' }] }] }, summary: 'Hooks', by: 'lead', via: null });
+    await start('prepare', 'machine/prepare');
+    expect(await registerIn('prepare', unapproved)).toMatchObject({ status: 'error', error: { message: expect.stringContaining('not the Signed callers of the project’s current Environment revision (1)') } });
+    expect(await ingress(hostname)).toBeNull();
+    expect(await registerIn('prepare')).toEqual({ status: 'ok', value: { hostnames: [hostname] } });
+    expect(await ingress(hostname)).toMatchObject({ workspaceId: 'ws-r', credentials: [{ kind: 'bearer', secret: 'HOOK_TOKEN' }] });
+    // A later revision's routes replace these: the earlier content no longer registers.
+    await authority.saveEnvironmentRevision({ expected: 1, snapshot: { instructions: '# Ingress', profiles: [], browser: { origins: [] }, signedCallers: [{ service: 'api', port: 'http', routes: [{ method: '*', path: '/*' }] }] }, summary: 'All', by: 'lead', via: null });
+    expect(await registerIn('prepare')).toMatchObject({ status: 'error', error: { message: expect.stringContaining('revision (2)') } });
+    expect(await registerIn('prepare', unapproved)).toEqual({ status: 'ok', value: { hostnames: [hostname] } });
+  });
 });

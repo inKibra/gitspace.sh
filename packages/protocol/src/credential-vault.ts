@@ -59,6 +59,10 @@ export const controlOperationSchema = z.enum([
   'project.environment.revision',
   /** The current versions of the machine profiles the project's current saved revision names; null while it has none. */
   'project.environment.profiles',
+  /** The Signed callers of the project's current saved revision; null while it has none. */
+  'project.environment.signedCallers',
+  /** When the project's lifecycle was retired (its first saved or approved Environment revision); null until then. */
+  'project.environment.retired',
   'project.workspaces.list',
   'project.mcp.grants.list',
   'project.routes.list',

@@ -17,7 +17,7 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
-import { projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
+import { lifecycleRetired, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
@@ -56,7 +56,7 @@ import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
 import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
-import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, recordedLifecycleBindings, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
+import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, lifecyclePhaseRetired, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
@@ -983,6 +983,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeEnvironmentRun(raw: unknown): Promise<{ status: 'ok'; run: LifecycleRun } | { status: 'error'; failure: EnvironmentFailure }> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1), request: LifecycleRunRequestSchema }).parse(raw);
     const context = { spaceId: input.workspaceId, machineId: input.machineId, runId: input.request.runId };
+    // Once the project's Environment replaced the repository's lifecycle, only the profile phases run here.
+    if (lifecyclePhaseRetired(input.request.phase, true) && await lifecycleRetired(this.env, input.projectId, await this.getLifecycleState(input))) {
+      return { status: 'error', failure: { ...retiredLifecyclePhaseError(input.request.phase).toJSON(), context: { ...context, phase: input.request.phase } } };
+    }
     const detached: EnvironmentFailure = { code: 'RunnerUnavailable', message: `Machine ${input.machineId} is not attached to this workspace; attach it to run environment phases there`, context };
     if (await this.ctx.storage.get('runtime.identity') === undefined) return { status: 'error', failure: detached };
     const runtime = await this.getRuntime(input);
@@ -1026,13 +1030,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { identity, project } = await this.environmentReady(raw);
     const stored = this.environment.get(identity.projectId, identity.workspaceId, await project.environmentShared());
     if (!await this.hasCloudRuntime()) return stored;
-    // The environment is derived from root-level files, the first repository's, and the project's machine profiles,
-    // and keyed by its commit and those profiles' versions.
+    // The environment is derived from root-level files, the first repository's, and the project's current revision's
+    // machine profiles and Signed callers, and keyed by its commit, those profiles' versions and the revision.
     const checkpoint = await this.runtimeRepositoryCheckpoint(identity);
     const profiles = await projectMachineProfiles(this.env, identity.projectId);
-    const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}${profiles === null ? '' : `:profiles=${profiles.map(profile => profile.hash).join(',')}`}`;
+    const current = await acrossRelease(() => project.currentEnvironment());
+    const signedCallers = current === null ? null : current.snapshot.signedCallers ?? [];
+    const source = (state: LifecycleState) => `${checkpoint.worktreeCommit}:${state.selectedProfile ?? ''}${profiles === null ? '' : `:profiles=${profiles.map(profile => profile.hash).join(',')}`}${current === null ? '' : `:revision=${current.n}`}`;
     if (this.environment.derivedFrom() === source(stored)) return stored;
-    const state = await refreshCloudEnvironment({ code: new ArtifactsCodeStore(this.env.ARTIFACTS), environment: this, identity, checkpoint, profiles });
+    const state = await refreshCloudEnvironment({ code: new ArtifactsCodeStore(this.env.ARTIFACTS), environment: this, identity, checkpoint, profiles, signedCallers });
     this.environment.markDerived(source(state), (await (await this.getRuntime(identity)).cloudFiles.state()).version);
     return state;
   }

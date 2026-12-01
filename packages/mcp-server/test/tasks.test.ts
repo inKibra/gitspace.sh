@@ -144,7 +144,7 @@ function workspace(): FakeWorkspace {
   })));
   const environmentGet = server.implement(getWorkspaceEnvironmentContract).handler(async ({ input }) => ok({
     spaceId: input.spaceId, projectId: 'project', bundleJson: '{"version":1,"profiles":{"base":{}}}', selectedProfile: 'base', effective: { name: 'base', checks: [], secrets: [], values: [], notes: [] },
-    configuredSecrets: [], secretMetadata: [], askedSecrets: [], shells: [], shellOffers: [], values: { global: {}, project: {}, workspace: {}, effective: {} }, executions: environment.executions, browserOriginsRevision: null, browserSites: environment.browserSites, runs: [],
+    configuredSecrets: [], secretMetadata: [], askedSecrets: [], shells: [], shellOffers: [], values: { global: {}, project: {}, workspace: {}, effective: {} }, executions: environment.executions, browserOriginsRevision: null, lifecycleRetired: false, browserSites: environment.browserSites, runs: [],
     lifecycle: { revision: 0, projectId: 'project', spaceId: input.spaceId, bundleJson: null, selectedProfile: null, executions: [], browserOrigins: [], values: { global: {}, project: {}, workspace: {} }, approvals: [], policy: { automatic: false }, bindings: {}, provisioned: null, destroyedAt: null, runs: [], claim: null },
   }));
   const rpc = createFetchHandler({ router: server.router({ runtime: { session, submit, cancel, snapshot }, environment: { get: environmentGet } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });

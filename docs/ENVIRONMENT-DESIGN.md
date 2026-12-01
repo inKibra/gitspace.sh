@@ -153,6 +153,7 @@ Read from `packages/protocol-environment` and this repository's own `.gitspace/`
 | `values` | Values the project asks each holder for (set in My secrets), or project secrets |
 | `browser.origins` | Browser origins and network |
 | `services.json`, `processes.json` | Removed; mentioned in Instructions so agents start them |
+| `services.json` `ingress` routes | Signed callers in the revision (same routes and approval hash; imported) |
 | Lifecycle approvals, `policy.automatic` | Removed |
 | Environment profiles beyond `base` | Removed; their checks inform which machine profiles the project needs |
 

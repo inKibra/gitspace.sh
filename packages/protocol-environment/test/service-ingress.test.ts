@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import {
-  HostedIngressCredentialSchema, IngressJwksSchema, ServiceIngressPathSchema, deriveLifecycleExecutions, ingressUrlAllowed, loadEnvironmentBundle,
-  parseIngressFile, serviceIngressContent, serviceIngressMatches,
+  HostedIngressCredentialSchema, IngressJwksSchema, SIGNED_CALLERS_REVISION_COMMAND, ServiceIngressPathSchema, SignedCallersSchema, deriveLifecycleExecutions, ingressUrlAllowed, loadEnvironmentBundle,
+  parseIngressFile, serviceIngressContent, serviceIngressMatches, signedCallerServices, type ServiceIngressGroup,
 } from '../src/index.js';
 
 const services = (ingress: unknown[], ports: unknown[] = [{ name: 'http' }, { name: 'admin' }, { name: 'db', protocol: 'tcp' }]) => JSON.stringify({ services: [{ name: 'api', command: 'bun', ports, ingress }] });
-const derive = (source: string | null) => deriveLifecycleExecutions({
+const derive = (source: string | null, signedCallers: readonly ServiceIngressGroup[] | null = null) => deriveLifecycleExecutions({
   bundle: loadEnvironmentBundle({ version: 1, profiles: { base: {} } }), selectedProfile: 'base',
-  list: async () => [], read: async () => { throw new Error('no scripts'); }, services: async () => source,
+  list: async () => [], read: async () => { throw new Error('no scripts'); }, services: async () => source, signedCallers,
 });
 
 describe('signed-caller routes', () => {
@@ -64,6 +64,32 @@ describe('signed-caller routes', () => {
     expect(() => serviceIngressContent(services([{ method: 'GET', path: '/', auth: 'none' }]))).toThrow();
     expect(() => serviceIngressContent(services([{ method: 'TRACE', path: '/' }]))).toThrow();
     expect(() => serviceIngressContent(services(Array.from({ length: 65 }, (_, index) => ({ method: 'GET', path: `/r${index}` }))))).toThrow('64');
+  });
+
+  it('derives a saved revision\'s Signed callers in place of services.json, with the hash equal routes have there', async () => {
+    const declared = [{ method: 'POST', path: '/webhooks/*', tokens: true }, { method: 'GET', path: '/status', port: 'admin' }];
+    const [fromFile] = await derive(services(declared));
+    const revision: ServiceIngressGroup[] = [
+      { service: 'api', port: 'http', routes: [{ method: 'POST', path: '/webhooks/*', tokens: true }] },
+      { service: 'api', port: 'admin', routes: [{ method: 'GET', path: '/status' }] },
+    ];
+    // A broken services.json is not read once the project has a revision.
+    const [fromRevision] = await derive('{ not json', revision);
+    expect(fromRevision).toMatchObject({ id: 'ingress', kind: 'ingress', label: 'Signed callers', command: SIGNED_CALLERS_REVISION_COMMAND });
+    expect(fromRevision?.hash).toBe(fromFile?.hash);
+    expect(fromRevision?.content).toBe(fromFile?.content);
+    // A revision with no Signed callers opens nothing, whatever services.json declares.
+    expect(await derive(services(declared), [])).toEqual([]);
+  });
+
+  it('keeps a revision\'s service ports once each, and names workspace URLs from its listed order', () => {
+    const group = { service: 'api', port: 'http', routes: [{ method: 'GET' as const, path: '/' }] };
+    expect(SignedCallersSchema.safeParse([group, group]).success).toBe(false);
+    expect(SignedCallersSchema.safeParse([{ ...group, port: 'Admin' }]).success).toBe(false);
+    expect(signedCallerServices([{ ...group, port: 'admin' }, { ...group, service: 'web' }, group])).toEqual([
+      { name: 'api', ports: [{ name: 'admin', protocol: 'http' }, { name: 'http', protocol: 'http' }] },
+      { name: 'web', ports: [{ name: 'http', protocol: 'http' }] },
+    ]);
   });
 
   it('fetches issuers and keys only over https from public DNS names outside GitSpace', () => {

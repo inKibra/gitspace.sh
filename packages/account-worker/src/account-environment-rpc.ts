@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
 import { readEnvironmentImport } from './environment-import.js';
+import { lifecycleRetired } from './machine-profiles.js';
 import type { EnvironmentRevisionChange, ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
@@ -56,18 +57,19 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const workspaceId = spaceId === lifecycle.projectId ? null : spaceId;
     const secrets = accountObject(env.PROJECT_SECRETS, userId);
     const user = await secretUser(env, userId, { principalId, projectId: lifecycle.projectId, workspaceId });
-    const [global, metadata, asked, shells, offers, current] = await Promise.all([
+    const [global, metadata, asked, shells, offers, current, retired] = await Promise.all([
       projects.getEnvironmentValues(),
       secrets.listEffective(lifecycle.projectId, workspaceId, user),
       acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId)),
       acrossRelease(() => secrets.listShells(spaceId)),
       acrossRelease(() => secrets.shellOffers(lifecycle.projectId, spaceId, { ...user, actor: { ...user.actor, device: 'browser' } })),
       acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${lifecycle.projectId}`).currentEnvironment()),
+      lifecycleRetired(env, lifecycle.projectId, lifecycle),
     ]);
     const people = shells.length > 0 ? await accountObject(env.CREDENTIALS, userId).teamPeople() : [];
     lifecycle.values.global = global;
     return {
-      ...projectEnvironmentState(lifecycle, current?.n ?? null),
+      ...projectEnvironmentState(lifecycle, current?.n ?? null, retired),
       configuredSecrets: metadata.map((secret) => secret.name),
       secretMetadata: metadata,
       askedSecrets: asked,

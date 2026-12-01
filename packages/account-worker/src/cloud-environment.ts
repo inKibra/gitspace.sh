@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 import { artifactsWorkspaceRepository, type ArtifactsCodeStore, type ArtifactsRepositoryReader } from '@gitspace/runtime-workspace-do';
 import type { RuntimeGitCheckpoint, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { EnvironmentError, applyMachineProfiles, deriveLifecycleExecutions, loadEnvironmentBundle, parseEnvironmentBundleJson, type LifecyclePhase, type LifecycleState, type ProjectMachineProfile } from '@gitspace/protocol-environment';
+import { EnvironmentError, applyMachineProfiles, deriveLifecycleExecutions, loadEnvironmentBundle, parseEnvironmentBundleJson, type LifecyclePhase, type LifecycleState, type ProjectMachineProfile, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import type { SpaceAuthorityDO } from './space-authority.js';
 
 const LIFECYCLE_ROOT = '.gitspace/lifecycle';
@@ -65,9 +65,9 @@ export function lifecycleScripts(files: TreeFiles) {
 /**
  * A cloud workspace's environment is its checkpoint worktree: the files the Files tab shows and every cache
  * materializes, committed or not. Each read re-derives bundle and executions from the current checkpoint, so an
- * approval binds the exact content hash a cache recomputes from its own checkout before it claims a run. `profiles`:
- * the machine profiles of the project's current revision, whose checks and setup replace the repository's (null: it
- * has no revision).
+ * approval binds the exact content hash a cache recomputes from its own checkout before it claims a run. `profiles` and
+ * `signedCallers`: the machine profiles and Signed callers of the project's current revision, whose checks and setup
+ * replace the repository's and whose routes replace `.gitspace/services.json`'s (null: it has no revision).
  */
 export async function refreshCloudEnvironment(input: {
   code: ArtifactsCodeStore;
@@ -75,8 +75,9 @@ export async function refreshCloudEnvironment(input: {
   identity: z.infer<typeof RuntimeIdentitySchema>;
   checkpoint: RuntimeGitCheckpoint;
   profiles: readonly ProjectMachineProfile[] | null;
+  signedCallers: readonly ServiceIngressGroup[] | null;
 }): Promise<LifecycleState> {
-  const { code, environment, identity, checkpoint, profiles } = input;
+  const { code, environment, identity, checkpoint, profiles, signedCallers } = input;
   const { state } = await environment.refreshBrowserOrigins(identity);
   // Only the `.gitspace` paths are read, at the root of the workspace's checkpoint, the first repository's.
   const reader = code.reader(artifactsWorkspaceRepository(identity.workspaceId));
@@ -87,7 +88,7 @@ export async function refreshCloudEnvironment(input: {
     const executions = await applyMachineProfiles(await deriveLifecycleExecutions({
       bundle, selectedProfile: state.selectedProfile ?? bundle.defaultProfile,
       ...lifecycleScripts(files),
-      services: () => files.text('.gitspace/services.json'),
+      services: () => files.text('.gitspace/services.json'), signedCallers,
     }), profiles);
     return { source, bundle, executions };
   };

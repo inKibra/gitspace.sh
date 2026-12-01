@@ -3,7 +3,7 @@ import {
   emptyLifecycleState, transitionLifecycle, environmentFailure, loadEnvironmentBundle,
   isLifecycleRunActive, lifecycleRunOutcome, lifecycleExecutionOutcome, LifecycleLogReader, type LifecycleActor, type LifecycleMutation,
   type LifecycleRunRecord, type LifecycleState, type LifecycleTransition,
-  isInteractiveLifecycleScript, assertLifecycleRequestIdentity, parseLifecycleRunRequest,
+  isInteractiveLifecycleScript, assertLifecycleRequestIdentity, parseLifecycleRunRequest, workspaceLifecycleRetired, lifecyclePhaseRetired, LIFECYCLE_PHASES,
 } from '../src/index.js';
 
 const machine: LifecycleActor = { actorId: 'machine-a', machineId: 'machine-a', kind: 'machine', lifecycleControl: false };
@@ -223,5 +223,19 @@ describe('isomorphic environment decisions', () => {
     reader.push('1\n__GITSPACE_START__dGhpcmQ\nnot selected\n', { final: true });
     expect(reader.results.find((result) => result.id === 'second')).toEqual({ id: 'second', exitCode: 1, output: 'selected output' });
     expect(reader.results.filter((result) => result.id !== 'second').every((result) => result.output === '')).toBe(true);
+  });
+});
+
+describe('retired lifecycle', () => {
+  const provisioned = { runId: 'provision', profile: 'base', executionHashes: [], machineId: 'machine-a', completedAt: '2026-09-01T00:00:00.000Z' };
+  it('retires a workspace once its project is retired, unless it holds live resources cloud/provision recorded', () => {
+    expect(workspaceLifecycleRetired({ provisioned: null, destroyedAt: null }, null)).toBe(false);
+    expect(workspaceLifecycleRetired({ provisioned: null, destroyedAt: null }, 1)).toBe(true);
+    expect(workspaceLifecycleRetired({ provisioned, destroyedAt: null }, 1)).toBe(false);
+    expect(workspaceLifecycleRetired({ provisioned, destroyedAt: '2026-09-02T00:00:00.000Z' }, 1)).toBe(true);
+  });
+  it('keeps only the phases machine profiles supply', () => {
+    expect((['checks', ...LIFECYCLE_PHASES] as const).filter((phase) => !lifecyclePhaseRetired(phase, true))).toEqual(['checks', 'machine/prepare']);
+    expect((['checks', ...LIFECYCLE_PHASES] as const).every((phase) => !lifecyclePhaseRetired(phase, false))).toBe(true);
   });
 });

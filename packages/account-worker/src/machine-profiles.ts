@@ -2,8 +2,8 @@
 // machines (environment map §3b). A version is immutable; a new version's content gets a new hash, and readiness
 // recorded for an older hash is cleared, so placement only trusts checks of the current version.
 import {
-  MachineProfileReadinessSchema, MachineProfileWriteSchema, ProfileCheckSchema, machineProfileHash, profileReadinessOfRun,
-  type LifecycleRun, type MachineProfile, type MachineProfileReadiness, type MachineProfilesView, type MachineProfileVersion, type ProjectMachineProfile,
+  MachineProfileReadinessSchema, MachineProfileWriteSchema, ProfileCheckSchema, machineProfileHash, profileReadinessOfRun, workspaceLifecycleRetired,
+  type LifecycleRun, type LifecycleState, type MachineProfile, type MachineProfileReadiness, type MachineProfilesView, type MachineProfileVersion, type ProjectMachineProfile,
 } from '@gitspace/protocol-environment';
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
@@ -121,6 +121,11 @@ export class MachineProfileStore {
   forgetMachine(machineId: string): void {
     this.storage.sql.exec('DELETE FROM machine_profile_readiness WHERE machine_id=?', machineId);
   }
+}
+
+/** `workspaceLifecycleRetired` for a workspace of the project, from its project's retirement time. */
+export async function lifecycleRetired(env: Env, projectId: string, state: Pick<LifecycleState, 'provisioned' | 'destroyedAt'>): Promise<boolean> {
+  return workspaceLifecycleRetired(state, await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).lifecycleRetiredAt()));
 }
 
 /** The machine profiles of the project's current saved Environment revision; null while it has none. */

@@ -243,6 +243,29 @@ describe('workspace environment', () => {
     expect(await catalog.readyMachines([saved.id])).toEqual({ [saved.id]: [] });
   });
 
+  it('once the project\'s first revision retires its lifecycle, a run of the repository\'s phases is refused except where the workspace holds recorded resources', async () => {
+    const p = await project();
+    const request = (phase: 'checks' | 'workspace/materialize' | 'cloud/destroy') => ({ machineId: 'machine-a', principalId: 'lead', request: { runId: `${phase.replace('/', '-')}-${crypto.randomUUID()}`, phase } });
+    const runIn = async (name: string, phase: 'checks' | 'workspace/materialize' | 'cloud/destroy') => {
+      const { stub, identity } = await p.space(name);
+      return stub.runtimeEnvironmentRun({ ...identity, ...request(phase) });
+    };
+    // Before retirement no phase is refused for it; the workspace has no attached machine to run on.
+    expect(await runIn('workspace', 'workspace/materialize')).toMatchObject({ status: 'error', failure: { code: 'RunnerUnavailable' } });
+    await p.authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Project', profiles: [], browser: { origins: [] } }, summary: 'First', by: 'lead', via: null });
+    expect(await p.authority.lifecycleRetiredAt()).toEqual(expect.any(Number));
+    expect(await runIn('workspace', 'workspace/materialize')).toMatchObject({ status: 'error', failure: { code: 'PreconditionFailed', context: { phase: 'workspace/materialize' } } });
+    expect(await runIn('workspace', 'cloud/destroy')).toMatchObject({ status: 'error', failure: { code: 'PreconditionFailed' } });
+    // Checks come from the project's machine profiles.
+    expect(await runIn('workspace', 'checks')).toMatchObject({ status: 'error', failure: { code: 'RunnerUnavailable' } });
+    // A workspace holding resources cloud/provision recorded keeps cloud/destroy.
+    await p.mutate('provisioned', { op: 'claim', runId: 'provision', phase: 'cloud/provision', profile: 'base', executionHashes: [], generation: null, rerun: true });
+    await p.mutate('provisioned', { op: 'start', runId: 'provision' });
+    await p.mutate('provisioned', { op: 'finish', runId: 'provision', status: 'succeeded', exitCode: 0, results: [], output: '', bindings: { BUCKET: 'bucket-1' } });
+    expect((await p.get('provisioned')).provisioned).not.toBeNull();
+    expect(await runIn('provisioned', 'cloud/destroy')).toMatchObject({ status: 'error', failure: { code: 'RunnerUnavailable' } });
+  });
+
   it('retains paged redacted logs and partial bindings, and carries permission failures explicitly', async () => {
     const p = await project();
     const { stub, identity } = await p.space('workspace');

@@ -65,7 +65,7 @@ describe('the Environment import', () => {
       'AGENTS.md': '# Riverbend\nRun `bun test`.\n',
       'CLAUDE.md': 'Prefer small commits.',
       '.gitspace/bundle.json': BUNDLE,
-      '.gitspace/services.json': JSON.stringify({ services: [{ name: 'web', command: 'bun', args: ['run', 'dev'], ports: [{ name: 'web' }] }] }),
+      '.gitspace/services.json': JSON.stringify({ services: [{ name: 'web', command: 'bun', args: ['run', 'dev'], ports: [{ name: 'web' }, { name: 'admin' }], ingress: [{ method: 'POST', path: '/hooks/*', tokens: true }, { method: 'GET', path: '/status', port: 'admin' }] }] }),
       '.gitspace/lifecycle/machine/prepare/10-install.sh': 'bun install\n',
       '.gitspace/lifecycle/workspace/materialize/10-seed.sh': 'bun run seed\n',
       '.gitspace/lifecycle/cloud/provision/10-db.sh': 'make-db\n',
@@ -81,11 +81,16 @@ describe('the Environment import', () => {
         '## From AGENTS.md in https://github.com/acme/riverbend\n\n# Riverbend\nRun `bun test`.',
         '## From CLAUDE.md in https://github.com/acme/riverbend\n\nPrefer small commits.',
         '## Notes from .gitspace/bundle.json\n\nSeed the database before the tests.',
-        '## Services from .gitspace/services.json\n\n- web: `bun run dev` (ports: web)',
+        '## Services from .gitspace/services.json\n\n- web: `bun run dev` (ports: web, admin)',
       ].join('\n\n'),
       profiles: [],
       browser: { origins: ['*.meadowlark.test'] },
       terminal: { path: ['node_modules/.bin'], env: { NODE_ENV: 'development' } },
+      // Its signed-caller routes, each service's ports in the order the file lists them.
+      signedCallers: [
+        { service: 'web', port: 'web', routes: [{ method: 'POST', path: '/hooks/*', tokens: true }] },
+        { service: 'web', port: 'admin', routes: [{ method: 'GET', path: '/status' }] },
+      ],
     });
     expect(result.imported).toEqual({
       repository: 'https://github.com/acme/riverbend', branch: 'main', commit: COMMIT,

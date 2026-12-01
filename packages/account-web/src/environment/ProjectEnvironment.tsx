@@ -1,13 +1,14 @@
 // Project settings › Environment (docs/ENVIRONMENT-DESIGN.md): the project's environment as numbered revisions, each a
-// whole snapshot of the Instructions ("How to work on this project"), the browser origins it declares and the command
-// environment. A viewer whose role has Project settings (a Lead; an Owner leads every project) saves a revision, rolls
-// back to an earlier one, and approves or declines proposals; any other member of the project proposes. Roll back saves
-// a new revision with the old snapshot, so history is never rewritten. Workspace setup, today's lifecycle view of the
-// project's base space, stays beneath while workspaces still read their setup from the repository.
+// whole snapshot of the Instructions ("How to work on this project"), the browser origins it declares, the command
+// environment and its Signed callers. A viewer whose role has Project settings (a Lead; an Owner leads every project)
+// saves a revision, rolls back to an earlier one, and approves or declines proposals; any other member of the project
+// proposes. Roll back saves a new revision with the old snapshot, so history is never rewritten. Workspace setup,
+// today's lifecycle view of the project's base space, stays beneath while workspaces still read their setup from the
+// repository.
 import { Button } from '@gitspace/ui';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import {
-  EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentSnapshotSchema, proposalStale, rebase, revisionDiff, snapshotError,
+  EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentSnapshotSchema, parseSignedCallers, proposalStale, rebase, revisionDiff, signedCallerLines, snapshotError,
   type EnvironmentImport, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot,
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
@@ -90,16 +91,19 @@ function TextArea({ label, value, onChange, rows, mono = false, placeholder }: {
 function lines(text: string): string[] { return text.split('\n').map((line) => line.trim()).filter(Boolean); }
 
 /** The form's text as a snapshot, keeping `profiles` from the current revision; or why it isn't one. */
-function snapshotOf(form: { instructions: string; origins: string; path: string; env: string }, profiles: readonly string[]): { snapshot: EnvironmentSnapshot } | { error: string } {
+function snapshotOf(form: { instructions: string; origins: string; path: string; env: string; signedCallers: string }, profiles: readonly string[]): { snapshot: EnvironmentSnapshot } | { error: string } {
   const env: Record<string, string> = {};
   for (const [index, line] of lines(form.env).entries()) {
     const split = line.indexOf('=');
     if (split <= 0) return { error: `Environment variables, line ${index + 1}: write NAME=value.` };
     env[line.slice(0, split).trim()] = line.slice(split + 1).trim();
   }
+  const routes = parseSignedCallers(form.signedCallers);
+  if ('error' in routes) return routes;
+  const { signedCallers } = routes;
   const path = lines(form.path);
   const terminal = { ...(path.length ? { path } : {}), ...(Object.keys(env).length ? { env } : {}) };
-  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser: { origins: lines(form.origins) }, ...(path.length || Object.keys(env).length ? { terminal } : {}) });
+  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser: { origins: lines(form.origins) }, ...(path.length || Object.keys(env).length ? { terminal } : {}), ...(signedCallers.length ? { signedCallers } : {}) });
   if (parsed.success) return { snapshot: parsed.data };
   const issue = parsed.error.issues[0];
   const field = issue?.path[0] === 'browser' ? `Browser origins, line ${Number(issue.path[2] ?? 0) + 1}` : issue?.path[0] === 'terminal' ? issue.path[1] === 'path' ? `PATH entries, line ${Number(issue.path[2] ?? 0) + 1}` : `Environment variable ${String(issue.path[2] ?? '')}` : 'Instructions';
@@ -145,11 +149,11 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
   const closed = (): void => { setDialog(null); void load(); };
   return <PageCanvas>
     <PageHeader kicker={`${projectName} · Project settings`} title="Environment"
-      description={`How to work on ${projectName}, the browser origins it declares and its command environment, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision.`} actions={change} />
+      description={`How to work on ${projectName}, the browser origins it declares, its command environment and its signed callers, saved as numbered revisions. Every revision keeps its diff, and Roll back saves an earlier one again as a new revision.`} actions={change} />
     <div className="flex flex-col gap-8">
       {error ? <div className="flex flex-col items-start gap-2"><FlowError>{error}</FlowError><Button variant="ghost" size="compact" onClick={() => void load()}>Retry</Button></div> : null}
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>
-        <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment and machine profiles; until then they read those from the repository, as Workspace setup below shows.</Note>
+        <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment, machine profiles and signed callers; until then they read those from the repository, as Workspace setup below shows.</Note>
         {importError ? <FlowError>The import from the repository did not run: {importError}</FlowError> : null}
         {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : `A Lead approves it in Environment.`}`}>
           <Rows label="Proposals">{proposals.map((proposal, index) => <Row key={proposal.n} index={index} title={<span data-proposal={proposal.n}>Revision {proposal.n}: {proposal.summary}</span>}
@@ -173,6 +177,9 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
           </Section>
           <Section title="Command environment" description="PATH entries (checkout-relative or ~/) and plain environment variables this revision declares for commands.">
             {current.snapshot.terminal ? <Summary rows={[['PATH entries', current.snapshot.terminal.path?.join(', ') || 'None'], ['Variables', Object.entries(current.snapshot.terminal.env ?? {}).map(([name, value]) => `${name}=${value}`).join(', ') || 'None']]} /> : <Hint>None declared.</Hint>}
+          </Section>
+          <Section title="Signed callers" description="The routes of each service’s workspace URL that a caller with a registered credential (or, where a route says tokens, a GitSpace-signed service token) may reach. Approved like a script in Workspace setup; a machine/prepare, provision or materialize run registers them.">
+            {signedCallerLines(current.snapshot).length ? <ul aria-label="Signed callers" className="flex flex-col gap-1 font-mono text-caption">{signedCallerLines(current.snapshot).map((line) => <li key={line}>{line}</li>)}</ul> : <Hint>None declared.</Hint>}
           </Section>
           <ProjectProfiles projectId={projectId} projectName={projectName} current={current} access={access} onSaved={setView} />
         </> : null}
@@ -204,6 +211,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
     origins: (base?.browser.origins ?? []).join('\n'),
     path: (base?.terminal?.path ?? []).join('\n'),
     env: Object.entries(base?.terminal?.env ?? {}).map(([name, value]) => `${name}=${value}`).join('\n'),
+    signedCallers: signedCallerLines(base ?? {}).join('\n'),
   }));
   const [step, setStep] = useState(0);
   const [summary, setSummary] = useState('');
@@ -250,6 +258,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
           <TextArea label="PATH entries (one per line)" value={form.path} onChange={edit('path')} rows={3} mono placeholder="node_modules/.bin" />
           <TextArea label="Environment variables (NAME=value per line)" value={form.env} onChange={edit('env')} rows={3} mono placeholder="NODE_ENV=development" />
         </div>
+        <TextArea label="Signed callers (one route per line: service port METHOD /path, then tokens to admit GitSpace-signed tokens)" value={form.signedCallers} onChange={edit('signedCallers')} rows={3} mono placeholder="api http POST /webhooks/*" />
         {error ? <FlowError>{error}</FlowError> : null}
       </> : <>
         <Labelled label="Preview"><div className="max-h-72 overflow-y-auto rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]"><Markdown text={form.instructions} /></div></Labelled>
@@ -364,7 +373,7 @@ function ImportDialog({ projectId, view, onSaved, onClose }: { projectId: string
       <Button variant="primary" loading={busy} disabled={busy || open !== undefined} onClick={() => void confirm()}>Import</Button></>}>
     {made !== null ? proposed ? <FlowSuccess title={`Proposed revision ${proposed.n}`}>Approve or decline it under Proposals. Nothing changes until then.</FlowSuccess>
       : <FlowSuccess title="Nothing to import">The first repository has no AGENTS.md, CLAUDE.md or .gitspace/ at its base branch.</FlowSuccess> : <>
-      <Hint>Reads AGENTS.md, CLAUDE.md and .gitspace/ at the base branch of the project’s first repository in GitSpace. The proposal carries their Instructions text, browser origins and command environment. Checks, setup scripts, values and secret names are listed with it, and nothing is made from them. With several repositories, only the first is read.</Hint>
+      <Hint>Reads AGENTS.md, CLAUDE.md and .gitspace/ at the base branch of the project’s first repository in GitSpace. The proposal carries their Instructions text, browser origins, command environment and the signed-caller routes of .gitspace/services.json. Checks, setup scripts, values and secret names are listed with it, and nothing is made from them. With several repositories, only the first is read.</Hint>
       {open ? <FlowError>Approve or decline the import’s proposal, revision {open.n}, first.</FlowError> : null}
       {error ? <FlowError>{error}</FlowError> : null}
     </>}

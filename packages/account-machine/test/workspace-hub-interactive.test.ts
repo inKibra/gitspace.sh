@@ -26,7 +26,7 @@ function fixture(): Fixture {
     rootFiles: (spaceId) => spaceId === 'workspace-a' ? workspace : null,
     projectId: (spaceId) => spaceId === 'workspace-a' ? 'project-a' : null,
     list: () => ['workspace-a'],
-    use: async () => {}, environmentRevision: async () => null,
+    use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null,
   }, undefined, (notice) => {
     notices.push(notice);
     arrived.resolve();

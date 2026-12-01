@@ -1,9 +1,10 @@
 // A project's Environment (docs/ENVIRONMENT-DESIGN.md): numbered revisions, each a whole snapshot of the Instructions,
-// the machine profiles the project's work needs, the browser origins it declares and the command environment. A saved
-// revision is current when no saved revision has a higher number; a proposal names the saved revision it was made
-// against and is re-applied to the current one when approved. Pure: the worker stores with it and the web renders it.
+// the machine profiles the project's work needs, the browser origins it declares, the command environment and the
+// routes it opens to signed callers. A saved revision is current when no saved revision has a higher number; a proposal
+// names the saved revision it was made against and is re-applied to the current one when approved. Pure: the worker
+// stores with it and the web renders it.
 import { z } from 'zod';
-import { BrowserOriginPatternSchema, BundleTerminalSectionSchema } from '@gitspace/protocol-environment';
+import { BrowserOriginPatternSchema, BundleTerminalSectionSchema, ServiceIngressMethodSchema, ServiceIngressPathSchema, SignedCallersSchema, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 
 /** The Instructions' size limit, the instruction loader's. */
 export const INSTRUCTIONS_MAX_BYTES = 256 * 1024;
@@ -15,8 +16,52 @@ export const EnvironmentSnapshotSchema = z.object({
   profiles: z.array(z.string().min(1).max(128)).max(64),
   browser: z.object({ origins: z.array(BrowserOriginPatternSchema).max(256) }).strict(),
   terminal: BundleTerminalSectionSchema.optional(),
+  /** The routes of each service's workspace URLs open to signed callers (`services.json` ingress, grouped by service
+   * port): approved by content hash like a script; with a saved revision, `.gitspace/services.json` is not read for them. */
+  signedCallers: SignedCallersSchema.optional(),
 }).strict();
 export type EnvironmentSnapshot = z.infer<typeof EnvironmentSnapshotSchema>;
+
+/** A snapshot's signed-caller routes, one line each: `<service> <port> <METHOD> <path>`, then ` tokens` when the route
+ * admits GitSpace-signed tokens. */
+export function signedCallerLines(snapshot: Pick<EnvironmentSnapshot, 'signedCallers'>): string[] {
+  return (snapshot.signedCallers ?? []).flatMap((group) => group.routes.map((route) => `${group.service} ${group.port} ${route.method} ${route.path}${route.tokens ? ' tokens' : ''}`));
+}
+
+/** Route lines (`signedCallerLines`) grouped by service port in order of first appearance; a route listed twice admits
+ * tokens when either line does. Lines are trusted to be well formed: `parseSignedCallers` checks typed text. */
+function signedCallersFromLines(lines: readonly string[]): ServiceIngressGroup[] {
+  const groups: ServiceIngressGroup[] = [];
+  for (const line of lines) {
+    const [service = '', port = '', method = '', path = '', tokens] = line.split(' ');
+    let group = groups.find((item) => item.service === service && item.port === port);
+    if (!group) { group = { service, port, routes: [] }; groups.push(group); }
+    const at = group.routes.findIndex((route) => route.method === method && route.path === path);
+    const route = { method: ServiceIngressMethodSchema.parse(method), path, ...(tokens === 'tokens' || group.routes[at]?.tokens ? { tokens: true as const } : {}) };
+    if (at < 0) group.routes.push(route); else group.routes[at] = route;
+  }
+  return groups;
+}
+
+/** Signed callers from typed text, one route per line as `signedCallerLines` writes them (blank lines skipped), or why
+ * the text is not valid. */
+export function parseSignedCallers(text: string): { signedCallers: ServiceIngressGroup[] } | { error: string } {
+  const lines: string[] = [];
+  for (const [index, raw] of text.split('\n').entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const words = line.split(/\s+/u);
+    const [service, port, method, path, tokens] = words;
+    const where = `Signed callers line ${index + 1}`;
+    if (words.length < 4 || words.length > 5 || (tokens !== undefined && tokens !== 'tokens')) return { error: `${where}: write <service> <port> <METHOD> <path>, then tokens to admit GitSpace-signed tokens.` };
+    if (!ServiceIngressMethodSchema.safeParse(method).success) return { error: `${where}: the method is one of ${ServiceIngressMethodSchema.options.join(', ')}.` };
+    if (!ServiceIngressPathSchema.safeParse(path).success) return { error: `${where}: use an exact path like /a/b or a prefix like /a/* (no .., empty segments, other wildcards, or /__gitspace paths).` };
+    lines.push(`${service} ${port} ${method} ${path}${tokens ? ' tokens' : ''}`);
+  }
+  const parsed = SignedCallersSchema.safeParse(signedCallersFromLines(lines));
+  if (!parsed.success) return { error: `Signed callers: ${parsed.error.issues[0]?.message ?? 'not valid'} (service and port names are lowercase DNS labels; at most 64 routes per port and 64 ports).` };
+  return { signedCallers: parsed.data };
+}
 
 /** What a machine reads for agent commands, hub terminals and services (`project.environment.revision`): the current
  * saved revision's number and its `terminal`, whose `path` entries are relative to the workspace root. */
@@ -112,9 +157,9 @@ function reapplyList(base: readonly string[], proposal: readonly string[], curre
 }
 
 /** Re-applies `proposal`'s change against `base` to `current`. Each run of changed Instructions lines is found in
- * `current` by the lines it removes (a pure addition by the unchanged line before it); the profiles and origins it adds
- * and removes apply to `current`'s lists; a changed `terminal` replaces `current`'s when `current` kept `base`'s. Null
- * when a run's lines are no longer in `current`, or both changed `terminal`. */
+ * `current` by the lines it removes (a pure addition by the unchanged line before it); the profiles, origins and
+ * signed-caller routes it adds and removes apply to `current`'s lists; a changed `terminal` replaces `current`'s when
+ * `current` kept `base`'s. Null when a run's lines are no longer in `current`, or both changed `terminal`. */
 export function rebase(base: EnvironmentSnapshot, proposal: EnvironmentSnapshot, current: EnvironmentSnapshot): EnvironmentSnapshot | null {
   const hunks: Array<{ anchor: string | null; removed: string[]; added: string[] }> = [];
   let anchor: string | null = null;
@@ -141,11 +186,13 @@ export function rebase(base: EnvironmentSnapshot, proposal: EnvironmentSnapshot,
   const proposalTerminal = terminalOf(proposal) !== terminalOf(base);
   if (proposalTerminal && terminalOf(current) !== terminalOf(base) && terminalOf(current) !== terminalOf(proposal)) return null;
   const terminal = proposalTerminal ? proposal.terminal : current.terminal;
+  const signedCallers = signedCallersFromLines(reapplyList(signedCallerLines(base), signedCallerLines(proposal), signedCallerLines(current)));
   return {
     instructions: lines.join('\n'),
     profiles: reapplyList(base.profiles, proposal.profiles, current.profiles),
     browser: { origins: reapplyList(base.browser.origins, proposal.browser.origins, current.browser.origins) },
     ...(terminal === undefined ? {} : { terminal }),
+    ...(signedCallers.length ? { signedCallers } : {}),
   };
 }
 
@@ -157,8 +204,8 @@ export function proposalStale(proposal: Pick<EnvironmentRevision, 'baseN'>, curr
   return proposal.baseN !== currentN;
 }
 
-/** What `after` changes against `before`: the Instructions' lines, then the machine profiles and browser origins added
- * and removed, then the command environment when it changed. `profileName` names a library id. */
+/** What `after` changes against `before`: the Instructions' lines, then the machine profiles, browser origins and
+ * signed-caller routes added and removed, then the command environment when it changed. `profileName` names a library id. */
 export function revisionDiff(before: EnvironmentSnapshot | undefined, after: EnvironmentSnapshot, profileName: (id: string) => string = (id) => id): readonly string[] {
   const text = before ? lineDiff(before.instructions.split('\n'), after.instructions.split('\n')) : after.instructions.split('\n').map((line) => `+ ${line}`);
   const listed = (label: string, was: readonly string[], now: readonly string[], name: (id: string) => string) => [
@@ -170,6 +217,7 @@ export function revisionDiff(before: EnvironmentSnapshot | undefined, after: Env
   const rest = [
     ...listed('Machine profile', before?.profiles ?? [], after.profiles, profileName),
     ...listed('Browser origin', before?.browser.origins ?? [], after.browser.origins, (origin) => origin),
+    ...listed('Signed caller', before ? signedCallerLines(before) : [], signedCallerLines(after), (line) => line),
     ...terminal,
   ];
   return text.some((line) => !line.startsWith('  ')) ? [...text, ...rest] : rest;
