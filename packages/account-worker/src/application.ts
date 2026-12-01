@@ -1349,6 +1349,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (next === 'removed') {
         sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
         revokedPasskeys = sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId).rowsWritten;
+        sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ?', principalId);
         sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
@@ -1757,7 +1758,6 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         this.audit({ actor: join.createdBy, action: 'project.member.add', subject: join.principalId, detail: { projectId: project.projectId, roleId: project.roleId, inviteId: input.inviteId } });
       }
       return true;
-        sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ?', principalId);
     });
   }
 
