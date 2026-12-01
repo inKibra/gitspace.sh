@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { discoveredMcpTools } from '@gitspace/protocol-runtime';
+import { z } from 'zod';
+import { discoveredMcpTools, RuntimeJsonSchema } from '@gitspace/protocol-runtime';
 import { invokeMcpNamespace } from '../src/runtime-mcp.js';
 
 // A toolkit the size of Composio's Notion: dozens of tools, each with a large input schema and description.
@@ -18,11 +19,12 @@ test('a large toolkit lists within the tool result limit and describes one tool 
 
   // Codemode's namespace reads the compact listing, then discovers the one described tool by name.
   const calls: unknown[] = [];
-  const execute = async (tool: 'mcp_discover' | 'mcp_invoke', args: Record<string, unknown>) => {
+  const execute = async (tool: 'mcp_discover' | 'mcp_invoke', args: z.infer<typeof RuntimeJsonSchema>): Promise<z.infer<typeof RuntimeJsonSchema>> => {
     calls.push({ tool, args });
     if (tool === 'mcp_invoke') return { ok: true };
-    if (!('connectionId' in args)) return [{ connectionId: 'composio-notion' }];
-    return JSON.parse(JSON.stringify(discoveredMcpTools(toolkit, typeof args.name === 'string' ? args.name : undefined)));
+    const discover = z.object({ connectionId: z.string().optional(), name: z.string().optional() }).parse(args);
+    if (discover.connectionId === undefined) return [{ connectionId: 'composio-notion' }];
+    return RuntimeJsonSchema.parse(discoveredMcpTools(toolkit, discover.name));
   };
   expect(await invokeMcpNamespace('search', { query: 'operation 7.' }, execute)).toEqual([expect.objectContaining({ name: 'NOTION_TOOL_7', connectionId: 'composio-notion' })]);
   const described = await invokeMcpNamespace('describe', { name: 'NOTION_TOOL_7' }, execute);

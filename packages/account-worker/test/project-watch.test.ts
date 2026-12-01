@@ -83,7 +83,7 @@ async function watchFixture(ctx: DurableObjectState) {
     if (failures.length) throw new AggregateError(failures, 'The runtime reported failures');
   };
   /** An instruction from `from`: the project's base workspace (the project agent) unless a stack's head is named. */
-  const start = (requestId: string, text: string, onDone: 'quiet' | 'wake' = 'quiet', whenBusy: 'steer' | 'followUp' = 'steer', from = identity.projectId) => startFromProject(ctx.storage, runtime, { ...identity, requestId, text: `Instruction from ${from === identity.projectId ? 'the project agent' : 'Billing export, the head of your stack'}:\n\n${text}`, whenBusy }, { name: 'FEAT-33', from, onDone });
+  const start = (requestId: string, text: string, onDone: 'quiet' | 'wake' = 'quiet', whenBusy: 'steer' | 'followUp' = 'steer', from: string = identity.projectId) => startFromProject(ctx.storage, runtime, { ...identity, requestId, text: `Instruction from ${from === identity.projectId ? 'the project agent' : 'Billing export, the head of your stack'}:\n\n${text}`, whenBusy }, { name: 'FEAT-33', from, onDone });
   const submit = (requestId: string, text: string, deviceId?: string) => runtime.submit({ ...identity, requestId, text }, deviceId);
   const automate = (requestId: string, text: string, whenBusy?: 'steer' | 'followUp') => submitAutomationTurn(ctx.storage, runtime, { requestId, text, ...(whenBusy === undefined ? {} : { whenBusy }) });
   /** The open questions once there are any: a block ask is posted after the commit that stored its reply. */

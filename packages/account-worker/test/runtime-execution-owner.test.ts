@@ -4,11 +4,12 @@ import { createModels, createAssistantMessageEventStream, type ToolCall, type As
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { Result } from 'better-result';
-import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { PROCESS_CONTROL_UNADMITTED, RuntimeAttachmentSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 import { createRuntimeServices } from '../src/runtime-services.js';
+import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
 import { ProjectAuthorityDO } from '../src/project-authority.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
@@ -32,7 +33,7 @@ import { actAs } from './principals.js';
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function ownerFixture(ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '') {
+async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '') {
     const files = new Map([['hello.txt', 'cloud original\n'], ['src/a.ts', 'one\n'], ['src/nested/b.md', 'two\n'], ['other/c.ts', 'three\n']]);
     const trees = new Map<string, ArtifactsTreeEntry[]>();
     const blobs = new Map<string, Blob>();
@@ -54,9 +55,15 @@ async function ownerFixture(ctx: DurableObjectState, identity = RuntimeIdentityS
     };
     const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/checkpoints', headCommit: 'a'.repeat(40), branch: 'main', indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'c'.repeat(40), indexTree: 'd'.repeat(40), worktreeTree: await writeTree() });
     let revision = 1;
+    /** Every file path of a tree the fixture wrote, with its blob hash. */
+    const flatten = (oid: string, prefix = ''): Map<string, string> => new Map((trees.get(oid) ?? []).flatMap(entry => entry.type === 'tree' ? [...flatten(entry.hash, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, entry.hash]]));
     const code: WorkspaceRuntimeOptions['code'] = {
       async readFile(_repository, _commit, path) { const value = files.get(path); return value === undefined ? null : new Blob([value]); },
       async listSnapshotPaths() { return [...files.keys()]; },
+      async changedSnapshotPaths(_repository, before, after) {
+        const was = flatten(before), now = flatten(after);
+        return [...new Set([...was.keys(), ...now.keys()])].filter(path => was.get(path) !== now.get(path)).map(path => ({ path, present: now.has(path) }));
+      },
       reader: () => ({ readTree: async oid => trees.get(oid) ?? null, readBlob: async oid => blobs.get(oid) ?? null, close: async () => {} }),
       mergeSnapshot: unsupported,
       async writeSnapshot(input) {
@@ -67,10 +74,10 @@ async function ownerFixture(ctx: DurableObjectState, identity = RuntimeIdentityS
     };
     let runtime: WorkspaceRuntime | undefined;
     const attachRequests: string[] = [];
-    const services = createRuntimeServices({ ctx, env, identity, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, async requestAttachment(machineId) {
+    const services = createRuntimeServices({ ctx, env, identity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, async requestAttachment(machineId) {
       if (!runtime) throw new Error('Runtime not initialized');
       attachRequests.push(machineId);
-      return runtime.attachments.requestCache({ ...identity, machineId, checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities] }, true);
+      return runtime.attachments.requestCache({ ...identity, machineId: RuntimeMachineIdSchema.parse(machineId), checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities] }, true);
     }, documentMarkdown: async () => null });
     const instructions = services.tools.instructions;
     services.tools.instructions = async () => 'Local codemode fixture instructions.';
@@ -86,7 +93,7 @@ async function ownerFixture(ctx: DurableObjectState, identity = RuntimeIdentityS
       return stream;
     };
     models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream: streamFixture, streamSimple: streamFixture });
-    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+    runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
     const root = await runtime.harness.root(BACKGROUND_CONTEXT);
     const invoke = (tool: string, args: Parameters<typeof services.tools.invoke>[0]['args']) => services.tools.invoke({ tool, args, conversationId: String(root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(500) });
     const text = (result: RuntimeToolResult) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
@@ -98,8 +105,8 @@ test('the agent machines list names every account machine with its platform and 
     const releases = env.TENANT_RELEASES.getByName(env.ACCOUNT_ID);
     await releases.machineProtocol(machineId(ids, 'Live'), { version: null, platform: 'linux-x64' });
     await releases.machineProtocol(machineId(ids, 'Laptop'), { version: null, platform: 'darwin-arm64' });
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-list:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, invoke, text, identity } = await ownerFixture(ctx);
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-list:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text, identity } = await ownerFixture(instance, ctx);
       const now = new Date().toISOString();
       const live = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'live', machineId: machineId(ids, 'Live'), generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: now, online: true });
       // Removed while ready and connected.
@@ -127,8 +134,8 @@ test('the agent machines list names every account machine with its platform and 
 });
 
 test('codemode executes in a cloud isolate without a machine and composes cloud read/write', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`codemode-proof:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, services, invoke, text, calls, reports } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`codemode-proof:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, services, invoke, text, calls, reports } = await ownerFixture(instance, ctx);
     await runtime.harness.commit(async tx => {
       (await tx.doc(WorkspaceDoc)).phase = 'code';
     }, BACKGROUND_CONTEXT);
@@ -180,8 +187,8 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
   const prompt = uiBlockPrompt();
   // The workspace's agent, then the project agent (the project's base workspace).
   for (const id of [workspaceId, projectId]) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-skill:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, root, instructions } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }));
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-skill:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }));
       const skills = env.USER_SKILLS.getByName(env.ACCOUNT_ID);
       const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
       try {
@@ -214,9 +221,9 @@ test('an agent whose repository instructions cannot be read still gets the block
   await authority.bootstrap({ id: projectId, name: 'Bakery', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
   await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'menu', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   for (const id of [workspaceId, projectId]) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-unreadable:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-unreadable:${crypto.randomUUID()}`), async (instance, ctx) => {
       const unreadable = async (): Promise<string> => { throw new Error('Repository not found: project-bakery'); };
-      const { runtime, root, instructions } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }), unsupported, unreadable);
+      const { runtime, root, instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }), unsupported, unreadable);
       const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
       try {
         for (const conversation of [String(root.id), child]) {
@@ -232,8 +239,8 @@ test('an agent whose repository instructions cannot be read still gets the block
 
 test('only the project agent manages automations: a workspace agent is refused every method', async () => {
   const draft = { name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, action: { kind: 'messageProjectAgent', instruction: 'Audit dependencies.' } };
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-workspace:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-workspace:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx);
     try {
       const calls: Array<Record<string, JsonValue>> = [{ method: 'list' }, { method: 'test', draft }, { method: 'propose', draft, asked: 'Audit nightly', reason: 'Requested' }];
       for (const args of calls) {
@@ -244,8 +251,8 @@ test('only the project agent manages automations: a workspace agent is refused e
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   const projectId = `automations-project-${crypto.randomUUID()}`;
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-project:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`automations-project:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
     try {
       const listed = await invoke('space_automations', { method: 'list' });
       expect(listed.status, text(listed)).toBe('completed');
@@ -255,8 +262,8 @@ test('only the project agent manages automations: a workspace agent is refused e
 });
 
 test('grep runs only on an attached machine and points at code_search without one', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`grep-machine:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, services, root, invoke, text, identity, checkpoint } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`grep-machine:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, services, root, invoke, text, identity, checkpoint } = await ownerFixture(instance, ctx);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ripgrep result' }] }));
     try {
       const unattached = await invoke('grep', { pattern: 'cloud' });
@@ -275,8 +282,8 @@ test('grep runs only on an attached machine and points at code_search without on
 });
 
 test('sync resolve routes a conflicted workspace path to the repository holding it', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`resolve-route:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text, checkpoint } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`resolve-route:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text, checkpoint } = await ownerFixture(instance, ctx);
     // `vendor/lib` is a second repository with its own Artifacts repository; its checkpoint has two conflicts.
     const lib = { repoId: 'lib', path: 'vendor/lib' };
     const conflicted = RuntimeGitCheckpointSchema.parse({ ...checkpoint, worktreeCommit: 'e'.repeat(40), worktreeTree: 'f'.repeat(40), conflicts: ['HEAD', 'util.txt'] });
@@ -318,8 +325,8 @@ test('sync resolve routes a conflicted workspace path to the repository holding 
 });
 
 test('a long tool output is kept in the workspace; read and grep page and search it with no machine', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`kept-output:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, services, root, invoke, text, calls, reports, identity } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`kept-output:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, services, root, invoke, text, calls, reports, identity } = await ownerFixture(instance, ctx);
     try {
       await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
       const rows = Array.from({ length: 6000 }, (_, index) => `row ${index + 1}${index + 1 === 5555 ? ' needle' : ''}`).join('\n');
@@ -356,8 +363,8 @@ test('the project agent and a workspace read another workspace\'s kept output of
   const reference = await keep(`${projectId}-worker`, 'toolu_figma', Array.from({ length: 3000 }, (_, index) => `comment ${index + 1}${index + 1 === 2999 ? ' needle' : ''}`).join('\n'));
   const elsewhere = await keep(`${otherProjectId}-worker`, 'toolu_secret', 'another project\'s output');
   for (const workspaceId of [projectId, `${projectId}-sibling`]) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`kept-reader:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`kept-reader:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
       try {
         const read = await invoke('read', { path: reference, offset: 2998, limit: 2 });
         expect(read.status, text(read)).toBe('completed');
@@ -374,8 +381,8 @@ test('the project agent and a workspace read another workspace\'s kept output of
 });
 
 test('code_search answers from the cloud index with no machine and says how far the index trails', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`code-search:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text, checkpoint } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`code-search:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text, checkpoint } = await ownerFixture(instance, ctx);
     const SearchResult = z.object({ matches: z.array(z.string()), partial: z.boolean(), indexedCommit: z.string(), behind: z.number().nullable() });
     const search = async (args: Parameters<typeof invoke>[1]) => {
       const result = await invoke('code_search', args);
@@ -412,8 +419,8 @@ test('agent workspace creation and phase changes run in the cloud with no machin
   const project = await authority.bootstrap({ id: projectId, name: 'Agent owner', repositoryReference: null, baseBranch: 'main', createdBy: 'test' });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(project.revision, 'active'));
   await authority.putWorkspace({ id: 'owner-workspace', projectId, kind: 'worktree', name: 'Owner', branch: 'owner', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`owner-proof:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`owner-proof:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx);
     try {
       const goal = { id: 'goal', title: 'Child task', summary: 'Implement the child task', phase: 'plan', requirements: [] };
       const created = await invoke('space_workspace', { method: 'create', name: 'Agent child', branch: 'agent-child', sourceKind: 'base', sourceRef: '', phase: 'plan', goal });
@@ -425,7 +432,7 @@ test('agent workspace creation and phase changes run in the cloud with no machin
       // An agent's workspace starts free: no person asked for it (Q-H2).
       expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(value.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
       expect(await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, projectId, value.workspace.id])).getGoal({ projectId, spaceId: value.workspace.id })).toMatchObject({ title: 'Child task', revision: 1, updatedBy: expect.stringMatching(/^conversation:/u) });
-
+  
       const phased = await invoke('space_phase', { phase: 'review' });
       expect(phased.status, text(phased)).toBe('completed');
       expect((await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).toBe('review');
@@ -444,8 +451,8 @@ test('the agent\'s space_phase keeps the phase rule: it never moves past the wor
     await authority.putWorkspace({ id, projectId, kind: 'worktree', name, branch: id, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   }
   expect(await authority.setWorkspaceRelations('phase-member', { dependsOn: [], relatedTo: [], stackedOn: 'phase-parent' })).toMatchObject({ status: 'ok' });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`phase-rule:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: 'phase-member' }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`phase-rule:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: 'phase-member' }));
     try {
       const refused = await invoke('space_phase', { phase: 'review' });
       expect(refused.status).toBe('failed');
@@ -474,8 +481,8 @@ async function starterProject(projectId: string) {
 test('an agent moves the phase as the person who started its turn: a Designer\'s turn may not move into Code, an Engineer\'s may', async () => {
   const { identity, people } = await starterProject('starter-role');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     try {
       for (const [principalId, outcome] of [[people.designer, 'failed'], [people.engineer, 'completed']] as const) {
@@ -495,8 +502,8 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
 test('an automation\'s turn moves the phase as the system, after a Designer\'s turn, and so does a turn with no recorded starter', async () => {
   const { identity, people } = await starterProject('starter-system');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-system:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-system:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     try {
       // A workspace whose turns were taken before starters were recorded moves as the system.
@@ -523,8 +530,8 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
     const current = await settings.get('test');
     expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
   }
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-commits:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-commits:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
@@ -561,8 +568,8 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
 
 test('every bash dispatch reaches GitHub by its attempt, whoever holds it, only to a machine that can', async () => {
   const { identity, people } = await starterProject('starter-github');
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-github:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-github:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
@@ -595,8 +602,8 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
   const { identity, people } = await starterProject('starter-shells');
   // Only the engineer has a shell open here.
   const live = vi.spyOn(ProjectSecretsDO.prototype, 'liveShells').mockImplementation((workspaceId, principalId) => workspaceId === identity.workspaceId && principalId === people.engineer ? ['shell-engineer'] : []);
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-shells:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const attach = (capabilities: string[]) => {
@@ -635,8 +642,8 @@ test('a note a holder sent credits its writer as a co-author of the turn it star
     const current = await settings.get('test');
     expect((await settings.update('test', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: { authorName: name, authorEmail: `${principalId}@example.invalid` }, defaults: current.defaults })).status).toBe('ok');
   }
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-note:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-note:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'note-cache', machineId: 'note-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution'], updatedAt: new Date().toISOString(), online: true });
@@ -657,8 +664,8 @@ test('a note a holder sent credits its writer as a co-author of the turn it star
 
 test('a turn waiting in the queue does not lend its starter to the running turn\'s tool call', async () => {
   const { identity, people } = await starterProject('starter-queued');
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-queued:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-queued:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { inference, run } = await workspaceAdmissions(ctx, identity);
     try {
       await recordPrompt(ctx.storage, runtime, { requestId: 'turn-designer', text: 'Sketch it', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity }, () => run(String(root.id), 'turn-designer'));
@@ -682,8 +689,8 @@ test('agents write and edit their own workspace artifacts through drive:// in th
   const project = await authority.bootstrap({ id: projectId, name: 'Artifact owner', repositoryReference: null, baseBranch: 'main', createdBy: 'test' });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(project.revision, 'active'));
   await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Artifacts', branch: 'artifacts', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`artifact-proof:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`artifact-proof:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
     try {
       const url = 'drive://workspace/notes/a.md';
       const written = await invoke('write', { path: url, content: 'first draft\n', message: 'Record notes' });
@@ -695,7 +702,7 @@ test('agents write and edit their own workspace artifacts through drive:// in th
       const missed = await invoke('edit', { path: url, edits: [{ oldText: 'first', newText: 'again' }], message: 'Stale edit' });
       expect(missed.status).toBe('failed');
       expect(text(await invoke('read', { path: url }))).toBe('final draft\n');
-
+  
       // A text file far over one page reads in pages, and a ':' in its name is encoded rather than read as a selector.
       const log = 'drive://workspace/uploads/log%2010%3A30.txt';
       expect((await invoke('write', { path: log, content: Array.from({ length: 30_000 }, (_, index) => `line ${index + 1}`).join('\n'), message: 'Upload log' })).status).toBe('completed');
@@ -703,7 +710,7 @@ test('agents write and edit their own workspace artifacts through drive:// in th
       expect(first.split('\n')).toHaveLength(2_000);
       expect(first).toMatch(/line 1998\n\n\[28002 more lines; read again with offset 1999\]$/u);
       expect(text(await invoke('read', { path: log, offset: 29_999 }))).toBe('line 29999\nline 30000');
-
+  
       const base = await invoke('write', { path: 'drive://base/notes/a.md', content: 'shared', message: 'Write project notes' });
       expect(base.status).toBe('failed');
       expect(text(base)).toBe('This workspace can write drive://workspace/<path>; drive://base/ is written from the project session');
@@ -713,8 +720,8 @@ test('agents write and edit their own workspace artifacts through drive:// in th
 });
 
 test('shell, structural reads, and lifecycle runs fail without an available machine', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`preflight:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, calls } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`preflight:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, calls } = await ownerFixture(instance, ctx);
     await runtime.harness.commit(async tx => {
       (await tx.doc(WorkspaceDoc)).phase = 'code';
     }, BACKGROUND_CONTEXT);
@@ -769,8 +776,8 @@ async function attachInFreshWorkspace(args: { machine?: string; needs?: string[]
   let error: string | null = null;
   let requested: string[] = [];
   let questions: unknown[] = [];
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-attach:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const fixture = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-attach:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const fixture = await ownerFixture(instance, ctx);
     try {
       if (repositories) vi.spyOn(fixture.runtime.cloudFiles, 'repositories').mockReturnValue(repositories);
       for (const [index, item] of earlier.entries()) {
@@ -851,8 +858,8 @@ test('machines attach takes a person\'s own machine only into a workspace they h
   const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
   await index.putWorkspaceLocation(workspaceId, 'own-machine');
   const identity = RuntimeIdentitySchema.parse({ projectId: 'own-machine', workspaceId });
-  const attach = (args: { machine?: string }) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-machine:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const fixture = await ownerFixture(ctx, identity);
+  const attach = (args: { machine?: string }) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-machine:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const fixture = await ownerFixture(instance, ctx, identity);
     try {
       const result = await fixture.invoke('machines', { op: 'attach', ...args });
       return { status: result.status, text: fixture.text(result), requested: fixture.attachRequests };
@@ -872,8 +879,8 @@ test('machines attach takes a person\'s own machine only into a workspace they h
 test('a machine tool with no ready machine attaches the default one and says to retry; the conversation hears when it is ready', async () => {
   await withFleet([{ label: 'Desktop' }], 'Desktop', async ids => {
     const desktop = machineId(ids, 'Desktop');
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`first-need:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, root, calls, attachRequests } = await ownerFixture(ctx);
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`first-need:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, calls, attachRequests } = await ownerFixture(instance, ctx);
       const machine = vi.spyOn(runtime.attachments, 'execute');
       await runtime.harness.commit(async tx => {
         (await tx.doc(WorkspaceDoc)).phase = 'code';
@@ -903,8 +910,8 @@ test('a machine tool with no ready machine attaches the default one and says to 
 });
 
 test('read, write and edit of an absolute /tmp path run on the attached machine; repository paths stay in the cloud copy', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machine-tmp:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text, identity } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machine-tmp:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text, identity } = await ownerFixture(instance, ctx);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: `machine ${dispatch.tool}` }] }));
     try {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'tmp-cache', machineId: 'tmp-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['read', 'write', 'edit'], updatedAt: new Date().toISOString(), online: true });
@@ -922,8 +929,8 @@ test('read, write and edit of an absolute /tmp path run on the attached machine;
 });
 
 test('a dispatched bash saves the workspace state version and every repository\'s entry it was pinned at', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-pin:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, identity } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-pin:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, identity } = await ownerFixture(instance, ctx);
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'ran' }] }));
     try {
       const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'pin-cache', machineId: 'pin-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString(), online: true });
@@ -942,8 +949,8 @@ test('a dispatched bash saves the workspace state version and every repository\'
 });
 
 test('a process watch\'s stop tries keep no envelope a day past their deadline, while the start the watch controls the process through stays', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, services, root, identity } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-retention:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, services, root, identity } = await ownerFixture(instance, ctx);
     const instanceId = crypto.randomUUID();
     const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => {
       const args = z.object({ op: z.string() }).parse(dispatch.args);
@@ -974,7 +981,7 @@ test('a process watch\'s stop tries keep no envelope a day past their deadline, 
 });
 
 test('envelopes kept before expiry existed go once a day past their deadline, except a process\'s start', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-legacy:${crypto.randomUUID()}`), async (_instance, ctx) => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`dispatch-legacy:${crypto.randomUUID()}`), async (instance, ctx) => {
     ctx.storage.sql.exec('CREATE TABLE runtime_host_dispatch (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)');
     const keep = (attemptId: string, tool: string, args: JsonValue, deadline: number) => ctx.storage.sql.exec('INSERT INTO runtime_host_dispatch(id,dispatch) VALUES(?,?)', attemptId, JSON.stringify({ version: 1, projectId: 'owner-project', workspaceId: 'owner-workspace', machineId: 'proc-machine', attachmentId: 'proc-cache', generation: 1, conversationId: '1', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId, tool, args, deadlineAt: new Date(deadline).toISOString(), replay: 'unsafe' }));
     const old = Date.now() - 3 * 24 * 60 * 60_000;
@@ -982,7 +989,7 @@ test('envelopes kept before expiry existed go once a day past their deadline, ex
     keep('old-stop', 'proc', { op: 'stop', name: 'server', timeoutMs: 5000 }, old);
     keep('old-bash', 'bash', { command: 'pwd' }, old);
     keep('recent-bash', 'bash', { command: 'pwd' }, Date.now() - 60 * 60_000);
-    const { runtime } = await ownerFixture(ctx);
+    const { runtime } = await ownerFixture(instance, ctx);
     try {
       expect(ctx.storage.sql.exec<{ id: string }>('SELECT id FROM runtime_host_dispatch ORDER BY id').toArray().map(row => row.id)).toEqual(['old-start', 'recent-bash']);
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
@@ -990,8 +997,8 @@ test('envelopes kept before expiry existed go once a day past their deadline, ex
 });
 
 test('a process control the workspace holds no start for is refused for good, not left to be tried again', async () => {
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`process-unadmitted:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, services, root } = await ownerFixture(ctx);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`process-unadmitted:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, services, root } = await ownerFixture(instance, ctx);
     try {
       const result = await services.operations.stopProcess({ originAttemptId: 'never-started', conversationId: String(root.id), taskId: 'watch', requestId: 'process-stop:watch:0', attemptId: 'process-stop:watch:0', args: { op: 'stop', name: 'server', instanceId: crypto.randomUUID(), timeoutMs: 5000 } });
       expect(result).toMatchObject({ status: 'failed', error: { code: PROCESS_CONTROL_UNADMITTED, message: 'This workspace holds no start of process server that the watch could control it through' } });
@@ -1007,8 +1014,8 @@ test('an agent runs cloud/destroy for its own workspace; on the project\'s base 
   await authority.putWorkspace({ id: `${projectId}-worker`, projectId, kind: 'worktree', name: 'worker', branch: 'worker', phase: 'code', sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   const cases: Array<{ workspaceId: string; allowed: boolean }> = [{ workspaceId: `${projectId}-worker`, allowed: true }, { workspaceId: projectId, allowed: false }];
   for (const { workspaceId, allowed } of cases) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`destroy:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, invoke, text, identity } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`destroy:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text, identity } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
       const machine = vi.spyOn(runtime.attachments, 'execute').mockImplementation(async dispatch => ({ status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'accepted' }] }));
       try {
         const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'destroy-cache', machineId: 'destroy-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities], updatedAt: new Date().toISOString(), online: true });
@@ -1031,8 +1038,8 @@ test('environment token signs an app token for a service whose routes admit toke
   const workspaceId = `tokens-${crypto.randomUUID().slice(0, 8)}`;
   const hostname = `api--${workspaceId}--${env.TENANT_ID}-srv.gssh.dev`;
   await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(49)) });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`tokens:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`tokens:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId }));
     try {
       await expect(invoke('environment', { method: 'token', service: 'api', subject: 'agent/sim' })).rejects.toThrow('"tokens": true');
       // What a materialize run's registration leaves: the vault's key for the service and the URL admitting it.
@@ -1070,8 +1077,8 @@ test('space_workspace list and board give every workspace\'s status in one read 
   await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).link({ projectId, subject: { kind: 'pullRequest', number: 42 }, workspaceId: 'billing', source: 'person', detail: 'Ada' });
   // The account's one-time seed of status rows reads every workspace once; later reads read rows only.
   await index.projectWorkspaceStatuses(projectId);
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`board:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text, services } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`board:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text, services } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
     // No workspace object is read: the rows are the account's and the project's.
     const workspaceRead = vi.spyOn(env.SPACE_AUTHORITY, 'get');
     try {
@@ -1104,8 +1111,8 @@ test('the project agent\'s start steers a busy workspace\'s running turn unless 
   await authority.bootstrap({ id: projectId, name: 'Start project', repositoryReference: null, baseBranch: 'main', createdBy: 'test' });
   await authority.putWorkspace({ projectId, kind: 'worktree', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, id: 'billing', name: 'Billing export', branch: 'billing', phase: 'code' });
   const started = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeStartFromProject').mockResolvedValue({ accepted: true, cursor: 1, conversationId: 'root', historyFrom: 0 });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`start:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`start:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
     try {
       expect((await invoke('space_workspace', { method: 'start', workspaceId: 'billing', instruction: 'Export to the archive bucket.' })).status).toBe('completed');
       expect((await invoke('space_workspace', { method: 'start', workspaceId: 'billing', instruction: 'Then tidy the export names.', when: 'queue' })).status).toBe('completed');
@@ -1139,8 +1146,8 @@ test('a stack\'s head starts, questions and answers only its stack\'s members; a
   const asked = vi.spyOn(SpaceAuthorityDO.prototype, 'projectQuestions').mockResolvedValue([{ id: 'question:1', conversation: 'main', kind: 'ask', prompt: 'Which bucket?', choices: ['assets', 'uploads'], answerable: true, why: null }]);
   const stub = () => env.SPACE_AUTHORITY.getByName(`stack-gate:${crypto.randomUUID()}`);
   try {
-    await runInDurableObject(stub(), async (_instance, ctx) => {
-      const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: 'billing' }));
+    await runInDurableObject(stub(), async (instance, ctx) => {
+      const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: 'billing' }));
       try {
         // Its members at any depth, steered or queued; the turn each starts reports to the head.
         expect((await invoke('space_workspace', { method: 'start', workspaceId: 'invoices', instruction: 'Sync onto Ledger.' })).status).toBe('completed');
@@ -1164,10 +1171,11 @@ test('a stack\'s head starts, questions and answers only its stack\'s members; a
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
     for (const [workspaceId, refusal] of [['ledger', /^Ledger can't (start|read the questions of|answer for) Invoices: members don't instruct other workspaces\./u], ['search', /^Search index can't (start|read the questions of|answer for) Invoices: only a stack's head can instruct its members/u]] satisfies Array<[string, RegExp]>) {
-      await runInDurableObject(stub(), async (_instance, ctx) => {
-        const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+      await runInDurableObject(stub(), async (instance, ctx) => {
+        const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
         try {
-          for (const call of [{ method: 'start', workspaceId: 'invoices', instruction: 'Begin.' }, { method: 'questions', workspaceId: 'invoices' }, { method: 'answer', answers: [{ workspaceId: 'invoices', questionId: 'question:1', answer: 'uploads' }] }]) {
+          const calls: JsonValue[] = [{ method: 'start', workspaceId: 'invoices', instruction: 'Begin.' }, { method: 'questions', workspaceId: 'invoices' }, { method: 'answer', answers: [{ workspaceId: 'invoices', questionId: 'question:1', answer: 'uploads' }] }];
+          for (const call of calls) {
             const result = await invoke('space_workspace', call);
             expect(result.status).toBe('failed');
             expect(text(result)).toMatch(refusal);
@@ -1176,8 +1184,8 @@ test('a stack\'s head starts, questions and answers only its stack\'s members; a
       });
     }
     expect(started).toHaveBeenCalledTimes(2);
-    await runInDurableObject(stub(), async (_instance, ctx) => {
-      const { runtime, invoke } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+    await runInDurableObject(stub(), async (instance, ctx) => {
+      const { runtime, invoke } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
       try {
         for (const workspaceId of ['search', 'zeta', 'invoices']) expect((await invoke('space_workspace', { method: 'start', workspaceId, instruction: 'Begin.' })).status).toBe('completed');
         expect(started.mock.calls.slice(2).map(([, input]) => [input.name, input.from, input.text])).toEqual(['Search index', 'Zeta', 'Invoices'].map(name => [name, projectId, 'Instruction from the project agent:\n\nBegin.']));
@@ -1189,8 +1197,8 @@ test('a stack\'s head starts, questions and answers only its stack\'s members; a
 test('the project agent\'s board lists the project stack by stack in the sidebar\'s order; a head\'s turns read its open members in stack order with what each is stacked on, and a workspace heading no stack reads none', async () => {
   const projectId = await stackProject();
   const stub = () => env.SPACE_AUTHORITY.getByName(`stack-board:${crypto.randomUUID()}`);
-  await runInDurableObject(stub(), async (_instance, ctx) => {
-    const { runtime, invoke, text, services } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+  await runInDurableObject(stub(), async (instance, ctx) => {
+    const { runtime, invoke, text, services } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
     try {
       expect((await services.tools.projectBoard?.())?.map(row => row.name)).toEqual(['Alpha', 'Zeta', 'Billing export', 'Ledger', 'Invoices', 'Search index', 'Old ledger']);
       expect(text(await invoke('space_workspace', { method: 'board' })).split('\n').slice(1).map(line => line.replace(/ \(.*$/u, ''))).toEqual(['- Alpha', '- Zeta', '- Billing export', '- Ledger', '- Invoices', '- Search index']);
@@ -1198,8 +1206,8 @@ test('the project agent\'s board lists the project stack by stack in the sidebar
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
   for (const [workspaceId, members] of [['billing', [['Ledger', 'Billing export'], ['Invoices', 'Ledger']]], ['alpha', [['Zeta', 'Alpha']]], ['ledger', null], ['search', null]] satisfies Array<[string, string[][] | null]>) {
-    await runInDurableObject(stub(), async (_instance, ctx) => {
-      const { runtime, services } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    await runInDurableObject(stub(), async (instance, ctx) => {
+      const { runtime, services } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
       try {
         const rows = await services.tools.stackBoard?.();
         expect(rows === null || rows === undefined ? rows : rows.map(row => [row.name, row.stack?.on]), workspaceId).toEqual(members);
@@ -1210,8 +1218,8 @@ test('the project agent\'s board lists the project stack by stack in the sidebar
   // Unstacked, Ledger heads Invoices, and Billing export no stack.
   expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).setWorkspaceRelations('ledger', { dependsOn: [], relatedTo: [], stackedOn: null })).toMatchObject({ status: 'ok' });
   for (const [workspaceId, members] of [['ledger', [['Invoices', 'Ledger']]], ['billing', null]] satisfies Array<[string, string[][] | null]>) {
-    await runInDurableObject(stub(), async (_instance, ctx) => {
-      const { runtime, services } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    await runInDurableObject(stub(), async (instance, ctx) => {
+      const { runtime, services } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
       try {
         const rows = await services.tools.stackBoard?.();
         expect(rows === null || rows === undefined ? rows : rows.map(row => [row.name, row.stack?.on]), workspaceId).toEqual(members);
@@ -1245,8 +1253,8 @@ test('an agent reads a drive file as the drive held it at a time, and before the
     vi.setSystemTime(start + 120_000);
     await drive.write('drive://workspace/plan.md', { bytes: new TextEncoder().encode('plan two') });
   } finally { vi.useRealTimers(); }
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`drive-history:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`drive-history:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
     try {
       expect(text(await invoke('read', { path: 'drive://workspace/plan.md', asOf: at(90_000) }))).toBe(`The drive as of ${at(90_000)}: generation 1, committed ${at(60_000)}.\nplan one`);
       expect(text(await invoke('read', { path: 'drive://workspace/plan.md', asOf: at(150_000) }))).toBe(`The drive as of ${at(150_000)}: generation 2, committed ${at(120_000)}.\nplan two`);
@@ -1268,8 +1276,8 @@ test('an agent\'s drive write is read as of the time the write returned on the w
   });
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`drive-clock:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`drive-clock:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
       try {
         const written = JSON.parse(text(await invoke('write', { path: 'drive://workspace/plan.md', content: 'plan one' })));
         const returned = new Date().toISOString();
@@ -1295,8 +1303,8 @@ test('an agent\'s chatter_post lands under its workspace; a hand-off is returned
     if (answer instanceof Error) throw answer;
     return { answers: { handoff: { bool: answer } }, model: 'fixture', usage: null, fallback: null };
   };
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.workspaceId}`), async (_instance, ctx) => {
-    const { invoke, text } = await ownerFixture(ctx, identity, decide);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.workspaceId}`), async (instance, ctx) => {
+    const { invoke, text } = await ownerFixture(instance, ctx, identity, decide);
     expect(text(await invoke('chatter_post', { topic: 'bun test hang', kind: 'workaround', text: 'A longer timeout gets past it.' }))).toContain('posted under bun test hang (1 post)');
     expect(text(await invoke('chatter_post', { kind: 'tooling', tool: 'Bash tool', reference: `history://${identity.workspaceId}/main#3`, text: 'bun test hangs on the watcher' }))).toContain('opened issue bun test hangs on the watcher · bash');
     expect(text(await invoke('chatter_post', { kind: 'tooling', tool: 'shell', reference: `history://${identity.workspaceId}/main#9`, text: 'bun test hangs on the watcher' }))).toContain('joined issue bun test hangs on the watcher · bash (2 posts, 1 workspace)');
@@ -1345,18 +1353,18 @@ test('the project agent\'s reply links a workspace it started (one outside the p
     expect(await runDurableObjectAlarm(object)).toBe(true);
   } finally { vi.useRealTimers(); }
   const decide = async (): Promise<ProfileDecision> => ({ answers: { handoff: { bool: 0.1 } }, model: 'fixture', usage: null, fallback: null });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }), decide);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }), decide);
     try {
       const read = z.object({ topics: z.array(z.object({ topic: z.string(), sameAs: z.string().nullable() })), note: z.string() }).parse(JSON.parse(text(await invoke('chatter_read', {}))));
       expect(read.topics).toEqual(expect.arrayContaining([{ topic: 'bun test watcher hang', sameAs: 'bun test hangs · bash' }, { topic: 'bun test hangs · bash', sameAs: null }]));
       expect(read.topics).toHaveLength(2);
       expect(read.note).toContain('sameAs is the sameness check\'s suggestion');
-
+  
       expect(text(await invoke('chatter_topic', { topic: 'bun test watcher hang', action: 'merge', into: 'bun test hangs · bash' }))).toBe('merged bun test watcher hang into bun test hangs · bash (2 posts)');
       expect(text(await invoke('chatter_topic', { topic: 'bun test hangs · bash', action: 'resolve', fixedIn: '4f2a9c1' }))).toContain('resolved issue bun test hangs · bash (fixed in 4f2a9c1)');
       expect(text(await invoke('chatter_topic', { topic: 'bun test hangs · bash', action: 'file' }))).toContain('marked issue bun test hangs · bash for filing with GitSpace; filing it is a person\'s action');
-
+  
       expect(text(await invoke('chatter_post', { topic: 'bun test hangs · bash', kind: 'status', text: 'Started Parser on a fix for the watcher.', workspace: 'parser' }))).toContain('linked workspace Parser');
       const nowhere = await invoke('chatter_post', { topic: 'bun test hangs · bash', kind: 'status', text: 'Started a fix.', workspace: 'nowhere' });
       expect(nowhere.status).toBe('failed');
@@ -1374,8 +1382,8 @@ test('the project agent\'s reply links a workspace it started (one outside the p
   expect(events.flatMap(event => event.type === 'topic' ? [[event.author.kind, event.change.kind]] : [])).toEqual([['workspace', 'state'], ['project', 'merge'], ['project', 'state'], ['project', 'marked']]);
   expect(topics.find(topic => topic.key === 'bun test hangs bash')).toMatchObject({ state: 'resolved', fixedIn: '4f2a9c1', marked: { by: 'Chatter project' }, posts: 4 });
 
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${parserId}`), async (_instance, ctx) => {
-    const { runtime, invoke, text } = await ownerFixture(ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: parserId }), decide);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${parserId}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: parserId }), decide);
     try {
       const acted = await invoke('chatter_topic', { topic: 'bun test hangs · bash', action: 'dismiss' });
       expect(acted.status).toBe('failed');
@@ -1407,15 +1415,15 @@ test('ghost_ask reaches a ghost of a session in its project, on the conversation
     asked.push(request);
     return request.open === null && fades ? { status: 'faded' } : answer(request);
   });
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.workspaceId}`), async (_instance, ctx) => {
-    const { runtime, root, invoke, text } = await ownerFixture(ctx, identity);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.workspaceId}`), async (instance, ctx) => {
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const ghostId = (result: RuntimeToolResult) => z.object({ ghostId: z.string() }).parse(JSON.parse(text(result))).ghostId;
     try {
       const outside = await invoke('ghost_ask', { workspaceId: 'another-project-workspace', question: 'What did it decide?' });
       expect(outside.status).toBe('failed');
       expect(text(outside)).toBe('Workspace another-project-workspace is outside this project');
       expect(asked).toEqual([]);
-
+  
       const asker = { projectId, workspaceId: identity.workspaceId, conversationId: String(root.id) };
       const billing = await invoke('ghost_ask', { workspaceId: `${projectId}-billing`, question: 'Why the archive bucket?' });
       expect(billing.status).toBe('completed');
@@ -1426,13 +1434,13 @@ test('ghost_ask reaches a ghost of a session in its project, on the conversation
         { ghostId: ghostId(own), asker, question: 'What did my compaction leave out?', open: { workspaceId: identity.workspaceId, workspace: 'Parser', conversationId: String(root.id), until: null, archived: false, profileId: 'conversation-profile' } },
         { ghostId: expect.any(String), asker, question: 'What does the project agent plan?', open: { workspaceId: projectId, workspace: 'Ghost project', conversationId: null, until: null, archived: false, profileId: 'conversation-profile' } },
       ]);
-
+  
       const capped = await invoke('ghost_ask', { workspaceId: `${projectId}-billing`, question: 'One more?' });
       expect(capped.status).toBe('failed');
       expect(text(capped)).toContain('already has 3 live ghosts');
       expect(asked).toHaveLength(3);
       expect((await invoke('ghost_ask', { ghostId: ghostId(billing), workspaceId: `${projectId}-billing`, question: 'And then?' })).status).toBe('failed');
-
+  
       const faded = await invoke('ghost_ask', { ghostId: ghostId(billing), question: 'And then?' });
       expect(asked.at(-1)).toEqual({ ghostId: ghostId(billing), asker, question: 'And then?', open: null });
       expect(text(faded)).toBe('That ghost has faded; ask without ghostId to start a new one.');

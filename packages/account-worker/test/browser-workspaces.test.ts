@@ -6,6 +6,7 @@ import { browserBase64, signRuntimeAccountBrowserAuthorization, signRuntimeAccou
 import { browserSignedText } from '../src/browser-upload.js';
 import type { UserRelayDO } from '../src/index.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 const MessageSchema = z.object({ id: z.number().optional(), operation: z.string().optional() }).catchall(z.unknown());
@@ -29,7 +30,7 @@ async function project(name: string, workspaces: string[], archived: string[] = 
   const projectId = crypto.randomUUID(), authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
   const summary = await authority.setProjectLifecycle((await authority.bootstrap({ id: projectId, name, repositoryReference: null, baseBranch: 'main', createdBy: 'user' })).revision, 'active');
   await index.put(summary);
-  const definitions = [];
+  const definitions: CloudWorkspaceDefinition[] = [];
   for (const [n, workspace] of [...workspaces, ...archived].entries()) {
     const definition = await authority.putWorkspace({ id: crypto.randomUUID(), projectId, kind: 'worktree', name: workspace, branch: `branch-${n}`, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
     const lifecycle: 'archived' | 'active' = archived.includes(workspace) ? 'archived' : 'active';
@@ -102,7 +103,7 @@ test('your Chrome’s popup lists the account’s active workspaces: those of pr
   const shop = await project('Shop', ['Checkout', 'Returns'], ['Old sale']);
   const tone = await project('ToneTempo', ['Coach subscriptions', 'Challenges and streaks']);
   const core = await project('Acme core', ['Workflow schedules']);
-  const ours = new Set([shop.projectId, tone.projectId, core.projectId]);
+  const ours = new Set<string>([shop.projectId, tone.projectId, core.projectId]);
   await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (relay: UserRelayDO) => {
     const root = await keys();
     const browser = await chrome(relay, root, '192.0.2.71', { addTab: true }, () => ({ url: 'https://news.example/', title: 'News' }));

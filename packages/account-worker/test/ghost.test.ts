@@ -322,8 +322,8 @@ describe('a ghost of one session', () => {
 
     await answer('Read everything.');
     expect(contexts).toHaveLength(GHOST_MAX_ROUNDS + 2);
-    const refusals = contexts.at(-1)!.messages.filter(message => message.role === 'toolResult' && message.isError);
-    expect(refusals.map(message => message.toolCallId)).toEqual(['late-1']);
+    const refusals = contexts.at(-1)!.messages.flatMap(message => message.role === 'toolResult' && message.isError ? [message.toolCallId] : []);
+    expect(refusals).toEqual(['late-1']);
     // Every tool call in the history has its result, so the next question is a valid request.
     expect(await answer('And then?')).toMatchObject({ type: 'answer' });
     const sent = contexts.at(-1)!.messages;

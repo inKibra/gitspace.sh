@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createMcpHandler, Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import { connectMcp, mcpServerIdentity } from '../src/mcp-client.js';
+
+const JsonRpcMethodSchema = z.object({ method: z.unknown() });
 
 /** A server with one `echo` tool, as the person's MCP server would be. */
 function echoServer(name: string) {
@@ -24,7 +27,7 @@ describe('GitSpace\'s MCP client against people\'s servers', () => {
     const methods: string[] = [];
     const { client } = await connectMcp({ type: 'http', url: 'https://legacy.test/mcp', timeout: 5_000, fetch: async (input, init) => {
       const request = new Request(input, init);
-      if (request.method === 'POST') methods.push(String((await request.clone().json()).method));
+      if (request.method === 'POST') methods.push(String(JsonRpcMethodSchema.parse(await request.clone().json()).method));
       return legacyOnly(request);
     } });
     try {
@@ -42,7 +45,7 @@ describe('GitSpace\'s MCP client against people\'s servers', () => {
     const methods: string[] = [];
     const { client } = await connectMcp({ type: 'http', url: 'https://modern.test/mcp', timeout: 5_000, fetch: async (input, init) => {
       const request = new Request(input, init);
-      if (request.method === 'POST') methods.push(String((await request.clone().json()).method));
+      if (request.method === 'POST') methods.push(String(JsonRpcMethodSchema.parse(await request.clone().json()).method));
       return handler.fetch(request);
     } });
     try {

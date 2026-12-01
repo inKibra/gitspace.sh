@@ -76,7 +76,9 @@ type BrowserEnvironment = {
     // Browser powers and Everything (`browser-powers.ts`), kept by the relay per approval and per workspace.
     & { browserRelayPowers(projectId: string, workspaceId: string): Promise<ChromePowers[]>; browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean): Promise<BrowserEverything | null> } };
 };
-type BrowserRuntime = Pick<WorkspaceRuntime, 'harness' | 'browserConversation' | 'browserEvent'> & { attachments: Pick<WorkspaceRuntime['attachments'], 'list' | 'execute'> };
+/** What the browser authority uses of the workspace runtime: open takeover questions, whether a conversation is the
+ * main agent's, browser events and machine attachments. */
+type BrowserRuntime = Pick<WorkspaceRuntime, 'browserEvent'> & { harness: Pick<WorkspaceRuntime['harness'], 'snapshot'>; browserConversation(conversationId: string): Promise<{ root: boolean }>; attachments: Pick<WorkspaceRuntime['attachments'], 'list' | 'execute'> };
 /** What a workspace's agents may do beyond its sites on one Chrome its project approved (`browser-powers.ts`):
  * `supported` while its extension enforces powers. */
 type ChromePowers = { pairingId: string; name: string; powers: BrowserPower[]; supported: boolean; everything: BrowserEverything | null };

@@ -70,7 +70,7 @@ import { serveGhost } from './ghost.js';
 import { mintUploadLink, serveUploadLink } from './upload-link.js';
 import { UPLOAD_LINK_PATH } from '@gitspace/protocol/rpc-contract';
 import { workspaceDrive } from './workspace-drive.js';
-import { RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeIdentitySchema, RuntimeProjectBrowserPreferencesSchema, type RuntimeProjectBrowserPreferences, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserTrust } from '@gitspace/protocol-runtime';
+import { RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeIdentitySchema, RuntimeProjectBrowserPreferencesSchema, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserTrust } from '@gitspace/protocol-runtime';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, platformStorageControl } from './storage-quarantine.js';
 export {
@@ -454,7 +454,7 @@ export class UserRelayDO extends BudgetedDurableObject {
   browserRelayStatus() { return this.browserRelay.status(); }
   browserRelayPlacement(projectId: string, pairingId?: string) { return this.browserRelay.placement(projectId, pairingId); }
   browserRelayProjectSettings(projectId: string) { return this.browserRelay.projectSettings(projectId); }
-  browserRelaySetProjectSettings(projectId: string, expectedRevision: number, preferences: RuntimeProjectBrowserPreferences) { return this.browserRelay.setProjectSettings(projectId, expectedRevision, preferences); }
+  browserRelaySetProjectSettings(projectId: string, expectedRevision: number, preferences: z.input<typeof RuntimeProjectBrowserPreferencesSchema>) { return this.browserRelay.setProjectSettings(projectId, expectedRevision, preferences); }
   /** Browser powers (`browser-powers.ts`): what a workspace's agents may do beyond its sites on each approved Chrome,
    * and Everything for the workspace on one Chrome, allowed for an hour or ended. */
   browserRelayPowers(projectId: string, workspaceId: string) { return this.browserRelay.powers(projectId, workspaceId); }

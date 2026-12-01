@@ -9,6 +9,7 @@ import { CredentialVaultDO } from '../src/application.js';
 import { createCloudRuntimeMcp, type McpHost } from '../src/runtime-mcp.js';
 import { MCP_HOST_FEATURE } from '@gitspace/protocol/deployment';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeProjectIdSchema, RuntimeWorkspaceIdSchema } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { ActingPerson } from '../src/acting-person.js';
@@ -47,7 +48,7 @@ async function connect(projectId: string, owner: string, label: string, url = UR
 /** A workspace with the team's Orchard connection granted to it, and the team's connections. */
 async function granted() {
   serveTools();
-  const projectId = crypto.randomUUID(), workspaceId = crypto.randomUUID();
+  const projectId = RuntimeProjectIdSchema.parse(crypto.randomUUID()), workspaceId = RuntimeWorkspaceIdSchema.parse(crypto.randomUUID());
   const vaultKey = credentialProtocolBase64.encode(new Uint8Array(32).fill(5));
   await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey });
   await env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, vaultKey });
@@ -229,7 +230,7 @@ test('while its machine is offline a pinned server stays listed, unavailable wit
 });
 
 test('a hosted call is claimed once, and only by the machine it was sent to', async () => {
-  const call: Omit<RuntimeMcpHostCall, 'holders'> = { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId: 'riverbend-ledger', args: { connectionId: 'ledger', name: 'pick', arguments: {} } };
+  const call: Omit<RuntimeMcpHostCall, 'holders'> = { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId: RuntimeWorkspaceIdSchema.parse('riverbend-ledger'), args: { connectionId: 'ledger', name: 'pick', arguments: {} } };
   const claims = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:claims-${crypto.randomUUID()}`), (_instance, state) => {
     state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_mcp_host_calls (call_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, call TEXT NOT NULL)');
     state.storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', 'call-1', 'ledger-cloud-2', JSON.stringify(call));

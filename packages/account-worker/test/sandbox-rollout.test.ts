@@ -1,87 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
-import { controlFleetMachine } from '../src/application.js';
-import { CLOUD_IMAGE_OPERATION_DEADLINE_MS, type FleetCatalogDO, type FleetMachineDefinition } from '../src/fleet-catalog.js';
-import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
+import type { FleetCatalogDO } from '../src/fleet-catalog.js';
 
 const originalImage = `docker.io/example/original@sha256:${'a'.repeat(64)}`;
 const selectedImage = `ghcr.io/tenant/independent-base@sha256:${'b'.repeat(64)}`;
-const sandbox: FleetMachineDefinition = { id: 'sandbox-a', label: 'A', state: 'online', rpcEndpoint: '/__sandbox/a/rpc', kind: 'sandbox', provider: 'cloudflare-sandbox', notes: 'Keep these notes', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null };
-
-async function fixture() {
-  const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
-  await catalog.putMachine(sandbox);
-  await catalog.putMachine({ ...sandbox, id: 'sandbox-b', label: 'B' });
-  const projectAuthority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:project-a`);
-  const project = await projectAuthority.bootstrap({ id: 'project-a', name: 'A', repositoryReference: null, baseBranch: 'main', createdBy: sandbox.id });
-  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await projectAuthority.setProjectLifecycle(project.revision, 'active'));
-  await projectAuthority.putWorkspace({ id: 'space-a', projectId: 'project-a', kind: 'worktree', name: 'A', branch: 'work', phase: 'code', sourceKind: 'branch', sourceRef: 'work', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-  const authority = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:space-a`);
-  const identity = { projectId: 'project-a', spaceId: 'space-a', machineId: sandbox.id };
-  await authority.bootstrap(identity);
-  const resource = { image: originalImage, operationId: null as string | null, prepared: false, runtimeStarted: true };
-  const faults = { stage: false, checkpoint: false, checkpointBeforeSave: false, lostSwitchResponse: false, restore: false, confirm: false, discardReceipt: false };
-  const calls: string[] = [];
-  network.use(http.post(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/provider/compute/*`, async ({ request }) => {
-    const authority = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:space-a`);
-    const path = new URL(request.url).pathname.split('/provider/compute')[1]!;
-    calls.push(path);
-    if (path === '/v1/images/prepare') {
-      const { image } = await request.json() as { image: string };
-      return faults.stage
-        ? HttpResponse.json({ status: 'error', error: { code: 'IMAGE_PULL_REJECTED', message: 'Registry denied pull' } }, { status: 409 })
-        : HttpResponse.json({ status: 'ok', value: { image, deploymentId: 'tenant-image-deployment' } });
-    }
-    if (path === '/v1/sandboxes/sandbox-a/image/status') return HttpResponse.json({ status: 'ok', value: faults.confirm && !resource.prepared && resource.image === selectedImage ? { ...resource, operationId: null } : resource });
-    if (path === '/v1/sandboxes/sandbox-a/prepare-replacement') {
-      if (faults.checkpointBeforeSave) return HttpResponse.json({ error: 'Candidate control runtime cannot checkpoint' }, { status: 503 });
-      resource.prepared = true;
-      const placement = await authority.get();
-      if (placement?.state === 'open') {
-        const closing = await authority.beginClose({ ...identity, expectedGeneration: placement.generation });
-        if (closing.status === 'error') throw new Error(closing.failure.message);
-        const closed = await authority.commitClosed({ ...identity, expectedGeneration: placement.generation, revision: closing.value.revision, ...await persistPortableCheckpoint(identity.projectId, identity.spaceId, closing.value.revision), resumeOnMachineRestart: true });
-        if (closed.status === 'error') throw new Error(closed.failure.message);
-      }
-      return faults.checkpoint ? HttpResponse.json({ error: 'Writer flush failed after checkpoint' }, { status: 503 }) : HttpResponse.json({ prepared: true });
-    }
-    if (path === '/v1/sandboxes/sandbox-a/image') {
-      const body = await request.json() as { image: string; operationId: string };
-      resource.image = body.image;
-      resource.operationId = body.operationId;
-      resource.runtimeStarted = false;
-      return faults.lostSwitchResponse ? HttpResponse.json({ status: 'error', error: { code: 'TIMEOUT', message: 'Switch response lost' } }, { status: 504 }) : HttpResponse.json({ status: 'ok', value: resource });
-    }
-    if (path === '/v1/sandboxes/sandbox-a/image/discard') {
-      const body = await request.json() as { operationId: string; recoveryOperationId: string };
-      expect(body.operationId).toBe(resource.operationId);
-      resource.prepared = true;
-      return HttpResponse.json({ status: 'ok', value: { ...body, machineId: sandbox.id, stopped: true, recoveryOperationId: faults.discardReceipt ? crypto.randomUUID() : body.recoveryOperationId } });
-    }
-    if (path === '/v1/sandboxes/sandbox-a/resume' || path === '/v1/sandboxes/sandbox-a/cancel-replacement') {
-      resource.runtimeStarted = true;
-      const operation = (await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).cloudImage(sandbox.id))?.operation;
-      if (!operation?.resumeSpaceIds.includes('space-a')) return HttpResponse.json({ status: 'error', error: 'Workspace admission remains closed' }, { status: 503 });
-      if (!faults.restore) {
-        const placement = await authority.get();
-        if (placement?.state === 'closed') {
-          const opening = await authority.beginOpen({ ...identity, expectedGeneration: placement.generation, resumeOnMachineRestart: true });
-          if (opening.status === 'error') throw new Error(opening.failure.message);
-          await authority.commitOpen({ ...identity, expectedGeneration: placement.generation, revision: opening.value.revision });
-        }
-      }
-      resource.prepared = false;
-      return path.endsWith('/cancel-replacement') ? HttpResponse.json({ prepared: false }) : HttpResponse.json({ status: 'ok', value: sandbox });
-    }
-    if (path === '/v1/sandboxes/sandbox-a/status') return HttpResponse.json({ status: 'ok', value: sandbox });
-    throw new Error(`Unexpected provider mutation ${path}`);
-  }));
-  const operationId = crypto.randomUUID();
-  const input = { userId: env.ACCOUNT_ID, machineId: sandbox.id, operationId, selection: { kind: 'custom' as const, image: selectedImage } };
-  return { catalog, authority, resource, faults, calls, input };
-}
 
 it('pins the tenant default and preserves it when a new image cannot be pulled', async () => {
   await runInDurableObject(env.FLEET_CATALOG.getByName(env.ACCOUNT_ID), async (catalog: FleetCatalogDO) => {

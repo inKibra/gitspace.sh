@@ -96,7 +96,7 @@ describe('SpaceContextDO', () => {
     const retried = await inside('inspector-domain', (context) => context.endJournalPhase({
       ...identity, phaseRunId: 'phase-run-a', entryId: 'journal-end-retry', outcome: 'Retried after a lost response.', decisions: [], surprises: [], createdBy: 'agent-a', repository: { generation: 8, headCommit: movedHead }, revert: null,
     }, null));
-    expect(retried.entryId).toBe(ended.entryId);
+    expect(retried.id).toBe(ended.id);
     expect((await inside('inspector-domain', (context) => context.listJournal(identity))).map((entry) => entry.kind)).toEqual(['phase-start', 'phase-end']);
   });
 

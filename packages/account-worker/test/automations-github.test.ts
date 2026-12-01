@@ -20,6 +20,8 @@ const API = 'https://api.github.com';
 const WEBHOOK_SECRET = 'webhook-secret-from-github';
 const REPOSITORY = { full_name: 'inKibra/pantry', html_url: 'https://github.com/inKibra/pantry' };
 const commit = (digit: string) => digit.repeat(40);
+/** The person who saves the automations these tests create. */
+const brad = { principalId: 'p-brad', name: 'Brad' };
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -175,7 +177,7 @@ describe('automations on GitHub events', () => {
     const { projectId, searchId, authority, automations, send, work, runs, submitted } = await installed(['bradleat', 'dana']);
     // Installing the App added the default automations.
     await vi.waitFor(async () => expect((await automations.list(projectId)).automations.filter(automation => automation.isDefault).map(automation => automation.name)).toEqual(DEFAULT_NAMES));
-    automationValue(await automations.create({ projectId, draft: reviewPullRequests }));
+    automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
 
     await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'fix-pantry' }) });
     await work();
@@ -209,9 +211,9 @@ describe('automations on GitHub events', () => {
 
   it('starts a Plan workspace when gitspace:plan is added to an issue', async () => {
     const { projectId, authority, automations, send, work, runs, submitted } = await installed(['bradleat']);
-    automationValue(await automations.create({ projectId, draft: startFromLabels }));
+    automationValue(await automations.create({ projectId, draft: startFromLabels, by: brad }));
     // A second automation starting work on the same delivery finds the subject's workspace already starting.
-    automationValue(await automations.create({ projectId, draft: { name: 'Triage labeled issues', enabled: true, trigger: { kind: 'github', events: [{ event: 'issues', actions: ['labeled'] }] }, conditions: [], action: { kind: 'startWorkspace', mode: 'code', instruction: 'Triage it.' } } }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Triage labeled issues', enabled: true, trigger: { kind: 'github', events: [{ event: 'issues', actions: ['labeled'] }] }, conditions: [], action: { kind: 'startWorkspace', mode: 'code', instruction: 'Triage it.' } }, by: brad }));
     await send('issues', { action: 'labeled', sender: { login: 'bradleat' }, label: { name: 'gitspace:plan' }, issue: { number: 7, title: 'Pantry search is slow', html_url: 'https://github.com/inKibra/pantry/issues/7', body: 'Searching takes seconds.', user: { login: 'outside-dev' }, labels: [{ name: 'gitspace:plan' }] } });
     await work();
     const [triage, run] = await runs();
@@ -236,8 +238,8 @@ describe('automations on GitHub events', () => {
     if (withReviewer.status !== 'ok') throw new Error('The profile did not take the reviewer role');
     const review = (role: string): AutomationDraftInput => ({ ...reviewPullRequests, action: { kind: 'startWorkspace', mode: 'review', role, instruction: 'Review {{pull_request.html_url}}.' } });
 
-    expect(await automations.create({ projectId, draft: review('critic') })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.role', message: 'critic is not a model role of this project\'s inference profile; it offers default, deep, fast, taste, reviewer' } });
-    automationValue(await automations.create({ projectId, draft: review('reviewer') }));
+    expect(await automations.create({ projectId, draft: review('critic'), by: brad })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.role', message: 'critic is not a model role of this project\'s inference profile; it offers default, deep, fast, taste, reviewer' } });
+    automationValue(await automations.create({ projectId, draft: review('reviewer'), by: brad }));
     expect((await automations.list(projectId)).modelRoles).toEqual(['default', 'deep', 'fast', 'taste', 'reviewer']);
 
     await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'fix-pantry' }) });
@@ -300,7 +302,7 @@ describe('automations on GitHub events', () => {
     await vi.waitFor(async () => expect((await automations.list(projectId)).automations).toHaveLength(DEFAULT_NAMES.length));
     // A Member's login, saved by them: agents post as any person of the account.
     expect(await env.GITHUB_APP.getByName(env.ACCOUNT_ID).setPerson('member-jules', '@jules')).toEqual({ login: 'jules', source: 'settings', tokens: [], appName: expect.any(String) });
-    automationValue(await automations.create({ projectId, draft: { name: 'Comments to search', enabled: true, trigger: { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Read it.' } } }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Comments to search', enabled: true, trigger: { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Read it.' } }, by: brad }));
     await send('pull_request', { action: 'opened', sender: { login: 'jules' }, pull_request: pull(14, { author: 'jules', head: 'feature/search' }) });
 
     // An agent's thread reply posted with gh as the person: its empty review and its comment.
@@ -409,7 +411,7 @@ describe('automations on GitHub events', () => {
     expect(automationValue(await test(ready))).toMatchObject({ results: [{ result: 'Would start workspace review-pr-15 in Review with model role Default, linked to PR #15', runs: true }], instruction: 'Review https://github.com/inKibra/pantry/pull/15 against main.' });
     expect(await runs()).toEqual([]);
 
-    const saved = automationValue(await automations.create({ projectId, draft: reviewPullRequests }));
+    const saved = automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
     const run = automationValue(await automations.runOnEvent({ projectId, automationId: saved.id, deliveryId: ready, requestedBy: 'Brad' }));
     expect(run).toMatchObject({ outcome: null, subject: { number: 15 } });
     expect(run.timeline.slice(0, 4).map(entry => entry.label)).toEqual([expect.stringMatching(/^Run it by Brad on a delivery received /u), '@bradleat has write access', 'Conditions passed', 'Queued']);
@@ -419,7 +421,7 @@ describe('automations on GitHub events', () => {
   it('reopens a closed linked workspace before sending to it, and keeps a person\'s link over one found by branch', async () => {
     const { projectId, searchId, authority, automations, send, work, runs, submitted } = await installed(['bradleat', 'dana']);
     await vi.waitFor(async () => expect((await automations.list(projectId)).automations).toHaveLength(DEFAULT_NAMES.length));
-    automationValue(await automations.create({ projectId, draft: reviewPullRequests }));
+    automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
     await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'fix-pantry' }) });
     await work();
     const [review] = await runs();
@@ -593,9 +595,9 @@ describe('automations on GitHub events', () => {
     await vi.waitFor(async () => expect(await defaultsOf(projectId)).toEqual(DEFAULT_NAMES));
     const named = async (name: string) => (await automations.list(projectId)).automations.find(entry => entry.name === name);
     const closed = await named('Merged or closed');
-    automationValue(await automations.update({ projectId, automationId: closed?.id ?? '', draft: { name: 'Merged or closed', enabled: true, trigger: closed?.trigger ?? { kind: 'manual' }, conditions: closed?.conditions ?? [], action: { kind: 'sendToLinked', wake: false, orProjectAgent: false, instruction: 'Close the workspace too.' } } }));
+    automationValue(await automations.update({ projectId, automationId: closed?.id ?? '', draft: { name: 'Merged or closed', enabled: true, trigger: closed?.trigger ?? { kind: 'manual' }, conditions: [...(closed?.conditions ?? [])], action: { kind: 'sendToLinked', wake: false, orProjectAgent: false, instruction: 'Close the workspace too.' } }, by: brad }));
     // As the defaults were at revision 2: review feedback left out bots and comments, and bots had their own default.
-    automationValue(await automations.create({ projectId, draft: { name: 'Bot review feedback to its workspace', enabled: true, trigger: { kind: 'github', events: [{ event: 'pull_request_review', actions: ['submitted'] }] }, conditions: [{ kind: 'people', mode: 'none', values: [] }], action: { kind: 'sendToLinked', wake: true, orProjectAgent: false, instruction: 'Read the bots.' } } }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Bot review feedback to its workspace', enabled: true, trigger: { kind: 'github', events: [{ event: 'pull_request_review', actions: ['submitted'] }] }, conditions: [{ kind: 'people', mode: 'none', values: [] }], action: { kind: 'sendToLinked', wake: true, orProjectAgent: false, instruction: 'Read the bots.' } }, by: brad }));
     await runInDurableObject(automations, (_instance, state) => {
       state.storage.sql.exec("UPDATE automations SET default_key='bot-review-feedback' WHERE name='Bot review feedback to its workspace'");
       state.storage.sql.exec("UPDATE automations SET trigger_json=?, conditions_json=? WHERE default_key='review-feedback'",
@@ -637,7 +639,7 @@ describe('automations on GitHub events', () => {
     ]));
     await work();
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: searchId, text: expect.stringContaining('Empty queries throw.') })));
-    const text = submitted.mock.calls.map(([input]) => input.text).join('\n');
+    const text = submitted.mock.calls.map(submittedText).join('\n');
     expect(text).toContain('Codex: the cache never expires.');
     expect(text).not.toContain('Fixed in 9bd59bf.');
     expect(text).not.toContain('Still seeing this on 2.1.');
@@ -652,8 +654,8 @@ describe('automations on GitHub events', () => {
     });
     const trigger: AutomationDraftInput['trigger'] = { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] };
     const action: AutomationDraftInput['action'] = { kind: 'messageProjectAgent', instruction: 'Read {{comment.html_url}}.' };
-    automationValue(await automations.create({ projectId, draft: { name: 'Not GitHub Actions', enabled: true, trigger, conditions: [{ kind: 'bots', mode: 'noneOf', values: ['github-actions[bot]'] }], action } }));
-    automationValue(await automations.create({ projectId, draft: { name: 'Only CodeRabbit', enabled: true, trigger, conditions: [{ kind: 'bots', mode: 'oneOf', values: ['coderabbitai[bot]'] }], action } }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Not GitHub Actions', enabled: true, trigger, conditions: [{ kind: 'bots', mode: 'noneOf', values: ['github-actions[bot]'] }], action }, by: brad }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Only CodeRabbit', enabled: true, trigger, conditions: [{ kind: 'bots', mode: 'oneOf', values: ['coderabbitai[bot]'] }], action }, by: brad }));
     await send('issue_comment', comment(1, 'github-actions[bot]'));
     await send('issue_comment', comment(2, 'coderabbitai[bot]'));
     await send('issue_comment', comment(3, 'dana'));
@@ -693,7 +695,7 @@ describe('automations on GitHub events', () => {
 
   it('refuses conditions the trigger does not offer and a start without a mode outside a label trigger', async () => {
     const { projectId, automations } = await installed([]);
-    const refused = (change: Partial<AutomationDraftInput>) => automations.create({ projectId, draft: { ...reviewPullRequests, ...change } });
+    const refused = (change: Partial<AutomationDraftInput>) => automations.create({ projectId, draft: { ...reviewPullRequests, ...change }, by: brad });
     expect(await refused({ conditions: [{ kind: 'conclusion', values: ['failure'] }] })).toMatchObject({ status: 'error', failure: { field: 'conditions' } });
     expect(await refused({ action: { kind: 'startWorkspace', mode: null, instruction: 'Review it.' } })).toMatchObject({ status: 'error', failure: { field: 'action.mode' } });
     expect(await refused({ trigger: { kind: 'github', events: [{ event: 'pull_request', actions: ['opened'] }, { event: 'issues', actions: ['opened'] }] } })).toMatchObject({ status: 'error', failure: { field: 'conditions' } });
@@ -768,7 +770,7 @@ describe('a pull request\'s batch settles before it is delivered', () => {
       name: 'Checks and comments', enabled: true, conditions: [],
       trigger: { kind: 'github', events: [{ event: 'check_suite', actions: ['completed'] }, { event: 'issue_comment', actions: ['created'] }] },
       action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Look at PR #14.' },
-    } }));
+    }, by: brad }));
     const [before, after] = [commit('a'), commit('b')];
     const onGitHub = pullRequest14(before);
     onGitHub.suites = [suite('GitHub Actions', 'in_progress', null, 2)];
@@ -796,7 +798,7 @@ describe('a pull request\'s batch settles before it is delivered', () => {
     expect(fresh).toMatchObject({ state: 'queued', events: [{ event: 'check_suite.completed' }] });
 
     await work();
-    await vi.waitFor(() => expect(submitted.mock.calls.filter(([input]) => input.workspaceId === searchId && input.text.includes('Look at PR #14.'))).toHaveLength(2));
+    await vi.waitFor(() => expect(submitted.mock.calls.map(([input]) => z.object({ workspaceId: z.string(), text: z.string() }).parse(input)).filter(input => input.workspaceId === searchId && input.text.includes('Look at PR #14.'))).toHaveLength(2));
     expect(messageOf(submitted, kept?.id)?.events.map(event => [event.kind, event.text])).toEqual([['comment', 'Please rename it.']]);
     expect(messageOf(submitted, fresh?.id)?.events.map(event => [event.kind, event.text])).toEqual([['event', 'GitHub Actions: failure']]);
   });
@@ -891,7 +893,7 @@ describe('watch automations', () => {
     automationValue(await automations.create({ projectId, draft: {
       name: 'Releases', enabled: true, trigger: { kind: 'watch', repository: 'inKibra/pantry', on: 'release', every: 'hourly' },
       conditions: [{ kind: 'prerelease', prerelease: false }], action: { kind: 'messageWorkspace', workspaceId: searchId, instruction: 'Upgrade to {{release.tag}}.' },
-    } }));
+    }, by: brad }));
     const watched = async () => (await runs()).filter(run => run.automationName === 'Releases');
     // The first check records what was already published.
     await vi.waitFor(async () => { await work(); expect(checks).toBe(1); });
@@ -922,12 +924,12 @@ describe('watch automations', () => {
     const { projectId, automations, work, runs } = await installed(['bradleat']);
     let checks = 0;
     network.use(http.get(`${API}/repos/earendil-works/pi/releases`, () => { checks += 1; return HttpResponse.json([]); }));
-    automationValue(await automations.create({ projectId, draft: reviewPullRequests }));
-    automationValue(await automations.create({ projectId, draft: { name: 'Every push', enabled: true, trigger: { kind: 'github', events: [{ event: 'push', actions: [] }] }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Pushed {{ref}}.' } } }));
+    automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Every push', enabled: true, trigger: { kind: 'github', events: [{ event: 'push', actions: [] }] }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Pushed {{ref}}.' } }, by: brad }));
     automationValue(await automations.create({ projectId, draft: {
       name: 'Pi releases', enabled: true, trigger: { kind: 'watch', repository: 'earendil-works/pi', on: 'release', every: 'daily' },
       conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Pi {{release.tag}} is out.' },
-    } }));
+    }, by: brad }));
     await vi.waitFor(async () => { await work(); expect(checks).toBe(1); });
     const deliver = async (event: string, payload: Record<string, unknown>) => {
       const body = JSON.stringify({ ...payload, repository: { full_name: 'earendil-works/pi', html_url: 'https://github.com/earendil-works/pi' }, installation: { id: 91 } });
@@ -951,7 +953,7 @@ describe('watch automations', () => {
     automationValue(await automations.create({ projectId, draft: {
       name: 'Upstream releases', enabled: true, trigger: { kind: 'watch', repository: null, on: 'release', every: 'daily' },
       conditions: [{ kind: 'tag', mode: 'oneOf', values: ['v*'] }], action: { kind: 'messageProjectAgent', instruction: 'Merge {{release.tag}} of {{repository.full_name}}.' },
-    } }));
+    }, by: brad }));
     await vi.waitFor(async () => { await work(); expect(upstreamChecks).toBe(1); });
     const body = JSON.stringify({ action: 'published', sender: { login: 'maintainer' }, release: release('upstream-org/pantry', 'v2.0.0'), repository: { full_name: 'upstream-org/pantry', html_url: 'https://github.com/upstream-org/pantry' }, installation: { id: 91 } });
     expect((await SELF.fetch(`${env.ACCOUNT_URL}/github/webhook`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-event': 'release', 'x-github-delivery': crypto.randomUUID(), 'x-hub-signature-256': await signature(body) } })).status).toBe(202);

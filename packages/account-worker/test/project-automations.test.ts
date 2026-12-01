@@ -10,6 +10,8 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /** A UTC midnight days ahead: the alarms these tests set never come due on the real clock, so only the tests run them. */
 const midnight = Math.ceil(Date.now() / DAY) * DAY + 3 * DAY;
+/** The person who saves the automations these tests create. */
+const brad = { principalId: 'p-brad', name: 'Brad' };
 
 /** A project with one active workspace, as the account knows it; `repositoryReference` names its GitHub remote. */
 async function project(repositoryReference: string | null = null) {
@@ -43,7 +45,7 @@ describe('ProjectAutomationsDO', () => {
   it('runs a schedule at its next UTC time and messages its workspace', async () => {
     const submit = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, workspaceId, automations, alarm } = await project();
-    const created = automationValue(await automations.create({ projectId, draft: { name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Audit dependencies as of {{scheduled_for}}.' }, enabled: true } }));
+    const created = automationValue(await automations.create({ projectId, draft: { name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Audit dependencies as of {{scheduled_for}}.' }, enabled: true }, by: brad }));
     const six = midnight + 6 * HOUR;
     expect(created.nextRunAt?.getTime()).toBe(six);
     expect(await alarm()).toBe(six);
@@ -74,7 +76,7 @@ describe('ProjectAutomationsDO', () => {
     // The agent changes it after a person looked at revision 1: approving what they saw is refused.
     const changed = automationValue(await automations.propose({ projectId, automationId: proposed.id, draft: { ...draft, action: { kind: 'messageProjectAgent', instruction: 'Check in, briefly.' } }, ...asked }));
     expect(changed.revision).toBe(2);
-    expect(await automations.approve({ projectId, automationId: proposed.id, revision: 1 })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'revision' } });
+    expect(await automations.approve({ projectId, automationId: proposed.id, revision: 1, by: brad })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'revision' } });
     expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: false, proposal: { conversationId: 'conversation-1' } }]);
 
     const approved = automationValue(await automations.approve({ projectId, automationId: proposed.id, revision: 2, by: { principalId: 'p-maya', name: 'Maya' } }));
@@ -89,7 +91,7 @@ describe('ProjectAutomationsDO', () => {
     const { projectId, automations, alarm } = await project();
     const runIds: string[] = [];
     for (const name of ['One', 'Two', 'Three']) {
-      const automation = automationValue(await automations.create({ projectId, draft: manual(name) }));
+      const automation = automationValue(await automations.create({ projectId, draft: manual(name), by: brad }));
       runIds.push(automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' })).id);
     }
     expect(await runDurableObjectAlarm(automations)).toBe(true);
@@ -108,7 +110,7 @@ describe('ProjectAutomationsDO', () => {
     vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, automations } = await project();
     expect(await automations.updateSettings({ projectId, settings: { concurrency: 2, dailyRunCap: 1, trusted: [] } })).toEqual({ concurrency: 2, dailyRunCap: 1, trusted: [] });
-    const automation = automationValue(await automations.create({ projectId, draft: manual('Triage') }));
+    const automation = automationValue(await automations.create({ projectId, draft: manual('Triage'), by: brad }));
     const first = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
     await runDurableObjectAlarm(automations);
     await automations.runTurnChanged({ projectId, workspaceId: projectId, requestId: `automation:${first.id}`, state: 'ended', outcome: 'finished', text: 'Triaged.' });
@@ -120,7 +122,7 @@ describe('ProjectAutomationsDO', () => {
   it('ends a run when its workspace reports the turn ended, and sets no alarm while the agent works', async () => {
     const submit = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, workspaceId, automations, alarm } = await project();
-    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Summary', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Summarize what {{requested_by}} needs.' }, enabled: true } }));
+    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Summary', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Summarize what {{requested_by}} needs.' }, enabled: true }, by: brad }));
     const run = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
     expect(run.state).toBe('queued');
     await runDurableObjectAlarm(automations);
@@ -143,9 +145,9 @@ describe('ProjectAutomationsDO', () => {
   it('queues a message after the agent\'s running turn when its action says queue; one stored without `when` steers', async () => {
     const submit = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, workspaceId, automations } = await project();
-    const queued = automationValue(await automations.create({ projectId, draft: { name: 'Queued', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'After the current work.', when: 'queue' }, enabled: true } }));
+    const queued = automationValue(await automations.create({ projectId, draft: { name: 'Queued', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'After the current work.', when: 'queue' }, enabled: true }, by: brad }));
     expect(queued.action).toEqual({ kind: 'messageWorkspace', workspaceId, instruction: 'After the current work.', when: 'queue' });
-    const stored = automationValue(await automations.create({ projectId, draft: manual('Stored before when') }));
+    const stored = automationValue(await automations.create({ projectId, draft: manual('Stored before when'), by: brad }));
     // As an automation saved before `when` existed holds its action.
     await runInDurableObject(automations, (_instance, state) => {
       state.storage.sql.exec('UPDATE automations SET action_json=? WHERE id=?', JSON.stringify({ kind: 'messageProjectAgent', instruction: 'Check the project.' }), stored.id);
@@ -163,7 +165,7 @@ describe('ProjectAutomationsDO', () => {
   it('records a dismissed run as cancelled when the workspace reports the withdrawal before the cancel returns', async () => {
     vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, workspaceId, automations } = await project();
-    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Failed checks', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Fix the checks.' }, enabled: true } }));
+    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Failed checks', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Fix the checks.' }, enabled: true }, by: brad }));
     const run = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
     await runDurableObjectAlarm(automations);
     // The withdrawal's own turn report reaches the run first, as it does live; then the cancel's receipt returns. The
@@ -177,7 +179,7 @@ describe('ProjectAutomationsDO', () => {
 
   it('refuses an instruction naming a field its trigger lacks, an invalid UTC schedule and a workspace outside the project', async () => {
     const { projectId, automations } = await project();
-    const refused = (draft: AutomationDraftInput) => automations.create({ projectId, draft });
+    const refused = (draft: AutomationDraftInput) => automations.create({ projectId, draft, by: brad });
     expect(await refused(manual('Pull requests', 'Review {{pull_request.html_url}}'))).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.instruction' } });
     expect(await refused({ name: 'Nightly', trigger: { kind: 'schedule', cron: '0 6 * * *' }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Asked by {{requested_by}}' }, enabled: true })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.instruction' } });
     for (const cron of ['61 * * * *', '0 0 30 2 *', 'every 5m']) {
@@ -193,7 +195,7 @@ describe('ProjectAutomationsDO', () => {
     const legacy: Array<[mode: string, values: string[]]> = [
       ['oneOf', ['dana', 'sam']], ['oneOf', ['coderabbitai[bot]']], ['noneOf', ['*[bot]']], ['oneOf', ['*[bot]']], ['noneOf', ['dana', 'github-actions[bot]']],
     ];
-    for (const [index] of legacy.entries()) automationValue(await automations.create({ projectId, draft: manual(`Legacy ${index}`) }));
+    for (const [index] of legacy.entries()) automationValue(await automations.create({ projectId, draft: manual(`Legacy ${index}`), by: brad }));
     await runInDurableObject(automations, (_instance, state) => {
       for (const [index, [mode, values]] of legacy.entries()) {
         state.storage.sql.exec('UPDATE automations SET trigger_json=?, conditions_json=? WHERE name=?', JSON.stringify({ kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }),
@@ -227,7 +229,7 @@ describe('ProjectAutomationsDO', () => {
     const submit = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, workspaceId, automations, alarm } = await project('https://github.com/acme/widgets.git');
     await automations.updateSettings({ projectId, settings: { concurrency: 2, dailyRunCap: 50, trusted: ['dana'] } });
-    automationValue(await automations.create({ projectId, draft: { name: 'Comments to release', enabled: true, trigger: { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Answer them.' } } }));
+    automationValue(await automations.create({ projectId, draft: { name: 'Comments to release', enabled: true, trigger: { kind: 'github', events: [{ event: 'issue_comment', actions: ['created'] }] }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Answer them.' } }, by: brad }));
     const comment = async (body: string) => {
       const event = automationEvent({ event: 'issue_comment', deliveryId: crypto.randomUUID(), slug: null, receivedAt: Date.now(), payload: {
         action: 'created', sender: { login: 'dana' }, repository: { full_name: 'acme/widgets', html_url: 'https://github.com/acme/widgets' },
@@ -277,7 +279,7 @@ describe('ProjectAutomationsDO', () => {
     it('runs in every phase without phases, skips a workspace in a phase it does not name, and records the workspace\'s phase on its runs', async () => {
       const { projectId, workspaceId, automations } = await project();
       const run = async (draft: AutomationDraftInput) => {
-        const automation = automationValue(await automations.create({ projectId, draft }));
+        const automation = automationValue(await automations.create({ projectId, draft, by: brad }));
         return automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
       };
       expect(await run(toWorkspace('Any phase', workspaceId))).toMatchObject({ state: 'queued', workspaceId, phase: 'code', skipReason: null, outcome: null, checks: [] });
@@ -286,13 +288,13 @@ describe('ProjectAutomationsDO', () => {
       expect(await run(toWorkspace('Review only', workspaceId, ['review']))).toMatchObject({ state: 'queued', workspaceId, phase: 'review', outcome: null });
       // The project agent has no phase, so phases do not limit a run to it.
       expect(await run({ ...manual('Project check'), phases: ['ship'] })).toMatchObject({ state: 'queued', workspaceId: projectId, phase: null });
-      expect(await automations.create({ projectId, draft: toWorkspace('Twice', workspaceId, ['code', 'code']) })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'phases' } });
+      expect(await automations.create({ projectId, draft: toWorkspace('Twice', workspaceId, ['code', 'code']), by: brad })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'phases' } });
     });
 
     it('lets a person\'s exception for one workspace and phase decide over the automation\'s phases until it is removed, and deletes exceptions with the automation', async () => {
       const { projectId, workspaceId, automations } = await project();
-      const codeOnly = automationValue(await automations.create({ projectId, draft: toWorkspace('Code only', workspaceId, ['code']) }));
-      const planOnly = automationValue(await automations.create({ projectId, draft: toWorkspace('Plan only', workspaceId, ['plan']) }));
+      const codeOnly = automationValue(await automations.create({ projectId, draft: toWorkspace('Code only', workspaceId, ['code']), by: brad }));
+      const planOnly = automationValue(await automations.create({ projectId, draft: toWorkspace('Plan only', workspaceId, ['plan']), by: brad }));
       const set = async (automationId: string, phase: AutomationMode, enabled: boolean | null) => automationValue(await automations.setException({ projectId, automationId, workspaceId, phase, enabled, by: 'device-1' }));
       /** One run now; a queued one is cancelled so the automation can run again. */
       const run = async (automationId: string) => {
@@ -331,7 +333,7 @@ describe('ProjectAutomationsDO', () => {
       await automations.runTurnChanged({ projectId, workspaceId, requestId: `automation:${run.id}`, state: 'ended', outcome, text });
       return run.id;
     };
-    const open = async () => (await vault.openAttention()).filter(row => row.projectId === projectId);
+    const open = async () => (await vault.openAttention()).filter(row => row.kind === 'automation' && row.projectId === projectId);
     const failed = (runId: string, text: string, count: number) => [expect.objectContaining({
       kind: 'automation', subjectKey: `automation:${projectId}:${automation.id}`, count, audience: { staff: true, leadsOf: projectId, principals: [theo.principalId] },
       automation: { automationId: automation.id, name: 'Nightly triage', runId, outcome: `Failed: ${text}`, enabledBy: theo.principalId },

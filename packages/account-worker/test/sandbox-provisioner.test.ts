@@ -297,7 +297,7 @@ it('refuses account administration, machine provisioning and fleet power to mach
   const accountState = async () => ({
     settings: await settings.get('test'),
     devices: await f.vault.listDeviceGrants(),
-    secrets: await secrets.listAccount(),
+    secrets: await secrets.listAccount((await env.USER_PROJECTS.getByName(f.userId).projectRoles()).map((role) => role.roleId)),
     inference: await f.vault.ensureInference(),
     connections: await connections.list(f.userId, 'team'),
     machines: await f.catalog.listMachines(),

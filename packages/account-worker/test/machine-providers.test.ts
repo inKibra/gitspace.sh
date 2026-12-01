@@ -4,8 +4,6 @@ import { controlFleetMachine } from '../src/application.js';
 import { PhysicalMachineProvider } from '../src/machine-providers.js';
 import { http } from 'msw';
 import { network } from './network.js';
-import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
-import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 
 function mockProvider(fetch: (request: Pick<Request, 'url'>) => Promise<Response>) {
   network.use(http.all(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/provider/compute/*`, ({ request }) => fetch(request)));
@@ -22,20 +20,6 @@ describe('machine provider lifecycle contract', () => {
     await expect(provider.destroy(physical)).rejects.toThrow(/must be unenrolled/u);
   });
 });
-
-async function openSpaceMachine(desiredState: 'online' | 'offline' = 'online') {
-  const userId = env.ACCOUNT_ID;
-  const catalog = env.FLEET_CATALOG.getByName(userId);
-  await catalog.putMachine({ ...sandbox, desiredState });
-  const projectAuthority = env.PROJECT_AUTHORITY.getByName(`${userId}:project-a`);
-  const project = await projectAuthority.bootstrap({ id: 'project-a', name: 'Project A', repositoryReference: null, baseBranch: 'main', createdBy: sandbox.id });
-  await env.USER_PROJECTS.getByName(userId).put(await projectAuthority.setProjectLifecycle(project.revision, 'active'));
-  await projectAuthority.putWorkspace({ id: 'project-a', projectId: 'project-a', kind: 'base', name: 'Project A', branch: 'main', phase: null, sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-  const authority = env.SPACE_AUTHORITY.getByName(`${userId}:project-a`);
-  const identity = { projectId: 'project-a', spaceId: 'project-a', machineId: sandbox.id };
-  await authority.bootstrap(identity);
-  return { userId, catalog, authority, identity };
-}
 
 it('does not acknowledge resume from a stale online catalog entry', async () => {
   const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);

@@ -9,7 +9,7 @@ import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const machineSigningPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 71);
-const hex = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+const hex = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
 
 async function account() {
   const userId = env.ACCOUNT_ID;
@@ -61,7 +61,7 @@ async function uploaded(userId: string, sha: string) {
 }
 
 /** The upstream asset `<os>-<tool>`: one byte, different for each. */
-function asset(name: string): Uint8Array {
+function asset(name: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.of([...name].reduce((sum, character) => sum + character.charCodeAt(0), 0) % 256);
 }
 

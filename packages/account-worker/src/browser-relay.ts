@@ -3,7 +3,7 @@ import { browserPairingCode, browserUnbase64, RuntimeBrowserTrustSchema, Runtime
 // Comments (`browser-comments.ts`): your Chrome's in-page comment tool, and threads changed in a workspace.
 import { BROWSER_COMMENT_CROP_BYTES, RuntimeBrowserCommentChromeRequestSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
 import { COMMENT_CROPS, type CommentScope } from './browser-comments.js';
-import { BROWSER_EXTENSION_PROTOCOL, browserExtensionUpdateRequired, RuntimeBrowserCaptureNameSchema, RuntimeBrowserCaptureTracksSchema, RuntimeBrowserExtensionSchema, RuntimeBrowserGroupReportSchema, RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeBrowserPlatformSchema, RuntimeProjectBrowserPreferencesSchema, RuntimeProjectBrowserSettingsSchema, RuntimeAccountBrowserGroupRowSchema, type RuntimeBrowserGroupReport, type RuntimeBrowserPlatform, type RuntimeBrowsersDocumentGroup, type RuntimeProjectBrowserPreferences } from '@gitspace/protocol-runtime';
+import { BROWSER_EXTENSION_PROTOCOL, browserExtensionUpdateRequired, RuntimeBrowserCaptureNameSchema, RuntimeBrowserCaptureTracksSchema, RuntimeBrowserExtensionSchema, RuntimeBrowserGroupReportSchema, RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeBrowserPlatformSchema, RuntimeProjectBrowserPreferencesSchema, RuntimeProjectBrowserSettingsSchema, RuntimeAccountBrowserGroupRowSchema, type RuntimeBrowserGroupReport, type RuntimeBrowserPlatform, type RuntimeBrowsersDocumentGroup } from '@gitspace/protocol-runtime';
 import { browserOriginMatches } from '@gitspace/protocol-environment';
 import { AccountBrowserRuntime, type AccountBrowserTransport } from './browser-runtime.js';
 import type { BrowserChannel } from './browser-cdp.js';
@@ -413,7 +413,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       return { pairingId: pairing.pairingId, generation: pairing.generation, name: name(pairing), note: pairing.note ?? '', connected: !!this.connection(pairing.pairingId), approved: !!approval, takeover: this.connection(pairing.pairingId)?.takeover === true, powers: approval?.powers ?? [], powersSupported: this.connection(pairing.pairingId)?.powers === true, secureInput: this.connection(pairing.pairingId)?.secureInput === true };
     }) });
   }
-  async setProjectSettings(projectId: string, expectedRevision: number, value: RuntimeProjectBrowserPreferences) {
+  /** `value` is parsed here: an approval without `powers` gives none. */
+  async setProjectSettings(projectId: string, expectedRevision: number, value: z.input<typeof RuntimeProjectBrowserPreferencesSchema>) {
     const preferences = RuntimeProjectBrowserPreferencesSchema.parse(value);
     const ended: string[] = [];
     // Notes this write drops from the project's approvals are on their Chromes first.

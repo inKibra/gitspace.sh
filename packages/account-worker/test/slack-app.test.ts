@@ -22,7 +22,7 @@ interface SlackSeen { exchanges: string[]; posts: Array<{ channel: string; text:
  * #ledger-dev and #kitchen-merges as a member and #lobby without being in it. */
 function slackApi(postStatus = 200): SlackSeen {
   const seen: SlackSeen = { exchanges: [], posts: [], attempts: 0, revoked: [] };
-  const bearer = (request: Request) => request.headers.get('authorization') === `Bearer ${BOT_TOKEN}`;
+  const bearer = `Bearer ${BOT_TOKEN}`;
   network.use(
     http.post(`${API}/oauth.v2.access`, async ({ request }) => {
       if (request.headers.get('authorization') !== `Basic ${btoa(`${CREDENTIALS.clientId}:${CREDENTIALS.clientSecret}`)}`) return HttpResponse.json({ ok: false, error: 'invalid_client' });
@@ -32,7 +32,7 @@ function slackApi(postStatus = 200): SlackSeen {
       return HttpResponse.json({ ok: true, access_token: BOT_TOKEN, token_type: 'bot', app_id: 'A0CRUMB', team: { id: 'T0CRUMB', name: 'Crumb & Co' } });
     }),
     http.post(`${API}/conversations.list`, ({ request }) => {
-      if (!bearer(request)) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
+      if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
       return HttpResponse.json({ ok: true, channels: [
         { id: 'C0KITCHEN', name: 'kitchen-dev', is_member: true },
         { id: 'C0LEDGER', name: 'ledger-dev', is_member: true },
@@ -43,7 +43,7 @@ function slackApi(postStatus = 200): SlackSeen {
     http.post(`${API}/chat.postMessage`, async ({ request }) => {
       seen.attempts += 1;
       if (postStatus !== 200) return new HttpResponse('Slack is down', { status: postStatus });
-      if (!bearer(request)) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
+      if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
       const form = await request.formData();
       seen.posts.push({ channel: String(form.get('channel')), text: String(form.get('text')) });
       return HttpResponse.json({ ok: true });

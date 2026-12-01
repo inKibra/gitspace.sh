@@ -10,6 +10,7 @@ import { EMPTY_ENVIRONMENT_SNAPSHOT } from '@gitspace/protocol/environment-revis
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { WorkspaceDoc } from '@gitspace/runtime-core';
 import { createRuntimeServices } from '../src/runtime-services.js';
+import type { WorkspaceEnvironment } from '../src/space-environment.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 const REPOSITORY_TEXT = '# Riverbend repository\nRun the tests with bun.';
@@ -33,20 +34,22 @@ async function project(options: { repositories?: ProjectRepository[]; workspaceR
 }
 
 /** A workspace runtime on these services, whose model answers with the queued tool calls and records every request. */
-async function fixture(ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, loadInstructions: () => Promise<string> = async () => REPOSITORY_TEXT) {
+async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, loadInstructions: () => Promise<string> = async () => REPOSITORY_TEXT) {
   const files = new Map([['hello.txt', 'hello\n']]);
   const blob = new Blob(['hello\n']);
   const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/checkpoints', headCommit: 'a'.repeat(40), branch: 'main', indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'c'.repeat(40), indexTree: 'd'.repeat(40), worktreeTree: 'e'.repeat(40) });
   const code: WorkspaceRuntimeOptions['code'] = {
     async readFile(_repository, _commit, path) { const value = files.get(path); return value === undefined ? null : new Blob([value]); },
     async listSnapshotPaths() { return [...files.keys()]; },
+    // The fixture's only tree is its checkpoint's: nothing changes between it and itself.
+    async changedSnapshotPaths(_repository, before, after) { return before === after ? [] : unsupported(); },
     reader: () => ({ readTree: async oid => oid === 'e'.repeat(40) ? [{ name: 'hello.txt', type: 'blob', mode: '100644', hash: 'f'.repeat(40) }] : null, readBlob: async oid => oid === 'f'.repeat(40) ? blob : null, close: async () => {} }),
     mergeSnapshot: unsupported,
     async writeSnapshot() { return Result.ok(checkpoint); },
   };
   let runtime: WorkspaceRuntime | undefined;
   const runtimeIdentity = RuntimeIdentitySchema.parse(identity);
-  const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, requestAttachment: unsupported, documentMarkdown: async () => null });
+  const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, requestAttachment: unsupported, documentMarkdown: async () => null });
   const calls: ToolCall[] = [];
   /** Each model request's system prompt and messages, as sent. */
   const requests: string[] = [];
@@ -63,7 +66,7 @@ async function fixture(ctx: DurableObjectState, identity: { projectId: string; w
     return events;
   };
   models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream, streamSimple: stream });
-  runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity: runtimeIdentity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+  runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity: runtimeIdentity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
   await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
   const root = await runtime.harness.root(BACKGROUND_CONTEXT);
   const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
@@ -80,8 +83,8 @@ test('the project agent, a workspace agent and their subagents read the current 
   const { projectId, workspaceId, save } = await project();
   await save(FIRST);
   for (const id of [workspaceId, projectId]) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-order:${crypto.randomUUID()}`), async (_instance, ctx) => {
-      const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId: id });
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-order:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId: id });
       try {
         for (const conversation of [String(root.id), child]) {
           const carried = await instructions(conversation);
@@ -98,8 +101,8 @@ test('the project agent, a workspace agent and their subagents read the current 
 
 test('a project with no saved revision gives its agents only the repository\'s instructions, as before', async () => {
   const { projectId, workspaceId } = await project();
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-none:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-none:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId });
     try {
       // A subagent's section opens with the repository's text, unlabelled.
       expect((await instructions(child)).startsWith(`${REPOSITORY_TEXT}\n\n`)).toBe(true);
@@ -114,8 +117,8 @@ test('a project with no saved revision gives its agents only the repository\'s i
 test('a revision saved during a turn reaches the next turn; the running turn keeps the one it started on', async () => {
   const { projectId, workspaceId, save } = await project();
   await save(FIRST);
-  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-turn:${crypto.randomUUID()}`), async (_instance, ctx) => {
-    const { runtime, calls, requests, before, turn } = await fixture(ctx, { projectId, workspaceId });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-turn:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, calls, requests, before, turn } = await fixture(instance, ctx, { projectId, workspaceId });
     try {
       // The Lead saves revision 2 while the turn's first request is answered; the turn then asks the model again.
       calls.push({ type: 'toolCall', id: 'read-hello', name: 'read', arguments: { path: 'hello.txt' } });
@@ -142,9 +145,9 @@ test('a workspace of subfolder repositories reads Instructions from the revision
   const { projectId, workspaceId, save } = await project({ repositories, workspaceRepositories: [{ repoId: 'origin', path: 'menu' }, { repoId: 'ledger', path: 'ledger' }] });
   await save(FIRST);
   for (const id of [workspaceId, projectId]) {
-    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-layout:${crypto.randomUUID()}`), async (_instance, ctx) => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-layout:${crypto.randomUUID()}`), async (instance, ctx) => {
       // No repository is at the workspace's root: its instructions are never read.
-      const { runtime, root, child, instructions } = await fixture(ctx, { projectId, workspaceId: id }, unsupported);
+      const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId: id }, unsupported);
       try {
         for (const conversation of [String(root.id), child]) {
           const carried = await instructions(conversation);

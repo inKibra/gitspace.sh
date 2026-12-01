@@ -30,7 +30,7 @@ async function sessionFixture(runtime: Pick<SessionControlServices, 'admitInfere
     if (!conversation) throw new Error('Conversation missing');
     await conversation.configure({ model }, BACKGROUND_CONTEXT);
   };
-  const lifecycle = createConversationLifecycle({ harness, storage, configureModel, admitInference: runtime.admitInference });
+  const lifecycle = createConversationLifecycle({ harness, storage, configureModel, admitInference: runtime.admitInference, report: error => { throw error; } });
   const unavailable = async (): Promise<never> => { throw new Error('Unused history operation'); };
   const controls = createSessionControls({
     harness, storage, root, lifecycle, configureModel, admitInference: runtime.admitInference, ...runtime.session,

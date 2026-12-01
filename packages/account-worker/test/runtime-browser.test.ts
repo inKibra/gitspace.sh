@@ -82,7 +82,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     } } });
   const relay = {
     async browserRelayPlacement(projectId: string, pairingId?: string) { if (projectId !== identity.projectId || !state.projectApproved) throw new Error('Chrome is not approved for this project'); knownPairings.set(pairing.pairingId, { ...pairing }); const selected = knownPairings.get(pairingId ?? pairing.pairingId); if (!selected) throw new Error('Unknown Chrome'); return selected; },
-    async browserRelayProjectSettings(projectId: string) { return { projectId, revision: 1, defaultPairingId: pairing.pairingId, browsers: [...[...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId, generation }) => ({ pairingId, generation, approved: state.projectApproved, connected: !offlinePairings.has(pairingId), name: 'Work Chrome', note: 'Production account' })), ...state.unapproved] }; },
+    async browserRelayProjectSettings(projectId: string) { return { projectId, revision: 1, defaultPairingId: pairing.pairingId, browsers: [...[...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId, generation }) => ({ pairingId, generation, approved: state.projectApproved, connected: !offlinePairings.has(pairingId), name: 'Work Chrome', note: 'Production account', takeover: false, powers: [], powersSupported: false, secureInput: false })), ...state.unapproved] }; },
     /** The approval's powers and Everything for this workspace on each approved Chrome (`browser-powers.ts`). */
     async browserRelayPowers(projectId: string) { return state.projectApproved && projectId === identity.projectId ? [...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId }) => ({ pairingId, name: 'Work Chrome', powers: state.powers, supported: state.powersSupported, everything: state.everything })) : []; },
     async browserRelayEverything(_projectId: string, _workspaceId: string, _pairingId: string, on: boolean) { state.everything = on ? { expiresAt: new Date(Date.now() + BROWSER_EVERYTHING_MS).toISOString() } : null; return state.everything; },
@@ -122,7 +122,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     sessions.push({ name, authorization });
     const text = authorization.body.command.type === 'manage' ? JSON.stringify(RuntimeBrowserStatusSchema.parse({ groups: [], records: [] })) : '{"ok":true,"value":1}';
     return { status: 'completed', requestId: authorization.body.scope.requestId, attemptId: authorization.body.scope.attemptId, content: [{ type: 'text', text }] };
-  }, async captureStart(): Promise<never> { throw new Error('This fixture records no cloud captures'); }, async captureStop(): Promise<never> { throw new Error('This fixture records no cloud captures'); } }) };
+  }, async captureStart(): Promise<never> { throw new Error('This fixture records no cloud captures'); }, async captureStop(): Promise<never> { throw new Error('This fixture records no cloud captures'); }, async secureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); } }) };
   /** The workspace's drive, in memory, and the files on the machine its moves read. */
   const files = new Map<string, Uint8Array>(), machineFiles = new Map<string, Uint8Array>();
   const moved: Array<{ machineId: string; machinePath: string; path: string; mediaType: string }> = [];
@@ -134,7 +134,9 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   };
   /** Repository files in the cloud working copy, by path, and the commit holding each (`skillCommit`). */
   const skills = new Map<string, string>();
-  const env = { ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'account-relay', RELAY: { getByName: () => relayObject ?? relay }, BROWSER_SESSION, ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: async (body: RuntimeBrowserAuthorityCertificateBody) => signRuntimeBrowserAuthorityCertificate(body, signingRoot.privateKey) }) }, FLEET_CATALOG: { getByName: () => ({ getMachine: async (id: string) => machines.get(id) ?? null }) } };
+  /** What the relay keeps that these tests never reach: secure input and capture share links. */
+  const relayElse = { async browserRelaySecureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); }, async browserCaptureShares(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareCreate(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareRevoke(): Promise<never> { throw new Error('This fixture keeps no capture shares'); } };
+  const env = { ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'account-relay', RELAY: { getByName: () => ({ ...relayElse, ...(relayObject ?? relay) }) }, BROWSER_SESSION, ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: async (body: RuntimeBrowserAuthorityCertificateBody) => signRuntimeBrowserAuthorityCertificate(body, signingRoot.privateKey) }) }, FLEET_CATALOG: { getByName: () => ({ getMachine: async (id: string) => machines.get(id) ?? null }) } };
   /** The workspace's running services at their workspace URLs. */
   const services: WorkspaceServiceUrl[] = [];
   /** The people whose comments the fixture names, by principal. */
@@ -147,6 +149,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
+  async secret(): Promise<never> { throw new Error('This fixture keeps no secrets'); },
   comments: { personName: async principalId => names[principalId] ?? '', announce: written => announceComment({ live: () => {}, event: event => runtime.browserEvent(event), relay: async thread => { relayed.push(thread); } }, written) } });
   const input = { tool: 'browser', args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', source: 'relay', url: 'https://example.com/' }), conversationId: String(root.id), taskId: 'task', requestId: 'request', attemptId: 'attempt', replay: 'unsafe' as const };
   return { authority, input, state, dispatches, sessions, attachments, machines, machineAnswers, attachment, pairing, knownPairings, forgottenPairings, offlinePairings, storage, drive, files, machineFiles, moved, shares, shareCalls, controlCalls, closedCloudTabs, cloudHeld, browserEvents, relayed, runtime, services, skills };
@@ -406,7 +409,7 @@ test('subagent headless discovery never exposes private Chrome names or notes', 
 test('chromes lists the project’s Chromes for the agent without touching a browser; a subagent learns relay is main-agent-only', async () => {
   const f = await fixture(); await f.authority.prepare(f.input);
   const home = crypto.randomUUID();
-  f.state.unapproved = [{ pairingId: home, generation: 1, name: 'Home', note: '', connected: false, approved: false }];
+  f.state.unapproved = [{ pairingId: home, generation: 1, name: 'Home', note: '', connected: false, approved: false, takeover: false, powers: [], powersSupported: false, secureInput: false }];
   const chromes = { ...f.input, args: RuntimeBrowserToolArgumentsSchema.parse({ action: 'chromes' }), requestId: 'chromes', attemptId: 'chromes' };
   expect((await f.authority.execute(chromes)).content).toEqual([{ type: 'text', text: `Chromes paired with this account:\n- "Work Chrome" pairingId=${f.pairing.pairingId}: online, approved, default. Note: Production account\n- "Home" pairingId=${home}: offline, not approved\nsource:"relay" uses the default Chrome unless you pass an approved pairingId. Only an approved, online Chrome takes calls; an offline one is never replaced by another.` }]);
   f.state.root = false;
@@ -465,7 +468,7 @@ test('the Browser tab sees the approved sites and their commit, the cloud browse
   const relay = await f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'tabs', source: 'relay' }) });
   const cloud = await f.authority.prepare({ ...f.input, args: RuntimeBrowserArgumentsSchema.parse({ action: 'open', source: 'headless' }), requestId: 'cloud', attemptId: 'cloud' });
   const home = crypto.randomUUID();
-  f.state.unapproved = [{ pairingId: home, generation: 1, name: 'Home', note: '', connected: false, approved: false }];
+  f.state.unapproved = [{ pairingId: home, generation: 1, name: 'Home', note: '', connected: false, approved: false, takeover: false, powers: [], powersSupported: false, secureInput: false }];
   const at = new Date().toISOString();
   const agent = { agent: 'main', tool: 'run', commands: 4, startedAt: at, doing: 'Clicking “Medium”' };
   await f.storage.put(`runtime.browser.chrome:${relay.groupId}`, { pairingId: f.pairing.pairingId, browser: 'Work Chrome', groupId: relay.groupId, groupName: 'Workspace', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 2, color: 'blue', agents: [agent], tabs: [{ targetId: 'dragged', url: 'https://news.example/', title: 'News', addedBy: 'you', site: 'news.example', usable: true }] });
@@ -862,7 +865,7 @@ test('a Chrome group report tells tabs showing the Browser tab to read it again'
   try {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async space => {
       const at = new Date().toISOString();
-      await space.browserGroupReported(identity, { pairingId: crypto.randomUUID(), browser: 'Work Chrome', groupId: crypto.randomUUID(), groupName: 'Browsers', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 1, color: 'blue', agents: [{ agent: 'main', tool: 'run', commands: 4, startedAt: at, doing: 'Typing' }], tabs: [] });
+      await space.browserGroupReported(identity, { pairingId: crypto.randomUUID(), browser: 'Work Chrome', groupId: crypto.randomUUID(), groupName: 'Browsers', origins: ['example.com'], expiresAt: at, reportedAt: at, running: 1, color: 'blue', agents: [{ agent: 'main', tool: 'run', commands: 4, startedAt: at, doing: 'Typing' }], tabs: [], held: [] });
     });
     await vi.waitFor(() => expect(notices.mock.calls.some(([batch]) => batch.some(notice => notice.workspace === projectId && notice.resource === 'browsers'))).toBe(true));
   } finally { vi.restoreAllMocks(); }

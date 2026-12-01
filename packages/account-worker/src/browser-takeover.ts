@@ -46,7 +46,7 @@ export type BrowserHolderSource = { source: 'chrome' | 'cloud'; pairingId: strin
 export async function holdersChanged(input: {
   storage: { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean> };
   workspaceId: string;
-  runtime(): Promise<Pick<WorkspaceRuntime, 'harness' | 'browserEvent'>>;
+  runtime(): Promise<Pick<WorkspaceRuntime, 'browserEvent'> & { harness: Pick<WorkspaceRuntime['harness'], 'snapshot'> }>;
   browser: BrowserHolderSource;
   before: readonly RuntimeBrowserHolder[];
   after: readonly RuntimeBrowserHolder[];

@@ -287,7 +287,7 @@ describe('team invitations', () => {
     return { status: response.status, json: answerSchema.parse(await response.json()), browser: { deviceId: binding.deviceId, key } };
   };
   /** The join page's read of an invitation, from client address `client`. */
-  const preview = async (inviteId: string, client = crypto.randomUUID()) => {
+  const preview = async (inviteId: string, client: string = crypto.randomUUID()) => {
     const response = await SELF.fetch(new URL(`/v1/team-invites/${inviteId}`, env.ACCOUNT_URL), { headers: { 'cf-connecting-ip': client } });
     return { status: response.status, retryAfter: response.headers.get('retry-after'), json: answerSchema.parse(await response.json()) };
   };

@@ -29,7 +29,7 @@ import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import { personalCredentialsId } from '@gitspace/protocol/inference';
 import { z } from 'zod';
-import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
+import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { CredentialVaultDO } from '../src/application.js';
@@ -964,7 +964,7 @@ describe('account cloud RPC without machines', () => {
     const before = await env.USER_SETTINGS.getByName(fixture.userId).get('check');
     const denied = await SELF.fetch(fixture.request({ v: 1, batch: [
       { ...single('settings.get'), id: 'read' },
-      { ...single('settings.update', { expectedRevision: before.revision, onboardingComplete: true, profile: before.profile, git: before.git, defaults: before.defaults, machines: before.machines }), id: 'write' },
+      { ...single('settings.update', { expectedRevision: before.revision, onboardingComplete: true, profile: before.profile, git: before.git, defaults: before.defaults }), id: 'write' },
     ] }));
     expect(denied.status).toBe(403);
     expect((await env.USER_SETTINGS.getByName(fixture.userId).get('check')).onboardingComplete).toBe(false);
@@ -1126,11 +1126,11 @@ describe('account routing of machine work', () => {
         return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: JSON.stringify(value) }] };
       });
     });
-    const identity = { projectId: held.projectId, workspaceId: held.spaceId };
-    expect(await client.runtime.sync({ ...identity, requestId: 'now-c', args: { method: 'now', on: 'machine-c' } })).toEqual({ status: 'ok', value: { method: 'now', version: checkpoint.worktreeCommit, conflicts: [] } });
-    expect(await client.runtime.sync({ ...identity, requestId: 'diff-c', args: { method: 'diff', on: 'machine-c' } })).toEqual({ status: 'ok', value: { method: 'diff', unsent: [{ status: 'M', path: 'src/app.ts' }], unsentTruncated: false, notOnMachine: [], notOnMachineTruncated: false } });
+    const identity = RuntimeIdentitySchema.parse({ projectId: held.projectId, workspaceId: held.spaceId });
+    expect(await client.runtime.sync({ ...identity, requestId: 'now-c', args: { method: 'now', on: RuntimeMachineIdSchema.parse('machine-c') } })).toEqual({ status: 'ok', value: { method: 'now', version: checkpoint.worktreeCommit, conflicts: [] } });
+    expect(await client.runtime.sync({ ...identity, requestId: 'diff-c', args: { method: 'diff', on: RuntimeMachineIdSchema.parse('machine-c') } })).toEqual({ status: 'ok', value: { method: 'diff', unsent: [{ status: 'M', path: 'src/app.ts' }], unsentTruncated: false, notOnMachine: [], notOnMachineTruncated: false } });
     // An online machine that is not a ready cache of this workspace is never used instead.
-    expect(await client.runtime.sync({ ...identity, requestId: 'now-a', args: { method: 'now', on: 'machine-a' } })).toMatchObject({ status: 'error' });
+    expect(await client.runtime.sync({ ...identity, requestId: 'now-a', args: { method: 'now', on: RuntimeMachineIdSchema.parse('machine-a') } })).toMatchObject({ status: 'error' });
     expect(dispatched.map((dispatch) => ({ machineId: dispatch.machineId, tool: dispatch.tool, args: dispatch.args }))).toEqual([
       { machineId: 'machine-c', tool: 'sync_machine', args: { op: 'capture', on: 'machine-c' } },
       { machineId: 'machine-c', tool: 'sync_machine', args: { op: 'diff', on: 'machine-c' } },
@@ -3269,7 +3269,7 @@ describe('the workspace handle', () => {
   it('refuses a claim whose audit row cannot be written, leaving the workspace free', async () => {
     const owner = await account(capabilities);
     const { spaceId } = await inspectorWorkspace(owner.userId);
-    const append = vi.spyOn(AccountAuditDO.prototype, 'append').mockImplementation(() => Promise.reject(new Error('audit log unavailable')));
+    const append = vi.spyOn(AccountAuditDO.prototype, 'append').mockImplementation(() => { throw new Error('audit log unavailable'); });
     expect(await call(owner, 'workspace.handle.claim', { workspaceId: spaceId })).toMatchObject({ status: 503, text: expect.stringContaining('AUDIT_UNAVAILABLE') });
     append.mockRestore();
     expect(await holders(owner, 'workspace.handle.read', spaceId)).toEqual([]);
@@ -3632,7 +3632,7 @@ describe('driving needs the handle', () => {
     expect(parse((await call(rina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
     const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-    const created = automationValue(await automations.create({ projectId, draft: { name: 'Audit', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: spaceId, instruction: 'Audit the dependencies.' }, enabled: true } }));
+    const created = automationValue(await automations.create({ projectId, draft: { name: 'Audit', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: spaceId, instruction: 'Audit the dependencies.' }, enabled: true }, by: { principalId: owner.userId, name: 'Brad' } }));
     const run = automationValue(await automations.runNow({ projectId, automationId: created.id, requestedBy: 'Brad' }));
     expect(run).toMatchObject({ state: 'running', workspaceId: spaceId });
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: spaceId, requestId: `automation:${run.id}` })));

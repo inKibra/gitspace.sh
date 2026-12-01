@@ -250,7 +250,7 @@ test('a Chrome group report reaches its workspace with each tab marked usable or
   if (value.body.command.type !== 'execute') throw new Error('Expected execution');
   const groupId = value.body.command.grant.body.groupId;
   const reports: unknown[] = [];
-  const reader = restart({ getByName: name => ({ browserGroupReported: async (identity, group) => { reports.push({ name, identity, group }); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {} }) });
+  const reader = restart({ getByName: name => ({ browserGroupReported: async (identity, group) => { reports.push({ name, identity, group }); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {}, browserEverythingChanged: async () => {}, browserTabGroup: async () => { throw new Error('This fixture adds no tabs'); } }) });
   const [socket] = sockets();
   if (!socket) throw new Error('Missing extension socket');
   const tab = (targetId: string, url: string, addedBy: 'agent' | 'page' | 'you', site: string | null) => ({ targetId, url, title: 'Page', addedBy, site });
@@ -275,7 +275,7 @@ test('a script run on your Chrome records its group, so the Chrome’s reports o
   const groupId = value.body.command.grant.body.groupId;
   await relay.scriptBegin(value);
   const reports: unknown[] = [];
-  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, group) => { reports.push(group); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {} }) });
+  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, group) => { reports.push(group); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {}, browserEverythingChanged: async () => {}, browserTabGroup: async () => { throw new Error('This fixture adds no tabs'); } }) });
   const [socket] = sockets();
   if (!socket) throw new Error('Missing extension socket');
   await reader.webSocketMessage(socket, JSON.stringify({ group: { groupId, tabs: [{ targetId: 'agent-tab', url: 'https://example.com/', title: 'Example', addedBy: 'agent', site: null }], running: 1 } }));
@@ -291,7 +291,7 @@ test('a Chrome group report carries the group’s colour and who acts there to t
   if (value.body.command.type !== 'execute') throw new Error('Expected execution');
   const groupId = value.body.command.grant.body.groupId, startedAt = new Date().toISOString();
   const reports: unknown[] = [];
-  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, group) => { reports.push(group); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {} }) });
+  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, group) => { reports.push(group); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {}, browserEverythingChanged: async () => {}, browserTabGroup: async () => { throw new Error('This fixture adds no tabs'); } }) });
   const [socket] = sockets();
   if (!socket) throw new Error('Missing extension socket');
   await reader.webSocketMessage(socket, JSON.stringify({ group: { groupId, tabs: [], running: 0 } }));
@@ -386,7 +386,7 @@ test('Take over and Resume agent reach a Chrome whose hello takes them, for the 
   expect(older.operations).not.toContain('takeOver');
   // The Chrome reports the tab you hold at once; the workspace gets it with the group.
   const reports: unknown[] = [];
-  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, row) => { reports.push(row); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {} }) });
+  const reader = restart({ getByName: () => ({ browserGroupReported: async (_identity, row) => { reports.push(row); }, browserCommentWrite: async () => { throw new Error('This fixture keeps no comments'); }, browserComments: async () => [], captureReplayAsked: async () => {}, browserEverythingChanged: async () => {}, browserTabGroup: async () => { throw new Error('This fixture adds no tabs'); } }) });
   // The relay's end of the first Chrome's connection.
   const [socket] = sockets();
   if (!socket) throw new Error('Missing extension socket');

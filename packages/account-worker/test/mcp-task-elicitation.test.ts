@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { createMcpHandler, inputResponse, Server } from '@modelcontextprotocol/server';
-import { CancelTaskResultV2Schema, DetailedTaskV2Schema, GetTaskResultV2Schema, UpdateTaskResultV2Schema } from '@modelcontextprotocol/ext-tasks/core/v2';
+import { CancelTaskResultV2Schema, GetTaskResultV2Schema, UpdateTaskResultV2Schema } from '@modelcontextprotocol/ext-tasks/core/v2';
 import { MemoryStorage } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createAssistantMessageEventStream, createModels, type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
@@ -36,8 +36,8 @@ function tasksServer() {
     server.setRequestHandler('tasks/get', { params: TaskIdSchema, result: GetTaskResultV2Schema }, async params => {
       const task = tasks.get(params.taskId);
       if (!task) throw new Error('Task not found');
-      const base = { taskId: params.taskId, createdAt, lastUpdatedAt: new Date().toISOString(), ttlMs: 3_600_000, pollIntervalMs: 10 };
-      return DetailedTaskV2Schema.parse(task.answer === undefined
+      const base = { resultType: 'complete', taskId: params.taskId, createdAt, lastUpdatedAt: new Date().toISOString(), ttlMs: 3_600_000, pollIntervalMs: 10 };
+      return GetTaskResultV2Schema.parse(task.answer === undefined
         ? { ...base, status: 'input_required', statusMessage: 'Which format?', inputRequests: { format: { method: 'elicitation/create', params: { mode: 'form', message: 'Which format?', requestedSchema: FORM } } } }
         : { ...base, status: 'completed', result: { resultType: 'complete', content: [{ type: 'text', text: `rendered ${JSON.stringify(task.answer)}` }] } });
     });
@@ -49,9 +49,9 @@ function tasksServer() {
         received.push(answer);
         task.answer = answer;
       }
-      return {};
+      return UpdateTaskResultV2Schema.parse({ resultType: 'complete' });
     });
-    server.setRequestHandler('tasks/cancel', { params: TaskIdSchema, result: CancelTaskResultV2Schema }, async () => ({}));
+    server.setRequestHandler('tasks/cancel', { params: TaskIdSchema, result: CancelTaskResultV2Schema }, async () => CancelTaskResultV2Schema.parse({ resultType: 'complete' }));
     return server;
   });
   const connect = () => connectMcp({ type: 'http', url: 'https://tasks.test/mcp', timeout: 5_000, fetch: (input, init) => handler.fetch(new Request(input, init)) });

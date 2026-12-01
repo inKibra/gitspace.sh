@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { createMcpHandler, inputRequired, inputResponse, McpServer, WebStandardStreamableHTTPServerTransport, type CallToolResult, type InputRequiredResult } from '@modelcontextprotocol/server';
+import { createMcpHandler, inputRequired, inputResponse, McpServer, WebStandardStreamableHTTPServerTransport, type CallToolResult, type ElicitRequestFormParams, type InputRequiredResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { RuntimeMcpElicit, RuntimeMcpElicitationRequest } from '@gitspace/protocol-runtime';
 import { callMcpTool, connectMcp } from '../src/mcp-client.js';
 
-const FORM = { type: 'object', properties: { region: { type: 'string', title: 'Region', enum: ['eu', 'us'] }, seats: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['region'] } as const;
+const FORM = { type: 'object', properties: { region: { type: 'string', title: 'Region', enum: ['eu', 'us'] }, seats: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['region'] } satisfies ElicitRequestFormParams['requestedSchema'];
+/** A JSON-RPC message the client posts: a notification has no `id`, a response no `method`. */
+const JsonRpcMessageSchema = z.object({ method: z.string().optional(), id: z.union([z.string(), z.number()]).optional() });
 
 /** A server whose `deploy` asks for a form (or, `link: true`, a link) and answers with what it received. Every answer the
  * server receives is recorded in `received`. Served on both revisions: 2026-07-28 returns `input_required`; on a 2025
@@ -31,7 +33,8 @@ async function connect(era: 'modern' | 'legacy', received: unknown[]) {
   return connectMcp({ type: 'http', url: 'https://legacy.test/mcp', timeout: 5_000, fetch: async (input, init) => {
     const request = new Request(input, init);
     // The legacy server knows no `server/discover`.
-    if (request.method === 'POST' && (await request.clone().json()).method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: (await request.clone().json()).id, error: { code: -32601, message: 'Method not found' } });
+    const message = request.method === 'POST' ? JsonRpcMessageSchema.parse(await request.clone().json()) : null;
+    if (message?.method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
     return transport.handleRequest(request);
   } });
 }
