@@ -427,7 +427,9 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
   const devices = server.implement(listDevicesContract).handler(async ({ errors }) => {
     try {
-      const [records, view] = await Promise.all([deviceRecords(), currentView()]);
+      const [records, view, cutover] = await Promise.all([deviceRecords(), currentView(), acrossRelease(() => vault.apiClientCutover())]);
+      const legacy = new Set(cutover.clients.map((client) => client.deviceId));
+      const revokesAt = new Date(cutover.revokesAt).toISOString();
       return ok(records.filter(({ record }) => managesEveryone || view.devicePrincipal(record.binding.deviceId)?.principalId === principalId).map(({ record, verified }) => ({
         deviceId: record.binding.deviceId, kind: record.invite.invite.kind, label: record.binding.label,
         scope: record.invite.invite.scope.kind === 'user' ? 'user' : record.invite.invite.scope.kind === 'project' ? `project:${record.invite.invite.scope.projectId}`
@@ -435,7 +437,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
         capabilities: [...record.invite.invite.capabilities], boundAt: new Date(record.binding.boundAt).toISOString(),
         expiresAt: verified?.expiresAt ? new Date(verified.expiresAt).toISOString() : null,
         revokedAt: record.revokedAt === null ? null : new Date(record.revokedAt).toISOString(),
-        active: verified !== null, current: record.binding.deviceId === deviceId,
+        active: verified !== null, current: record.binding.deviceId === deviceId, revokesAt: legacy.has(record.binding.deviceId) ? revokesAt : null,
       })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'list devices', message: message(error) })); }
   });

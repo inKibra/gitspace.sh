@@ -10,7 +10,7 @@ import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, navigateProductUrl, projectSettingsUrl } from '../routes.js';
+import { automationsUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
@@ -207,8 +207,8 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 }
 
 /** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
- * Automation settings, Run again), a blocked bot (Take it over), an object the storage watchdog paused or flagged
- * (Inspect, Pause, Resume, Dismiss). */
+ * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
+ * object the storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
@@ -246,6 +246,23 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       {viewer ? <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Taking it over', about: bot.name, run: () => takeOverBot(bot.principalId, viewer) })}>Take it over</Button>
       </div> : null}
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'api-clients') {
+    const { apiClients, since } = item.item;
+    const revokes = new Date(apiClients.revokesAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const count = apiClients.clients.length;
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={AlertCircle} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{count === 1 ? 'An API client is' : `${count} API clients are`} revoked {revokes}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · API clients</span> · {apiClients.clients.map((client) => `${client.label} (${client.holder.name})`).join(', ')} · GitSpace no longer makes API clients; make a bot for each</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('passkeys'))}>Open them</Button>
+      </div>
     </Held></ColumnCard>;
   }
   if (item.kind === 'machine') {

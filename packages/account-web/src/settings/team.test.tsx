@@ -40,7 +40,7 @@ const device: BrowserDevice = {
   deviceId: '00000000-0000-4000-8000-0000000000b1', label: 'Browser', publicKey: '', keyPair, enrolledAt: 0, userId: `u-${'a'.repeat(32)}`, enrollUrl: window.location.origin, canDelegate: true,
 };
 const view: DeviceView = {
-  deviceId: device.deviceId, kind: 'browser', label: 'Browser', scope: 'user', capabilities: [...BROWSER_GRANT_CAPABILITIES], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true,
+  deviceId: device.deviceId, kind: 'browser', label: 'Browser', scope: 'user', capabilities: [...BROWSER_GRANT_CAPABILITIES], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true, revokesAt: null,
 };
 const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'docs', name: 'Docs' }];
 

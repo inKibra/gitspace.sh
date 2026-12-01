@@ -2,12 +2,12 @@ import { mcpAccessResultSchema, type McpAccessResult } from '@gitspace/protocol/
 import { RPC_DEVICE_HEADER, STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { currentDevice } from './device-session.js';
 import { accountHandleFromUrl } from './browser-enrollment.js';
-import { prepareApiClientInvite, signDeviceRequest, type ApiClientDraft } from './device.js';
+import { prepareClientInvite, signDeviceRequest, type ClientDraft } from './device.js';
 
 /** A token connection to create, or a connection's new slice. `inviteId` names its client invitation, which an
  * `mcp-token.create` (create) or `mcp-client.slice` (a slice that widens) step-up targets; `stepUp` is that step-up's
  * proof, needed when a created connection has a capability in `MCP_STEP_UP_CAPABILITIES` or an edit widens. */
-export type McpAccessDraft = Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'> & { inviteId: string; stepUp: string | null };
+export type McpAccessDraft = ClientDraft & { inviteId: string; stepUp: string | null };
 export type McpAccessValue = Extract<McpAccessResult, { status: 'ok' }>['value'];
 /** `bot`: a bot the caller manages, whose sign-ins the request reads or changes; `create` for a bot makes a client
  * secret. Rotating a client secret takes a `bot.client-secret` step-up naming the bot and the connection (`stepUp`). */
@@ -35,8 +35,8 @@ export async function requestMcpAccess(request: McpAccessRequest): Promise<McpAc
   const bot = request.bot ?? null;
   const owner = bot === null ? { userId: device.userId } : { userId: device.userId, principalId: bot };
   const body = JSON.stringify(request.operation === 'status' ? owner
-    : request.operation === 'create' ? { ...owner, expectedRevision: request.expectedRevision, label: request.draft.label, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId, bot), ...(bot === null ? {} : { kind: 'client-secret' }) }
-    : request.operation === 'regrant' ? { ...owner, expectedRevision: request.expectedRevision, connectionId: request.connectionId, invite: await prepareApiClientInvite(device, request.draft, request.draft.inviteId, bot) }
+    : request.operation === 'create' ? { ...owner, expectedRevision: request.expectedRevision, label: request.draft.label, invite: await prepareClientInvite(device, request.draft, request.draft.inviteId, bot), ...(bot === null ? {} : { kind: 'client-secret' }) }
+    : request.operation === 'regrant' ? { ...owner, expectedRevision: request.expectedRevision, connectionId: request.connectionId, invite: await prepareClientInvite(device, request.draft, request.draft.inviteId, bot) }
     : { ...owner, expectedRevision: request.expectedRevision, connectionId: request.connectionId });
   const signature = await signDeviceRequest(device, { method: 'POST', path: url.pathname, body: new TextEncoder().encode(body) });
   const stepUp = request.operation === 'create' || request.operation === 'regrant' ? request.draft.stepUp : request.operation === 'status' ? null : request.stepUp ?? null;

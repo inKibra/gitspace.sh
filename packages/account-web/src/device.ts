@@ -1,10 +1,8 @@
 import {
-  createDeviceBinding,
   decodeDeviceInviteToken,
   deviceBindingPayload,
   deviceInvitePayload,
   deviceProtocolBase64,
-  encodeApiKey,
   encodeSignedRpcHeader,
   RPC_DEVICE_HEADER,
   rpcSignaturePayload,
@@ -16,7 +14,6 @@ import {
   type SignedDeviceInvite,
 } from '@gitspace/protocol/device-grant';
 import { createServerClock, sendSigned } from '@gitspace/protocol/server-clock';
-import { ed25519 } from '@noble/curves/ed25519.js';
 import { z } from 'zod';
 
 /** This page's view of the account's clock; every browser signature is stamped with it. */
@@ -34,7 +31,7 @@ export interface BrowserDevice {
   publicKey: string;
   keyPair: CryptoKeyPair;
   enrolledAt: number;
-  /** From the invite: needed again when this browser delegates API clients. */
+  /** From the invite: needed again when this browser delegates MCP clients and bots' sign-ins. */
   userId: string;
   enrollUrl: string;
   canDelegate: boolean;
@@ -185,42 +182,26 @@ export async function enrollDevice(token: string, accountOrigin?: string): Promi
   }));
 }
 
-export interface ApiClientDraft {
+export interface ClientDraft {
   label: string;
   scope: DeviceScope;
   capabilities: DeviceCapability[];
   /** null = until revoked. */
   ttlMs: number | null;
-  /** RPC endpoint baked into the key; the app's own by default. */
-  rpcUrl: string;
 }
 
-/** Prepare a delegated invite without creating or enrolling a client key; `inviteId` when a step-up already names it.
- * `bot`: the bot the client acts as (TEAMS-DESIGN §10): the invite is then `principal`-issued, naming the bot, with
- * this browser as its signer. */
-export async function prepareApiClientInvite(device: BrowserDevice, draft: Pick<ApiClientDraft, 'label' | 'scope' | 'capabilities' | 'ttlMs'>, inviteId: string = crypto.randomUUID(), bot: string | null = null): Promise<SignedDeviceInvite> {
-  if (!device.canDelegate || !device.userId) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot create API clients; re-enroll it with a delegating link');
+/** Prepare a delegated invite for an MCP client the account mints (`mcp-access.ts`, the OAuth consent page); this
+ * browser enrolls no client itself (TEAMS-DESIGN §10: bots replaced API clients). `inviteId` when a step-up already
+ * names it. `bot`: the bot the client acts as: the invite is then `principal`-issued, naming the bot, with this
+ * browser as its signer. */
+export async function prepareClientInvite(device: BrowserDevice, draft: ClientDraft, inviteId: string = crypto.randomUUID(), bot: string | null = null): Promise<SignedDeviceInvite> {
+  if (!device.canDelegate || !device.userId) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot connect clients; re-enroll it with a delegating link');
   const invite: DeviceInvite = {
     version: 1, userId: device.userId, inviteId, kind: 'client', label: draft.label, scope: draft.scope, capabilities: draft.capabilities,
     canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 5 * 60_000, grantTtlMs: draft.ttlMs, enrollUrl: device.enrollUrl,
   };
   const inviteSignature = deviceProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('Ed25519', device.keyPair.privateKey, owned(deviceInvitePayload(invite)))));
   return { invite, signature: inviteSignature, issuer: bot === null ? { kind: 'device', deviceId: device.deviceId } : { kind: 'principal', principalId: bot, signer: { kind: 'device', deviceId: device.deviceId } } };
-}
-
-/** Mint and enroll an API client, returning its private key exactly once. */
-export async function createApiClient(device: BrowserDevice, draft: ApiClientDraft, accountOrigin?: string): Promise<string> {
-  const signed = await prepareApiClientInvite(device, draft);
-  const { invite } = signed;
-  const clientPrivateKey = crypto.getRandomValues(new Uint8Array(32));
-  const binding = createDeviceBinding({
-    inviteId: invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: deviceProtocolBase64.encode(ed25519.getPublicKey(clientPrivateKey)),
-    label: draft.label, boundAt: Date.now(), signingPrivateKey: clientPrivateKey,
-  });
-  const response = await fetch(new URL('/v1/devices/enroll', accountOrigin ?? device.enrollUrl), { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite: signed, binding }) });
-  const result = await response.json() as { status: 'ok' } | { status: 'error'; error: { code: string; message: string } };
-  if (result.status !== 'ok') throw new DeviceEnrollmentError(result.error.code, result.error.message);
-  return encodeApiKey({ version: 2, userId: device.userId, deviceId: binding.deviceId, signingPrivateKey: deviceProtocolBase64.encode(clientPrivateKey), rpcUrl: draft.rpcUrl, enrollUrl: device.enrollUrl });
 }
 
 /** Thrown by the signed fetch when no device is enrolled or the machine no longer accepts it. */

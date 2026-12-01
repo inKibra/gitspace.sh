@@ -117,6 +117,18 @@ export function botSignInStage(blockedAt: number | null, now: number): BotSignIn
   return now - blockedAt >= BLOCKED_WARNING_MS ? 'expiring' : 'blocked';
 }
 
+/** Legacy API clients (`gsk_` keys a browser minted before bots replaced them) are revoked this long after the account
+ * first ran the release that stopped minting them, the same 30 days as a blocked bot's sign-ins. */
+export const API_CLIENT_CUTOVER_MS = BLOCKED_SIGNIN_TTL_MS;
+/** Why a new API client is refused. */
+export const API_CLIENTS_ENDED = 'API clients can no longer be created: make a bot in Settings › People & roles and give it a client secret';
+/** Where the legacy API clients stand, `cutoverAt` being the account's first run of that release: `working`;
+ * `expiring` from 23 days, when Owners and Admins are warned; `revoked` from 30 days. */
+export function apiClientCutoverStage(cutoverAt: number, now: number): 'working' | 'expiring' | 'revoked' {
+  const stage = botSignInStage(cutoverAt, now);
+  return stage === 'expired' ? 'revoked' : stage === 'expiring' ? 'expiring' : 'working';
+}
+
 /** The notice over a blocked bot's pages and in Admins' Needs you. `expires`: the date its sign-ins expire, in words. */
 export function botBlockedSentence(bot: { readonly name: string; readonly formerSponsor: string; readonly reason: BotBlockReason; readonly expires: string }): string {
   return `${bot.name} is blocked: its sponsor ${bot.formerSponsor} ${bot.reason === 'left' ? 'left the team' : 'lost Admin'}. Its sign-ins are kept and refused; they expire ${bot.expires}, 30 days after it was blocked, unless an Admin or Owner takes it over.`;

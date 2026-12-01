@@ -14,7 +14,7 @@ import { CreateWorkspaceDialog, EmptyState, PageCanvas, PageHeader, type GitSpac
 import { AccountWorkPages } from './AccountWorkPages.js';
 import { appUpdate, rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
-import { createApiClient, enrollDevice, type ApiClientDraft, type BrowserDevice } from './device.js';
+import { enrollDevice, type BrowserDevice } from './device.js';
 import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
 import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
@@ -743,14 +743,6 @@ function GitSpaceProduct() {
     if (result.status === 'error') throw result.error;
     await devicesQuery.refetch();
   };
-  const mintApiClient = async (draft: ApiClientDraft): Promise<string> => {
-    const device = await currentDevice();
-    if (!device) throw new Error('This browser is not enrolled');
-    const pageUrl = new URL(window.location.href);
-    const key = await createApiClient(device, draft, accountHandleFromUrl(pageUrl) ? pageUrl.origin : undefined);
-    await devicesQuery.refetch();
-    return key;
-  };
   const signOutThisBrowser = async (): Promise<void> => {
     const device = await currentDevice();
     if (!device) return;
@@ -1174,7 +1166,6 @@ function GitSpaceProduct() {
     devices: devicesValue ?? null,
     onRevokeDevice: revokeDeviceAndRefresh,
     onSignOut: signOutThisBrowser,
-    onCreateApiClient: mintApiClient,
     canManageMcp,
     canCreateMcp: canManageMcp && Boolean(browserDevice?.canDelegate),
     onMcpStatus: () => requestMcpAccess({ operation: 'status' }),

@@ -148,7 +148,9 @@ class SlackAnswer {
       ...this.items.map(({ row, item }) => `• ${this.place(row.projectId, row.workspaceId)}: ${ITEM_LABEL[item.kind]} “${escaped(item.title.slice(0, TITLE_CHARACTERS))}”`),
       ...this.needs.map((need) => need.kind === 'automation'
         ? `• *${escaped(this.projectNames.get(need.projectId) ?? 'A project')}* · automation “${escaped(need.automation.name)}” failed`
-        : `• ${escaped(need.bot.name)} is blocked: its sponsor ${escaped(need.bot.formerSponsor.name)} ${need.bot.reason === 'left' ? 'left the team' : 'lost Admin'}`),
+        : need.kind === 'bot'
+          ? `• ${escaped(need.bot.name)} is blocked: its sponsor ${escaped(need.bot.formerSponsor.name)} ${need.bot.reason === 'left' ? 'left the team' : 'lost Admin'}`
+          : `• API clients ${escaped(need.apiClients.clients.map((client) => client.label).join(', '))} are revoked ${need.apiClients.revokesAt.slice(0, 10)}: make a bot for each`),
     ];
     return lines.length === 0 ? 'Nothing is waiting on you in GitSpace.' : `Waiting on you:\n${capped(lines)}`;
   }

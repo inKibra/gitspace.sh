@@ -6,8 +6,7 @@ import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { cloudImageOperationActive, cloudImageOperationCancellable, cloudImageSelectionSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { MachineDiscardConfirmation, MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
-import type { ApiClientDraft } from './device.js';
-import { API_CLIENT_CAPABILITIES, API_CLIENT_TTLS, MCP_GRANT_TTLS, sliceCapabilityRefusals } from './api-client-options.js';
+import { CLIENT_CAPABILITIES, MCP_GRANT_TTLS, UNCAPPED_GRANT_TTLS, sliceCapabilityRefusals } from './client-options.js';
 import { sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import type { McpAccessView, McpConnectionView } from '@gitspace/protocol/mcp-access';
@@ -62,7 +61,8 @@ import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
-import { navigateProductUrl } from './routes.js';
+import { navigateProductUrl, newBotUrl } from './routes.js';
+import { useViewer } from './SynchronizationProvider.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
 import type { PasskeyListView, PasskeyView } from '@gitspace/protocol/passkey-access';
@@ -119,17 +119,15 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   machinePeople: readonly { principalId: string; name: string }[];
   /** Gives a machine to a person or bot, or to the team (null). */
   onSetMachineOwner: (machineId: string, owner: string | null) => Promise<void>;
-  /** Enrolled browsers and API clients; null while loading. */
+  /** Enrolled browsers and clients; null while loading. */
   devices: readonly DeviceView[] | null;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   /** Revoke this browser's own device and return to the enrollment screen. */
   onSignOut: () => Promise<void>;
-  /** Mint a delegated API client from this browser; resolves to the one-time `gsk_` key. */
-  onCreateApiClient: (draft: ApiClientDraft) => Promise<string>;
   composioSetup: ComposioSetupRpcView | null;
   onPutComposioSetup: (apiKey: string) => Promise<void>;
   onDeleteComposioSetup: () => Promise<void>;
-  /** Projects this account can scope an API client to. */
+  /** Projects this account can scope an MCP client to. */
   projects: ReadonlyArray<{ id: string; name: string }>;
   onComplete: (settings: UserSettings) => Promise<void>;
   runtimeSync: { status: 'connecting' | 'synced' | 'offline' | 'conflict' | 'error'; message: string | null };
@@ -476,7 +474,7 @@ export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPa
 /** The scope, capabilities and lifetime of a new client. With `ceiling` (an MCP grant from a server that sends one):
  * only the projects the person is in, with their role there, the whole account only when their account role allows it,
  * capabilities in `refusals` disabled with the reason, and an expiry within a year. */
-export function ApiClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, ttls, id, ceiling, refusals }: {
+export function ClientPermissions({ projects, projectId, setProjectId, capabilities, setCapabilities, ttl, setTtl, ttls, id, ceiling, refusals }: {
   projects: ReadonlyArray<{ id: string; name: string }>;
   projectId: string;
   setProjectId: (value: string) => void;
@@ -496,7 +494,7 @@ export function ApiClientPermissions({ projects, projectId, setProjectId, capabi
     <SettingRow title="Scope" description={ceiling ? `${ceiling.wholeAccount ? `${ceiling.wholeAccount}. ` : ''}${ceiling.holder === undefined ? 'Only projects you’re in; in each, the client acts with your project role there.' : `Only projects ${ceiling.holder} is in; in each, the client acts with its project role there.`}` : 'Everything, or one project.'}>
       <Select value={projectId} onValueChange={(value) => setProjectId(value ?? '')}><SelectTrigger aria-label="Scope" placeholder={ceiling?.wholeAccount ? 'Pick a project' : 'Whole account'} />{selectOptions(scopes)}</Select>
     </SettingRow>
-    {API_CLIENT_CAPABILITIES.map((capability) => {
+    {CLIENT_CAPABILITIES.map((capability) => {
       const refused = refusals.get(capability.id) ?? null;
       return <SettingRow key={capability.id} title={capability.label} description={refused ?? capability.description}>
         <Switch label={capability.label} disabled={refused !== null} checked={refused === null && capabilities.includes(capability.id)} onToggle={() => setCapabilities(capabilities.includes(capability.id) ? capabilities.filter((value) => value !== capability.id) : [...capabilities, capability.id])} />
@@ -506,54 +504,6 @@ export function ApiClientPermissions({ projects, projectId, setProjectId, capabi
       <Select value={ttl} onValueChange={(value) => { if (value) setTtl(value); }}><SelectTrigger aria-label="Expires" id={`${id}-ttl`} />{selectOptions(ttls)}</Select>
     </SettingRow>
   </SettingRows>;
-}
-
-/** Mints a delegated API client; the key is shown once, then only its device row remains. */
-function ApiClientDialog({ open, onOpenChange, projects, onCreate }: { open: boolean; onOpenChange: (open: boolean) => void; projects: ReadonlyArray<{ id: string; name: string }>; onCreate: (draft: ApiClientDraft) => Promise<string> }) {
-  const [label, setLabel] = useState('');
-  const [projectId, setProjectId] = useState('');
-  const [capabilities, setCapabilities] = useState<DeviceCapability[]>(['rpc.read', 'session.prompt']);
-  const [ttl, setTtl] = useState('never');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [key, setKey] = useState<string | null>(null);
-  const close = (next: boolean): void => {
-    onOpenChange(next);
-    if (!next) { setKey(null); setError(null); setLabel(''); }
-  };
-  const submit = async (): Promise<void> => {
-    setPending(true);
-    setError(null);
-    try {
-      setKey(await onCreate({
-        label: label.trim(),
-        scope: projectId ? { kind: 'project', projectId } : { kind: 'user' },
-        capabilities,
-        ttlMs: API_CLIENT_TTLS.find((option) => option.value === ttl)?.ms ?? null,
-        rpcUrl: new URL(new URL(window.location.href).searchParams.get('rpc') ?? '/rpc', window.location.origin).toString(),
-      }));
-    } catch (failure) {
-      setError(rpcErrorMessage(failure, 'Create API client'));
-    } finally {
-      setPending(false);
-    }
-  };
-  return <Dialog open={open} onOpenChange={close}>
-    <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
-      <DialogHeader><DialogTitle>{key ? 'API client created' : 'New API client'}</DialogTitle><DialogDescription>{key ? 'Copy the key now; it is not stored anywhere and cannot be shown again. Revoke it from this list at any time.' : 'A signed device key for scripts and services. It can do at most what this browser can, within the scope you choose.'}</DialogDescription></DialogHeader>
-      {key
-        ? <InputCopy label="API key" value={key} />
-        : <form id="api-client-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-            <InputGroup className="w-full"><InputField index={0} label="Label" value={label} placeholder="CI deploy bot" onChange={setLabel} autoFocus required /></InputGroup>
-            <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={API_CLIENT_TTLS} id="api-client" ceiling={null} refusals={new Map()} />
-            {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
-          </form>}
-      <DialogFooter>
-        <Button variant="secondary" type="button" onClick={() => close(false)}>{key ? 'Done' : 'Cancel'}</Button>
-        {key ? null : <Button variant="primary" type="submit" form="api-client-form" loading={pending} disabled={!label.trim() || capabilities.length === 0}>Create key</Button>}
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
 }
 
 function ComposioSetupDialog({ open, onOpenChange, setup, onPut, onDelete }: {
@@ -598,15 +548,33 @@ function ComposioSetupDialog({ open, onOpenChange, setup, onPut, onDelete }: {
   </Dialog>;
 }
 
-function DeviceRows({ devices, kind, onRevokeDevice, onSignOut }: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut'> & { kind: 'browser' | 'client' }) {
+function BrowserRows({ devices, onRevokeDevice, onSignOut }: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut'>) {
   if (devices === null) return <EmptyState icon={icon(Monitor01)} title="Loading devices…" />;
-  const matching = devices.filter(device => device.kind === kind);
-  if (matching.length === 0) return <EmptyState icon={icon(kind === 'browser' ? Monitor01 : Key01)} title={kind === 'browser' ? 'No browsers connected' : 'No API clients'} description={kind === 'browser' ? 'Connected browsers each have their own revocable key.' : 'Create a scoped key for scripts and services.'} />;
-  return <SettingRows>{matching.map(device => <SettingRow key={device.deviceId} title={<>{device.label}{device.current ? <Badge color="green">This browser</Badge> : null}</>} description={<>{device.scope === 'user' ? 'Whole account' : device.scope} · enrolled {new Date(device.boundAt).toLocaleString()}{device.expiresAt ? ` · expires ${new Date(device.expiresAt).toLocaleString()}` : ''}{device.revokedAt ? ` · revoked ${new Date(device.revokedAt).toLocaleString()}` : ''}</>}>
+  const browsers = devices.filter(device => device.kind === 'browser');
+  if (browsers.length === 0) return <EmptyState icon={icon(Monitor01)} title="No browsers connected" description="Connected browsers each have their own revocable key." />;
+  return <SettingRows>{browsers.map(device => <SettingRow key={device.deviceId} title={<>{device.label}{device.current ? <Badge color="green">This browser</Badge> : null}</>} description={<>{device.scope === 'user' ? 'Whole account' : device.scope} · enrolled {new Date(device.boundAt).toLocaleString()}{device.expiresAt ? ` · expires ${new Date(device.expiresAt).toLocaleString()}` : ''}{device.revokedAt ? ` · revoked ${new Date(device.revokedAt).toLocaleString()}` : ''}</>}>
     {device.revokedAt ? <Badge color="gray">Revoked</Badge> : !device.active ? <Badge color="amber">Inactive</Badge> : device.current
-      ? <Button variant="ghost" size="compact" onClick={() => { if (window.confirm('Sign out this browser? Browsers and API clients it authorized also lose access. Use your recovery key to reconnect independently.')) settle(onSignOut()); }}>Sign out</Button>
-      : <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It${device.kind === 'browser' ? ' and browsers or API clients it authorized' : ''} will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>}
+      ? <Button variant="ghost" size="compact" onClick={() => { if (window.confirm('Sign out this browser? Browsers and clients it authorized also lose access. Use your recovery key to reconnect independently.')) settle(onSignOut()); }}>Sign out</Button>
+      : <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It and the browsers or clients it authorized will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>}
   </SettingRow>)}</SettingRows>;
+}
+
+/**
+ * The legacy API clients the viewer sees (TEAMS-DESIGN §10): GitSpace no longer creates them, and each is revoked on
+ * its date. "Make a bot for this", for those who manage bots, opens Create bot on People & roles with the client's
+ * name; a bot signs in with a client secret in its place. Shown only while one is left.
+ */
+function LegacyApiClients({ clients, onRevokeDevice }: { clients: readonly DeviceView[] } & Pick<SettingsPageProps, 'onRevokeDevice'>) {
+  const viewer = useViewer();
+  const makesBots = viewer !== null && whyAccount(viewer.accountRole, 'account.bots') === null;
+  return <Group title="API clients (legacy)">
+    <p className="text-caption text-muted-foreground">GitSpace no longer creates API clients. Each keeps working until the date shown, then is revoked. {makesBots ? 'Make a bot for each script or service: it signs in with its own client secret, with its own roles.' : 'An Owner or Admin can make a bot to replace one: it signs in with its own client secret.'}</p>
+    <SettingRows>{clients.map(device => <SettingRow key={device.deviceId} title={<span data-legacy-client={device.deviceId}>{device.label}</span>}
+      description={<>{device.scope === 'user' ? 'Whole account' : device.scope} · enrolled {new Date(device.boundAt).toLocaleString()} · <span className="text-foreground">revoked {new Date(device.revokesAt ?? '').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>{device.active ? '' : ' · inactive'}</>}>
+      {makesBots ? <Button variant="secondary" size="compact" data-make-bot={device.deviceId} onClick={() => navigateProductUrl(newBotUrl(device.label))}>Make a bot for this</Button> : null}
+      <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>
+    </SettingRow>)}</SettingRows>
+  </Group>;
 }
 
 /** One-time bearer values live only in this mounted Connections section. */
@@ -628,7 +596,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
   const ceiling = view?.ceiling ?? null;
   const refusals = ceiling ? sliceCapabilityRefusals(ceiling, projectId ? [projectId] : ceiling.wholeAccount === null ? null : []) : new Map<DeviceCapability, string>();
   const granted = capabilities.filter(capability => !refusals.has(capability));
-  const ttls = ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS;
+  const ttls = ceiling ? MCP_GRANT_TTLS : UNCAPPED_GRANT_TTLS;
   // Powerful permissions take an `mcp-token.create` step-up naming the new connection's invitation, prefetched while ticked.
   const powerful = action?.kind === 'create' && granted.some(capability => MCP_STEP_UP_CAPABILITIES[capability]);
   const confirming = useStepUp(action?.kind === 'create' && powerful ? { purpose: 'mcp-token.create', targets: [action.inviteId] } : null);
@@ -752,7 +720,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
           <p className="text-caption text-muted-foreground">Choose Streamable HTTP in your client and send the token in the Authorization header, not the URL. Clients may use different configuration formats.</p>
         </div> : action?.kind === 'create' ? <fieldset disabled={pending} className="flex min-w-0 flex-col gap-4">
           <InputGroup className="w-full"><InputField index={0} label="Label" value={label} placeholder="Laptop, CI, Claude Desktop" onChange={setLabel} autoFocus required /></InputGroup>
-          <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-client" ceiling={ceiling} refusals={refusals} />
+          <ClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-client" ceiling={ceiling} refusals={refusals} />
           {powerful ? <section aria-label="Confirm" className="flex flex-col gap-3">
             <p className="text-body text-foreground [text-wrap:pretty]">{challenge?.passkeyAvailable === false ? 'These permissions need a confirmation. This account has no passkey yet, so confirm with your recovery key.' : 'These permissions need your passkey: Add connection asks for it.'}</p>
             {confirming.error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{confirming.error}</p> : null}
@@ -790,14 +758,14 @@ export function McpEditFlow({ connection, ceiling, projects, pending, bot = null
   const [capabilities, setCapabilities] = useState<DeviceCapability[]>([...connection.capabilities]);
   const [ttl, setTtl] = useState(expiresAt !== null ? 'keep' : ceiling ? '30d' : 'never');
   const [recovery, setRecovery] = useState<{ stepUp: StepUp; proof: string | null } | null>(null);
-  const ttls = [...(expiresAt !== null ? [{ value: 'keep', label: `Keep: until ${new Date(expiresAt).toLocaleString()}` }] : []), ...(ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS)];
+  const ttls = [...(expiresAt !== null ? [{ value: 'keep', label: `Keep: until ${new Date(expiresAt).toLocaleString()}` }] : []), ...(ceiling ? MCP_GRANT_TTLS : UNCAPPED_GRANT_TTLS)];
   const refusals = ceiling ? sliceCapabilityRefusals(ceiling, projectId ? [projectId] : ceiling.wholeAccount === null ? null : []) : new Map<DeviceCapability, string>();
   const granted = capabilities.filter(capability => !refusals.has(capability));
   const nextScope: DeviceScope = projectId ? { kind: 'project', projectId } : { kind: 'user' };
   const ttlMs = (): number | null => ttl === 'keep' && expiresAt !== null
     // A minute short of the current expiry: the new grant counts from when the browser signs it, a moment later.
     ? expiresAt - Date.now() - 60_000
-    : (ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS).find(option => option.value === ttl)?.ms ?? null;
+    : (ceiling ? MCP_GRANT_TTLS : UNCAPPED_GRANT_TTLS).find(option => option.value === ttl)?.ms ?? null;
   const nextMs = ttl === 'keep' ? null : ttlMs();
   const widens = scope === null || sliceWidens({ scope, capabilities: connection.capabilities, expiresAt },
     { scope: nextScope, capabilities: granted, expiresAt: ttl === 'keep' ? expiresAt : nextMs === null ? null : Date.now() + nextMs });
@@ -819,7 +787,7 @@ export function McpEditFlow({ connection, ceiling, projects, pending, bot = null
       </DialogHeader>
       <fieldset disabled={pending} className="flex min-w-0 flex-col gap-4">
         {reached ? <p className="text-caption text-muted-foreground">This client reaches {reached} projects; saving keeps only the one you pick.</p> : null}
-        <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-edit" ceiling={ceiling} refusals={refusals} />
+        <ClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities} ttl={ttl} setTtl={setTtl} ttls={ttls} id="mcp-edit" ceiling={ceiling} refusals={refusals} />
         {widens ? <section aria-label="Confirm" className="flex flex-col gap-3">
           <p className="text-body text-foreground [text-wrap:pretty]">{challenge?.passkeyAvailable === false ? 'This widens the client’s access. This account has no passkey yet, so confirm with your recovery key.' : 'This widens the client’s access: Widen access asks for your passkey.'}</p>
           {confirming.error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{confirming.error}</p> : null}
@@ -968,26 +936,22 @@ export function ComposioSettings({ composioSetup, onPutComposioSetup, onDeleteCo
   </Group>;
 }
 
-/** Passkeys, connected browsers and API clients. */
+/** Passkeys, connected browsers and, while any is left, the legacy API clients. */
 export function PasskeysAndDevicesSettings({
-  devices, onRevokeDevice, onSignOut, onCreateApiClient, projects,
+  devices, onRevokeDevice, onSignOut,
   canConnectBrowser, onPrepareBrowserInvitation, onCreateBrowserInvitation, onBrowserInvitationStatus, onCancelBrowserInvitation, onBrowserConnected,
-}: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut' | 'onCreateApiClient' | 'projects'> & BrowserConnectionActions) {
-  const [apiClientOpen, setApiClientOpen] = useState(false);
+}: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut'> & BrowserConnectionActions) {
   const [browserOpen, setBrowserOpen] = useState(false);
+  const legacy = devices?.filter(device => device.revokesAt !== null) ?? [];
   return <>
     <PasskeySettings devices={devices} />
     <Group title="Browsers">
-      <DeviceRows devices={devices} kind="browser" onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
+      <BrowserRows devices={devices} onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
       <div className="pt-3"><Button variant="secondary" size="compact" disabled={!canConnectBrowser} onClick={() => setBrowserOpen(true)} leadingIcon={glyph(Monitor01)}>Connect another browser</Button></div>
       {!canConnectBrowser && devices !== null ? <p className="text-caption text-muted-foreground">This browser cannot grant full account access. Use your recovery key on the other browser instead.</p> : null}
       {browserOpen ? <ConnectBrowserDialog open={browserOpen} onOpenChange={setBrowserOpen} canConnectBrowser={canConnectBrowser} onPrepareBrowserInvitation={onPrepareBrowserInvitation} onCreateBrowserInvitation={onCreateBrowserInvitation} onBrowserInvitationStatus={onBrowserInvitationStatus} onCancelBrowserInvitation={onCancelBrowserInvitation} onBrowserConnected={onBrowserConnected} /> : null}
     </Group>
-    <Group title="API clients">
-      <DeviceRows devices={devices} kind="client" onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
-      <div className="pt-3"><Button variant="secondary" size="compact" onClick={() => setApiClientOpen(true)} leadingIcon={glyph(Key01)}>New API client</Button></div>
-      <ApiClientDialog open={apiClientOpen} onOpenChange={setApiClientOpen} projects={projects} onCreate={onCreateApiClient} />
-    </Group>
+    {legacy.length ? <LegacyApiClients clients={legacy} onRevokeDevice={onRevokeDevice} /> : null}
   </>;
 }
 

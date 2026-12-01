@@ -2101,6 +2101,9 @@ export const DeviceViewCodec = wire.object({
   active: wire.boolean,
   /** True when this row is the device making the request. */
   current: wire.boolean,
+  /** When a legacy API client is revoked (TEAMS-DESIGN §10: bots replaced API clients); null for any other device and
+   * once it is revoked. */
+  revokesAt: wire.nullable(wire.string),
 });
 export type DeviceView = InputOf<typeof DeviceViewCodec>;
 export const listDevicesContract = gitspaceRpc
@@ -2261,7 +2264,10 @@ export const listPrincipalNoticesContract = gitspaceRpc
  * approved or changed it, null for an automation saved before GitSpace recorded who. It is for the Owners, the Admins,
  * the project's Leads and that person, and resolves when a later run of the automation finishes. `bot`: a bot is
  * blocked because its sponsor left or lost Admin; `stage` is `expiring` from 23 days after `blockedAt` and `expired`
- * from `expiresAt`, when its sign-ins were revoked. It is for the Owners and Admins, and resolves when one takes it over. */
+ * from `expiresAt`, when its sign-ins were revoked. It is for the Owners and Admins, and resolves when one takes it over.
+ * `api-clients`: the account's working legacy API clients, each with the person it acts as, are revoked at `revokesAt`,
+ * 30 days after the account first ran the release that stopped minting them; raised at 23 days for the Owners and
+ * Admins, and resolved when none is left. */
 export const NeedsYouItemCodec = wire.union([
   wire.object({
     id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
@@ -2272,6 +2278,13 @@ export const NeedsYouItemCodec = wire.union([
     bot: wire.object({
       principalId: wire.string, name: wire.string, formerSponsor: wire.object({ principalId: wire.string, name: wire.string }), reason: BotBlockReasonCodec,
       blockedAt: wire.string, expiresAt: wire.string, stage: wire.enum(['blocked', 'expiring', 'expired']),
+    }),
+  }),
+  wire.object({
+    id: wire.string, kind: wire.literal('api-clients'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    apiClients: wire.object({
+      revokesAt: wire.string,
+      clients: wire.array(wire.object({ deviceId: wire.string, label: wire.string, holder: wire.object({ principalId: wire.string, name: wire.string }) })),
     }),
   }),
 ]);

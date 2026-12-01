@@ -9,7 +9,7 @@ import type { PersonView, ProjectRoleView } from '@gitspace/protocol/rpc-contrac
 import { botHandleRefusal, botRoleRefusal, handleFor, sponsorRefusal } from '@gitspace/protocol/bots';
 import { isProjectAction, procedureStepUp, whyAccount, type AccountRole, type ProjectRole } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
-import { navigateProductUrl, settingsForUrl } from '../routes.js';
+import { NEW_BOT_PARAM, navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
 import { Act, ChoiceCards, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
@@ -21,13 +21,22 @@ function projectRole(view: ProjectRoleView): ProjectRole {
   return { id: view.roleId, name: view.name, description: view.description, fixed: view.fixed, custom: view.custom, allowed: new Set(view.allowed.filter(isProjectAction)) };
 }
 
-/** The account's bots, and Create bot for Owners and Admins. A blocked bot says why and when its sign-ins expire, and
- * an Owner or Admin takes it over: they become its sponsor and it is unblocked. */
+/** The account's bots, and Create bot for Owners and Admins, open at once with the name `new-bot` gives (a legacy API
+ * client's "Make a bot for this"). A blocked bot says why and when its sign-ins expire, and an Owner or Admin takes it
+ * over: they become its sponsor and it is unblocked. */
 export function BotsSection({ people, viewerId, role, projects, onChanged }: { people: readonly PersonView[]; viewerId: string; role: AccountRole; projects: readonly InviteProject[]; onChanged(): void }) {
-  const [creating, setCreating] = useState(false);
+  const manage = whyAccount(role, 'account.bots');
+  /** The name Create bot opens with; null while it is closed. */
+  const [creating, setCreating] = useState<string | null>(() => manage === null ? new URLSearchParams(window.location.search).get(NEW_BOT_PARAM) : null);
   const [error, setError] = useState<string | null>(null);
   const bots = people.filter((entry) => entry.kind === 'bot' && entry.status === 'active');
-  const manage = whyAccount(role, 'account.bots');
+  const closeCreate = () => {
+    setCreating(null);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(NEW_BOT_PARAM)) return;
+    url.searchParams.delete(NEW_BOT_PARAM);
+    navigateProductUrl(url, 'replace');
+  };
   const takeOver = async (bot: PersonView) => {
     setError(null);
     const result = await rpcClient.bots.reassign({ principalId: bot.principalId, sponsorId: viewerId });
@@ -36,7 +45,7 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
   };
   return <Section title="Bots" scope="Team"
     description="Principals with account role Member and no passkey. Each has a sponsor, an Owner or Admin whose name goes on its actions. Owners and Admins create bots."
-    actions={<Act reason={manage} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>Create bot</Act>}>
+    actions={<Act reason={manage} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating('')}>Create bot</Act>}>
     {error ? <FlowError>{error}</FlowError> : null}
     <Rows label="Bots">{bots.length ? bots.map((bot, index) => {
       const sponsor = bot.bot?.sponsor ?? null;
@@ -57,19 +66,19 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
         </Button>}
       </Row>;
     }) : <Row title="No bots yet" description={manage ? 'An Owner or Admin creates them here.' : 'Create one for an agent or script that works on its own.'} />}</Rows>
-    {creating ? <CreateBotFlow viewer={{ principalId: viewerId, accountRole: role }} people={people} projects={projects} onClose={() => setCreating(false)} onCreated={onChanged} /> : null}
+    {creating !== null ? <CreateBotFlow viewer={{ principalId: viewerId, accountRole: role }} people={people} projects={projects} name={creating} onClose={closeCreate} onCreated={onChanged} /> : null}
   </Section>;
 }
 
-/** Creates a bot: its name and handle, its sponsor (an Owner or Admin, the viewer first), its projects with roles within
- * the viewer's own, then the viewer's passkey. */
-export function CreateBotFlow({ viewer, people, projects, onClose, onCreated }: {
-  viewer: { principalId: string; accountRole: AccountRole }; people: readonly PersonView[]; projects: readonly InviteProject[]; onClose(): void; onCreated(): void;
+/** Creates a bot: its name (`name` to start with) and handle, its sponsor (an Owner or Admin, the viewer first), its
+ * projects with roles within the viewer's own, then the viewer's passkey. */
+export function CreateBotFlow({ viewer, people, projects, name: initialName, onClose, onCreated }: {
+  viewer: { principalId: string; accountRole: AccountRole }; people: readonly PersonView[]; projects: readonly InviteProject[]; name: string; onClose(): void; onCreated(): void;
 }) {
   const [context, setContext] = useState<{ roles: readonly ProjectRoleView[]; own: Readonly<Record<string, ProjectRole>> } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [step, setStep] = useState(0);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName);
   const [handle, setHandle] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [sponsorId, setSponsorId] = useState(viewer.principalId);

@@ -13,6 +13,7 @@ import { parse, stringify } from 'devalue';
 import { CredentialVaultDO } from '../src/index.js';
 import { recoveryProof } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
+import { delegatedClient } from './fixtures/delegated-client.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -248,16 +249,18 @@ describe('removing the person who paired a machine or invited people', () => {
     expect(response.status).toBe(200);
     return { userId: from.userId, vault: from.vault, deviceId: binding.deviceId, key };
   }
-  /** An API client `from`'s browser issues, binding at `boundAt`: the enrollment's result and the client. */
-  async function client(from: TestAccount, boundAt = Date.now()) {
+  /** An API client `from`'s browser issued before bots replaced them. */
+  async function client(from: TestAccount): Promise<TestAccount> {
+    return { userId: from.userId, vault: from.vault, ...await delegatedClient(from.vault, from, { label: 'Release script' }) };
+  }
+  /** A browser `from`'s browser signs, enrolling with no invitation registered and claiming binding time `boundAt`. */
+  async function signedBrowser(from: TestAccount, boundAt: number) {
     const invite = signDeviceInvite({
-      version: 1, userId: from.userId, inviteId: crypto.randomUUID(), kind: 'client', label: 'Release script', scope: { kind: 'user' }, capabilities: ['rpc.read'],
+      version: 1, userId: from.userId, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read'],
       canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL,
     }, from.key, { kind: 'device', deviceId: from.deviceId });
     const key = crypto.getRandomValues(new Uint8Array(32));
-    const device: TestAccount = { userId: from.userId, vault: from.vault, deviceId: crypto.randomUUID(), key };
-    const enrolled = await from.vault.enrollDevice({ invite, binding: createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: device.deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Release script', boundAt, signingPrivateKey: key }) });
-    return { enrolled, device };
+    return from.vault.enrollDevice({ invite, binding: createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Laptop', boundAt, signingPrivateKey: key }) });
   }
   /** The HTTP status each of `devices` gets for one account read. */
   const answers = async (devices: Record<string, TestAccount>) => Object.fromEntries(await Promise.all(Object.entries(devices)
@@ -273,8 +276,8 @@ describe('removing the person who paired a machine or invited people', () => {
     const pairing = await created(admin);
     const grant = await approved(admin, pairing);
     expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
-    const theirs = { admin, adminBrowser: await ownBrowser(admin), adminClient: (await client(admin)).device };
-    const others = { ada, adaClient: (await client(ada)).device };
+    const theirs = { admin, adminBrowser: await ownBrowser(admin), adminClient: await client(admin) };
+    const others = { ada, adaClient: await client(ada) };
     const machine = async () => ({
       relay: (await SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, capability: 'space.control' }) })).status,
       control: (await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId: owner.userId, machineId: grant.grant.machineId, operation: 'settings.get', payload: {}, signingPrivateKey: machineKey })) })).status,
@@ -292,9 +295,10 @@ describe('removing the person who paired a machine or invited people', () => {
     expect(await env.FLEET_CATALOG.getByName(owner.userId).getMachine(grant.grant.machineId)).not.toBeNull();
     expect(await answers(others)).toEqual({ ada: 200, adaClient: 200 });
     expect(await answers(theirs)).toEqual({ admin: 401, adminBrowser: 401, adminClient: 401 });
-    // Ada still issues her own clients; the removed Admin's browser issues nothing, whatever binding time it claims.
-    expect((await client(ada)).enrolled).toMatchObject({ status: 'ok' });
-    expect((await client(admin, Date.now() - 30_000)).enrolled).toMatchObject({ status: 'error', error: { code: 'INVALID_DEVICE_INVITE' } });
+    // Ada's browser still vouches for what it signs (a browser it signs stops only at the missing invitation); the
+    // removed Admin's browser vouches for nothing, whatever binding time it claims.
+    expect(await signedBrowser(ada, Date.now())).toMatchObject({ status: 'error', error: { code: 'BROWSER_INVITATION_UNREGISTERED' } });
+    expect(await signedBrowser(admin, Date.now() - 30_000)).toMatchObject({ status: 'error', error: { code: 'INVALID_DEVICE_INVITE' } });
     // Nor does it mint a machine grant the vault would register, or re-sign the paired machine's grant for the relay.
     const forged = { ...grant.grant, machineId: 'physical-forged', generation: 1 };
     expect(await owner.vault.registerDevice({ grant: forged, issuerChain: grant.issuerChain, signature: credentialProtocolBase64.encode(ed25519.sign(credentialAuthorityGrantPayload(forged), admin.key)) }))

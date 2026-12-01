@@ -36,6 +36,7 @@ import { CredentialVaultDO } from '../src/application.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
 import { actAs } from './principals.js';
+import { delegatedClient } from './fixtures/delegated-client.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { deliverSecrets, secretUser } from '../src/secret-delivery.js';
@@ -2789,12 +2790,8 @@ describe('team management', () => {
     const member = await person('member', true);
     const yubikey = await softwareAuthenticator(-7);
     expect((await enrollPasskey({ deviceId: member.deviceId, key: member.signingPrivateKey }, yubikey)).status).toBe(200);
-    // An MCP client the Member's browser delegated, as Settings › MCP clients creates one.
-    const clientKey = crypto.getRandomValues(new Uint8Array(32));
-    const clientInvite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'MCP', scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: env.ACCOUNT_URL },
-      member.signingPrivateKey, { kind: 'device', deviceId: member.deviceId });
-    const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
-    expect(await member.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
+    // An MCP client the Member's browser delegated, as Settings › MCP clients records one.
+    const client = await delegatedClient(member.vault, { userId: env.ACCOUNT_ID, deviceId: member.deviceId, key: member.signingPrivateKey }, { label: 'MCP' });
     await runInDurableObject(member.vault, (_instance, state) => {
       state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, kind) VALUES ('desk', 'Desk CLI', ?, 'sealed', NULL, ?, ?, NULL, 'token')", client.deviceId, new Date().toISOString(), new Date().toISOString());
     });
@@ -2838,11 +2835,7 @@ describe('team management', () => {
     const rina = await person('member', true);
     // Rina's clients, recorded before connections named their person: each device's author is Rina.
     for (const [connectionId, label] of [['sketch', 'Sketch CLI'], ['draft', 'Draft CLI']]) {
-      const clientKey = crypto.getRandomValues(new Uint8Array(32));
-      const clientInvite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'MCP', scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: env.ACCOUNT_URL },
-        rina.signingPrivateKey, { kind: 'device', deviceId: rina.deviceId });
-      const client = createDeviceBinding({ inviteId: clientInvite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(clientKey)), label: 'MCP', boundAt: Date.now(), signingPrivateKey: clientKey });
-      expect(await rina.vault.enrollDevice({ invite: clientInvite, binding: client })).toMatchObject({ status: 'ok' });
+      const client = await delegatedClient(rina.vault, { userId: env.ACCOUNT_ID, deviceId: rina.deviceId, key: rina.signingPrivateKey }, { label: 'MCP' });
       await runInDurableObject(rina.vault, (_instance, state) => {
         state.storage.sql.exec("INSERT INTO mcp_connections(id, label, device_id, sealed_key, token_hash, created_at, updated_at, oauth_json, kind) VALUES (?, ?, ?, 'sealed', NULL, ?, ?, NULL, 'token')", connectionId, label, client.deviceId, new Date().toISOString(), new Date().toISOString());
       });

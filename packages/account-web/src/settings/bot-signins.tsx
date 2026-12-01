@@ -9,10 +9,10 @@ import type { DeviceCapability, DeviceScope } from '@gitspace/protocol/device-gr
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
 import { botSignInRefusal } from '@gitspace/protocol/bots';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
-import { MCP_GRANT_TTLS, sliceCapabilityRefusals } from '../api-client-options.js';
+import { MCP_GRANT_TTLS, sliceCapabilityRefusals } from '../client-options.js';
 import { glyph } from '../glyph.js';
 import { requestMcpAccess, type McpAccessValue } from '../mcp-access.js';
-import { ApiClientPermissions, McpEditFlow } from '../SettingsPage.js';
+import { ClientPermissions, McpEditFlow } from '../SettingsPage.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
 import { Act, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section } from './team-kit.js';
 
@@ -121,7 +121,7 @@ function ClientSecretFlow({ bot, view, projects, onDone, onCancel }: { bot: Pers
       <InputCopy label="MCP endpoint" value={view.endpoint} />
     </> : null}
     {!created && step === 0 ? <Field label="Name" placeholder="release-ci" value={label} onChange={(value) => { setLabel(value); change.setError(null); }} onEnter={next} /> : null}
-    {!created && step === 1 ? <ApiClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities}
+    {!created && step === 1 ? <ClientPermissions projects={projects} projectId={projectId} setProjectId={setProjectId} capabilities={capabilities} setCapabilities={setCapabilities}
       ttl={ttl} setTtl={setTtl} ttls={MCP_GRANT_TTLS} id="client-secret" ceiling={ceiling} refusals={refusals} /> : null}
     {!created && step === 2 ? <>
       <Facts title="The client secret" items={[`${label.trim()} · signs in as ${name}`, `Reaches: ${reach(scope, projects)}`, `Permissions: ${granted.join(', ')}`, `Expires in ${MCP_GRANT_TTLS.find((option) => option.value === ttl)?.label ?? ttl}`]} />

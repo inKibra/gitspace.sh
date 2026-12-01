@@ -64,10 +64,13 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
 export const SETTINGS_PAGE_PARAM = 'page';
 /** The bot whose own pages Settings shows ("Settings for"); absent, the viewer's own. */
 export const SETTINGS_BOT_PARAM = 'bot';
+/** People & roles opens Create bot with this name (`newBotUrl`). */
+export const NEW_BOT_PARAM = 'new-bot';
 /** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
- * `tab`. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome.
- * Git identity: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. */
-const SETTINGS_PAGE_STATE = ['profile', 'tab', 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in'] as const;
+ * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub:
+ * `github` and `message`, its callbacks' outcome. Git identity: `github-sign-in`, a GitHub sign-in to finish, and
+ * `github` and `message`. */
+const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in'] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
@@ -162,6 +165,13 @@ export function settingsForUrl(page: SettingsPageId, bot: string | null, url: UR
   const next = settingsUrl(page, url);
   if (bot === null) next.searchParams.delete(SETTINGS_BOT_PARAM);
   else next.searchParams.set(SETTINGS_BOT_PARAM, bot);
+  return next;
+}
+
+/** People & roles with Create bot open, named `name`: a legacy API client's "Make a bot for this". */
+export function newBotUrl(name: string, url: URL = new URL(window.location.href)): URL {
+  const next = settingsForUrl('people', null, url);
+  next.searchParams.set(NEW_BOT_PARAM, name);
   return next;
 }
 

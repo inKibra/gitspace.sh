@@ -4,7 +4,8 @@ import { gitspaceContract } from './rpc-contract.js';
 import { createRoutedTransport } from './routed-transport.js';
 
 export interface GitSpaceClientOptions {
-  /** `gsk_…` API key from Settings → Connections → New API client. */
+  /** A legacy `gsk_…` API key. Settings no longer creates them, and each is revoked 30 days after its account first ran
+   * the release that stopped (TEAMS-DESIGN §10): a script signs in as a bot with a client secret instead. */
   key: string | ApiKey;
   /** Override the account RPC endpoint baked into the key. It forwards machine work to the current holder. */
   url?: string;
@@ -13,7 +14,7 @@ export interface GitSpaceClientOptions {
 
 export class InvalidApiKeyError extends Error {
   constructor() {
-    super('The GitSpace API key is malformed or obsolete. Create a new key in Settings → Connections.');
+    super('The GitSpace API key is malformed or obsolete. API keys are no longer created: make a bot in Settings › People & roles and give it a client secret.');
     this.name = 'InvalidApiKeyError';
   }
 }

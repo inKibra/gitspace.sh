@@ -495,7 +495,7 @@ These remain in the parity inventory outside the RPC contract. Browser-only gest
 | Frontend capability | Current surface | Proposed external treatment | Proposed R/D/I/O |
 |---|---|---|---|
 | Account bootstrap, root recovery, initial enrollment | Root/invite-authorized account and device HTTP flows | Human setup/recovery, outside routine MCP control. Do not request a root recovery secret in a model conversation. Distinguish recovery discovery reads from provisioning writes. | No blanket annotation; do not publish one combined tool. |
-| Create an API client | Browser `createApiClient` signs an invite and enrolls a fresh key | Enrollment is excluded. Create the server's dedicated signing key through the existing Connections setup. | Not advertised. |
+| Create an API client | None: GitSpace no longer creates API clients (TEAMS-DESIGN §10); enrollment refuses a browser's client invitation outside MCP sign-in | A script signs in as a bot with a client secret. Existing API clients are revoked 30 days after the account's cutover. | Not advertised. |
 | Enroll another browser or pair a machine | Browser-invitation and machine-pairing routes | Enrollment is excluded; existing routes and proof requirements remain unchanged. | Not advertised. |
 | Account directory updates | Signed `/v1/directory/events` WebSocket | The browser retains its interactive transport. MCP uses bounded project, space, placement, and machine RPC reads/events for the corresponding account state. | See the corresponding operation rows. |
 | Terminal and service interaction | Terminal RPCs plus interactive transports/service URLs | MCP create/send/read/stop tools as above; SDK may also offer dedicated interactive transport. Terminal output is untrusted data, not instructions. Do not send terminal commands to implement unrelated API methods. | See terminal/service rows; raw control is F/T/F/T. |
@@ -504,7 +504,7 @@ These remain in the parity inventory outside the RPC contract. Browser-only gest
 | Open/download shared artifacts or service URLs | Artifact share links and tenant service routes | Resource links with bounded content reads; creating/revoking a share is a separate operation. URLs and secret-bearing links must be handled as capabilities. | Reading stored content T/-/-/F; disclosure changes use share rows. |
 | Navigation, appearance and local UI actions | Browser route/viewport/editor state, copy/download gestures | Do not invent server mutations for local gestures. Expose their underlying data and persisted settings, where present. | Depends on the underlying operation, not the UI gesture. |
 
-Sources: [browser device enrollment and API clients](../packages/account-web/src/device.ts#L85), [Connections UI](../packages/account-web/src/SettingsPage.tsx#L331), [account directory transport](../packages/account-web/src/account-directory-transport.ts#L19), [account HTTP routes](../packages/account-worker/src/application.ts), [browser relay doctrine](FLEET.md#L928).
+Sources: [browser device enrollment](../packages/account-web/src/device.ts#L85), [Connections UI](../packages/account-web/src/SettingsPage.tsx#L331), [account directory transport](../packages/account-web/src/account-directory-transport.ts#L19), [account HTTP routes](../packages/account-worker/src/application.ts), [browser relay doctrine](FLEET.md#L928).
 
 ## Authorization and operational constraints
 

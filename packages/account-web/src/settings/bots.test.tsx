@@ -113,6 +113,24 @@ it('creates a bot: suggests its handle, takes only an Owner or Admin as sponsor,
   expect(onChanged).toHaveBeenCalledOnce();
 });
 
+it('opens Create bot named after a legacy API client for an Owner or Admin, and drops the name from the address when closed; a Member gets no dialog', async () => {
+  window.history.replaceState(null, '', '/settings?page=people&new-bot=Release+CI');
+  await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="rina" role="member" projects={projects} onChanged={() => {}} />));
+  expect(document.body.querySelector('[data-flow="create-bot"]')).toBeNull();
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="theo" role="admin" projects={projects} onChanged={() => {}} />));
+  await settle();
+  const field = (label: string) => [...document.body.querySelectorAll('label')].find((candidate) => candidate.lastElementChild?.textContent === label)?.parentElement?.querySelector('input')?.value;
+  expect(document.body.querySelector('[data-flow="create-bot"]')).not.toBeNull();
+  expect(field('Name')).toBe('Release CI');
+  expect(field('Handle')).toBe('release-ci-bot');
+  await click(button('Cancel'));
+  expect(document.body.querySelector('[data-flow="create-bot"]')).toBeNull();
+  expect(new URLSearchParams(window.location.search).get('new-bot')).toBeNull();
+  expect(new URLSearchParams(window.location.search).get('page')).toBe('people');
+});
+
 it('opens a bot’s own pages for an Owner or Admin, and refuses a Member', async () => {
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="rina" role="member" projects={projects} onChanged={() => {}} />));
   expect(document.body.querySelector('[data-bot-open="b-release"]')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Member) can\'t manage bots');

@@ -107,7 +107,7 @@ export function ConnectBrowserDialog({ open, onOpenChange, canConnectBrowser, on
         <DialogTitle>{invitation?.status === 'redeemed' ? 'Browser connected' : 'Connect another browser'}</DialogTitle>
         <DialogDescription>{invitation?.status === 'redeemed' ? 'The new browser has its own key. You can revoke it from Browsers at any time.' : 'Anyone with this link can access your whole account, change settings, and connect other devices. Share it only with a browser you trust.'}</DialogDescription>
       </DialogHeader>
-      <p className="text-caption text-muted-foreground">The new browser’s access depends on this browser. Signing out or revoking this browser also disconnects browsers and API clients it authorized. Use a recovery key on the new browser for independent access.</p>
+      <p className="text-caption text-muted-foreground">The new browser’s access depends on this browser. Signing out or revoking this browser also disconnects browsers and clients it authorized. Use a recovery key on the new browser for independent access.</p>
       {!invitation ? <p className="text-caption text-muted-foreground">Create a single-use link when the other browser is ready. It expires after five minutes. Your recovery key is not needed.</p> : null}
       {showLink ? <div className="flex flex-col gap-4">
         <InputCopy label="Single-use enrollment link" value={invitation.link} />

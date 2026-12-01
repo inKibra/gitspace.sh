@@ -12,6 +12,7 @@ import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
 import { actAs } from './principals.js';
+import { delegatedClient } from './fixtures/delegated-client.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -183,13 +184,9 @@ describe('directory WebSocket authentication', () => {
 
   it('rechecks a delegated user device grant chain when an issuer is revoked', async () => {
     const parent = await browserDevice();
-    const key = ed25519.utils.randomSecretKey();
-    const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false,
-      issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL }, parent.key, { kind: 'device', deviceId: parent.deviceId });
-    const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Client', boundAt: Date.now(), signingPrivateKey: key });
-    expect(await parent.vault.enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
+    const client = await delegatedClient(parent.vault, { userId: env.ACCOUNT_ID, deviceId: parent.deviceId, key: parent.key }, { label: 'Client' });
     const path = '/v1/directory/events';
-    const auth = signRpcRequest({ deviceId: binding.deviceId, signingPrivateKey: key, method: 'GET', path, body: new Uint8Array() });
+    const auth = signRpcRequest({ deviceId: client.deviceId, signingPrivateKey: client.key, method: 'GET', path, body: new Uint8Array() });
     const opened = await openDirectory(new Request(`${env.ACCOUNT_URL}${path}`, { headers: { origin: env.ACCOUNT_URL, upgrade: 'websocket', 'sec-websocket-protocol': `${DEVICE_SOCKET_PROTOCOL}${auth}` } }));
     await opened.events.next();
     await parent.vault.revokeDeviceGrant(parent.deviceId);

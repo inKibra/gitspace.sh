@@ -6,8 +6,8 @@ import {
   type McpOAuthConsentDecision, type McpOAuthConsentView,
 } from '@gitspace/protocol/mcp-authorization';
 import type { z } from 'zod';
-import { API_CLIENT_CAPABILITIES, API_CLIENT_TTLS, MCP_GRANT_TTLS, sliceCapabilityRefusals } from './api-client-options.js';
-import { createDeviceSignedFetch, DeviceRejectedError, loadDevice, prepareApiClientInvite } from './device.js';
+import { CLIENT_CAPABILITIES, MCP_GRANT_TTLS, UNCAPPED_GRANT_TTLS, sliceCapabilityRefusals } from './client-options.js';
+import { createDeviceSignedFetch, DeviceRejectedError, loadDevice, prepareClientInvite } from './device.js';
 import type { StepUp } from './passkeys.js';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useStepUp } from './StepUpPrompt.js';
 import { STANDALONE_PAGE } from './standalonePage.js';
@@ -104,7 +104,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
   // Capabilities above the person's roles are shown disabled with the reason and never granted.
   const refusals = ceiling ? sliceCapabilityRefusals(ceiling, wholeAccount ? null : chosen) : new Map<DeviceCapability, string>();
   const granted = capabilities.filter(capability => !refusals.has(capability));
-  const ttls = ceiling ? MCP_GRANT_TTLS : API_CLIENT_TTLS;
+  const ttls = ceiling ? MCP_GRANT_TTLS : UNCAPPED_GRANT_TTLS;
   // Only Owners and Admins make projects; their ceiling allows the whole account. A bot joins projects through a Lead.
   const canCreate = bot === null && (ceiling === null || ceiling.wholeAccount === null);
   const powerful = granted.some(capability => MCP_STEP_UP_CAPABILITIES[capability]);
@@ -136,7 +136,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         const projectIds = created ? [...chosen, created.id] : [...chosen];
         const [only] = projectIds;
         const scope: DeviceScope = wholeAccount ? { kind: 'user' } : only !== undefined && projectIds.length === 1 ? { kind: 'project', projectId: only } : { kind: 'projects', projectIds };
-        const invite = await prepareApiClientInvite(device, { label: view.client.name, scope, capabilities: granted, ttlMs: ttls.find(option => option.value === ttl)?.ms ?? null }, undefined, bot?.principalId ?? null);
+        const invite = await prepareClientInvite(device, { label: view.client.name, scope, capabilities: granted, ttlMs: ttls.find(option => option.value === ttl)?.ms ?? null }, undefined, bot?.principalId ?? null);
         decision = { userId: device.userId, requestId, decision: 'allow', invite, ...(bot ? { principalId: bot.principalId } : {}) };
       }
       const { redirectUrl } = await consentRequest('decide', decision, mcpOAuthConsentDecisionResultSchema, header ? { [STEP_UP_HEADER]: header } : {});
@@ -186,7 +186,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                 </section> : null}
                 <section aria-label="Permissions" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Permissions</h2>
-                  {API_CLIENT_CAPABILITIES.map(capability => {
+                  {CLIENT_CAPABILITIES.map(capability => {
                     const refused = refusals.get(capability.id) ?? null;
                     const checked = refused === null && capabilities.includes(capability.id);
                     return <div key={capability.id} className="flex flex-col gap-0.5">

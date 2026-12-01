@@ -1264,9 +1264,9 @@ Execute one by one; each ticket must name the package/replacement unit it owns.
     `{ kind: 'platform-default' }` or `{ kind: 'custom', image: digest }`;
     omission at provisioning uses the account's pinned default.
     Image mutations require an account-scoped `deployment.control` device grant.
-    Create SDK keys in Settings → Connections on the tenant's own origin.
-    Version-2 keys include the account identity required by account RPC;
-    recreate older keys that lack it. `createGitSpaceClient({ key })` signs
+    Settings no longer creates SDK keys (API clients, TEAMS-DESIGN §10); an
+    existing version-2 key works until 30 days after the account's cutover.
+    A script signs in as a bot with a client secret instead. `createGitSpaceClient({ key })` signs
     requests and supplies that identity without caller-added routing headers.
     The platform's `CF_API_TOKEN` needs **Workers Scripts Write** and
     **Workers Containers Write** for its Cloudflare account. The provider uses

@@ -37,6 +37,10 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       const { blockedAt, formerSponsor, ...bot } = row.bot;
       return { id, kind: 'bot', since, updatedAt, count, bot: { ...bot, formerSponsor: { principalId: formerSponsor, name: names.get(formerSponsor) ?? formerSponsor }, blockedAt: new Date(blockedAt).toISOString(), expiresAt: new Date(blockedAt + BLOCKED_SIGNIN_TTL_MS).toISOString() } };
     }
+    if (row.kind === 'api-clients') {
+      const clients = row.apiClients.clients.map((client) => ({ deviceId: client.deviceId, label: client.label, holder: { principalId: client.principalId, name: names.get(client.principalId) ?? client.principalId } }));
+      return { id, kind: 'api-clients', since, updatedAt, count, apiClients: { revokesAt: new Date(row.apiClients.revokesAt).toISOString(), clients } };
+    }
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });

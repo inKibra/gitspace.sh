@@ -149,7 +149,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
-import { BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, type BotBlockReason } from '@gitspace/protocol/bots';
+import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -413,9 +413,17 @@ const botAttentionSchema = z.object({
   principalId: z.string(), name: z.string(), formerSponsor: z.string(), reason: z.enum(['left', 'lost Admin']), blockedAt: z.number(), stage: z.enum(['blocked', 'expiring', 'expired']),
 });
 export type BotAttention = z.infer<typeof botAttentionSchema>;
+/** The legacy API clients' row: when they are revoked. The clients it names are read when it is listed. */
+const apiClientsAttentionSchema = z.object({ revokesAt: z.number() });
+/** The one legacy API clients' row. */
+const API_CLIENTS_ATTENTION = 'api-clients';
+/** A legacy API client (TEAMS-DESIGN §10): a client grant, not revoked, that no MCP connection or bot sign-in holds;
+ * `principalId` is the person it acts as. */
+export interface LegacyApiClient { deviceId: string; label: string; principalId: string }
 /** One open Needs-you row as stored: `count` raises since it opened. */
 export type AttentionRecord = { id: string; subjectKey: string; since: string; updatedAt: string; count: number; audience: AttentionAudience }
-  & ({ kind: 'automation'; projectId: string; automation: AutomationAttention } | { kind: 'bot'; bot: BotAttention });
+  & ({ kind: 'automation'; projectId: string; automation: AutomationAttention } | { kind: 'bot'; bot: BotAttention }
+    | { kind: 'api-clients'; apiClients: { revokesAt: number; clients: LegacyApiClient[] } });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -892,12 +900,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           invite_id TEXT PRIMARY KEY, email TEXT NOT NULL, account_role TEXT NOT NULL CHECK (account_role IN ('owner','admin','member')),
           projects_json TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, memberships_applied INTEGER NOT NULL DEFAULT 0
         );
+        -- When this account first ran the release that stopped minting API clients (TEAMS-DESIGN §10): its legacy API
+        -- clients are revoked 30 days later. Written once, at that first start.
+        CREATE TABLE IF NOT EXISTS api_client_cutover (id INTEGER PRIMARY KEY CHECK (id = 1), started_at INTEGER NOT NULL);
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
       this.ctx.storage.sql.exec(SLACK_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
+      this.ctx.storage.sql.exec('INSERT OR IGNORE INTO api_client_cutover(id, started_at) VALUES (1, ?)', Date.now());
       // Principals gained an account role, a status and an email; a null role reads as owner, a null status as active.
       const principalColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principals)').toArray();
       if (!principalColumns.some(column => column.name === 'account_role')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN account_role TEXT CHECK (account_role IN ('owner','admin','member'))");
@@ -1023,6 +1035,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('DELETE FROM provider_secrets WHERE provider IN (SELECT value FROM json_each(?))', removedProviders);
         if (tables.has('cloud_provider_logins')) this.ctx.storage.sql.exec('DELETE FROM cloud_provider_logins WHERE provider IN (SELECT value FROM json_each(?))', removedProviders);
       });
+      // The alarm warns about the legacy API clients at 23 days and revokes them at 30 (`advanceApiClientCutover`).
+      await this.alarmBy(this.apiClientCutoverDue());
     });
   }
 
@@ -1661,6 +1675,68 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     for (const deviceId of devices) await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
   }
 
+  /** When this account first ran the release that stopped minting API clients (`api_client_cutover`). */
+  private apiClientCutoverAt(): number {
+    return this.ctx.storage.sql.exec<{ started_at: number }>('SELECT started_at FROM api_client_cutover WHERE id = 1').one().started_at;
+  }
+
+  /** The device ids of the legacy API clients left, oldest first: client grants not revoked that no MCP connection
+   * holds. A person's MCP clients and a bot's sign-ins are connections; browsers and machines are not clients. */
+  private legacyApiClientIds(): string[] {
+    return this.ctx.storage.sql.exec<{ device_id: string }>(
+      "SELECT device_id FROM device_grants g WHERE kind = 'client' AND revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM mcp_connections c WHERE c.device_id = g.device_id) ORDER BY updated_at, device_id",
+    ).toArray().map((row) => row.device_id);
+  }
+
+  /** The legacy API clients left (`legacyApiClientIds`), each with its label and the person it acts as. */
+  private legacyApiClients(): LegacyApiClient[] {
+    const ids = this.legacyApiClientIds();
+    if (!ids.length) return [];
+    const verifier = this.verifier();
+    return ids.flatMap((deviceId) => {
+      const record = this.deviceGrant(deviceId);
+      return record ? [{ deviceId, label: record.binding.label, principalId: verifier.authorPrincipal(deviceId) }] : [];
+    });
+  }
+
+  /** The legacy API clients left and when they are revoked (TEAMS-DESIGN §10): Settings lists them by it. */
+  apiClientCutover(): { revokesAt: number; clients: LegacyApiClient[] } {
+    return { revokesAt: this.apiClientCutoverAt() + API_CLIENT_CUTOVER_MS, clients: this.legacyApiClients() };
+  }
+
+  /** When the alarm next moves the legacy API clients on (`advanceApiClientCutover`): 23 days after the cutover began
+   * to warn, then 30 days after it to revoke them; Infinity when none is left. */
+  private apiClientCutoverDue(): number {
+    if (!this.legacyApiClientIds().length) return Infinity;
+    const warned = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', API_CLIENTS_ATTENTION).toArray().length > 0;
+    return this.apiClientCutoverAt() + (warned ? API_CLIENT_CUTOVER_MS : BLOCKED_WARNING_MS);
+  }
+
+  /**
+   * Moves the legacy API clients on (`apiClientCutoverStage`): from 23 days after the cutover began, one Needs-you row
+   * tells the Owners and Admins which are left and when they go; at 30 days each is revoked as GitSpace, audited and
+   * noticed to its person, which resolves the row (`revokeDeviceGrant`). Answers when to look again, Infinity when none
+   * is left.
+   */
+  private async advanceApiClientCutover(): Promise<number> {
+    const clients = this.legacyApiClients();
+    if (!clients.length) return Infinity;
+    const cutoverAt = this.apiClientCutoverAt();
+    const stage = apiClientCutoverStage(cutoverAt, Date.now());
+    if (stage === 'revoked') {
+      for (const client of clients) {
+        const revoked = await this.revokeDeviceGrant(client.deviceId);
+        if (revoked.status === 'ok') this.recordCredentialRevocation({ principalId: client.principalId, kind: 'device', id: client.deviceId, label: client.label, actor: SYSTEM_ACTOR, confirmedWith: null, reason: 'api-clients-ended' });
+      }
+      return Infinity;
+    }
+    const open = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', API_CLIENTS_ATTENTION).toArray().length > 0;
+    if (stage === 'expiring' && !open) {
+      this.upsertAttention({ kind: 'api-clients', projectId: null, subjectKey: API_CLIENTS_ATTENTION, detail: { revokesAt: cutoverAt + API_CLIENT_CUTOVER_MS }, audience: { staff: true, leadsOf: null, principals: [] } });
+    }
+    return this.apiClientCutoverDue();
+  }
+
   /** Writes `change` to the outbox, in the caller's transaction when there is one, and forwards it to the audit log
    * once that transaction has committed. A bot actor's row names its sponsor at the time. */
   private audit(change: AuditChange): void {
@@ -1802,11 +1878,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
-   * person's connection store, is recorded after it. */
-  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string; confirmedWith: string | null }): void {
+   * person's connection store, is recorded after it. `reason`: a legacy API client revoked at the cutover's end. */
+  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string; confirmedWith: string | null; reason?: 'api-clients-ended' }): void {
     const at = Date.now();
     const detail = { kind: input.kind, id: input.id, label: input.label };
-    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail, confirmedWith: input.confirmedWith });
+    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail: input.reason ? { ...detail, reason: input.reason } : detail, confirmedWith: input.confirmedWith });
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
     this.needsYouChanged();
   }
@@ -1822,13 +1898,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** `principalId`'s notices, newest first, or only those not cleared; the actor is named by display name, else email,
-   * else id. */
+   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. */
   principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all'): PrincipalNotice[] {
     return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
-      SELECT n.id, n.at, n.kind, n.detail_json, COALESCE(p.display_name, p.email, n.actor_principal) AS actor
+      SELECT n.id, n.at, n.kind, n.detail_json, CASE WHEN n.actor_principal = ? THEN 'GitSpace' ELSE COALESCE(p.display_name, p.email, n.actor_principal) END AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
       WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) ORDER BY n.id DESC LIMIT 100
-    `, principalId, only).toArray().map((row): PrincipalNotice => {
+    `, SYSTEM_ACTOR, principalId, only).toArray().map((row): PrincipalNotice => {
       const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'credential.revoked') {
@@ -1862,7 +1938,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema>; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -1884,13 +1960,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return resolved;
   }
 
-  /** Every open Needs-you row, oldest first, with who it is for; the caller filters by the reader. */
+  /** Every open Needs-you row, oldest first, with who it is for; the caller filters by the reader. The legacy API
+   * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
+      if (row.kind === 'api-clients') return { ...base, kind: 'api-clients', apiClients: { ...apiClientsAttentionSchema.parse(detail), clients: this.legacyApiClients() } };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }
@@ -2379,11 +2457,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { binding, sealedKey: await sealVaultText(key, credentialProtocolBase64.decode(vaultKey), `mcp:${binding.deviceId}`) };
   }
 
-  /** Enrolls a minted MCP client: a `principal`-issued invitation (a bot's client) is admitted for `principalId`, the
-   * bot it must name; any other as its issuer's person. */
+  /** Enrolls a minted MCP client, its invitation already checked (`mcpClientInviteRefusal`): a `principal`-issued one
+   * (a bot's client) is admitted for `principalId`, the bot it must name; a browser's as that browser's person. */
   private enrollMcpClient(invite: SignedDeviceInvite, binding: DeviceBinding, principalId: string): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
-    if (invite.issuer.kind !== 'principal') return this.enrollDevice({ invite, binding });
-    return this.admitDevice({ invite, binding, principalId });
+    return this.admitDevice({ invite, binding, principalId: invite.issuer.kind === 'principal' ? principalId : null });
   }
 
   /** Enrolls a minted MCP client and records its connection: a bearer's hash for a token connection, the client for an
@@ -2894,10 +2971,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * Redeem a signed invite with a device binding. Delegated browser invites
    * must also be pending in this vault. Passkey-signed invites enroll only
    * through passkey sign-in (`passkeySignIn`), which checks the passkey is
-   * still enrolled and that this vault issued the invite.
+   * still enrolled and that this vault issued the invite. A browser no longer
+   * mints API clients (TEAMS-DESIGN §10): its `client` invites enroll only as
+   * an MCP client or a bot's sign-in (`enrollMcpClient`).
    */
   enrollDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }> {
     if (input.invite.issuer.kind === 'passkey') return publicError('PASSKEY_SIGN_IN_REQUIRED', 'Passkey invites enroll through passkey sign-in');
+    if (input.invite.issuer.kind === 'device' && input.invite.invite.kind === 'client') return publicError('API_CLIENTS_ENDED', API_CLIENTS_ENDED);
     return this.admitDevice({ ...input, principalId: null });
   }
 
@@ -2999,6 +3079,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     for (const machineId of paired) {
       if (!this.verifier().machine(machineId, Date.now())) await releaseMachineAttachments(this.env, this.env.ACCOUNT_ID, machineId, 'machine-revoked');
     }
+    // The legacy API clients' Needs-you row goes with the last of them.
+    if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by: actor ?? SYSTEM_ACTOR, resolution: 'none left' });
     return result;
   }
   private recordDeviceRevocation(deviceId: string, removal = false): CredentialVaultResult<{ deviceId: string; revokedAt: number }> {
@@ -3859,21 +3941,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Brings the vault's alarm forward to `at` (at least a second away); a sooner alarm stays. */
   private async scheduleAlarm(at: number): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
-      const current = await this.ctx.storage.getAlarm();
-      const next = Math.max(Date.now() + 1_000, at);
-      if (current === null || next < current) await this.ctx.storage.setAlarm(next);
-    });
+    await this.ctx.blockConcurrencyWhile(() => this.alarmBy(at));
+  }
+
+  /** `scheduleAlarm` for a caller already blocking concurrency; Infinity sets nothing. */
+  private async alarmBy(at: number): Promise<void> {
+    if (at === Infinity) return;
+    const current = await this.ctx.storage.getAlarm();
+    const next = Math.max(Date.now() + 1_000, at);
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
   private scheduleLoginState(state: LoginState): Promise<void> {
     return this.scheduleAlarm(Math.min(Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity));
   }
 
-  /** Forwards the audit outbox, advances provider logins, and sets the next alarm while either has work left. */
+  /** Forwards the audit outbox, moves blocked bots and the legacy API clients on, advances provider logins, and sets the
+   * next alarm while any has work left. */
   async alarm(): Promise<void> {
     await this.forwardAudit();
     const bots = await this.advanceBlockedBots();
+    const apiClients = await this.advanceApiClientCutover();
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -3888,7 +3976,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       const config = this.config();
       const pending = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
-      let next = bots;
+      let next = Math.min(bots, apiClients);
       for (const row of pending) {
         if (row.status === 'busy') { next = Math.min(next, Date.now() + 30_000); continue; }
         if (isUpstreamOAuthProvider(row.provider)) { next = Math.min(next, Date.now() + 20_000, row.expires_at); continue; }

@@ -249,6 +249,13 @@ that acts as the whole account): clean cutover, one concept.
 - **Sponsor gone:** the bot's sign-ins are **blocked, not deleted**, until another Admin takes the bot over. Demoting an
   Admin offers to hand their bots over in the same dialog. A blocked bot's sign-ins expire after 30 days; Admins are
   notified when it is blocked and a week before expiry. Its history stays attributed.
+- **API clients end.** GitSpace no longer creates API clients (`gsk_` keys a browser minted for scripts); a script signs
+  in as a bot with a client secret instead. Existing ones keep working as their person until 30 days after the account
+  first ran the release that stopped them, recorded once in the vault (`api_client_cutover`). Settings › Passkeys and
+  devices lists them with that date and **Make a bot for this**, which opens Create bot named after the client. At 23
+  days a Needs-you row tells the Owners and Admins which are left and who each acts as; at 30 days GitSpace revokes
+  each, audited and noticed to its person. A person's MCP clients, a bot's sign-ins, browsers and machines are not API
+  clients and stay.
 
 ## 11. GitHub access
 

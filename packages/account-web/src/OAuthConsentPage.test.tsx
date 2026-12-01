@@ -20,7 +20,7 @@ vi.mock('./device.js', () => ({
   DeviceRejectedError: class extends Error {},
   loadDevice: async () => ({ userId: 'u-account', deviceId: 'browser-1' }),
   createDeviceSignedFetch: () => (input: RequestInfo | URL, init?: RequestInit) => api.handle(input, init),
-  prepareApiClientInvite: async (_device: unknown, draft: { label: string; scope: DeviceScope; capabilities: DeviceCapability[]; ttlMs: number | null }, _inviteId?: string, bot: string | null = null) => {
+  prepareClientInvite: async (_device: unknown, draft: { label: string; scope: DeviceScope; capabilities: DeviceCapability[]; ttlMs: number | null }, _inviteId?: string, bot: string | null = null) => {
     api.drafts.push(draft);
     api.bots.push(bot);
     const signer: { kind: 'device'; deviceId: string } = { kind: 'device', deviceId: '00000000-0000-4000-8000-000000000002' };

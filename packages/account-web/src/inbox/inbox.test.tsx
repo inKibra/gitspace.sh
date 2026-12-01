@@ -288,6 +288,20 @@ it('shows a blocked bot in every project’s scope, says why and when its sign-i
   expect(container.querySelector('[data-needs-you="row-4"]')?.textContent).toContain('its sign-ins expired Dec 23');
 });
 
+it('shows the legacy API clients revoked soon in every project’s scope, each with who it acts as, and opens them in Settings', () => {
+  const row = { id: 'row-5', kind: 'api-clients' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, apiClients: { revokesAt: '2026-12-23T11:00:00.000Z', clients: [
+    { deviceId: 'd-1', label: 'release-ci', holder: { principalId: 'p-theo', name: 'Theo' } }, { deviceId: 'd-2', label: 'nightly', holder: { principalId: 'p-maya', name: 'Maya' } },
+  ] } };
+  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], notices: [] } });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-5"]')?.textContent;
+  expect(card).toContain('2 API clients are revoked Dec 23');
+  expect(card).toContain('Account · API clients · release-ci (Theo), nightly (Maya) · GitSpace no longer makes API clients; make a bot for each');
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+  act(() => button('Open them').click());
+  expect(new URLSearchParams(window.location.search).get('page')).toBe('passkeys');
+});
+
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
   const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
   const value = sources([], { needsYou: { items: [], notices: [notice] } });

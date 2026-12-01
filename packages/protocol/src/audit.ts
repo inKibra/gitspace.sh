@@ -602,7 +602,9 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
   switch (entry.action) {
     case 'person.role': said = `Changed ${possessive(subject)} account role: ${accountRoleLabel(text(detail, 'from'))} → ${accountRoleLabel(text(detail, 'to'))}`; break;
     case 'person.remove': said = `Removed ${subject} from the team. History keeps the name.`; break;
-    case 'credential.revoke': said = `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
+    case 'credential.revoke': said = text(detail, 'reason') === 'api-clients-ended'
+      ? `Revoked ${possessive(subject)} API client ${text(detail, 'label')}: API clients ended 30 days after bots replaced them`
+      : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
     case 'domain.add': said = `Allowed invitations to @${text(detail, 'domain')}`; break;
     case 'domain.remove': said = `Stopped allowing invitations to @${text(detail, 'domain')}`; break;
     case 'invite.create': {

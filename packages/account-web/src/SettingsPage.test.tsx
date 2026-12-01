@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { DeploymentStatusView, LaunchProgressView, UserSettings } from '@gitspace/protocol';
+import type { DeploymentStatusView, DeviceView, LaunchProgressView, UserSettings } from '@gitspace/protocol';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { deploymentStatusFixture } from './App.js';
 import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsPageProps } from './SettingsPage.js';
@@ -26,7 +26,7 @@ describe('Settings as a full page', () => {
     settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceReady: true, gitIdentity: null,
     onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
-    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop, onCreateApiClient: async () => 'gsk_test',
+    onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
     composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,
     canManageMcp: false, canCreateMcp: false, onMcpStatus: unused, onMcpCreate: unused, onMcpRotate: unused, onMcpDisable: unused, onMcpRegrant: unused,
     canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
@@ -86,6 +86,53 @@ describe('Settings as a full page', () => {
     container.remove();
     vi.unstubAllGlobals();
     if (!animations) Reflect.deleteProperty(Element.prototype, 'getAnimations');
+  });
+
+  describe('legacy API clients on Passkeys and devices', () => {
+    const revokesAt = '2026-12-31T12:00:00.000Z';
+    const device = (deviceId: string, kind: DeviceView['kind'], label: string, revokes: string | null): DeviceView => ({
+      deviceId, kind, label, scope: 'user', capabilities: ['rpc.read'], boundAt: stamp, expiresAt: null, revokedAt: null, active: true, current: kind === 'browser', revokesAt: revokes,
+    });
+    // A browser, a legacy API client, and an MCP client, which is no API client.
+    const devices = [device('d-browser', 'browser', 'Studio laptop', null), device('d-release', 'client', 'release-ci', revokesAt), device('d-mcp', 'client', 'Claude Code', null)];
+
+    it('lists only the legacy API clients, each with the date it is revoked, offers no way to make one, and goes when none is left', () => {
+      const root = document.createElement('div');
+      root.innerHTML = renderToStaticMarkup(frame('passkeys', { devices }));
+      expect(new Set([...root.querySelectorAll('[data-legacy-client]')].map((row) => `${row.getAttribute('data-legacy-client')}:${row.textContent}`))).toEqual(new Set(['d-release:release-ci']));
+      expect(root.textContent).toContain(`revoked ${new Date(revokesAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`);
+      expect(root.textContent).toContain('GitSpace no longer creates API clients');
+      expect(root.textContent).not.toContain('New API client');
+      expect(root.textContent).not.toContain('Claude Code');
+      root.innerHTML = renderToStaticMarkup(frame('passkeys', { devices: devices.filter((entry) => entry.revokesAt === null) }));
+      expect(root.textContent).not.toContain('API clients');
+    });
+
+    it('offers Make a bot for this to Owners and Admins, opening Create bot on People & roles with the client’s name; a Member only revokes', async () => {
+      session.role = 'member';
+      const markup = document.createElement('div');
+      markup.innerHTML = renderToStaticMarkup(frame('passkeys', { devices }));
+      expect(markup.querySelector('[data-make-bot]')).toBeNull();
+      expect(markup.textContent).toContain('An Owner or Admin can make a bot to replace one');
+      session.role = 'admin';
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      const animations = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+      if (!animations) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
+      window.history.replaceState(null, '', '/settings?page=passkeys');
+      const container = document.createElement('div');
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () => root.render(frame('passkeys', { devices })));
+      await act(async () => { container.querySelector<HTMLElement>('[data-make-bot="d-release"]')?.click(); });
+      expect(window.location.pathname).toBe('/settings');
+      const params = new URLSearchParams(window.location.search);
+      expect([params.get('page'), params.get('new-bot')]).toEqual(['people', 'release-ci']);
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+      if (!animations) Reflect.deleteProperty(Element.prototype, 'getAnimations');
+      session.role = 'owner';
+    });
   });
 });
 
