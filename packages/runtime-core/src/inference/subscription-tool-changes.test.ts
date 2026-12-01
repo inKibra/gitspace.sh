@@ -29,7 +29,7 @@ async function sent(credential: ResolvedCredential['credential']): Promise<{ too
   const models = await createVaultModels({
     profileId: 'profile', workspaceId: 'workspace', modelsStore: new InMemoryModelsStore(), providers: [provider],
     pins: { async read() { return null; }, async write() {} }, gate: createRequestGate(),
-    vault: { async list() { return [account]; }, async resolve() { return { id: 'account', provider: 'anthropic', revision: 1, credential }; }, async recordFailure() { return { label: 'account', until: 0 }; }, async catalog() { return {}; } },
+    vault: { async list() { return [account]; }, async resolve() { return { id: 'account', provider: 'anthropic', revision: 1, credential }; }, async recordFailure() { return { label: 'account', until: 0 }; }, async recordSpend() {}, async catalog() { return {}; } },
   });
   const model = models.getModel('anthropic', 'claude-opus-5-5');
   if (!model) throw new Error('claude-opus-5-5 missing from the catalog');
@@ -76,7 +76,7 @@ it('sends every request of a Claude subscription conversation whole and in Claud
   const models = await createVaultModels({
     profileId: 'profile', workspaceId: 'workspace', modelsStore: new InMemoryModelsStore(), providers: [provider],
     pins: { async read() { return null; }, async write() {} }, gate: createRequestGate(),
-    vault: { async list() { return [account]; }, async resolve() { return { id: 'account', provider: 'anthropic', revision: 1, credential: { type: 'oauth', access: 'sk-ant-oat01-test', expires: 4_102_444_800_000 } }; }, async recordFailure() { return { label: 'account', until: 0 }; }, async catalog() { return {}; } },
+    vault: { async list() { return [account]; }, async resolve() { return { id: 'account', provider: 'anthropic', revision: 1, credential: { type: 'oauth', access: 'sk-ant-oat01-test', expires: 4_102_444_800_000 } }; }, async recordFailure() { return { label: 'account', until: 0 }; }, async recordSpend() {}, async catalog() { return {}; } },
   });
   const model = models.getModel('anthropic', 'claude-opus-5-5');
   if (!model) throw new Error('claude-opus-5-5 missing from the catalog');

@@ -14,9 +14,9 @@ import {
   type StreamOptions,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
-import { createVaultModels, type VaultModelsOptions } from './index';
+import { createVaultModels, type CredentialRotation, type VaultModelsOptions } from './index';
 import { createRequestGate, type RequestGate } from './request-gate';
-import type { AccountFailure, CredentialAccount, CredentialPin, CredentialPins, VaultAccess } from './selection';
+import type { AccountFailure, CredentialAccount, CredentialPin, CredentialPins, CredentialSpend, VaultAccess } from './selection';
 import { describeCloudProviders } from './admission';
 import { listCloudModels } from './account-models';
 
@@ -67,20 +67,32 @@ async function fixture(options: {
   accountType?: CredentialAccount['type'];
   /** Accounts whose token refresh the provider refuses: resolving them records the refusal and throws, as the vault does. */
   refusedRefresh?: readonly string[];
+  /** People's own accounts, kept under `personal:<owner>`; the vault lists and resolves one only for its owner's people. */
+  owned?: readonly CredentialAccount[];
 } = {}) {
-  const accounts = pool.map(account => ({ ...account, type: options.accountType ?? account.type }));
+  const accounts = [...pool.map(account => ({ ...account, type: options.accountType ?? account.type })), ...options.owned ?? []];
   const effects: RequestEffect[] = [];
   const resolutions: { accountId: string; refresh: boolean }[] = [];
   const imageEffects: string[] = [];
   const classifierEffects: string[] = [];
   const failures: AccountFailure[] = [];
+  const spends: CredentialSpend[] = [];
+  /** Waiters for the spends a request records after its result settles, by how many there must be. */
+  const spendWaiters: Array<{ count: number; resolve(): void }> = [];
+  /** Settles once `count` spends are recorded: the last thing a successful request does. */
+  const spent = (count: number): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    if (spends.length >= count) resolve();
+    else spendWaiters.push({ count, resolve });
+    return promise;
+  };
   const out = new Map<string, number>();
   const signIns = new Map<string, string>();
   const pins = served();
   const vault: VaultAccess = {
-    async list(profileId, provider) {
+    async list(profileId, provider, people) {
       if (profileId !== 'profile') throw new Error('Unexpected profile');
-      return provider === undefined || provider === providerId ? accounts.map(account => {
+      return provider === undefined || provider === providerId ? accounts.filter(account => account.owner === undefined || people?.includes(account.owner)).map(account => {
         const signIn = signIns.get(account.id);
         return { ...account, cooldownUntil: out.get(account.id) ?? 0, ...(signIn ? { signIn } : {}) };
       }) : [];
@@ -92,9 +104,14 @@ async function fixture(options: {
       out.set(input.credentialId, until);
       return { label: input.credentialId, until };
     },
+    async recordSpend(input) {
+      spends.push(input);
+      for (const waiter of spendWaiters.filter(entry => spends.length >= entry.count)) waiter.resolve();
+    },
     async catalog() { return {}; },
     async resolve(input) {
-      if (input.profileId !== 'profile' || !pool.some(account => account.id === input.credentialId)) {
+      const account = accounts.find(candidate => candidate.id === input.credentialId);
+      if (!account || input.profileId !== (account.owner === undefined ? 'profile' : `personal:${account.owner}`) || (account.owner !== undefined && !input.people?.includes(account.owner))) {
         throw new Error('Credential escaped the admitted profile');
       }
       resolutions.push({ accountId: input.credentialId, refresh: input.forceRefresh === true });
@@ -116,7 +133,7 @@ async function fixture(options: {
     const output: AssistantMessage = {
       role: 'assistant', api: model.api, provider: model.provider, model: model.id,
       content: [], stopReason: 'stop', timestamp: 0,
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } },
+      usage: { input: 3, output: 2, cacheRead: 1, cacheWrite: 0, totalTokens: 6, cost: { ...cost, total: 0.25 } },
     };
     void (async () => {
       try {
@@ -189,7 +206,7 @@ async function fixture(options: {
   if (!chatModel || !imageModel || !classifierModel) throw new Error('Test provider was not admitted');
   // Initialization may resolve auth to restore the catalog; assertions below observe dispatch only.
   resolutions.length = 0;
-  return { models, chatModel, imageModel, classifierModel, effects, resolutions, imageEffects, classifierEffects, pins, failures };
+  return { models, chatModel, imageModel, classifierModel, effects, resolutions, imageEffects, classifierEffects, pins, failures, spends, spent };
 }
 
 const context = { messages: [{ role: 'user' as const, content: 'request', timestamp: 0 }] };
@@ -422,6 +439,85 @@ function heldUploads() {
   const gate: RequestGate = { acquire(signal) { asked++; changed(); return inner.acquire(signal); } };
   return { uploads, gate, asked: () => asked, until };
 }
+
+describe('people paying with their own accounts', () => {
+  // Rina has spent less today than Maya; Ada starts the turns and has no account of her own.
+  const maya: CredentialAccount = { ...pool[0]!, id: 'maya', label: 'Maya’s account', owner: 'maya', spentToday: 5 };
+  const rina: CredentialAccount = { ...pool[0]!, id: 'rina', label: 'Rina’s account', owner: 'rina', spentToday: 1 };
+  /** The workspace's rotation: `people` hold the handle; an owned account that paid becomes the sticky one. */
+  function holding(people: readonly string[]) {
+    const state = { people, sticky: null as string | null, paid: [] as string[] };
+    const rotation: CredentialRotation = {
+      async payers() { return { actor: 'ada', people: state.people, sticky: state.sticky }; },
+      async paid(_provider, account) { state.paid.push(account.id); if (account.owner !== undefined) state.sticky = account.id; },
+    };
+    return { state, rotation };
+  }
+  const text = (result: AssistantMessage) => result.content;
+
+  it('pays with the holder who spent least today, records the spending, and stays on the account that paid until it is out', async () => {
+    let now = 1_000_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let limited = true;
+    const test = await fixture({ owned: [maya, rina], async reply(request) { return limited && request.key.startsWith('rina:') ? { status: 429, error: 'usage limit reached' } : { status: 200 }; } });
+    const { state, rotation } = holding(['ada', 'maya', 'rina']);
+    const view = await test.models.scope({ pins: test.pins, rotation });
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'maya:original' }]);
+    expect(test.effects.map(effect => effect.key)).toEqual(['rina:original', 'maya:original']);
+    expect(test.failures).toMatchObject([{ profileId: 'personal:rina', credentialId: 'rina', kind: 'rotate' }]);
+    // The spending is the last thing a request records, once the stream ends and after its result settles.
+    await test.spent(1);
+    expect(test.spends).toEqual([{ profileId: 'profile', credentialId: 'maya', model: `${providerId}/chat`, input: 4, output: 2, costUsd: 0.25 }]);
+    expect(await test.pins.read(providerId)).toEqual({ credentialId: 'maya', owner: 'maya' });
+    // Rina's account is back and she still spent less, but Maya's stays sticky.
+    limited = false;
+    now += 3_600_000;
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'maya:original' }]);
+    await test.spent(2);
+    expect(state.paid).toEqual(['maya', 'maya']);
+  });
+
+  it('falls back to the team when every holder\'s account is out', async () => {
+    const test = await fixture({ owned: [maya, rina], async reply(request) { return request.key.startsWith('alpha:') || request.key.startsWith('beta:') ? { status: 200 } : { status: 429, error: 'usage limit reached' }; } });
+    const view = await test.models.scope({ pins: test.pins, rotation: holding(['ada', 'maya', 'rina']).rotation });
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'alpha:original' }]);
+    expect(test.failures.map(failure => failure.profileId)).toEqual(['personal:rina', 'personal:maya']);
+    await test.spent(1);
+    expect(test.spends.map(spend => spend.credentialId)).toEqual(['alpha']);
+  });
+
+  it('moves off a holder\'s account whose sign-in the provider refused, and skips it after', async () => {
+    const test = await fixture({ owned: [maya, rina], refusedRefresh: ['rina'] });
+    const view = await test.models.scope({ pins: test.pins, rotation: holding(['ada', 'maya', 'rina']).rotation });
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'maya:original' }]);
+    test.resolutions.length = 0;
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'maya:original' }]);
+    expect(test.resolutions).toEqual([{ accountId: 'maya', refresh: false }]);
+  });
+
+  it('stops paying with a holder\'s account at the next request once they let go', async () => {
+    const test = await fixture({ owned: [maya, rina] });
+    const { state, rotation } = holding(['ada', 'maya', 'rina']);
+    const view = await test.models.scope({ pins: test.pins, rotation });
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'rina:original' }]);
+    state.people = ['ada', 'maya'];
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'maya:original' }]);
+    state.people = ['ada'];
+    expect(text(await view.completeSimple(test.chatModel, context))).toEqual([{ type: 'text', text: 'alpha:original' }]);
+  });
+
+  it('serves exactly as before when no holder has an account of their own', async () => {
+    const plain = await fixture();
+    const rotating = await fixture();
+    const { state, rotation } = holding(['ada', 'maya', 'rina']);
+    const view = await rotating.models.scope({ pins: rotating.pins, rotation });
+    for (let request = 0; request < 3; request++) {
+      expect(text(await view.completeSimple(rotating.chatModel, context))).toEqual(text(await plain.models.completeSimple(plain.chatModel, context)));
+    }
+    expect(rotating.effects).toEqual(plain.effects);
+    expect(state.sticky).toBeNull();
+  });
+});
 
 describe('workspace request gate', () => {
   it('lets two of the object\'s requests upload at once, across its views, and starts the next when one is answered', async () => {

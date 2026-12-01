@@ -47,6 +47,7 @@ async function profile(accounts: readonly CredentialAccount[]) {
       async resolve(input) { return { id: input.credentialId, provider: 'anthropic', revision: 1, credential: credentials[input.credentialId]! }; },
       async recordFailure(input) { return { label: input.credentialId, until: 0 }; },
       async catalog() { return catalog; },
+      async recordSpend() {},
     },
   });
   return { models, sent };

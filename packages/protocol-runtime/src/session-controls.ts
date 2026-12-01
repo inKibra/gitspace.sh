@@ -36,6 +36,9 @@ export const SessionControlSchema = z.object({
   goal: z.object({ id: z.string(), status: z.enum(['active', 'paused', 'budget-limited', 'complete', 'dropped']), objective: z.string(), tokenBudget: z.number().nullable(), tokensUsed: z.number(), timeUsedSeconds: z.number() }).nullable(), pendingAsk: PendingAskSchema.nullable(),
   /** Absent from runtimes older than plans with steps. */
   plan: SessionPlanSchema.nullable().optional(),
+  /** Who paid the conversation's latest model request (TEAMS-DESIGN §7): `principalId` is the person whose own account
+   * paid, null for the profile's; null before any request. Absent from runtimes older than people's own accounts. */
+  payer: z.object({ provider: z.string(), principalId: z.string().nullable() }).nullable().optional(),
 });
 export type SessionControlView = z.infer<typeof SessionControlSchema>;
 export const AgentDefinitionSchema = z.object({ name: z.string(), description: z.string(), source: z.string(), path: z.string(), editable: z.boolean(), content: z.string(), revision: z.string(), modelSelectors: z.array(z.string()), role: z.string().nullable(), provider: z.string().nullable(), model: z.string().nullable(), thinking: z.string().nullable().default(null), selection: z.enum(['definition', 'settings']), tools: z.array(z.string()), spawns: z.string().nullable() });

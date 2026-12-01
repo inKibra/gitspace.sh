@@ -119,6 +119,7 @@ const NOTICE_NOUN: Readonly<Record<RevokeTarget['kind'], string>> = { device: 'd
 function noticeTitle(notice: PrincipalNotice): string {
   switch (notice.kind) {
     case 'credential.revoked': return `${notice.actor} revoked your ${NOTICE_NOUN[notice.credential.kind]} ${notice.credential.label}`;
+    case 'provider.signin-refused': return `The provider refused your own ${notice.account.provider} account ${notice.account.label}; it pays for nothing until you sign it in again in My inference`;
     case 'handle.requested': return `${notice.actor} asked you for the handle of ${notice.workspace.name}${notice.note ? `: “${notice.note}”` : ''}`;
     case 'handle.request-accepted': return notice.mode === 'add' ? `${notice.actor} gave you the handle of ${notice.workspace.name}; you hold it together` : `${notice.actor} handed ${notice.workspace.name} to you`;
     case 'handle.request-declined': return `${notice.actor} declined your request for the handle of ${notice.workspace.name}`;
@@ -186,7 +187,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
       {connections === undefined ? error ? null : <Note>Loading what {own ? 'you’ve' : `${name} has`} connected…</Note> : groups.map((group) => <Section key={group.key} title={<span className="inline-flex items-center gap-2">{group.icon}{group.title}</span>}>
         <Rows label={group.title}>{group.rows.length ? group.rows : <Row title={group.empty} />}</Rows>
       </Section>)}
-      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, and handle requests: who asked you, and how yours were answered.">
+      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, your own provider accounts a provider refused, and handle requests: who asked you, and how yours were answered.">
         <Rows label="Notices">{notices.length ? notices.map((notice) => <Row key={notice.id} title={noticeTitle(notice)}
           description={formatRelativeTime(new Date(notice.at), now)} />) : <Row title="No notices" description="When someone revokes something of yours or asks you for a handle, it shows here." />}</Rows>
       </Section> : null}

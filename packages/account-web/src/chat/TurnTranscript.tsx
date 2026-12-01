@@ -14,6 +14,8 @@ export interface TurnTranscriptProps {
   onAnswer?(answers: PendingAskAnswer[]): Promise<void>;
   /** Shown after the last turn: the person's messages still being sent. */
   tail?: ReactNode;
+  /** Shown at the end of the last turn: whose account paid its latest model request. */
+  payer?: ReactNode;
 }
 
 export function TransportNotice({ block }: { block: TransportBlock }) {
@@ -28,7 +30,7 @@ export function TransportNotice({ block }: { block: TransportBlock }) {
 /** The transcript reads like the registry's chat demo: one column, messages stacked with gap-2, reasoning and tools
  * inline between them; consecutive tool calls of a turn show as one group. A divider names the day above the first
  * turn with a time and wherever the day changes between turns. */
-export function TurnTranscript({ turns, transport, onAnswer, tail }: TurnTranscriptProps) {
+export function TurnTranscript({ turns, transport, onAnswer, tail, payer }: TurnTranscriptProps) {
   const cards = useContext(QuestionCardsContext);
   const started = turns.map((turn) => ({ id: turn.id, at: turn.startedAt ?? turn.user?.at ?? turn.items.map(itemAt).find((at) => at !== undefined) }));
   const breaks = dayBreaks(started);
@@ -45,6 +47,7 @@ export function TurnTranscript({ turns, transport, onAnswer, tail }: TurnTranscr
             ? <ToolGroup calls={run.entries.flatMap(({ item }) => item.type === 'tool-call' ? [{ block: item, complete: true }] : [])} key={run.entries[0]!.item.id} />
             : <TranscriptItemView item={run.entry.item} active={turn.status === 'running'} onAnswer={onAnswer} key={run.entry.item.id} />)}
           {turn.sideAgents.length ? <SideAgents agents={turn.sideAgents} /> : null}
+          {index === turns.length - 1 ? payer : null}
         </article>
       </Fragment>;
     })}

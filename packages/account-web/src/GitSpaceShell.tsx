@@ -76,6 +76,7 @@ import { QuestionCardsContext } from './QuestionCards.js';
 import { RemoteReachPanel, rememberGitHubInstall } from './GitHubAccess.js';
 import { rpcClient } from './rpc-client.js';
 import { navigateProductUrl, settingsUrl, type SettingsPageId } from './routes.js';
+import { PayerLine } from './PayerLine.js';
 
 /**
  * Where a space lives right now. A cloud runtime workspace lives in the cloud and reports its own status (machines are
@@ -540,7 +541,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
         ? <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-6 pb-[calc(var(--composer-overlay-height)+2rem)] pt-10">{access.card}</div>
         : transcript
           ? <VirtualTranscript history={transcript} transport={transport} tail={<OutgoingMessages outbox={outbox} />} />
-          : <TurnTranscript turns={turns} transport={transport} tail={<OutgoingMessages outbox={outbox} />} />}
+          : <TurnTranscript turns={turns} transport={transport} tail={<OutgoingMessages outbox={outbox} />} payer={sessionControls?.value.payer ? <PayerLine payer={sessionControls.value.payer} providers={providers} /> : null} />}
     </ScrollArea>
     <div ref={composerOverlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
       <div className="flex w-full max-w-5xl flex-col-reverse items-center gap-3 md:flex-row md:items-end md:justify-center">

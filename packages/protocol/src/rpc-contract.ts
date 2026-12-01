@@ -1750,7 +1750,8 @@ export const providerUsageContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** The caller's own provider accounts (`personal.providers.*`): the same views and sign-in flows as a profile's, kept
- * under the caller's principal. No one else lists or changes them, Owners included. Turns do not use them yet. */
+ * under the caller's principal. No one else lists or changes them, Owners included. A profile pays with them, of the
+ * kinds its `providers.personal` allows, while the caller holds the workspace or starts its turn. */
 export const listPersonalProvidersContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1820,11 +1821,19 @@ export const ServiceUsageRowCodec = wire.object({
   requests: wire.integer({ min: 0 }), input: wire.integer({ min: 0 }), output: wire.integer({ min: 0 }), costUsd: wire.number,
 });
 export type ServiceUsageRow = InputOf<typeof ServiceUsageRowCodec>;
-/** One profile's Service usage over the last `days` UTC days, newest day first. */
+/** What paid for a profile's model requests (`credential_spend`, TEAMS-DESIGN §7): a UTC day, the payer (`principalId`,
+ * the person whose own accounts paid; null for the profile's), the model and what it spent. Counts only, never text. */
+export const CredentialSpendRowCodec = wire.object({
+  day: wire.string, principalId: wire.nullable(wire.string), model: wire.string,
+  requests: wire.integer({ min: 0 }), input: wire.integer({ min: 0 }), output: wire.integer({ min: 0 }), costUsd: wire.number,
+});
+export type CredentialSpendRow = InputOf<typeof CredentialSpendRowCodec>;
+/** One profile's Service usage and what paid for its model requests (`payers`) over the last `days` UTC days, newest day
+ * first. `payers` is absent from a worker on the release before it. */
 export const serviceUsageContract = gitspaceRpc
   .procedure()
   .input(wire.object({ profileId: wire.string, days: wire.integer({ min: 1, max: 90 }) }))
-  .output(wire.object({ rows: wire.array(ServiceUsageRowCodec) }))
+  .output(wire.object({ rows: wire.array(ServiceUsageRowCodec), payers: wire.optional(wire.array(CredentialSpendRowCodec)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** `unavailable`: no account of the profile can serve the model now: when the soonest can again (ISO), and why. It may
@@ -1959,11 +1968,13 @@ export const revokePersonCredentialContract = gitspaceRpc
  * `handle.request-declined`: the actor declined their request. `handle.taken-over`: the actor took over a workspace the
  * caller held. `handle.assigned`: the actor gave the caller a workspace's handle. `handle.released`: the actor let go of
  * the caller's handle of a workspace for them. `note.dismissed`: the actor, a holder, dismissed the caller's note
- * (`excerpt`: its start). */
+ * (`excerpt`: its start). `provider.signin-refused`: a provider refused the sign-in of their own account, which pays for
+ * no request until they sign it in again. */
 const noticeBase = { id: wire.integer({ min: 1 }), at: wire.string, actor: wire.string };
 const noticeWorkspace = wire.object({ workspaceId: wire.string, name: wire.string, projectId: wire.string });
 export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('credential.revoked'), credential: wire.object({ kind: PersonCredentialKindCodec, label: wire.string }) }),
+  wire.object({ ...noticeBase, kind: wire.literal('provider.signin-refused'), account: wire.object({ provider: wire.string, label: wire.string }) }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.requested'), workspace: noticeWorkspace, note: wire.string }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.request-accepted'), workspace: noticeWorkspace, mode: wire.enum(['add', 'hand-over']) }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.request-declined'), workspace: noticeWorkspace }),

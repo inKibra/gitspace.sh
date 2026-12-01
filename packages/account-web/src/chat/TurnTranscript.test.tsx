@@ -4,8 +4,24 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ToolGroup } from './ToolGroup.js';
 import { TurnTranscript } from './TurnTranscript.js';
+import { HandleContext, type HandleApi } from '../handle.js';
+import { PayerLine, type Payer } from '../PayerLine.js';
 
 describe('TurnTranscript', () => {
+  it('says under the last turn whose account paid its latest model request, naming the holder', () => {
+    const turn = (id: string): TurnBlock => ({ id, type: 'turn', status: 'done', items: [{ id: `${id}:reply`, type: 'message', role: 'assistant', text: 'Done.' }], sideAgents: [] });
+    const handle: HandleApi = { principalId: 'p-ada', nameOf: (principalId) => principalId === 'p-maya' ? 'Maya' : 'Someone', mayAssign: () => true, claim: async () => [], release: async () => [] };
+    const providers = [{ id: 'anthropic', name: 'Anthropic', hasAuth: true }];
+    const paid = (payer: Payer) => renderToStaticMarkup(<HandleContext.Provider value={handle}>
+      <TurnTranscript turns={[turn('first'), turn('last')]} transport={[]} payer={<PayerLine payer={payer} providers={providers} />} />
+    </HandleContext.Provider>);
+    const line = (html: string) => /data-payer="[^"]*"[^>]*>.*?<span[^>]*>(.*?)<\/span>/u.exec(html)?.[1];
+    const articles = paid({ provider: 'anthropic', principalId: 'p-maya' }).split('<article').slice(1);
+    expect(articles.map(line)).toEqual([undefined, 'Using Maya’s own Anthropic account']);
+    expect(line(paid({ provider: 'anthropic', principalId: 'p-ada' }))).toBe('Using your own Anthropic account');
+    // A provider the profile no longer lists is named by its id.
+    expect(line(paid({ provider: 'openai', principalId: null }))).toBe('Using the team’s openai account');
+  });
   it('identifies the admitted Chrome for each persisted relay action in its open tool group', () => {
     const calls: ToolCallBlock[] = [
       { id: 'a', type: 'tool-call', toolCallId: 'a', tool: 'browser', status: 'done', details: { browser: { pairingId: '00000000-0000-4000-8000-000000000001', name: 'Staging admin Chrome' } } },

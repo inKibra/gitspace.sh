@@ -21,6 +21,7 @@ it('dispatches the signal-bound admission even when the picker changes the model
       resolve: async () => ({ id: 'key', provider: 'test', revision: 1, credential: { type: 'api_key', key: 'local-fake' } }),
       recordFailure: async () => { throw new Error('This request never fails'); },
       catalog: async () => ({}),
+      recordSpend: async () => {},
     },
   });
   const first = new AbortController();

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ProviderUsageLimit, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
+import type { CredentialSpendRow, ProviderUsageLimit, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -32,6 +32,11 @@ function limit(id: string, label: string, used: number): ProviderUsageLimit {
 function spend(day: string, service: ServiceUsageRow['service'], workspaceId: string, costUsd: number): ServiceUsageRow {
   return { day, service, model: 'fast-model', workspaceId, requests: 1, input: 10, output: 5, costUsd };
 }
+function paid(day: string, principalId: string | null, costUsd: number, tokens: number): CredentialSpendRow {
+  return { day, principalId, model: 'anthropic/claude-test', requests: 2, input: tokens - 100, output: 100, costUsd };
+}
+const NAMES: Readonly<Record<string, string>> = { 'p-maya': 'Maya', 'p-rina': 'Rina' };
+const nameOf = (principalId: string) => NAMES[principalId] ?? 'Someone';
 const anthropic: ProviderView = { id: 'anthropic', credentialProvider: 'anthropic', name: 'Anthropic', available: true, loginable: true, supportsOAuth: true, supportsApiKey: true, authKind: 'oauth', hasAuth: true, source: null, hasUsage: true,
   accounts: [{ id: 'max', type: 'oauth', label: 'max@example.test', email: 'max@example.test', disabled: false, outUntil: null, outReason: null }] };
 const openai: ProviderView = { ...anthropic, id: 'openai', credentialProvider: 'openai', name: 'OpenAI',
@@ -40,8 +45,10 @@ const profiles: ProfileUsage[] = [
   { id: 'default', name: 'Default', error: null, providers: [anthropic, openai],
     usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [{ credentialId: 'max', provider: 'anthropic', account: 'max@example.test', fetchedAt: '2026-11-30T11:59:00Z', limits: [limit('session', '5-hour', 95), limit('week', 'Weekly', 40)], notes: [] }],
       errors: [{ credentialId: 'ops', provider: 'openai', account: 'ops@example.test', message: 'token expired' }] },
-    services: [spend('2026-11-30', 'ghost', 'bakery-menu', 1.5), spend('2026-11-29', 'decision', '', 0.5), spend('2026-11-30', 'decision', 'removed-space', 0.25)] },
-  { id: 'work', name: 'Work', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [spend('2026-11-30', 'ghost', 'bakery', 2)] },
+    services: [spend('2026-11-30', 'ghost', 'bakery-menu', 1.5), spend('2026-11-29', 'decision', '', 0.5), spend('2026-11-30', 'decision', 'removed-space', 0.25)],
+    payers: [paid('2026-11-30', 'p-maya', 0, 12_000), paid('2026-11-29', null, 3, 5_000), paid('2026-11-30', null, 1, 1_000)] },
+  { id: 'work', name: 'Work', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [spend('2026-11-30', 'ghost', 'bakery', 2)],
+    payers: [paid('2026-11-30', 'p-rina', 0.5, 2_000)] },
   { id: 'broken', name: 'Broken', error: 'providers.list: vault locked' },
 ];
 
@@ -49,7 +56,7 @@ it('shows each account’s plan windows and what ghosts and decisions spent by p
   const onOpenInference = vi.fn<UsagePageProps['onOpenInference']>();
   const onOpenProject = vi.fn<UsagePageProps['onOpenProject']>();
   await act(() => root.render(<UsagePage profiles={profiles} error={null} workspaces={[{ id: 'bakery-menu', projectId: 'bakery' }]} projects={[{ id: 'bakery', name: 'Bakery' }]}
-    now={NOW} onOpenInference={onOpenInference} onOpenProject={onOpenProject} />));
+    now={NOW} nameOf={nameOf} onOpenInference={onOpenInference} onOpenProject={onOpenProject} />));
   expect(container.textContent).toContain('1 of 2 plan windows at 90% or more · ghosts and decisions $3.75 today, $4.25 in the last 7 days');
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Broken: providers.list: vault locked');
   const account = container.querySelector<HTMLElement>('[data-usage-account="max"]')!;
@@ -65,6 +72,10 @@ it('shows each account’s plan windows and what ghosts and decisions spent by p
   expect(rows('By project')).toEqual([['Bakery', '$3.50', '$3.50'], ['No workspace', '$0.00', '$0.50'], ['Workspaces no longer listed', '$0.25', '$0.25']]);
   expect(rows('By service')).toEqual([['Ghosts', '$3.50', '$3.50'], ['Decisions', '$0.25', '$0.75']]);
   expect(rows('By profile')).toEqual([['Default', '$1.75', '$2.25'], ['Work', '$2.00', '$2.00']]);
+  // Who paid for model requests across profiles: the team's accounts, then each holder's own (a subscription costs nothing).
+  expect(rows('Who paid')).toEqual([
+    ['Team’s accounts', '4', '6,000', '$1.00', '$4.00'], ['Rina · own accounts', '2', '2,000', '$0.50', '$0.50'], ['Maya · own accounts', '2', '12,000', '$0.00', '$0.00'],
+  ]);
 
   await act(() => container.querySelector<HTMLButtonElement>('section[aria-label="By project"] tbody button')!.click());
   expect(onOpenProject).toHaveBeenCalledWith('bakery');
@@ -75,15 +86,16 @@ it('shows each account’s plan windows and what ghosts and decisions spent by p
 });
 
 it('says when no account reports usage and nothing was spent', async () => {
-  await act(() => root.render(<UsagePage profiles={[{ id: 'default', name: 'Default', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [] }]}
-    error={null} workspaces={[]} projects={[]} now={NOW} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  await act(() => root.render(<UsagePage profiles={[{ id: 'default', name: 'Default', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [], payers: [] }]}
+    error={null} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
   expect(container.textContent).toContain('No signed-in account reports its usage.');
   expect(container.textContent).toContain('Nothing spent in the last 7 days.');
+  expect(container.textContent).toContain('No model request was paid in the last 7 days.');
   expect(container.querySelector('table')).toBeNull();
 });
 
 it('shows why the profiles could not be read in place of the loading line', async () => {
-  await act(() => root.render(<UsagePage profiles={undefined} error="Inference: vault unavailable" workspaces={[]} projects={[]} now={NOW} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  await act(() => root.render(<UsagePage profiles={undefined} error="Inference: vault unavailable" workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Inference: vault unavailable');
   expect(container.textContent).not.toContain('Reading usage');
 });

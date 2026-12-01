@@ -1,4 +1,4 @@
-import type { ProviderUsage, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
+import type { CredentialSpendRow, ProviderUsage, ProviderView, ServiceUsageRow } from '@gitspace/protocol';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
 import { AlertCircle, Settings01 } from '@untitledui/icons';
 import type { ReactElement, ReactNode } from 'react';
@@ -12,10 +12,11 @@ import { SERVICE_LABEL } from './ServiceUsage.js';
 export const USAGE_PAGE_DAYS = 7;
 
 /** One inference profile's usage reads: its providers (for their names), its accounts' usage windows
- * (`providers.usage`) and what its Services spent (`providers.serviceUsage`); or why they could not be read. */
+ * (`providers.usage`), what its Services spent and what paid for its model requests (`providers.serviceUsage`); or why
+ * they could not be read. */
 export type ProfileUsage = { id: string; name: string } & (
   | { error: string }
-  | { error: null; providers: readonly ProviderView[]; usage: ProviderUsage; services: readonly ServiceUsageRow[] }
+  | { error: null; providers: readonly ProviderView[]; usage: ProviderUsage; services: readonly ServiceUsageRow[]; payers: readonly CredentialSpendRow[] }
 );
 
 export interface UsagePageProps {
@@ -26,6 +27,8 @@ export interface UsagePageProps {
   workspaces: readonly { id: string; projectId: string }[];
   projects: readonly { id: string; name: string }[];
   now: number;
+  /** A person's name, for whose own accounts paid. */
+  nameOf(principalId: string): string;
   /** Settings → Inference, on the profile's Providers when one is named. */
   onOpenInference(profileId: string | null): void;
   onOpenProject(projectId: string): void;
@@ -60,10 +63,39 @@ function SpendTable({ label, head, rows }: { label: string; head: string; rows: 
   </section>;
 }
 
-/** How much of the account's plans is used and what GitSpace's own Services spent: every profile's signed-in accounts
- * with their usage windows, and the ghosts' and decisions' spend today and this week, by project, service and profile.
- * Profiles and providers are configured in Settings → Inference. */
-export function UsagePage({ profiles, error, workspaces, projects, now, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
+type Paid = { key: string; name: string; requests: number; tokens: number; today: number; week: number };
+
+/** What each payer's accounts paid for, across profiles: a person's own accounts, or the profiles' (`principalId` null). */
+function PayerTable({ rows, today, nameOf }: { rows: readonly CredentialSpendRow[]; today: string; nameOf(principalId: string): string }) {
+  const groups = new Map<string, Paid>();
+  for (const row of rows) {
+    const key = row.principalId ?? ':team';
+    const group = groups.get(key) ?? { key, name: row.principalId === null ? 'Team’s accounts' : `${nameOf(row.principalId)} · own accounts`, requests: 0, tokens: 0, today: 0, week: 0 };
+    group.requests += row.requests;
+    group.tokens += row.input + row.output;
+    group.week += row.costUsd;
+    if (row.day === today) group.today += row.costUsd;
+    groups.set(key, group);
+  }
+  return <Table size="compact">
+    <TableHeader><TableRow><TableHead>Paid by</TableHead><TableHead className="text-right">Requests</TableHead><TableHead className="text-right">Tokens</TableHead><TableHead className="text-right">Today</TableHead><TableHead className="text-right">Last {USAGE_PAGE_DAYS} days</TableHead></TableRow></TableHeader>
+    <TableBody>
+      {[...groups.values()].sort((left, right) => right.week - left.week || right.tokens - left.tokens).map((group, index) => <TableRow key={group.key} index={index} data-payer={group.key}>
+        <TableCell>{group.name}</TableCell>
+        <TableCell className="text-right tabular-nums">{group.requests.toLocaleString('en-US')}</TableCell>
+        <TableCell className="text-right tabular-nums">{group.tokens.toLocaleString('en-US')}</TableCell>
+        <TableCell className="text-right tabular-nums">{usd(group.today)}</TableCell>
+        <TableCell className="text-right tabular-nums">{usd(group.week)}</TableCell>
+      </TableRow>)}
+    </TableBody>
+  </Table>;
+}
+
+/** How much of the account's plans is used, who paid for model requests and what GitSpace's own Services spent: every
+ * profile's signed-in accounts with their usage windows, each payer's requests (a person's own accounts while they hold
+ * a workspace, TEAMS-DESIGN §7, or the team's), and the ghosts' and decisions' spend today and this week, by project,
+ * service and profile. Profiles and providers are configured in Settings → Inference. */
+export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
   const today = new Date(now).toISOString().slice(0, 10);
   const read = (profiles ?? []).flatMap((profile) => profile.error === null ? [profile] : []);
   const reports = read.flatMap((profile) => profile.usage.reports.map((report) => ({ profile, report })));
@@ -71,6 +103,7 @@ export function UsagePage({ profiles, error, workspaces, projects, now, onOpenIn
   const limits = reports.flatMap(({ report }) => report.limits);
   const high = limits.filter((limit) => (usedShare(limit) ?? 0) >= USAGE_HIGH_SHARE).length;
   const spent = read.flatMap((profile) => profile.services.map((row) => ({ profile, row })));
+  const paid = read.flatMap((profile) => profile.payers);
   const place = (workspaceId: string): { key: string; name: ReactNode } => {
     if (workspaceId === '') return { key: ':account', name: <span className="text-muted-foreground">No workspace</span> };
     const projectId = workspaces.find((workspace) => workspace.id === workspaceId)?.projectId ?? workspaceId;
@@ -117,6 +150,14 @@ export function UsagePage({ profiles, error, workspaces, projects, now, onOpenIn
               <CardFooter><Button variant="ghost" size="compact" aria-label={`Providers of ${profile.name}`} onClick={() => onOpenInference(profile.id)}>Providers</Button></CardFooter>
             </Card>)}
           </div>}
+      </section>
+      <section className="flex flex-col gap-3" aria-label="Who paid">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-subtitle font-semibold text-foreground">Who paid</h2>
+          <p className="text-caption text-muted-foreground">Whose accounts paid for model requests: a holder’s own while they hold a workspace, else the team’s. A subscription’s requests cost nothing here; its plan pays.</p>
+        </div>
+        {paid.length === 0 ? <p className="text-caption text-muted-foreground">No model request was paid in the last {USAGE_PAGE_DAYS} days.</p>
+          : <PayerTable rows={paid} today={today} nameOf={nameOf} />}
       </section>
       <section className="flex flex-col gap-3" aria-label="Ghosts and decisions">
         <div className="flex flex-col gap-1">

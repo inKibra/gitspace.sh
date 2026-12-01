@@ -86,10 +86,12 @@ export function providerCloudProcedures(env: Env, userId: string) {
     try { assertTeamProfile(input.profileId); return ok(await vault.cloudUsage(input.profileId, input.providerId, input.refresh)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read provider usage', message: message(error) })); }
   });
-  // The vault method is new in this release.
+  // The vault methods are new in this release.
   const serviceUsage = server.implement(serviceUsageContract).handler(async ({ input, errors }) => {
-    try { assertTeamProfile(input.profileId); return ok({ rows: await acrossRelease(() => vault.serviceUsage(input.profileId, input.days)) }); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'read service usage', message: message(error) })); }
+    try {
+      assertTeamProfile(input.profileId);
+      return ok({ rows: await acrossRelease(() => vault.serviceUsage(input.profileId, input.days)), payers: await acrossRelease(() => vault.credentialSpend(input.profileId, input.days)) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read service usage', message: message(error) })); }
   });
   const models = server.implement(listAvailableModelsContract).handler(async ({ input, errors }) => {
     try { assertTeamProfile(input.profileId); return ok(await vault.cloudModels(input.profileId)); }
@@ -99,7 +101,8 @@ export function providerCloudProcedures(env: Env, userId: string) {
 }
 
 /** The caller's own provider accounts, under `personal:<principalId>`: the profile procedures' vault methods, with the
- * credential store fixed to the caller's. Turns do not use these accounts yet. */
+ * credential store fixed to the caller's. A profile pays with them, of the kinds its `providers.personal` names, while
+ * the caller holds the workspace or starts its turn (TEAMS-DESIGN §7). */
 export function personalProviderCloudProcedures(env: Env, userId: string, principalId: string) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);

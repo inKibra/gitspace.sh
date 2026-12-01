@@ -18,6 +18,7 @@ import { LifecycleLogDialog } from './LifecycleLogDialog.js';
 import { BROWSER_SITE_LEVEL_LABEL, OPTIONAL_STEPS, SETUP_STEPS, STEP_LABEL } from './lifecycle.js';
 import { ServiceTokens } from './ServiceTokens.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentViewModel, EnvironmentViewProps, ScriptRun } from './types.js';
+import { PayerLine } from '../PayerLine.js';
 
 const CONFIGURE_ENVIRONMENT_PROMPT = 'Use the workspace-lifecycle skill to help me configure this repository. Inspect the repository and our shared environment ledger, then discuss the local preparation and cloud resources this project needs. Propose the lifecycle phases and profiles. Do not edit files or run lifecycle scripts until I review the plan; approval to edit is not approval to execute.';
 const PLATFORM: Record<string, string> = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' };
@@ -26,7 +27,7 @@ const PLATFORM: Record<string, string> = { linux: 'Linux', darwin: 'macOS', win3
  * workspace's secrets and values. */
 export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId, workspace, onAskAgent, onOpenAgent, onOpenAgentSetup, browser, onOpenBrowser, runtimeContext }: {
   projectId: string; projectName: string; workspaceName: string; spaceId: string; workspace: boolean;
-  onAskAgent?: (text: string) => Promise<void>; onOpenAgent(): void; onOpenAgentSetup?(): void; runtimeContext?: Pick<RuntimeInspectorContext, 'snapshot' | 'onOpenTerminal'>;
+  onAskAgent?: (text: string) => Promise<void>; onOpenAgent(): void; onOpenAgentSetup?(): void; runtimeContext?: Pick<RuntimeInspectorContext, 'snapshot' | 'onOpenTerminal' | 'controls' | 'providers'>;
 } & Pick<EnvironmentViewProps, 'browser' | 'onOpenBrowser'>) {
   const identity = RuntimeIdentitySchema.parse({ projectId, workspaceId: spaceId });
   const query = useResultQuery(rpcClient.environment.get, { spaceId });
@@ -152,6 +153,10 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   const commitLfs = async () => { if (onAskAgent) await onAskAgent('Help me review and commit the uncommitted Git LFS changes before continuing.'); else onOpenAgent(); };
   return <div className="flex min-h-0 flex-1 flex-col">
     {read.refreshing ? <p role="status" className="sr-only">Refreshing environment…</p> : null}
+    {runtimeContext?.controls?.payer ? <section aria-label="Who pays" className="flex flex-col gap-1 border-b border-border px-4 py-3">
+      <span className="text-caption font-medium uppercase tracking-wide text-muted-foreground">Inference · who pays this turn</span>
+      <PayerLine payer={runtimeContext.controls.payer} providers={runtimeContext.providers} />
+    </section> : null}
     <EnvironmentView
       model={model}
       busy={busy}

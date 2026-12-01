@@ -267,6 +267,7 @@ export async function projectDecider(env: Env, projectId: string): Promise<Diges
       list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
       resolve: request => vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }),
       recordFailure: failure => vault.cloudCredentialFailure(failure),
+      recordSpend: spend => vault.recordSpend(spend),
       catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
     },
   });

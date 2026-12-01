@@ -7,6 +7,7 @@ import { orderedAccounts, type VaultAccess } from '@gitspace/runtime-core/infere
 import { network } from './network.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
 
 async function seedVault(credentials: Array<{ id: string; provider: 'anthropic' | 'openai-codex'; access: string; accountId?: string; email?: string; expires?: number }>): Promise<string> {
   const userId = env.ACCOUNT_ID;
@@ -29,9 +30,10 @@ async function seedVault(credentials: Array<{ id: string; provider: 'anthropic' 
 /** Selection as a workspace's runtime sees this vault. */
 function selection(vault: { cloudCredentialAccounts: VaultAccess['list'] }): VaultAccess {
   return {
-    list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
+    list: (profileId, provider, people) => vault.cloudCredentialAccounts(profileId, provider, people),
     async resolve() { throw new Error('Selection never resolves credentials'); },
     async recordFailure() { throw new Error('Selection never records failures'); },
+    async recordSpend() { throw new Error('Selection never records spending'); },
     async catalog() { throw new Error('Selection never reads the catalog'); },
   };
 }
@@ -412,6 +414,58 @@ describe('Cloud inference credential authority', () => {
     expect(await vault.cloudCredentialAccounts('default')).toEqual([]);
     expect((await vault.cloudProviders('default')).find(provider => provider.id === 'anthropic')).toMatchObject({ hasAuth: false, accounts: [] });
     expect(await vault.cloudCredentialAccounts(personalCredentialsId('p-maya'))).toEqual([]);
+  });
+
+  it('lists the holders\' own accounts the profile lets pay, with what each person spent today, and resolves one only for its holders', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([]));
+    await runInDurableObject(vault, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES ('p-maya', 'person', 'Maya', 1, 'member', 'active'), ('p-rina', 'person', 'Rina', 1, 'member', 'active'), ('p-gone', 'person', 'Gone', 1, 'member', 'removed')");
+    });
+    await vault.cloudSetApiKey({ profileId: 'default', providerId: 'anthropic', key: 'team-key' });
+    for (const owner of ['p-maya', 'p-rina', 'p-gone']) await vault.cloudSetApiKey({ profileId: personalCredentialsId(owner), providerId: 'anthropic', key: `${owner}-key` });
+    const [team] = await vault.cloudCredentialAccounts('default');
+    const people = ['p-maya', 'p-rina', 'p-gone'];
+    const pays = (kinds: string[]) => runInDurableObject(vault, (_instance, state) => {
+      const row = state.storage.sql.exec<{ profile_json: string }>("SELECT profile_json FROM inference_profiles WHERE profile_id = 'default'").one();
+      const profile = z.looseObject({ settings: z.record(z.string(), z.unknown()) }).parse(JSON.parse(row.profile_json));
+      state.storage.sql.exec("UPDATE inference_profiles SET profile_json = ? WHERE profile_id = 'default'", JSON.stringify({ ...profile, settings: { ...profile.settings, 'providers.personal': kinds } }));
+    });
+    // The profile pays with no one's own account until it names that account's kind.
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null]);
+    await pays(['anthropic:subscription']);
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null]);
+    await pays(['anthropic:api_key']);
+    const listed = await vault.cloudCredentialAccounts('default', 'anthropic', people);
+    expect(listed.map(account => [account.owner ?? null, account.label, account.spentToday ?? null])).toEqual([
+      [null, team!.label, null], ['p-maya', 'Maya’s anthropic account', 0], ['p-rina', 'Rina’s anthropic account', 0],
+    ]);
+    const maya = listed[1]!, rina = listed[2]!;
+    await vault.recordSpend({ profileId: 'default', credentialId: maya.id, model: 'anthropic/claude-test', input: 10, output: 5, costUsd: 2 });
+    await vault.recordSpend({ profileId: 'default', credentialId: team!.id, model: 'anthropic/claude-test', input: 1, output: 1, costUsd: 0.5 });
+    const order = async (payers: { actor: string | null; people: string[]; sticky: string | null }) =>
+      (await orderedAccounts({ profileId: 'default', provider: 'anthropic', workspaceId: 'workspace', vault: selection(vault), payers })).map(account => account.owner ?? 'team');
+    expect(await order({ actor: null, people, sticky: null })).toEqual(['p-rina', 'p-maya', 'team']);
+    expect(await order({ actor: 'p-maya', people, sticky: null })).toEqual(['p-maya', 'p-rina', 'team']);
+    // Rina let go of the handle.
+    expect(await order({ actor: 'p-maya', people: ['p-maya'], sticky: rina.id })).toEqual(['p-maya', 'team']);
+    await runInDurableObject(vault, instance => expect(instance.cloudResolveCredential({ profileId: personalCredentialsId('p-rina'), credentialId: rina.id, people: ['p-maya'] })).rejects.toThrow('Credential is unavailable'));
+    expect((await vault.cloudResolveCredential({ profileId: personalCredentialsId('p-rina'), credentialId: rina.id, people: ['p-rina'] })).credential).toEqual({ type: 'api_key', key: 'p-rina-key' });
+    expect(await vault.credentialSpend('default', 1)).toEqual([
+      expect.objectContaining({ principalId: 'p-maya', model: 'anthropic/claude-test', requests: 1, input: 10, output: 5, costUsd: 2 }),
+      expect.objectContaining({ principalId: null, requests: 1, costUsd: 0.5 }),
+    ]);
+  });
+
+  it('tells only its owner when a provider refuses the sign-in of a person\'s own account, once', async () => {
+    const vault = env.CREDENTIALS.getByName(await seedVault([]));
+    await vault.cloudSetApiKey({ profileId: 'default', providerId: 'anthropic', key: 'team-key' });
+    await vault.cloudSetApiKey({ profileId: personalCredentialsId('p-maya'), providerId: 'anthropic', key: 'maya-key' });
+    const [own] = await vault.cloudCredentialAccounts(personalCredentialsId('p-maya'));
+    const [team] = await vault.cloudCredentialAccounts('default');
+    for (let refusal = 0; refusal < 2; refusal++) await vault.cloudCredentialFailure({ profileId: personalCredentialsId('p-maya'), credentialId: own!.id, kind: 'signIn', reason: 'HTTP 401, authentication_error' });
+    await vault.cloudCredentialFailure({ profileId: 'default', credentialId: team!.id, kind: 'signIn', reason: 'HTTP 401, authentication_error' });
+    expect((await vault.principalNotices('p-maya')).map(notice => notice.kind === 'provider.signin-refused' ? notice.account.provider : notice.kind)).toEqual(['anthropic']);
+    expect(await vault.principalNotices(env.ACCOUNT_ID)).toEqual([]);
   });
 
   it('refuses a new subscription for a profile once two people are active, and lets a solo account and a person\'s own sign in', async () => {

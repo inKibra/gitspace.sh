@@ -81,10 +81,10 @@ const OWNER_COPY = {
     loading: 'Loading your providers…',
     empty: 'No providers to connect',
     vault: 'Encrypted in the cloud credential vault as your own; only you see it.',
-    note: 'Your credentials are encrypted in the cloud credential vault, apart from every profile’s. Only you see them, Owners included. Turns do not use them yet.',
+    note: 'Your credentials are encrypted in the cloud credential vault, apart from every profile’s. Only you see them, Owners included. A profile that allows their kind pays with them while you hold a workspace or start its turn.',
     active: 'On',
     counted: 'on',
-    add: 'Sign in with a subscription, or add an API key. Turns do not use your own accounts yet.',
+    add: 'Sign in with a subscription, or add an API key. A profile pays with your own accounts only while you hold a workspace or start its turn.',
   },
 } as const satisfies Readonly<Record<'profile' | 'you', { loading: string; empty: string; vault: string; note: string; active: string; counted: string; add: string }>>;
 

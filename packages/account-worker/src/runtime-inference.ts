@@ -8,13 +8,14 @@ import { ModelSelectionIntentSchema, type ModelSelectionIntent, type SessionCont
 import {
   createVaultModels, createRunModelsRouter, createRequestGate,
   resolveModelSelection, resolveProfileModel, resolveAvailableProfileModel, StoredPiModelSchema, ProfileCatalogSchema, modelAvailability, modelEditTool, chooseProfileImageModel, generateProfileImage, runProfileCompletion, runProfileDecision, describeImagesForModel,
-  type AttemptRunner, type CredentialPins, type ProfileDecision, type ProfileModels, type VaultModels, type WebSearchAnswer, type WebSearchHit,
+  type AttemptRunner, type CredentialPins, type CredentialRotation, type ProfileDecision, type ProfileModels, type VaultModels, type WebSearchAnswer, type WebSearchHit,
 } from '@gitspace/runtime-core/inference';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { workersAiImage } from './workers-ai-images.js';
 import { workersAiDecisions } from './workers-ai-decisions.js';
 import { acrossRelease } from './release-worker.js';
-import { AdmissionActorSchema, inferenceKey as key, type AdmissionActor } from './acting-person.js';
+import { AdmissionActorSchema, holdersOf, inferenceKey as key, type AdmissionActor } from './acting-person.js';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 
 export type RuntimeModelHelperInput = { operation: 'completion' | 'judge'; args: z.infer<typeof RuntimeJsonSchema>; conversationId: string; signal?: AbortSignal };
 export type RuntimeModelHelper = (input: RuntimeModelHelperInput) => Promise<z.infer<typeof RuntimeJsonSchema>>;
@@ -51,7 +52,11 @@ const SERVICE_TOOLS: Readonly<Record<string, string>> = { search: 'web_search', 
 /** `actor`: who the request runs as (`acting-person.ts`); an admission with none runs as the system. */
 const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional() });
 type Admission = z.infer<typeof admissionSchema>;
-const pinSchema = z.object({ credentialId: z.string() });
+const pinSchema = z.object({ credentialId: z.string(), owner: z.string().optional() });
+/** The person's own account that last paid for this workspace's requests of a model role (TEAMS-DESIGN §7, Q-P1). */
+const rotationSchema = z.object({ credentialId: z.string(), owner: z.string(), since: z.number() });
+/** Who paid a conversation's latest model request: a person's own account (`principalId`), else the profile's (null). */
+const PayerSchema = z.object({ provider: z.string(), principalId: z.string().nullable() });
 
 /** Only the Workspace DO calls this factory; no bearer or refresh token enters runtime state. `retrying` names the
  * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens.
@@ -73,14 +78,43 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     async read(provider) { const stored = await ctx.storage.get<unknown>(key('pin', profileId, conversationId, provider)); return stored === undefined ? null : pinSchema.parse(stored); },
     async write(provider, pin) { await ctx.storage.put(key('pin', profileId, conversationId, provider), pinSchema.parse(pin)); },
   });
+  const holders = holdersOf(env, identity.workspaceId);
+  /** Who paid each conversation's latest request, as last written, so an unchanged payer is not written again. */
+  const payers = new Map<string, string>();
+  /**
+   * Who may pay `admission`'s model calls with their own accounts, read at each call: its actor and the workspace's
+   * handle holders, none for the system (TEAMS-DESIGN §7). The owned account that paid last stays the workspace's for
+   * the admission's model role until it is out.
+   */
+  function rotationFor(conversationId: string, admission: Admission): CredentialRotation {
+    const role = admission.role ?? 'default';
+    const actor = admission.actor === undefined || admission.actor.principalId === SYSTEM_ACTOR ? null : admission.actor.principalId;
+    return {
+      async payers(provider) {
+        const stored = await ctx.storage.get<unknown>(key('rotation', role, provider));
+        return { actor, people: actor === null ? [] : [...new Set([actor, ...await holders()])], sticky: stored === undefined ? null : rotationSchema.parse(stored).credentialId };
+      },
+      async paid(provider, account) {
+        const payer = PayerSchema.parse({ provider, principalId: account.owner ?? null });
+        const written = JSON.stringify(payer);
+        if (payers.get(conversationId) !== written) {
+          await ctx.storage.put(key('payer', conversationId), payer);
+          payers.set(conversationId, written);
+        }
+        if (account.owner !== undefined) await ctx.storage.put(key('rotation', role, provider), rotationSchema.parse({ credentialId: account.id, owner: account.owner, since: Date.now() }));
+      },
+    };
+  }
   function catalog(profile: InferenceProfile): Promise<VaultModels> {
     const id = JSON.stringify([profile.id, profile.revision]);
     let pending = catalogs.get(id);
     if (!pending) {
       pending = createVaultModels({ profileId: profile.id, workspaceId: identity.workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), pins: pinsFor(profile.id, 'catalog'), gate, run, vault: {
-        list: (profileId, provider) => vault().cloudCredentialAccounts(profileId, provider),
-        resolve: input => { input.signal?.throwIfAborted(); return vault().cloudResolveCredential({ profileId: input.profileId, credentialId: input.credentialId, ...(input.forceRefresh === undefined ? {} : { forceRefresh: input.forceRefresh }) }); },
+        list: (profileId, provider, people) => vault().cloudCredentialAccounts(profileId, provider, people),
+        resolve: input => { input.signal?.throwIfAborted(); return vault().cloudResolveCredential({ profileId: input.profileId, credentialId: input.credentialId, ...(input.forceRefresh === undefined ? {} : { forceRefresh: input.forceRefresh }), ...(input.people ? { people: input.people } : {}) }); },
         recordFailure: input => vault().cloudCredentialFailure(input),
+        // The vault method is new in this release.
+        recordSpend: input => acrossRelease(() => vault().recordSpend(input)),
         catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault().cloudProfileCatalog(profileId, refresh))),
       } });
       catalogs.set(id, pending);
@@ -96,10 +130,10 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   const admitted = new Map<string, { conversationId: string; models: Promise<ProfileModels>; requests: number }>();
   const latest = new Map<string, string>();
   /** The view a request of `admission` runs with, and its router key: bound to exactly the model it admitted, with the
-   * conversation's credential pins. */
+   * conversation's credential pins and the workspace's rotation of who pays. */
   function admittedView(conversationId: string, admission: Admission, fastMode: boolean): { id: string; models: Promise<ProfileModels> } {
     const id = JSON.stringify(['admitted', conversationId, admission.profile.id, admission.profile.revision, admission.requestId, fastMode]);
-    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: [admission.model], fastMode })) };
+    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: [admission.model], fastMode, rotation: rotationFor(conversationId, admission) })) };
   }
   function retain(conversationId: string, admission: Admission, fastMode: boolean) {
     const { id, models } = admittedView(conversationId, admission, fastMode);
@@ -320,7 +354,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           pins: { read: async () => null, write: readonly },
           vault: {
             list: async (_profileId, provider) => resolved.accounts.filter(account => provider === undefined || account.provider === provider),
-            resolve: readonly, recordFailure: readonly,
+            resolve: readonly, recordFailure: readonly, recordSpend: readonly,
             catalog: async () => resolved.catalogJson === null ? {} : ProfileCatalogSchema.parse(JSON.parse(resolved.catalogJson)),
           },
         });
@@ -345,6 +379,11 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           return { provider: model.provider, id: model.id, name: model.name, contextWindow: model.contextWindow, unavailable: out && { until: new Date(out.until).toISOString(), reason: out.reason } };
         }), roles,
           ...(currentAssignment === null ? {} : { inference: { profileId: currentProfile.id, profileName: currentProfile.name, profileRevision: currentProfile.revision, assignmentRevision: currentAssignment } }) };
+      },
+      /** Who paid `conversationId`'s latest model request; null before any. */
+      async payer(conversationId: string) {
+        const stored = await ctx.storage.get<unknown>(key('payer', conversationId));
+        return stored === undefined ? null : PayerSchema.parse(stored);
       },
       async reload(_kind: 'settings' | 'instructions' | 'inference') {
         const resolved = await vault().resolveCloudInference(identity.projectId);

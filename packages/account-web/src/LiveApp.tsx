@@ -31,7 +31,7 @@ import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_P
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
-import { HandleProvider } from './handle.js';
+import { HandleProvider, useHandle } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
 import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
@@ -1725,7 +1725,7 @@ async function profileUsage(id: string, name: string): Promise<ProfileUsage> {
     if (providers.status === 'error') return { id, name, error: rpcErrorMessage(providers.error, 'providers.list') };
     if (usage.status === 'error') return { id, name, error: rpcErrorMessage(usage.error, 'providers.usage') };
     if (services.status === 'error') return { id, name, error: rpcErrorMessage(services.error, 'providers.serviceUsage') };
-    return { id, name, error: null, providers: providers.value.providers, usage: usage.value, services: services.value.rows };
+    return { id, name, error: null, providers: providers.value.providers, usage: usage.value, services: services.value.rows, payers: services.value.payers ?? [] };
   } catch (cause) {
     return { id, name, error: rpcErrorMessage(cause, 'Read usage') };
   }
@@ -1735,6 +1735,7 @@ async function profileUsage(id: string, name: string): Promise<ProfileUsage> {
  * profiles change. */
 function AccountUsage() {
   const inference = useInference();
+  const handle = useHandle();
   const directory = useAccountDirectorySnapshot();
   const profiles = inference?.state?.profiles;
   const [usage, setUsage] = useState<readonly ProfileUsage[] | undefined>(undefined);
@@ -1745,7 +1746,7 @@ function AccountUsage() {
     return () => { current = false; };
   }, [profiles]);
   const snapshot = directory.value;
-  return <UsagePage profiles={usage} error={inference?.error ?? null} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()}
+  return <UsagePage profiles={usage} error={inference?.error ?? null} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()} nameOf={(principalId) => handle?.nameOf(principalId) ?? 'Someone'}
     onOpenInference={(profileId) => {
       const url = settingsUrl('inference');
       if (profileId) { url.searchParams.set('profile', profileId); url.searchParams.set('tab', 'providers'); }

@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { CredentialVaultDO } from '../src/application.js';
+import { UserProjectIndexDO } from '../src/project-authority.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { Harness, MemoryStorage, createRegistry } from '@earendil-works/pi-durable';
 import { createModels } from '@earendil-works/pi-ai';
@@ -307,6 +309,29 @@ describe('the person an admission runs as', () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
       await expect(recordPrompt(ctx.storage, turns, { requestId: 'turn-refused', text: 'Go', steer: false, actor: maya, ...identity }, async () => { throw new Error('Refused'); })).rejects.toThrow('Refused');
       expect(ctx.storage.sql.exec('SELECT request_id FROM turn_prompts UNION ALL SELECT request_id FROM turn_starters').toArray()).toEqual([]);
+    });
+  });
+
+  it('a model request offers the vault its turn starter and the workspace\'s holders as payers, the system\'s no one', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-actor:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { inference } = await workspaceAdmissions(ctx, identity);
+      vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle').mockReturnValue({ projectId: 'project', access: { status: 'refused', reason: 'not asked' }, holders: ['person-rina', 'person-maya'], seeded: true });
+      // No account resolves: each request stops after choosing its accounts, which it lists again to learn why.
+      vi.spyOn(CredentialVaultDO.prototype, 'cloudResolveCredential').mockImplementation(async () => { throw new Error('No credential in this test'); });
+      const listed = vi.spyOn(CredentialVaultDO.prototype, 'cloudCredentialAccounts');
+      const request = async (conversationId: string, requestId: string) => {
+        const admitted = await inference.admitInference({ conversationId, requestId });
+        const signal = new AbortController().signal;
+        await inference.bindInferenceConversation(conversationId, signal, [], [requestId], { fastMode: false });
+        const model = inference.models.getModel(admitted.provider, admitted.modelId);
+        if (!model) throw new Error('Admitted model missing');
+        listed.mockClear();
+        await inference.models.streamSimple(model, { messages: [{ role: 'user', content: 'Go', timestamp: 0 }] }, { signal }).result();
+        return [...new Set(listed.mock.calls.map(call => JSON.stringify(call[2])))];
+      };
+      await recordPrompt(ctx.storage, turns, { requestId: 'turn-maya', text: 'Build it', steer: false, actor: maya, ...identity }, async () => {});
+      expect(await request('root', 'turn-maya')).toEqual([JSON.stringify(['person-maya', 'person-rina'])]);
+      expect(await request('automation', 'scheduled')).toEqual([JSON.stringify([])]);
     });
   });
 });

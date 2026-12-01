@@ -19,7 +19,7 @@ import { describeCloudProviders, listCloudModels, listCloudModelsOfType, publish
 import type { AccountFailure, CredentialAccount, ProfileCatalog, ResolvedCredential } from '@gitspace/runtime-core/inference';
 import { createModels, type AnyModel } from '@earendil-works/pi-ai';
 import { listAccountModels, accountModelSchema, ACCOUNT_MODEL_PROVIDERS, type AccountModel } from '@gitspace/provider-auth';
-import type { McpConnectionStatus, ProviderView, ProviderLoginEvent, ProviderUsage, ServiceUsageRow } from '@gitspace/protocol';
+import type { CredentialSpendRow, McpConnectionStatus, ProviderView, ProviderLoginEvent, ProviderUsage, ServiceUsageRow } from '@gitspace/protocol';
 import { ProviderLoginEventCodec } from '@gitspace/protocol';
 import { cloudImageProviderCall, resolveCloudImage } from './sandbox-rollout.js';
 import { cloudImageOperationActive, cloudImageProviderStatusSchema, cloudImageSelectionSchema, type CloudImageSelection } from '@gitspace/protocol/cloud-image';
@@ -83,7 +83,7 @@ import {
   TENANT_OBJECT_PART_BYTES,
 } from '@gitspace/protocol';
 import {
-  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsOwner,
+  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
   inferenceDeleteInputSchema, inferenceAssignInputSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
@@ -367,6 +367,10 @@ export interface TeamActor {
 
 /** A `credential.revoked` notice's detail: what was revoked. */
 const credentialNoticeDetailSchema = z.object({ kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string(), label: z.string() });
+/** A `provider.signin-refused` notice's detail: the provider and the owner's own account whose sign-in it refused. */
+const signInNoticeDetailSchema = z.object({ provider: z.string(), label: z.string() });
+/** A model request's spending as the workspace object reports it (`VaultAccess.recordSpend`). */
+const CredentialSpendSchema = z.object({ profileId: z.string().min(1), credentialId: z.string().min(1), model: z.string().min(1), input: z.number().int().nonnegative(), output: z.number().int().nonnegative(), costUsd: z.number().nonnegative() });
 const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
@@ -1484,6 +1488,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const credential = credentialNoticeDetailSchema.parse(detail);
         return { ...base, kind: 'credential.revoked', credential: { kind: credential.kind, label: credential.label } };
       }
+      if (row.kind === 'provider.signin-refused') return { ...base, kind: 'provider.signin-refused', account: signInNoticeDetailSchema.parse(detail) };
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
@@ -2813,28 +2818,53 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { projectId, assignmentRevision: assignment?.revision ?? null, profile };
   }
 
-  async cloudCredentialAccounts(profileId: string, provider?: string): Promise<CredentialAccount[]> {
+  /** The profile's active accounts, `provider`'s only when named; then the own accounts of `people` (TEAMS-DESIGN §7)
+   * of the kinds the profile lets pay (`providers.personal`: `<provider>:subscription` or `<provider>:api_key`), each
+   * with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who is not an
+   * active member of the team brings none. */
+  async cloudCredentialAccounts(profileId: string, provider?: string, people: readonly string[] = []): Promise<CredentialAccount[]> {
     await this.ensureInference();
     this.assertProfileAccess(profileId);
     const config = this.config();
     if (!config) throw new Error('Vault is not configured');
     this.ensureCloudAccountHealth();
-    const listed = this.storedAccountModels(profileId);
-    const rows = this.ctx.storage.sql.exec<ProfileCredentialRow>("SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", profileId).toArray();
     const now = Date.now();
-    const result = await Promise.all(rows.filter(row => provider === undefined || row.provider === provider).map(async row => {
-      const credential = await openVaultCredential(row, credentialProtocolBase64.decode(config.vault_key));
-      const { usage, out, signIn } = accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT credential_id, cooldown_until, cooldown_reason, report_json, signin_reason FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', profileId, String(row.row_id)).toArray()[0], now);
-      const models = listed.get(String(row.row_id))?.map(model => model.id);
-      return { id: String(row.row_id), provider: row.provider, type: credential.type === 'api_key' ? 'api_key' as const : 'oauth' as const, revision: row.revision, expiresAt: credential.type === 'api_key' ? null : credential.expires, identity: credentialIdentity(credential), label: accountLabel(String(row.row_id), credentialAccount(credential)), ...(out ? { cooldownUntil: out.until } : {}), ...(usage ? { usage } : {}), ...(models ? { models } : {}), ...(signIn ? { signIn } : {}) };
-    }));
+    const vaultKey = credentialProtocolBase64.decode(config.vault_key);
+    const accounts = async (store: string) => {
+      const listed = this.storedAccountModels(store);
+      const rows = this.ctx.storage.sql.exec<ProfileCredentialRow>("SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", store).toArray();
+      return Promise.all(rows.filter(row => provider === undefined || row.provider === provider).map(async row => {
+        const credential = await openVaultCredential(row, vaultKey);
+        const { usage, out, signIn } = accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT credential_id, cooldown_until, cooldown_reason, report_json, signin_reason FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', store, String(row.row_id)).toArray()[0], now);
+        const models = listed.get(String(row.row_id))?.map(model => model.id);
+        return { id: String(row.row_id), provider: row.provider, type: credential.type === 'api_key' ? 'api_key' as const : 'oauth' as const, revision: row.revision, expiresAt: credential.type === 'api_key' ? null : credential.expires, identity: credentialIdentity(credential), label: accountLabel(String(row.row_id), credentialAccount(credential)), ...(out ? { cooldownUntil: out.until } : {}), ...(usage ? { usage } : {}), ...(models ? { models } : {}), ...(signIn ? { signIn } : {}) };
+      }));
+    };
+    const result: CredentialAccount[] = await accounts(profileId);
+    const kinds = personalCredentialsOwner(profileId) === null ? z.array(z.string()).catch([]).parse(this.requireInferenceProfile(profileId).settings['providers.personal'] ?? []) : [];
+    if (kinds.length) {
+      this.#credentialSpendTable();
+      const today = new Date(now).toISOString().slice(0, 10);
+      for (const owner of new Set(people)) {
+        const member = this.ctx.storage.sql.exec<{ name: string }>("SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
+        if (!member) continue;
+        const used = this.ctx.storage.sql.exec<{ spent: number; tokens: number }>('SELECT COALESCE(SUM(cost_usd), 0) AS spent, COALESCE(SUM(input + output), 0) AS tokens FROM credential_spend WHERE day = ? AND owner_principal = ?', today, owner).one();
+        for (const account of await accounts(personalCredentialsId(owner))) {
+          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${account.provider} account` });
+        }
+      }
+    }
     this.assertProfileAccess(profileId);
     return result;
   }
 
-  async cloudResolveCredential(input: { profileId: string; credentialId: string; forceRefresh?: boolean }): Promise<ResolvedCredential> {
+  /** An account's credential, refreshed when it is about to expire. A person's own account (`personal:<owner>`) resolves
+   * only while its owner is one of `people`, the workspace's actor and handle holders. */
+  async cloudResolveCredential(input: { profileId: string; credentialId: string; forceRefresh?: boolean; people?: readonly string[] }): Promise<ResolvedCredential> {
     await this.ensureInference();
     this.assertProfileAccess(input.profileId);
+    const owner = personalCredentialsOwner(input.profileId);
+    if (owner !== null && !input.people?.includes(owner)) throw new Error('Credential is unavailable');
     const config = this.config();
     const rowId = Number(input.credentialId);
     if (!config || !Number.isSafeInteger(rowId) || rowId <= 0) throw new Error('Credential is unavailable');
@@ -2939,6 +2969,34 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     ).toArray().map(row => ({ day: row.day, service: ServiceUsageSchema.shape.service.parse(row.service), model: row.model, workspaceId: row.workspace_id, requests: row.requests, input: row.input, output: row.output, costUsd: row.cost_usd }));
   }
 
+  /** What each account spent on model requests, by UTC day, account and model (TEAMS-DESIGN §7): `owner_principal` is
+   * the person whose own account it is, null for a profile's; `profile_id` the profile the requests served. */
+  #credentialSpendTable(): void {
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS credential_spend(day TEXT NOT NULL, credential_id TEXT NOT NULL, owner_principal TEXT, profile_id TEXT NOT NULL, model TEXT NOT NULL, requests INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cost_usd REAL NOT NULL, PRIMARY KEY(day, credential_id, model))');
+  }
+
+  /** A successful model request's spending joins its account's day: tokens and cost, no text. */
+  recordSpend(raw: unknown): void {
+    const spend = CredentialSpendSchema.parse(raw);
+    const row = this.ctx.storage.sql.exec<{ owner_principal: string | null }>('SELECT owner_principal FROM inference_credentials WHERE rowid = ?', Number(spend.credentialId)).toArray()[0];
+    if (!row) return;
+    this.#credentialSpendTable();
+    this.ctx.storage.sql.exec(`INSERT INTO credential_spend(day, credential_id, owner_principal, profile_id, model, requests, input, output, cost_usd) VALUES(?,?,?,?,?,1,?,?,?)
+      ON CONFLICT(day, credential_id, model) DO UPDATE SET requests=requests+1, input=input+excluded.input, output=output+excluded.output, cost_usd=cost_usd+excluded.cost_usd`,
+    new Date().toISOString().slice(0, 10), spend.credentialId, row.owner_principal, spend.profileId, spend.model, spend.input, spend.output, spend.costUsd);
+  }
+
+  /** What paid for one profile's model requests over the last `days` UTC days (today included), newest day first: one
+   * row per day, payer (a person's own accounts, or null for the profile's) and model. */
+  credentialSpend(profileId: string, days: number): CredentialSpendRow[] {
+    this.#credentialSpendTable();
+    const since = new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
+    return this.ctx.storage.sql.exec<{ day: string; owner_principal: string | null; model: string; requests: number; input: number; output: number; cost_usd: number }>(
+      'SELECT day, owner_principal, model, SUM(requests) AS requests, SUM(input) AS input, SUM(output) AS output, SUM(cost_usd) AS cost_usd FROM credential_spend WHERE profile_id = ? AND day >= ? GROUP BY day, owner_principal, model ORDER BY day DESC, cost_usd DESC, model',
+      profileId, since,
+    ).toArray().map(row => ({ day: row.day, principalId: row.owner_principal, model: row.model, requests: row.requests, input: row.input, output: row.output, costUsd: row.cost_usd }));
+  }
+
   /** Each account's usage: a report or why its read failed. API keys report none, so they are not read. */
   async cloudUsage(profileId: string, providerId: string | null, refresh = false): Promise<ProviderUsage> {
     const accounts = (await this.cloudCredentialAccounts(profileId, providerId ?? undefined)).filter(account => account.type !== 'api_key');
@@ -2997,10 +3055,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** The provider refused the account's sign-in, as `reason` says: inference skips it until it is signed in again or a
-   * token refresh succeeds. */
+   * token refresh succeeds. When it newly refuses a person's own account, that person is told, and no one else (Q-P8). */
   private refuseSignIn(profileId: string, credentialId: string, reason: string): void {
     this.ensureCloudAccountHealth();
+    const owner = personalCredentialsOwner(profileId);
+    const refused = this.ctx.storage.sql.exec<{ signin_reason: string | null }>('SELECT signin_reason FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', profileId, credentialId).toArray()[0]?.signin_reason;
     this.ctx.storage.sql.exec('INSERT INTO cloud_account_health(profile_id, credential_id, signin_reason) VALUES (?, ?, ?) ON CONFLICT(profile_id, credential_id) DO UPDATE SET signin_reason = excluded.signin_reason', profileId, credentialId, reason.slice(0, 200) || 'refused');
+    if (owner === null || refused) return;
+    const account = this.ctx.storage.sql.exec<{ provider: string; account_json: string | null }>('SELECT provider, account_json FROM inference_credentials WHERE profile_id = ? AND rowid = ?', profileId, Number(credentialId)).toArray()[0];
+    if (!account) return;
+    const detail = { provider: account.provider, label: accountLabel(credentialId, account.account_json ? SignedInAccountSchema.parse(JSON.parse(account.account_json)) : null) };
+    this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'provider.signin-refused', ?, ?)", owner, Date.now(), SYSTEM_ACTOR, JSON.stringify(detail));
   }
 
   /** Takes an account out until the provider's reset when it named one, up to a week (a used-up weekly window), else

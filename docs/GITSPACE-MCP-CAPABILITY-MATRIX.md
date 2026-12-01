@@ -221,7 +221,7 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
-| `personal.providers.list` | `rpc.read` | T | - | - | F | Tool | The caller's own provider accounts only, under `personal:<principalId>`; no one else's, Owners included. No secret values are returned. Turns do not use them yet. |
+| `personal.providers.list` | `rpc.read` | T | - | - | F | Tool | The caller's own provider accounts only, under `personal:<principalId>`; no one else's, Owners included. No secret values are returned. A profile pays with them, of the kinds its `providers.personal` allows, while the caller holds the workspace or starts its turn. |
 | `personal.providers.login.start`<br>`personal.providers.login.respond`<br>`personal.providers.login.cancel` | `rpc.write` | F | T | F | T | Excluded | Interactive provider authorization stays in the browser, as for `providers.login.*`. |
 | `personal.providers.login.events` | `rpc.read` | T | - | - | F | Excluded | Part of the excluded provider authorization workflow. |
 | `personal.providers.account.disable`<br>`personal.providers.account.enable` | `rpc.write` | F | F | T | F | Tool | The caller's own account only; reversible, keeps the credential and id. |
@@ -249,7 +249,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `people.presence` | `rpc.read` | T | - | - | F | Tool | Online while a tab holds the account directory socket open. Full presence (since, the workspace the newest tab shows when the caller sees its project, last connect) for the caller and people sharing a project with them; online or offline only for anyone else. |
 | `people.connections` | `rpc.read` | T | - | - | F | Tool | A person's devices, passkeys, MCP clients and plugin sign-ins; no credential material. Own, or anyone's for an Owner or Admin. |
 | `people.revoke` | `devices.manage` | F | T | F | F | Tool | Revokes one device, passkey, MCP client or plugin sign-in of a person. Own, or another's for an Owner or Admin, an Owner's for an Owner only. Devices and passkeys need a `team.credential.revoke` step-up, which only a browser can give; the requesting device is never revoked. Writes a person notice beside the audit row. |
-| `people.notices` | `rpc.read` | T | - | - | F | Tool | The caller's own notices: revocations of what they connected. |
+| `people.notices` | `rpc.read` | T | - | - | F | Tool | The caller's own notices: revocations of what they connected, their own provider accounts a provider refused, and handle requests. |
 | `projects.members.list` | `rpc.read` | T | - | - | F | Tool | Members of a project the caller is in; Owners are listed as its implicit Leads. |
 | `projects.members.add`<br>`projects.members.remove` | `rpc.write` + `account.admin` for clients | F | F/T | F | F | Tool | Manage members in the project, or an Owner or Admin who is in it; an Admin outside it joins first. A Lead cannot change an Admin or an Owner; Owners are never added. Remove is destructive. |
 | `projects.members.setRole` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | As `add`, for an existing member. |

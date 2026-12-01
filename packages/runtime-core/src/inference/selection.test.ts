@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyAuthFailure, modelAvailability, orderedAccounts, providerResetAt, type CredentialAccount, type VaultAccess } from './selection';
+import { classifyAuthFailure, modelAvailability, orderedAccounts, providerResetAt, type CredentialAccount, type Payers, type VaultAccess } from './selection';
 
 const now = 10_000_000;
 function account(id: string, fields: Partial<CredentialAccount> = {}): CredentialAccount {
@@ -11,6 +11,7 @@ function vault(accounts: readonly CredentialAccount[]): VaultAccess {
     async resolve() { throw new Error('Selection must not resolve or refresh credentials'); },
     async recordFailure() { throw new Error('Selection must not record failures'); },
     async catalog() { throw new Error('Selection must not read the catalog'); },
+    async recordSpend() { throw new Error('Selection must not record spending'); },
   };
 }
 async function order(accounts: readonly CredentialAccount[], workspaceId = 'workspace-a') {
@@ -75,6 +76,50 @@ describe('profile account selection', () => {
   it('retains a valid secondary observation after the primary reset passes', async () => {
     const reset = account('reset', { usage: { usedFraction: 1, observedAt: now, resetsAt: now, primary: { usedFraction: 1, resetsAt: now }, secondary: { usedFraction: 0.2, resetsAt: now + 3_600_000 } } });
     expect((await order([account('unknown'), reset])).map(value => value.id)).toEqual(['reset', 'unknown']);
+  });
+});
+
+describe('people paying with their own accounts', () => {
+  const team = [account('team-first'), account('team-second'), account('team-third')];
+  // Maya has spent more today than Rina; Ada, the actor below, holds without an account of her own.
+  const maya = account('maya-max', { owner: 'maya', spentToday: 5 });
+  const rina = account('rina-max', { owner: 'rina', spentToday: 1 });
+  async function paying(accounts: readonly CredentialAccount[], payers: Payers, workspaceId = 'workspace-a') {
+    return (await orderedAccounts({ profileId: 'profile-a', provider: 'anthropic', workspaceId, now, vault: vault(accounts), payers })).map(value => value.id);
+  }
+  const holders: Payers = { actor: 'ada', people: ['ada', 'maya', 'rina'], sticky: null };
+
+  it('pays with the holder who spent least today, then the next, then the team in its own order', async () => {
+    const teamOrder = (await order(team)).map(value => value.id);
+    expect(await paying([...team, maya, rina], holders)).toEqual(['rina-max', 'maya-max', ...teamOrder]);
+    // Subscriptions cost nothing per request: between equal spends, fewer tokens today goes first.
+    expect(await paying([...team, { ...rina, spentToday: 0, tokensToday: 4_000 }, { ...maya, spentToday: 0, tokensToday: 900 }], holders)).toEqual(['maya-max', 'rina-max', ...teamOrder]);
+  });
+  it('stays on the account that paid last while it is usable, and the actor\'s own comes before it', async () => {
+    expect((await paying([...team, maya, rina], { ...holders, sticky: 'maya-max' }))[0]).toBe('maya-max');
+    expect((await paying([...team, maya, rina], { ...holders, sticky: 'maya-max', actor: 'rina' }))[0]).toBe('rina-max');
+    expect((await paying([...team, { ...maya, cooldownUntil: now + 60_000 }, rina], { ...holders, sticky: 'maya-max' }))[0]).toBe('rina-max');
+  });
+  it('falls back to the team in today\'s order when every person\'s account is out', async () => {
+    const teamOrder = (await order(team)).map(value => value.id);
+    const out = [{ ...maya, cooldownUntil: now + 60_000 }, { ...rina, usage: { usedFraction: 1, observedAt: now, scoped: { 'claude-test': { until: now + 60_000, label: 'Weekly' } } } }];
+    // Rina's account is out for this model only: her weekly limit for it is used up.
+    expect((await orderedAccounts({ profileId: 'profile-a', provider: 'anthropic', workspaceId: 'workspace-a', now, vault: vault([...team, ...out]), payers: { ...holders, sticky: 'maya-max' }, model: 'claude-test' })).map(value => value.id)).toEqual(teamOrder);
+    expect(await paying([...team, ...out], holders)).toEqual(['rina-max', ...teamOrder]);
+  });
+  it('skips a person\'s account whose sign-in the provider refused', async () => {
+    expect(await paying([...team, maya, { ...rina, signIn: 'HTTP 401, authentication_error' }], holders)).toEqual(['maya-max', ...(await order(team)).map(value => value.id)]);
+  });
+  it('never pays with the account of someone who let go of the handle, even when listed', async () => {
+    expect(await paying([...team, maya, rina], { ...holders, people: ['ada', 'maya'], sticky: 'rina-max' })).toEqual(['maya-max', ...(await order(team)).map(value => value.id)]);
+    expect(await paying([...team, maya, rina], { actor: null, people: [], sticky: 'maya-max' })).toEqual((await order(team)).map(value => value.id));
+  });
+  it('orders the team\'s accounts exactly as before when no person has an account, and takes their place among them only', async () => {
+    for (const workspaceId of workspaces) {
+      const before = (await order(team, workspaceId)).map(value => value.id);
+      expect(await paying(team, holders, workspaceId)).toEqual(before);
+      expect(await paying([...team, { ...maya, cooldownUntil: now + 60_000 }], holders, workspaceId)).toEqual(before);
+    }
   });
 });
 

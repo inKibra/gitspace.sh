@@ -82,7 +82,7 @@ describe('ProvidersSection', () => {
     await render({ owner: 'you' });
     expect(row('cred-1').textContent).toContain('On');
     expect(row('cred-1').textContent).not.toContain('In use');
-    expect(container.textContent).toContain('Only you see them, Owners included. Turns do not use them yet.');
+    expect(container.textContent).toContain('Only you see them, Owners included. A profile that allows their kind pays with them while you hold a workspace or start its turn.');
     expect(container.textContent).not.toContain('joins the rotation');
     await render();
     expect(row('cred-1').textContent).toContain('In use');

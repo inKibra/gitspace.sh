@@ -4,13 +4,13 @@ import { isModelType } from '@earendil-works/pi-ai';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import type { Credential, ProviderResponse } from '@earendil-works/pi-ai';
 import { limitContextWindows } from './catalog.js';
-import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type ResolvedCredential } from './selection.js';
+import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential } from './selection.js';
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
 import { contextWindowLimits } from './admission.js';
 import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, requestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
 import type { WebSearchAnswer, WebSearchRequest } from './web-search.js';
 import { fitRequestImages, imageLimits } from './image-limits.js';
-import type { InferenceProfile } from '@gitspace/protocol/inference';
+import { personalCredentialsId, type InferenceProfile } from '@gitspace/protocol/inference';
 import { fastServingProvider } from './fast.js';
 import { claudeCode } from './claude-code-request.js';
 import type { RequestGate, RequestPermit } from './request-gate.js';
@@ -47,9 +47,18 @@ export type VaultModelsOptions = {
    * request bodies nor images; in this isolate by default (`createAttemptRunner`). */
   run?: AttemptRunner;
 };
+/** Who may pay a request's model calls with their own accounts, read at each call (TEAMS-DESIGN §7: a holder who let go
+ * stops paying at the next call), and what each call that succeeded was paid with. */
+export type CredentialRotation = {
+  payers(provider: string): Promise<Payers>;
+  /** `account` served a call: an owned one becomes the sticky one for its provider. */
+  paid(provider: string, account: CredentialAccount): Promise<void>;
+};
 /** What one admitted request adds to its profile's catalog. A pinned model resolves as it was admitted even after the
- * catalog changes or drops it. */
-export type VaultModelsScope = { pins: CredentialPins; fastMode?: boolean; pinnedModels?: readonly AnyModel[] };
+ * catalog changes or drops it. Without `rotation` only the profile's accounts pay. */
+export type VaultModelsScope = { pins: CredentialPins; fastMode?: boolean; pinnedModels?: readonly AnyModel[]; rotation?: CredentialRotation };
+/** A request's spending, as pi reports it on a result: what is missing counts as none. */
+const SpendingSchema = z.object({ usage: z.object({ input: z.number(), output: z.number(), cacheRead: z.number().default(0), cacheWrite: z.number().default(0), cost: z.object({ total: z.number() }) }) });
 /** A profile's models as one request uses them, with web search by a model's built-in search tool on the profile's
  * accounts (chosen, refreshed and rotated as for its requests). It throws naming the provider's refusal. */
 export type ProfileModels = Models & { webSearch(model: Model<Api>, search: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchAnswer> };
@@ -141,8 +150,9 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     const ownLimit = limits(pinned);
     return pinned.map(provider => limitContextWindows(provider, ownLimit));
   }
-  /** The catalog as one request uses it: `list`'s models, dispatched with `pins` and Claude Code's request shape. */
-  async function view(list: readonly Provider[], pins: CredentialPins, fastMode: boolean): Promise<ProfileModels> {
+  /** The catalog as one request uses it: `list`'s models, dispatched with `pins` and Claude Code's request shape; with
+   * `rotation`, people's own accounts may pay. */
+  async function view(list: readonly Provider[], pins: CredentialPins, fastMode: boolean, rotation?: CredentialRotation): Promise<ProfileModels> {
     // One Claude Code session per view, for every attempt it makes wherever it runs.
     const session = { profileId: options.profileId, sessionId: crypto.randomUUID() };
     const claude = await claudeCode(session);
@@ -166,10 +176,12 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       if (model.provider === 'google-vertex') throw new Error('Ambient Google Vertex credentials are not admitted by inference profiles');
       if (model.headers && Object.keys(model.headers).some(name => credentialHeader.test(name))) throw new Error('Profile catalog contains credential headers');
     }
-    async function resolveCredential(providerId: string, credentialId: string, forceRefresh = false, signal?: AbortSignal): Promise<ResolvedCredential> {
+    /** Where an account is kept: a person's own under `personal:<owner>`, the profile's under the profile. */
+    const storeOf = (owner: string | undefined) => owner === undefined ? options.profileId : personalCredentialsId(owner);
+    async function resolveCredential(providerId: string, account: { credentialId: string; owner?: string }, people: readonly string[] | undefined, forceRefresh = false, signal?: AbortSignal): Promise<ResolvedCredential> {
       signal?.throwIfAborted();
-      const resolved = await options.vault.resolve({ profileId: options.profileId, credentialId, forceRefresh, ...(signal ? { signal } : {}) });
-      if (resolved.id !== credentialId || resolved.provider !== providerId) throw new Error('Vault returned a different account scope');
+      const resolved = await options.vault.resolve({ profileId: storeOf(account.owner), credentialId: account.credentialId, forceRefresh, ...(signal ? { signal } : {}), ...(people ? { people } : {}) });
+      if (resolved.id !== account.credentialId || resolved.provider !== providerId) throw new Error('Vault returned a different account scope');
       return resolved;
     }
     /** Each dispatch gets its own Models/auth object; concurrent accounts never share a credential slot. */
@@ -181,8 +193,10 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       models.setProvider({ ...(fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal }) => { signal.throwIfAborted(); return { ...resolvedAuth, source: 'Profile vault' }; } } } });
       return models;
     }
-    async function bound(providerId: string, credentialId: string, forceRefresh = false, signal?: AbortSignal) {
-      return bind(await resolveCredential(providerId, credentialId, forceRefresh, signal));
+    /** Models bound to `account`; a person's own account binds only while its owner may still pay. */
+    async function bound(providerId: string, account: { credentialId: string; owner?: string }, signal?: AbortSignal) {
+      const people = account.owner === undefined ? undefined : (await rotation?.payers(providerId))?.people ?? [];
+      return bind(await resolveCredential(providerId, account, people, false, signal));
     }
     async function startAttempt(signal?: AbortSignal): Promise<Attempt> {
       let permit: RequestPermit | undefined = await options.gate.acquire(signal);
@@ -206,12 +220,12 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     /** The account is out until the provider's reset when its answer named one; the vault falls back to a used-up usage window or a short backoff. */
     function failed(candidate: CredentialAccount, kind: 'refresh' | 'rotate', attempt: Attempt, reason: string) {
       const until = kind === 'rotate' ? providerResetAt(attempt.headers, Date.now()) : undefined;
-      return options.vault.recordFailure({ profileId: options.profileId, credentialId: candidate.id, kind, reason, ...(until === undefined ? {} : { until }) });
+      return options.vault.recordFailure({ profileId: storeOf(candidate.owner), credentialId: candidate.id, kind, reason, ...(until === undefined ? {} : { until }) });
     }
     /** How the provider refused `candidate`'s sign-in, as the vault recorded it when its token refresh was refused;
      * undefined when it was not, or when the vault cannot say (the resolve's own error stands). */
-    async function refusedSignIn(candidate: CredentialAccount): Promise<string | undefined> {
-      try { return (await options.vault.list(options.profileId, candidate.provider)).find(account => account.id === candidate.id)?.signIn; }
+    async function refusedSignIn(candidate: CredentialAccount, payers: Payers | undefined): Promise<string | undefined> {
+      try { return (await options.vault.list(options.profileId, candidate.provider, payers?.people)).find(account => account.id === candidate.id)?.signIn; }
       catch { return undefined; }
     }
     /** The provider refused a request (HTTP 401) on a freshly refreshed token: the account is out until it is signed in
@@ -219,23 +233,34 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     async function refusedRequest(candidate: CredentialAccount, message: string): Promise<CredentialAccount> {
       const type = /\b([a-z]+(?:_[a-z]+)*_error)\b/u.exec(message)?.[1];
       const signIn = `HTTP 401${type ? `, ${type}` : ''}`;
-      await options.vault.recordFailure({ profileId: options.profileId, credentialId: candidate.id, kind: 'signIn', reason: signIn });
+      await options.vault.recordFailure({ profileId: storeOf(candidate.owner), credentialId: candidate.id, kind: 'signIn', reason: signIn });
       return { ...candidate, signIn };
+    }
+    /** `candidate` served `model`'s call: the rotation learns it, and its spending joins the account's day. A failed
+     * spend write is logged, never the call's failure. */
+    async function settled(model: AnyModel, candidate: CredentialAccount, result: unknown): Promise<void> {
+      await rotation?.paid(model.provider, candidate);
+      const usage = SpendingSchema.safeParse(result).data?.usage;
+      void options.vault.recordSpend({ profileId: options.profileId, credentialId: candidate.id, model: `${model.provider}/${model.id}`,
+        input: usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0, output: usage?.output ?? 0, costUsd: usage?.cost.total ?? 0 })
+        .catch((error: unknown) => console.warn(JSON.stringify({ event: 'credential_spend_unrecorded', provider: model.provider, model: model.id, message: error instanceof Error ? error.message : String(error) })));
     }
     async function* streamAttempts(model: AnyModel, invoke: (credential: ResolvedCredential, attempt: Attempt, subscription: boolean) => AsyncIterable<AssistantMessageEvent>, signal?: AbortSignal): AsyncGenerator<AssistantMessageEvent> {
       canonical(model);
       const providerName = providerById.get(model.provider)?.name ?? model.provider;
-      const candidates = await orderedAccounts({ ...options, provider: model.provider, providerName, model: model.id });
+      const payers = await rotation?.payers(model.provider);
+      const candidates = await orderedAccounts({ ...options, provider: model.provider, providerName, model: model.id, ...(payers ? { payers } : {}) });
       // Accounts whose sign-in the provider refused during this request; the request moved on from each.
       const refused: CredentialAccount[] = [];
       for (let index = 0; index < candidates.length; index++) {
         const candidate = candidates[index]!;
         const more = index < candidates.length - 1;
+        const pin = { credentialId: candidate.id, ...(candidate.owner === undefined ? {} : { owner: candidate.owner }) };
         for (let refresh = 0; refresh < 2; refresh++) {
           let credential: ResolvedCredential;
-          try { credential = await resolveCredential(model.provider, candidate.id, refresh === 1, signal); }
+          try { credential = await resolveCredential(model.provider, pin, payers?.people, refresh === 1, signal); }
           catch (error) {
-            const signIn = signal?.aborted ? undefined : await refusedSignIn(candidate);
+            const signIn = signal?.aborted ? undefined : await refusedSignIn(candidate, payers);
             if (signIn !== undefined) {
               refused.push({ ...candidate, signIn });
               if (more) break;
@@ -244,20 +269,22 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
             if (refresh === 1 && more && !signal?.aborted) break;
             throw error;
           }
-          await pins.write(model.provider, { credentialId: candidate.id });
+          await pins.write(model.provider, pin);
           const attempt = await startAttempt(signal);
           let published = false;
           let failure: Extract<AssistantMessageEvent, { type: 'error' }> | undefined;
+          let done: AssistantMessage | undefined;
           const deferred: AssistantMessageEvent[] = [];
           try {
             for await (const event of invoke(credential, attempt, candidate.type === 'oauth' && PER_TOKEN_SIGN_INS[candidate.provider] !== true)) {
               if (event.type === 'error') { failure = event; break; }
+              if (event.type === 'done') done = event.message;
               if (event.type === 'start') { deferred.push(event); continue; }
               if (!published) { for (const start of deferred) yield start; deferred.length = 0; published = true; }
               yield event;
             }
           } finally { attempt.release(); }
-          if (!failure) return;
+          if (!failure) { await settled(model, candidate, done); return; }
           const message = failure.error.errorMessage ?? '';
           const policy = classifyAuthFailure(message, attempt.status);
           if (!signal?.aborted && !published && policy === 'refresh' && refresh === 0 && candidate.type === 'oauth') continue;
@@ -284,17 +311,19 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     async function resultAttempts<T extends { stopReason: string; errorMessage?: string }>(model: AnyModel, invoke: (credential: ResolvedCredential, attempt: Attempt) => Promise<T>, signal?: AbortSignal): Promise<T> {
       canonical(model);
       const providerName = providerById.get(model.provider)?.name ?? model.provider;
-      const candidates = await orderedAccounts({ ...options, provider: model.provider, providerName, model: model.id });
+      const payers = await rotation?.payers(model.provider);
+      const candidates = await orderedAccounts({ ...options, provider: model.provider, providerName, model: model.id, ...(payers ? { payers } : {}) });
       // Accounts whose sign-in the provider refused during this request; the request moved on from each.
       const refused: CredentialAccount[] = [];
       for (let index = 0; index < candidates.length; index++) {
         const candidate = candidates[index]!;
         const more = index < candidates.length - 1;
+        const pin = { credentialId: candidate.id, ...(candidate.owner === undefined ? {} : { owner: candidate.owner }) };
         for (let refresh = 0; refresh < 2; refresh++) {
           let credential: ResolvedCredential;
-          try { credential = await resolveCredential(model.provider, candidate.id, refresh === 1, signal); }
+          try { credential = await resolveCredential(model.provider, pin, payers?.people, refresh === 1, signal); }
           catch (error) {
-            const signIn = signal?.aborted ? undefined : await refusedSignIn(candidate);
+            const signIn = signal?.aborted ? undefined : await refusedSignIn(candidate, payers);
             if (signIn !== undefined) {
               refused.push({ ...candidate, signIn });
               if (more) break;
@@ -303,12 +332,12 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
             if (refresh === 1 && more && !signal?.aborted) break;
             throw error;
           }
-          await pins.write(model.provider, { credentialId: candidate.id });
+          await pins.write(model.provider, pin);
           const attempt = await startAttempt(signal);
           let result: T;
           try { result = await invoke(credential, attempt); }
           finally { attempt.release(); }
-          if (result.stopReason !== 'error') return result;
+          if (result.stopReason !== 'error') { await settled(model, candidate, result); return result; }
           const message = result.errorMessage ?? '';
           const policy = classifyAuthFailure(message, attempt.status);
           const moved = refused.length ? `${refusedSignInNote(providerName, refused, candidate)}\n\n` : '';
@@ -427,7 +456,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       getAvailable: async provider => (await available(provider)).filter(model => isModelType(model, 'chat')),
       getAvailableOfType: async (type, provider) => (await available(provider)).filter(model => isModelType(model, type)),
       getAllAvailable: available,
-      getAuth: async (provider, overrides) => { rejectOverrides(overrides); const id = typeof provider === 'string' ? provider : provider.provider; if (typeof provider !== 'string') canonical(provider); const candidate = (await orderedAccounts({ ...options, provider: id }))[0]!; const models = await bound(id, candidate.id); return typeof provider === 'string' ? models.getAuth(provider) : models.getAuth(provider); },
+      getAuth: async (provider, overrides) => { rejectOverrides(overrides); const id = typeof provider === 'string' ? provider : provider.provider; if (typeof provider !== 'string') canonical(provider); const candidate = (await orderedAccounts({ ...options, provider: id }))[0]!; const models = await bound(id, { credentialId: candidate.id }); return typeof provider === 'string' ? models.getAuth(provider) : models.getAuth(provider); },
       login: async () => { throw new Error('Login requires the signed profile management endpoint'); },
       logout: async () => { throw new Error('Logout requires the signed profile management endpoint'); },
       refresh,
@@ -437,9 +466,9 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       complete: (model, context, request) => facade.stream(model, context, request).result(),
       streamSimple: (model, context, request) => lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, attempted('streamSimple', model, context, request), request?.signal); }),
       completeSimple: (model, context, request) => facade.streamSimple(model, context, request).result(),
-      streamDeferred: (model, handle, request) => lazyStream(model, async () => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); return (await bound(model.provider, pin.credentialId, false, request?.signal)).streamDeferred(model, handle, { ...request, fetch: cloudFetch }); }),
+      streamDeferred: (model, handle, request) => lazyStream(model, async () => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); return (await bound(model.provider, pin, request?.signal)).streamDeferred(model, handle, { ...request, fetch: cloudFetch }); }),
       fetchDeferred: (model, handle, request) => facade.streamDeferred(model, handle, request).result(),
-      cancelDeferred: async (model, handle, request) => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); await (await bound(model.provider, pin.credentialId, false, request?.signal)).cancelDeferred(model, handle, { ...request, fetch: cloudFetch }); },
+      cancelDeferred: async (model, handle, request) => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); await (await bound(model.provider, pin, request?.signal)).cancelDeferred(model, handle, { ...request, fetch: cloudFetch }); },
       generateImages: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, (credential, attempt) => bind(credential).generateImages(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
       classify: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, (credential, attempt) => bind(credential).classify(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
       async webSearch(model, search, signal) {
@@ -452,5 +481,5 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
   }
   await refresh({ allowNetwork: false });
   const base = await view(providers, options.pins, false);
-  return { ...base, scope: async request => view(scopedProviders(request.pinnedModels ?? []), request.pins, request.fastMode ?? false) };
+  return { ...base, scope: async request => view(scopedProviders(request.pinnedModels ?? []), request.pins, request.fastMode ?? false, request.rotation) };
 }

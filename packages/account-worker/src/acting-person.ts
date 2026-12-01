@@ -65,3 +65,22 @@ export async function personalPrincipals(env: Env, workspaceId: string, actor: A
   const handle = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' });
   return [...new Set([actor.principalId, ...handle?.holders ?? []])];
 }
+
+/** How long a workspace object pays with the holders it last read (Q-P2): a holder who let go stops paying within it. */
+export const HOLDERS_TTL_MS = 30_000;
+
+/** The handle holders of `workspaceId`, oldest hold first, read from the project index at most every `HOLDERS_TTL_MS`;
+ * a failed read is not kept. */
+export function holdersOf(env: Env, workspaceId: string): () => Promise<readonly string[]> {
+  let read: { at: number; holders: Promise<readonly string[]> } | null = null;
+  return () => {
+    const now = Date.now();
+    if (read === null || now - read.at >= HOLDERS_TTL_MS) {
+      const holders = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }).then(handle => handle?.holders ?? []);
+      const current = { at: now, holders };
+      read = current;
+      holders.catch(() => { if (read === current) read = null; });
+    }
+    return read.holders;
+  };
+}

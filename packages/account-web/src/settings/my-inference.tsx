@@ -1,6 +1,6 @@
 // You › My inference: the person's own provider accounts (`personal.providers.*`), shown with the Inference page's
-// provider cards. Only they see them, Owners included. Turns do not use them yet: profiles record which kinds may pay
-// (Inference › Providers), and rotation onto a holder's own account is not built.
+// provider cards. Only they see them, Owners included. A profile pays with them, of the kinds it allows
+// (Inference › Providers), while they hold a workspace or start its turn (`orderedAccounts`).
 import type { ProviderUsage, ProviderView } from '@gitspace/protocol';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useEffect, useRef, useState } from 'react';
