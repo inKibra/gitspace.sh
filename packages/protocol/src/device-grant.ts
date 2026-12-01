@@ -434,6 +434,14 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
    * project id and its name. */
   'secret.rule.set',
+  /** Switch a project's base branch; targets: the project id, the new branch. */
+  'project.base-branch.set',
+  /** Archive a project; target: its id. */
+  'project.archive',
+  /** Delete a project; target: its id. */
+  'project.delete',
+  /** Confirm a change an MCP or API client asked for (`pending_confirmations`); target: the confirmation id. */
+  'confirm.action',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;

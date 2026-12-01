@@ -1,0 +1,120 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CONFIRM_API_PATH, ConfirmationPageRequestSchema, type ConfirmationPageRequest, type ConfirmationView } from '@gitspace/protocol/confirmations';
+import { STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
+import type { StepUp } from './passkeys.js';
+import { ConfirmPage } from './ConfirmPage.js';
+
+// The page's signed fetch, answered by each test through `answer`.
+const api = vi.hoisted(() => ({ handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); } }));
+vi.mock('./device.js', () => ({
+  DeviceRejectedError: class extends Error {},
+  loadDevice: async () => null,
+  createDeviceSignedFetch: () => (input: RequestInfo | URL, init?: RequestInit) => api.handle(input, init),
+}));
+// Step-ups the page asks for: each proof names its purpose and how it was given.
+const stepUps = vi.hoisted(() => ({ requested: new Array<StepUpAction>() }));
+vi.mock('./passkeys.js', () => ({
+  requestStepUp: async (action: StepUpAction): Promise<StepUp> => {
+    stepUps.requested.push(action);
+    return {
+      action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000,
+      withPasskey: async () => `${action.purpose}:passkey`, withRecoveryKey: async (key: string) => `${action.purpose}:${key}`,
+    };
+  },
+}));
+
+const id = 'C'.repeat(43);
+let view: ConfirmationView;
+/** The account's answer to each op: the view after it, or an error. */
+let answer: (request: ConfirmationPageRequest) => Response;
+let requests: ConfirmationPageRequest[];
+let proofs: (string | null)[];
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  view = {
+    id, procedure: 'project.delete', change: 'Delete project Orchard and its workspaces', input: '{"projectId":"orchard-1","expectedRevision":4}',
+    client: 'Studio laptop agent', createdAt: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 9 * 60_000).toISOString(), state: 'open', outcome: null,
+  };
+  answer = (request) => Response.json({ status: 'ok', value: request.op === 'view' ? view : { ...view, state: request.op === 'cancel' ? 'cancelled' : 'done' } });
+  requests = [];
+  proofs = [];
+  stepUps.requested = [];
+  api.handle = async (input, init) => {
+    expect(String(input)).toBe(CONFIRM_API_PATH);
+    const sent = ConfirmationPageRequestSchema.parse(JSON.parse(String(init?.body)));
+    requests.push(sent);
+    proofs.push(new Headers(init?.headers).get(STEP_UP_HEADER));
+    return answer(sent);
+  };
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+});
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+async function settle() { await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; }); }
+async function open() {
+  await act(async () => root.render(<ConfirmPage id={id} />));
+  await settle();
+}
+async function press(label: string) {
+  const button = [...container.querySelectorAll('button')].find((candidate) => candidate.textContent === label);
+  if (!button) throw new Error(`Missing ${label}`);
+  await act(async () => { button.click(); });
+  await settle();
+}
+
+it('shows the change, the client that asked, the procedure, the call in full and the time left, and prefetches the passkey naming it', async () => {
+  await open();
+  expect(requests).toEqual([{ op: 'view', id }]);
+  expect(container.querySelector('[data-confirmation-change]')?.textContent).toBe('Delete project Orchard and its workspaces');
+  expect(container.querySelector('[data-confirmation-client]')?.textContent).toBe('Studio laptop agent');
+  expect(container.textContent).toContain('project.delete');
+  expect(container.querySelector('[data-confirmation-input]')?.textContent).toBe('{\n  "projectId": "orchard-1",\n  "expectedRevision": 4\n}');
+  expect(container.textContent).toMatch(/[89]:\d\d left/u);
+  expect(container.textContent).toContain('Confirming runs this call once, as you, through Studio laptop agent.');
+  expect(stepUps.requested).toEqual([{ purpose: 'confirm.action', targets: [id] }]);
+});
+
+it('confirms with the passkey in the step-up header and shows the change was made', async () => {
+  await open();
+  await press('Confirm with passkey');
+  expect(requests.at(-1)).toEqual({ op: 'confirm', id });
+  expect(proofs.at(-1)).toBe('confirm.action:passkey');
+  expect(container.querySelector('[data-confirmation-state]')?.getAttribute('data-confirmation-state')).toBe('done');
+  expect(container.textContent).toContain('Done: GitSpace made this change, as you, through Studio laptop agent.');
+  expect(container.textContent).not.toContain('Confirm with passkey');
+});
+
+it('shows why a confirmed change failed', async () => {
+  answer = (request) => Response.json({ status: 'ok', value: request.op === 'view' ? view : { ...view, state: 'failed', outcome: 'Delete project: This project changed since you loaded it.' } });
+  await open();
+  await press('Confirm with passkey');
+  expect(container.querySelector('[data-confirmation-outcome]')?.textContent).toBe('Delete project: This project changed since you loaded it.');
+});
+
+it('says a refused passkey in the step-up’s own words and renews the challenge', async () => {
+  answer = (request) => request.op === 'view' ? Response.json({ status: 'ok', value: view }) : Response.json({ status: 'error', error: { code: 'STEP_UP_EXPIRED', message: 'expired' } }, { status: 403 });
+  await open();
+  await press('Confirm with passkey');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('That confirmation expired. Confirm again.');
+  expect(stepUps.requested).toHaveLength(2);
+});
+
+it('cancels without a step-up', async () => {
+  await open();
+  await press('Cancel');
+  expect(requests.at(-1)).toEqual({ op: 'cancel', id });
+  expect(proofs.at(-1)).toBeNull();
+  expect(container.textContent).toContain('You cancelled this confirmation. The change was not made.');
+});
+
+it('shows another person’s link as not found, with nothing to confirm', async () => {
+  answer = () => Response.json({ status: 'error', error: { code: 'CONFIRMATION_NOT_FOUND', message: 'No confirmation with this link is waiting for you' } }, { status: 404 });
+  await open();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('No confirmation with this link is waiting for you');
+  expect(container.textContent).not.toContain('Confirm with passkey');
+  expect(stepUps.requested).toEqual([]);
+});

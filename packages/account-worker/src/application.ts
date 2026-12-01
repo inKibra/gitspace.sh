@@ -32,6 +32,7 @@ import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
+import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView } from '@gitspace/protocol/mcp-access';
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
@@ -798,6 +799,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
+      this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
       // Principals gained an account role, a status and an email; a null role reads as owner, a null status as active.
       const principalColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principals)').toArray();
@@ -1846,10 +1848,37 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.passkeys.request(input);
   }
 
-  /** The step-up check for actions served outside this object (secure input). OAuth consent spends its step-up inside
-   * the vault, in the transaction that records the grant. */
+  /** The step-up check for actions served outside this object (secure input, `PROCEDURE_STEP_UP` calls). OAuth consent
+   * spends its step-up inside the vault, in the transaction that records the grant. */
   consumeStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }) {
     return this.passkeys.consumeStepUp(input);
+  }
+
+  /** Pending confirmations of client step-up calls (`pending-confirmations.ts`). */
+  private readonly confirmations = new ConfirmationVault({
+    storage: this.ctx.storage,
+    accountUrl: this.env.ACCOUNT_URL,
+    consumeStepUp: (input) => this.passkeys.consumeStepUp(input),
+  });
+
+  askConfirmation(call: ConfirmationCall) {
+    return this.confirmations.ask(call, Date.now());
+  }
+
+  confirmationView(id: string, principalId: string) {
+    return this.confirmations.read(id, principalId, Date.now());
+  }
+
+  confirmConfirmation(input: { id: string; deviceId: string; principalId: string; proof: string | null }) {
+    return this.confirmations.confirm(input, Date.now());
+  }
+
+  settleConfirmation(id: string, result: { ok: boolean; outcome: string | null; answer: ConfirmationAnswer }) {
+    return this.confirmations.settle(id, result, Date.now());
+  }
+
+  cancelConfirmation(id: string, principalId: string) {
+    return this.confirmations.cancel(id, principalId, Date.now());
   }
 
   passkeySignInOptions(input: unknown) {

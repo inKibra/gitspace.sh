@@ -22,6 +22,7 @@ import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
 import { network } from './network.js';
+import { confirmingStepUps } from './fixtures/passkeys.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -101,9 +102,11 @@ async function account(capabilities: DeviceCapability[] = ['rpc.read', 'rpc.writ
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(browserKey)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: browserKey });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
+  // A browser's project base-branch, archive and delete calls carry the step-up the web's passkey dialog sends.
+  const send = confirmingStepUps({ deviceId: binding.deviceId, key: browserKey }, (request) => SELF.fetch(request));
   const client = createBrowserClient({ contract: gitspaceContract, transport: createRoutedTransport({
     homeUrl: `https://${env.TENANT_ID}.gitspace.sh/rpc`,
-    fetch: createSignedRpcFetch({ deviceId: binding.deviceId, userId, signingPrivateKey: browserKey, fetch: async (input: RequestInfo | URL, init?: RequestInit) => SELF.fetch(new Request(input, init)) }),
+    fetch: createSignedRpcFetch({ deviceId: binding.deviceId, userId, signingPrivateKey: browserKey, fetch: async (input: RequestInfo | URL, init?: RequestInit) => send(new Request(input, init)) }),
   }) });
   return { userId, client };
 }

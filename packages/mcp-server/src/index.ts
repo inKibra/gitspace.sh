@@ -1,4 +1,4 @@
-import { createMcpHandler, isLegacyRequest, ProtocolError, ProtocolErrorCode, Server, WebStandardStreamableHTTPServerTransport, type ContentBlock, type Tool } from '@modelcontextprotocol/server';
+import { createMcpHandler, inputRequired, inputResponse, isLegacyRequest, ProtocolError, ProtocolErrorCode, Server, WebStandardStreamableHTTPServerTransport, type ContentBlock, type ServerContext, type Tool } from '@modelcontextprotocol/server';
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/validators/cf-worker';
 import { createGitSpaceClient, type GitSpaceClient } from '@gitspace/protocol/client';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
@@ -11,7 +11,8 @@ import { reviewedAnnotations } from './annotations.js';
 import { toolDescriptions } from './descriptions.js';
 import { OperationFailure, type RpcResult } from './rpc-result.js';
 import { TASKS_EXTENSION_ID_V2 } from '@modelcontextprotocol/ext-tasks/core/v2';
-import { createGitSpaceTasks, declaredCapabilities } from './tasks.js';
+import { createGitSpaceTasks, declaredCapabilities, elicitationModes } from './tasks.js';
+import { ConfirmationRequiredSchema, STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { z } from 'zod';
 
 export interface GitSpaceMcpOptions {
@@ -111,11 +112,18 @@ function inputSecrets(path: string, input: unknown): string[] {
 class PublicOperationFailure extends OperationFailure {
   constructor(detail: unknown, readonly retryable: boolean) { super(detail); }
 }
-/** Server error body of the failed HTTP response behind an undeclared (framework) RPC failure. */
-interface HttpFailureBody { status: number; code: string | null; message: string | null }
+/** Server error body of the failed HTTP response behind an undeclared (framework) RPC failure; `confirmation`: the
+ * pending confirmation a `STEP_UP_CONFIRM` refusal names. */
+interface HttpFailureBody { status: number; code: string | null; message: string | null; confirmation: ConfirmationRequired | null }
 class UndeclaredOperationFailure extends OperationFailure {
   constructor(detail: unknown, readonly response: HttpFailureBody | null) { super(detail); }
 }
+/** A step-up call (TEAMS-DESIGN §8) the account keeps until the client's person confirms it with their passkey. */
+class ConfirmationPending extends Error {
+  constructor(readonly confirmation: ConfirmationRequired) { super('GitSpace operation waits for a passkey confirmation'); }
+}
+/** The input request a pending confirmation's URL elicitation is keyed by. */
+const CONFIRMATION_INPUT = 'confirmation';
 const MAX_ERROR_BODY_BYTES = 4_096;
 /** The account worker bounds `/mcp` bodies to this too (`account-worker/src/mcp-server.ts`). */
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -150,7 +158,25 @@ async function httpFailureBody(response: Response, secrets: readonly string[]): 
     : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message
       : body === null ? text.trim() : '';
   const redacted = redactCredentials(message.slice(0, MAX_ERROR_MESSAGE_CHARS), secrets);
-  return { status: response.status, code, message: typeof redacted === 'string' && redacted.length > 0 ? redacted : null };
+  const confirmation = z.object({ error: z.object({ code: z.literal(STEP_UP_CONFIRM), confirmation: ConfirmationRequiredSchema }) }).safeParse(body);
+  return { status: response.status, code, message: typeof redacted === 'string' && redacted.length > 0 ? redacted : null, confirmation: confirmation.success ? confirmation.data.error.confirmation : null };
+}
+
+/**
+ * A step-up call waiting for its person (`STEP_UP_CONFIRM`). A 2026-07-28 client that declared URL elicitation gets
+ * the confirmation page as a URL elicitation; its retry of the call reads the change's result once the person confirmed
+ * it, else is asked again, and a decline or cancel ends the call with the link. Any other client gets the link in an
+ * error result. Nothing the client answers confirms the change.
+ */
+function confirmationResult(confirmation: ConfirmationRequired, era: 'legacy' | 'modern', ctx: ServerContext) {
+  if (era === 'modern' && elicitationModes(ctx).url) {
+    const response = inputResponse(ctx.mcpReq.inputResponses, CONFIRMATION_INPUT);
+    if (response.kind !== 'elicit' || response.action === 'accept') {
+      return inputRequired({ inputRequests: { [CONFIRMATION_INPUT]: inputRequired.elicitUrl({ message: `${confirmation.change}: confirm it with your passkey in GitSpace. Only a person confirms this, in their browser; a reply here confirms nothing.`, url: confirmation.url }) } });
+    }
+  }
+  const guidance = `${confirmation.change} waits for a passkey confirmation from the person this connection acts for: they open ${confirmation.url} in a signed-in GitSpace browser and confirm it by ${confirmation.expiresAt}. GitSpace then makes the change once; call this tool again with the same input to read its result.`;
+  return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ error: STEP_UP_CONFIRM, confirmation, retryable: true, automaticRetry: false, guidance }) }] };
 }
 
 function errorResult(error: unknown) {
@@ -248,7 +274,11 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
     } catch (error) {
       if (error instanceof OperationFailure) {
         let detail: unknown;
-        try { detail = representation.encodeError(error.detail); } catch { throw new UndeclaredOperationFailure(error.detail, await failed.response); }
+        try { detail = representation.encodeError(error.detail); } catch {
+          const response = await failed.response;
+          if (response?.confirmation) throw new ConfirmationPending(response.confirmation);
+          throw new UndeclaredOperationFailure(error.detail, response);
+        }
         const definition = Object.values(gitspaceContract.procedures.get(path)?._def.definitions ?? {}).find((candidate) => candidate.is(error.detail));
         throw new PublicOperationFailure(redactCredentials(detail, secrets), definition !== undefined && definition.policy.retry !== 'never');
       }
@@ -281,7 +311,11 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
         }
         const value = await execute(entry.path, message.params.arguments, signal);
         return { content: [{ type: 'text', text: JSON.stringify(value) }, ...fileLinks(entry.path, message.params.arguments, value.result)], structuredContent: value };
-      } catch (error) { if (error instanceof ProtocolError) throw error; return errorResult(error); }
+      } catch (error) {
+        if (error instanceof ProtocolError) throw error;
+        if (error instanceof ConfirmationPending) return confirmationResult(error.confirmation, era, ctx);
+        return errorResult(error);
+      }
     });
     server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [
       ...Object.entries(resourceReaders).filter(([, reader]) => allowed(reader.path)).map(([name, reader]) => ({ name, description: reader.description, uriTemplate: `gitspace://${name}/{input}`, mimeType: 'application/json' })),

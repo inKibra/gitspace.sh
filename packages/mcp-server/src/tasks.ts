@@ -72,7 +72,7 @@ export function declaredCapabilities(ctx: ServerContext): z.infer<typeof Declare
 /** The elicitation modes a request's client declared (`elicitation.form`, `elicitation.url`); a bare `elicitation: {}`
  * is form, as the 2025-06-18 revision declared it. */
 const ElicitationSchema = z.object({ form: z.unknown().optional(), url: z.unknown().optional() });
-function elicitationModes(ctx: ServerContext): { form: boolean; url: boolean } {
+export function elicitationModes(ctx: ServerContext): { form: boolean; url: boolean } {
   const modes = ElicitationSchema.safeParse(declaredCapabilities(ctx)?.elicitation);
   if (!modes.success) return { form: false, url: false };
   const url = modes.data.url !== undefined;

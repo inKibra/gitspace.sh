@@ -14,7 +14,8 @@ import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { PHASE_RULE } from '@gitspace/protocol-workspace';
 import { scriptToolSources } from '@gitspace/runtime-core';
 import { tenantRootPrivateKey } from './setup.js';
-import { auditOutbox, passkeyChallenge } from './fixtures/passkeys.js';
+import { auditOutbox, passkeyChallenge, recoveryProof } from './fixtures/passkeys.js';
+import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { createHash } from 'node:crypto';
 import { HttpResponse, http } from 'msw';
 import { z } from 'zod';
@@ -71,7 +72,7 @@ async function fixture(capabilities: DeviceCapability[], rights: Partial<DeviceI
     requestInit: { headers: { authorization: `Bearer ${accessKey}` } },
     fetch: (input, init) => worker.fetch(new Request(input, init), configured),
   });
-  return { client, transport, configured, request, vault, deviceId: enabled?.value.connections.find(connection => connection.connectionId === connectionId)?.deviceId ?? '', connectionId, browserId: binding.deviceId, accessKey, management, clientInvite, recoveryStepUp };
+  return { client, transport, configured, request, vault, deviceId: enabled?.value.connections.find(connection => connection.connectionId === connectionId)?.deviceId ?? '', connectionId, browserId: binding.deviceId, browserKey: privateKey, accessKey, management, clientInvite, recoveryStepUp };
 }
 
 describe('tenant MCP authority boundary', () => {
@@ -347,5 +348,86 @@ describe('files over MCP by link (#241)', () => {
       expect(JSON.stringify(refused.content)).toContain('does not match the given sha256');
       expect(JSON.stringify((await value.client.callTool({ name: 'gitspace_inspector_artifacts_list', arguments: space })).structuredContent)).not.toContain('wrong.png');
     } finally { await value.client.close(); }
+  }, 30_000);
+});
+
+describe('step-up over MCP (TEAMS-DESIGN §8)', () => {
+  /** An active project named Pantry tracker with its base workspace, and its archive call's input. */
+  async function archivable() {
+    const projectId = crypto.randomUUID();
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+    const created = await authority.bootstrap({ id: projectId, name: 'Pantry tracker', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const active = await authority.setProjectLifecycle(created.revision, 'active');
+    await index.put(active);
+    await authority.putWorkspace({ id: projectId, projectId, kind: 'base', name: 'base', branch: 'main', phase: null, sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await index.putWorkspaceLocation(projectId, projectId);
+    return { projectId, expectedRevision: active.revision };
+  }
+  const lifecycle = async (projectId: string) => (await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((project) => project.id === projectId)?.lifecycle;
+  /** The connection's person confirms `url`'s confirmation in their browser with the recovery key. */
+  async function confirm(browser: { deviceId: string; key: Uint8Array }, url: string) {
+    const id = new URL(url).pathname.split('/').at(-1) ?? '';
+    const proof = await recoveryProof(browser, { purpose: 'confirm.action', targets: [id] });
+    const body = new TextEncoder().encode(JSON.stringify({ op: 'confirm', id }));
+    const response = await worker.fetch(new Request(new URL(CONFIRM_API_PATH, env.ACCOUNT_URL), { method: 'POST', body, headers: {
+      'content-type': 'application/json', [STEP_UP_HEADER]: proof,
+      [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: browser.deviceId, signingPrivateKey: browser.key, method: 'POST', path: CONFIRM_API_PATH, body }),
+    } }), env);
+    expect(await response.json()).toMatchObject({ status: 'ok', value: { state: 'done' } });
+  }
+  const TextResult = z.object({ content: z.tuple([z.object({ type: z.literal('text'), text: z.string() })]) });
+  const Pending = z.object({ error: z.literal('STEP_UP_CONFIRM'), confirmation: z.object({ url: z.string(), change: z.string() }), guidance: z.string() });
+
+  it('answers a client without URL elicitation with the confirmation link and changes nothing; once its person confirms, the same call reads the result', async () => {
+    const value = await fixture(['rpc.read', 'rpc.write']);
+    const archive = await archivable();
+    await value.client.connect(value.transport);
+    try {
+      const asked = await value.client.callTool({ name: 'gitspace_project_archive', arguments: archive });
+      expect(asked.isError).toBe(true);
+      const pending = Pending.parse(JSON.parse(TextResult.parse(asked).content[0].text));
+      expect(pending.confirmation.change).toBe('Archive project Pantry tracker');
+      expect(pending.confirmation.url).toMatch(new RegExp(`^${env.ACCOUNT_URL}/confirm/[A-Za-z0-9_-]{43}$`, 'u'));
+      expect(pending.guidance).toContain(pending.confirmation.url);
+      expect(await lifecycle(archive.projectId)).toBe('active');
+      await confirm({ deviceId: value.browserId, key: value.browserKey }, pending.confirmation.url);
+      const done = await value.client.callTool({ name: 'gitspace_project_archive', arguments: archive });
+      expect(done.isError).not.toBe(true);
+      expect(done.structuredContent).toMatchObject({ result: { kind: 'project.archive' } });
+    } finally { await value.client.close(); }
+  }, 30_000);
+
+  it('asks a client that declared URL elicitation to open the confirmation page; a decline changes nothing, and once its person confirms there the retried call answers the result', async () => {
+    const value = await fixture(['rpc.read', 'rpc.write']);
+    const archive = await archivable();
+    const client = new Client({ name: 'gitspace-mcp-step-up', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' }, capabilities: { elicitation: { url: {} } } });
+    const asked: unknown[] = [];
+    let person: 'declines' | 'confirms' = 'declines';
+    client.setRequestHandler('elicitation/create', async (request) => {
+      asked.push(request.params);
+      const { url } = z.object({ url: z.string() }).parse(request.params);
+      if (person === 'declines') return { action: 'decline' };
+      await confirm({ deviceId: value.browserId, key: value.browserKey }, url);
+      return { action: 'accept' };
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${env.ACCOUNT_URL}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${value.accessKey}` } },
+      fetch: (input, init) => worker.fetch(new Request(input, init), env),
+    }));
+    try {
+      expect(client.getProtocolEra()).toBe('modern');
+      const declined = await client.callTool({ name: 'gitspace_project_archive', arguments: archive });
+      expect(declined.isError).toBe(true);
+      expect(Pending.parse(JSON.parse(TextResult.parse(declined).content[0].text)).confirmation.change).toBe('Archive project Pantry tracker');
+      expect(await lifecycle(archive.projectId)).toBe('active');
+      person = 'confirms';
+      const done = await client.callTool({ name: 'gitspace_project_archive', arguments: archive });
+      expect(done.structuredContent).toMatchObject({ result: { kind: 'project.archive' } });
+      expect(asked).toEqual([0, 1].map(() => ({
+        mode: 'url', url: expect.stringMatching(/\/confirm\/[A-Za-z0-9_-]{43}$/u),
+        message: 'Archive project Pantry tracker: confirm it with your passkey in GitSpace. Only a person confirms this, in their browser; a reply here confirms nothing.',
+      })));
+    } finally { await client.close(); }
   }, 30_000);
 });

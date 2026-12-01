@@ -8,7 +8,6 @@ import {
   ruleLine,
   ruleRefusal,
   secretRefusal,
-  secretRuleStepUp,
   secretRuleSubject,
   startingRule,
   withShellForbidden,
@@ -234,11 +233,9 @@ describe('startingRule', () => {
 });
 
 describe('rule procedures', () => {
-  it('a stored team or project secret is a `secret`, and its rule change takes a step-up naming it', () => {
+  it('a stored team or project secret is a `secret`', () => {
     expect(secretRuleSubject({ scope: 'team', name: 'STRIPE_KEY' })).toEqual(team);
     expect(secretRuleSubject({ scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY' })).toEqual({ scope: 'project', scopeId: 'crumb', name: 'DEPLOY_KEY', kind: 'secret' });
-    expect(secretRuleStepUp({ scope: 'team', name: 'STRIPE_KEY' })).toEqual({ purpose: 'secret.rule.set', targets: ['team', 'STRIPE_KEY'] });
-    expect(secretRuleStepUp({ scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY' })).toEqual({ purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] });
   });
   it('forbidding a shell moves a shell delivery to scripts and keeps any other; allowing changes no delivery', () => {
     expect(withShellForbidden(rule(DELIVERIES.shell), true)).toEqual(rule(DELIVERIES.scripts, { shellForbidden: true }));

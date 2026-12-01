@@ -224,9 +224,12 @@ export interface GitSpaceShellProps {
   onCreateProject?: (input: CreateProjectInput) => void | Promise<void>;
   /** Creates a workspace; resolves to its id when the host knows it (a ghost's draft then goes into its composer). */
   onCreateWorkspace?: (input: CreateWorkspaceInput) => void | Promise<void> | Promise<string>;
-  onArchiveProject?: (projectId: string, expectedRevision: number) => void | Promise<void>;
+  /** Archives the project; `proof` is the person's `project.archive` step-up. */
+  onArchiveProject?: (projectId: string, expectedRevision: number, proof: string | null) => void | Promise<void>;
   onRestoreProject?: (projectId: string, expectedRevision: number) => void | Promise<void>;
-  onDeleteProject?: (projectId: string, expectedRevision: number) => void | Promise<void>;
+  /** Deletes the project with its workspaces; `proof` is the person's `project.delete` step-up. It stops, deleting
+   * nothing, when the person stops at a running workspace's Git LFS changes, which leave its machine only after a commit. */
+  onDeleteProject?: (projectId: string, expectedRevision: number, proof: string | null) => void | Promise<void>;
   onDeleteWorkspace?: (workspaceId: string) => void | Promise<void>;
   terminals?: WorkspaceTerminalsProps;
   /** Opens Settings on `page` (the Source pill opens `source`, repository access opens `github`). */

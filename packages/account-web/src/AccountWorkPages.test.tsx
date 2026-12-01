@@ -22,6 +22,14 @@ vi.mock('./rpc-client.js', () => ({ rpcClient: {
   project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
   runtime: { attachment: { cache: { request: rpc.attach } } },
 } }));
+// Step-ups the dialogs ask for: each proof names its purpose.
+const stepUps = vi.hoisted(() => ({ requested: new Array<unknown>() }));
+vi.mock('./passkeys.js', () => ({
+  requestStepUp: async (action: { purpose: string }) => {
+    stepUps.requested.push(action);
+    return { action, required: true, passkeyAvailable: true, expiresAt: Date.now() + 120_000, withPasskey: async () => `${action.purpose}:passkey`, withRecoveryKey: async (key: string) => `${action.purpose}:${key}` };
+  },
+}));
 /** `github.repositoryAccess`'s answer for a project with one repository. */
 const reach = (url: string | null, access: unknown = { state: 'ready' }) => ({ status: 'ok', value: [{ id: 'origin', url, access }] });
 
@@ -53,6 +61,7 @@ beforeEach(() => {
   root = createRoot(container);
   onOpenWorkspace = vi.fn();
   onOpenProject = vi.fn();
+  stepUps.requested = [];
   directory = {
     alpha: { workspaces: [saved('alpha-work', 'alpha', 'plan')] },
     beta: { workspaces: [saved('beta-release', 'beta', 'review', { summary: { holder: { kind: 'released' }, closedAt: null, freshness: 'unknown' } }), saved('beta-archive', 'beta', 'ship', { closedAt: new Date(stamp) })] },
@@ -170,10 +179,67 @@ it('changes a project base branch from Settings at its current revision, the Git
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(() => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-  expect(setBaseBranch).toHaveBeenCalledWith('source', source.revision, 'release');
+  expect(setBaseBranch).not.toHaveBeenCalled();
+  // Save opens the switch's dialog, which asks for the passkey naming the project and the branch.
+  expect(dialog('switch-base-branch')?.textContent).toContain('develop');
+  expect(stepUps.requested).toEqual([{ purpose: 'project.base-branch.set', targets: ['source', 'release'] }]);
+  await press('switch-base-branch', 'Switch with passkey');
+  expect(setBaseBranch).toHaveBeenCalledExactlyOnceWith('source', source.revision, 'release', 'project.base-branch.set:passkey');
+  expect(dialog('switch-base-branch')).toBeNull();
   // A fork of GitSpace gets releases as merges.
   await open({ ...source, repositoryReference: 'https://github.com/someone/gitspace.sh.git' });
   expect(document.body.textContent).toContain('GitSpace releases arrive as merges; launching builds on a machine.');
+});
+
+/** The open dialog whose flow is `id`. */
+const dialog = (id: string) => document.body.querySelector<HTMLElement>(`[data-flow="${id}"]`);
+/** Presses the button labelled `label` in dialog `id`, and lets its passkey and call settle. */
+async function press(id: string, label: string) {
+  const button = [...dialog(id)?.querySelectorAll('button') ?? []].find((candidate) => candidate.textContent === label);
+  if (!button) throw new Error(`Missing ${label} in ${id}`);
+  await act(async () => { button.click(); });
+  await act(async () => {});
+}
+/** Opens the dialog of the project row action labelled `label` (`Archive` or `Delete`) of the first project. */
+async function openProjectAction(label: string) {
+  const button = [...container.querySelectorAll('button')].find((candidate) => candidate.textContent === label);
+  if (!button) throw new Error(`Missing ${label}`);
+  await act(async () => { button.click(); });
+  await act(async () => {});
+}
+
+it('archives a project only from its dialog, with the person’s passkey naming it', async () => {
+  const archive = vi.fn(async () => {});
+  await render({ onArchiveProject: archive }, projects.slice(0, 1));
+  await openProjectAction('Archive');
+  expect(archive).not.toHaveBeenCalled();
+  expect(dialog('archive-project')?.textContent).toContain('Archiving a project needs your passkey.');
+  expect(stepUps.requested).toEqual([{ purpose: 'project.archive', targets: ['alpha'] }]);
+  await press('archive-project', 'Archive with passkey');
+  expect(archive).toHaveBeenCalledExactlyOnceWith('alpha', 4, 'project.archive:passkey');
+  expect(dialog('archive-project')).toBeNull();
+});
+
+it('keeps the archive dialog open with the refusal, and a fresh challenge for the next try', async () => {
+  const archive = vi.fn(async () => { throw new Error('Confirm this with your passkey'); });
+  await render({ onArchiveProject: archive }, projects.slice(0, 1));
+  await openProjectAction('Archive');
+  await press('archive-project', 'Archive with passkey');
+  expect(dialog('archive-project')?.querySelector('[data-flow-error]')?.textContent).toBe('Confirm this with your passkey');
+  expect(stepUps.requested).toHaveLength(2);
+});
+
+it('deletes a project from its dialog, which names the workspaces deleted with it, with the person’s passkey naming it', async () => {
+  const remove = vi.fn(async () => {});
+  await render({ onDeleteProject: remove }, projects.slice(1));
+  await openProjectAction('Delete');
+  const text = dialog('delete-project')?.textContent;
+  expect(text).toContain('Its 2 workspaces are deleted with it: beta-release, beta-archive.');
+  expect(text).toContain('This cannot be undone.');
+  expect(stepUps.requested).toEqual([{ purpose: 'project.delete', targets: ['beta'] }]);
+  await press('delete-project', 'Delete with passkey');
+  expect(remove).toHaveBeenCalledExactlyOnceWith('beta', 7, 'project.delete:passkey');
+  expect(dialog('delete-project')).toBeNull();
 });
 
 it('checks the origin, updates the base and retries a failed update in project Settings through the machine that alone reads the repository', async () => {

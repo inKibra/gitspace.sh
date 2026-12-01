@@ -8,6 +8,7 @@ import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
+import type { StepUpAction, StepUpPurpose } from './device-grant.js';
 export type { AuditGroup } from './audit.js';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
@@ -744,4 +745,61 @@ export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): 
   }
   const policy = procedurePolicyFor(path, input);
   return policy.project === undefined || policy.project === 'visible' ? [] : [policy.project];
+}
+
+/** The procedures a person confirms with their passkey on every surface (TEAMS-DESIGN §8), and the step-up purpose each
+ * spends. A browser sends the step-up with the call; any other device's call waits as a pending confirmation the person
+ * confirms in a browser (`/confirm/<id>`). */
+export const PROCEDURE_STEP_UP = {
+  'project.setBaseBranch': 'project.base-branch.set',
+  'project.archive': 'project.archive',
+  'project.delete': 'project.delete',
+  'secrets.rule.set': 'secret.rule.set',
+} as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
+
+/** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
+ * words, given that project's name. */
+export interface ProcedureStepUp {
+  readonly action: StepUpAction;
+  readonly projectId: string | null;
+  change(projectName: string): string;
+}
+
+const StepUpProjectInput = z.object({ projectId: z.string().min(1) });
+const StepUpBaseBranchInput = StepUpProjectInput.extend({ baseBranch: z.string().min(1) });
+const StepUpSecretRuleInput = z.object({
+  scope: z.enum(['team', 'project']), projectId: z.string().min(1).optional(), name: z.string().min(1),
+  change: z.object({ kind: z.literal('rule') }).or(z.object({ kind: z.literal('shellForbidden'), forbidden: z.boolean() })),
+});
+const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
+
+/** The step-up `path` needs for `input`, or null when it needs none. Targets: the project id (and, for a base branch,
+ * the new branch); for a secret's rule `team` and its name, or `project`, the project id and its name. Input the
+ * procedure would refuse names no target, so no proof matches it. */
+export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
+  const purpose = STEP_UP_PATHS[path];
+  if (purpose === undefined) return null;
+  const refused: ProcedureStepUp = { action: { purpose, targets: [] }, projectId: null, change: () => path };
+  if (path === 'secrets.rule.set') {
+    const parsed = StepUpSecretRuleInput.safeParse(input);
+    if (!parsed.success || (parsed.data.scope === 'project' && parsed.data.projectId === undefined)) return refused;
+    const { name, change } = parsed.data;
+    // A team secret's call may carry a project id; its rule is the team's all the same.
+    const projectId = parsed.data.scope === 'project' ? parsed.data.projectId ?? null : null;
+    const subject = projectId === null ? () => `team secret ${name}` : (project: string) => `${project}'s secret ${name}`;
+    return {
+      action: { purpose, targets: projectId === null ? ['team', name] : ['project', projectId, name] }, projectId,
+      change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} the cleared shell for ${subject(project)}`,
+    };
+  }
+  if (path === 'project.setBaseBranch') {
+    const parsed = StepUpBaseBranchInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { projectId, baseBranch } = parsed.data;
+    return { action: { purpose, targets: [projectId, baseBranch] }, projectId, change: (project) => `Switch ${project}'s base branch to ${baseBranch}` };
+  }
+  const parsed = StepUpProjectInput.safeParse(input);
+  if (!parsed.success) return refused;
+  const { projectId } = parsed.data;
+  return { action: { purpose, targets: [projectId] }, projectId, change: (project) => path === 'project.archive' ? `Archive project ${project}` : `Delete project ${project} and its workspaces` };
 }

@@ -7,8 +7,9 @@
 // pending, which the log reads as outcome `unknown`, never as done.
 // Failure policy (Q-A6): when the pending write fails, a batch holding a team, resource or approval row is refused
 // before anything runs; a batch with only other rows runs and appends the rows of its succeeded calls after it.
-// `confirmedWith` stays empty: no procedure recorded here spends a step-up, and an unspent proof proves nothing.
-import { PROCEDURE_AUDIT, auditEntry, isAuditAction, type AuditGroup, type AuditSpec } from '@gitspace/protocol/audit';
+// `confirmedWith`: the step-up a `PROCEDURE_STEP_UP` call spent (`handleAccountCloudRpc`, or its pending confirmation's
+// passkey), which is then the batch's only call.
+import { PROCEDURE_AUDIT, auditEntry, isAuditAction, type AuditChange, type AuditGroup, type AuditSpec } from '@gitspace/protocol/audit';
 import type { VerifiedDevice } from '@gitspace/protocol/device-grant';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { parse } from 'devalue';
@@ -59,15 +60,18 @@ export interface AuditedCaller {
   principalId: string;
   accountRole: AccountRole;
 }
+/** The step-up that confirmed a call (`stepUpConfirmation`), and the client it came through, as a handler writes them
+ * into its own audit row. */
+export type AuditConfirmation = Required<Pick<AuditChange, 'confirmedWith' | 'via' | 'viaDevice'>>;
 /** A batch whose rows are written ahead: `settle` reads the batch's answer and confirms or deletes each row. */
 export interface BatchAudit {
   settle(response: Response): Promise<void>;
 }
 const UNRECORDED: BatchAudit = { settle: () => Promise.resolve() };
 
-/** Writes the pending rows of `calls`, or answers null when a fail-closed row could not be written and the batch must
- * not run. */
-export async function openBatchAudit(env: Env, userId: string, calls: readonly { path: string; input: unknown }[], caller: AuditedCaller): Promise<BatchAudit | null> {
+/** Writes the pending rows of `calls`, each recording `confirmedWith`, or answers null when a fail-closed row could not
+ * be written and the batch must not run. */
+export async function openBatchAudit(env: Env, userId: string, calls: readonly { path: string; input: unknown }[], caller: AuditedCaller, confirmedWith: string | null): Promise<BatchAudit | null> {
   const recorded = calls.flatMap((call, position) => {
     const spec = specs[call.path];
     if (!spec || !('writer' in spec) || spec.writer !== 'rpc' || !isAuditAction(call.path)) return [];
@@ -87,7 +91,7 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
     const projectId = call.projects[0] ?? (workspaceId === null ? null : located.get(workspaceId) ?? workspaceId);
     return {
       position: call.position,
-      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: call.subject, detail: {}, ...via, projectId, workspaceId }),
+      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: call.subject, detail: {}, ...via, projectId, workspaceId, confirmedWith }),
       failClosed: FAIL_CLOSED[call.group],
     };
   });

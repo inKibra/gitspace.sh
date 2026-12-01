@@ -1,7 +1,7 @@
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { rpcClient } from './rpc-client.js';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
-import { Archive, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
+import { Archive, Fingerprint01, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isGitSpaceSourceRepository, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
 import { AccountSidebarContext, type SidebarSpaceSummary } from './AppSidebar.js';
@@ -16,8 +16,10 @@ import { checkProjectOrigin, copyProjectInAndAttach, startProjectGitHubInstall, 
 import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
-import type { AccountRole } from '@gitspace/protocol/teams';
+import { procedureStepUp, type AccountRole } from '@gitspace/protocol/teams';
 import { JoinProjectDialog } from './settings/members.js';
+import { useConfirmedChange } from './settings/team-flows.js';
+import { Facts, FlowDialog, FlowError, Hint, refusalOf, Summary } from './settings/team-kit.js';
 
 export interface AccountWorkPagesProps {
   projects: readonly ProjectLifecycleView[];
@@ -29,7 +31,8 @@ export interface AccountWorkPagesProps {
   actions: Pick<GitSpaceShellProps, 'onCreateProject' | 'onCreateWorkspace' | 'onArchiveWorkspace' | 'onRenameWorkspace' | 'onArchiveProject' | 'onRestoreProject' | 'onDeleteProject' | 'onDeleteWorkspace' | 'onSetWorkspaceRelations'> & {
     onReleaseMachines?: (workspaceId: string) => void | Promise<void>;
     onRestoreWorkspace?: (workspaceId: string) => void | Promise<void>;
-    onSetProjectBaseBranch?: (projectId: string, expectedRevision: number, baseBranch: string) => void | Promise<void>;
+    /** Switches the project's base branch; `proof` is the person's `project.base-branch.set` step-up. */
+    onSetProjectBaseBranch?: (projectId: string, expectedRevision: number, baseBranch: string, proof: string | null) => void | Promise<void>;
   };
   /** Every project's operations its views show (the account directory's), newest first. */
   operations?: readonly CloudProjectOperation[];
@@ -190,6 +193,9 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  // The project whose Archive or Delete dialog is open; the dialog reads its current revision from `projects`.
+  const [confirming, setConfirming] = useState<{ kind: 'archive' | 'delete'; projectId: string } | null>(null);
+  const confirmingProject = projects.find((project) => project.id === confirming?.projectId);
   useToasts([error && !projectDialog && workspaceDialog === null ? { key: `project-operation:${error}`, tone: 'error', message: error, onDismiss: () => setError(null) } : null]);
   const visible = projects.filter((project) => filter === 'all' || (filter === 'archived' ? project.lifecycle === 'archived' : project.lifecycle !== 'archived' && project.lifecycle !== 'deleting'));
   const run = async (action: () => unknown, close?: () => void): Promise<void> => {
@@ -228,9 +234,9 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
             <div className="flex items-center gap-1">
               {project.lifecycle !== 'deleting' ? <Button variant="ghost" size="compact" aria-label={`Settings for ${project.name}`} onClick={() => navigateProductUrl(projectSettingsUrl(project.id, 'repositories'))}>Settings</Button> : null}
               {project.lifecycle === 'active' && onCreateWorkspace ? <Button variant="secondary" size="compact" onClick={() => setWorkspaceDialog(project.id)} leadingIcon={glyph(Plus)}>Workspace</Button> : null}
-              {!busy && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onArchiveProject(project.id, project.revision))} leadingIcon={glyph(Archive)}>Archive</Button> : null}
+              {!busy && project.role !== 'gitspace-source' && project.lifecycle === 'active' && onArchiveProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'archive', projectId: project.id })} leadingIcon={glyph(Archive)}>Archive</Button> : null}
               {!busy && project.lifecycle === 'archived' && onRestoreProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onRestoreProject(project.id, project.revision))} leadingIcon={glyph(RefreshCcw01)}>Restore</Button> : null}
-              {!busy && project.role !== 'gitspace-source' && project.lifecycle !== 'deleting' && onDeleteProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => void run(() => onDeleteProject(project.id, project.revision))} leadingIcon={glyph(Trash01)}>Delete</Button> : null}
+              {!busy && project.role !== 'gitspace-source' && project.lifecycle !== 'deleting' && onDeleteProject ? <Button variant="ghost" size="compact" disabled={pending} onClick={() => setConfirming({ kind: 'delete', projectId: project.id })} leadingIcon={glyph(Trash01)}>Delete</Button> : null}
             </div>
           </div>
           {lifecycleOperation && lifecycleOperation.state !== 'succeeded' ? <OperationProgress operation={lifecycleOperation} /> : null}
@@ -278,7 +284,55 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
     </div>
     {onCreateProject ? <CreateProjectDialog open={projectDialog} onOpenChange={(open) => { setProjectDialog(open); if (!open) setError(null); }} pending={pending} error={projectDialog ? error : null} onSubmit={(input) => run(() => onCreateProject(input), () => setProjectDialog(false))} /> : null}
     {onCreateWorkspace ? <CreateWorkspaceDialog key={workspaceDialog ?? 'closed'} projectId={workspaceDialog} repositories={projects.find((project) => project.id === workspaceDialog)?.repositories} workspaces={workspaces} onOpenChange={(open) => { if (!open) { setWorkspaceDialog(null); setError(null); } }} pending={pending} error={workspaceDialog ? error : null} onSubmit={(input) => run(() => onCreateWorkspace(input), () => setWorkspaceDialog(null))} /> : null}
+    {confirming?.kind === 'archive' && confirmingProject && onArchiveProject ? <ArchiveProjectDialog project={confirmingProject} onArchive={onArchiveProject} onClose={() => setConfirming(null)} /> : null}
+    {confirming?.kind === 'delete' && confirmingProject && onDeleteProject ? <DeleteProjectDialog project={confirmingProject} workspaces={workspaces.filter((workspace) => workspace.projectId === confirmingProject.id).map((workspace) => workspace.name)} onDelete={onDeleteProject} onClose={() => setConfirming(null)} /> : null}
   </PageCanvas>;
+}
+
+/** Archiving a project, confirmed with the person's passkey (a `project.archive` step-up naming it). It queues the
+ * archive, which shows on the project until it ends. */
+function ArchiveProjectDialog({ project, onArchive, onClose }: { project: ProjectLifecycleView; onArchive: NonNullable<GitSpaceShellProps['onArchiveProject']>; onClose(): void }) {
+  const change = useConfirmedChange(procedureStepUp('project.archive', { projectId: project.id, expectedRevision: project.revision })?.action ?? null, async (proof) => {
+    try { await onArchive(project.id, project.revision, proof); }
+    catch (failure) { return refusalOf(failure, 'Archive project'); }
+    onClose();
+    return null;
+  });
+  return <FlowDialog id="archive-project" title={`Archive ${project.name}?`} onClose={onClose}
+    footer={<>
+      <Button variant="secondary" disabled={change.busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>Archive with passkey</Button>
+    </>}>
+    <Facts title="What happens" items={['Its workspaces’ runtimes stop.', 'It leaves the active projects; Restore, under Archived, brings it back.']} />
+    <Hint>Archiving a project needs your passkey.</Hint>
+    {change.prompt}
+    {change.error ? <FlowError>{change.error}</FlowError> : null}
+  </FlowDialog>;
+}
+
+/** Deleting a project and its workspaces (`workspaces`, their names), confirmed with the person's passkey (a
+ * `project.delete` step-up naming it). A running workspace's Git LFS changes are asked about before the delete is sent. */
+function DeleteProjectDialog({ project, workspaces, onDelete, onClose }: { project: ProjectLifecycleView; workspaces: readonly string[]; onDelete: NonNullable<GitSpaceShellProps['onDeleteProject']>; onClose(): void }) {
+  const change = useConfirmedChange(procedureStepUp('project.delete', { projectId: project.id, expectedRevision: project.revision })?.action ?? null, async (proof) => {
+    try { await onDelete(project.id, project.revision, proof); }
+    catch (failure) { return refusalOf(failure, 'Delete project'); }
+    onClose();
+    return null;
+  });
+  const facts = workspaces.length === 0 ? ['It has no workspaces.'] : [
+    `Its ${workspaces.length === 1 ? 'workspace is' : `${workspaces.length} workspaces are`} deleted with it: ${workspaces.join(', ')}.`,
+    'Their conversations, files and cloud records are removed.',
+  ];
+  return <FlowDialog id="delete-project" title={`Delete ${project.name}?`} description="This cannot be undone." onClose={onClose}
+    footer={<>
+      <Button variant="secondary" disabled={change.busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>Delete with passkey</Button>
+    </>}>
+    <Facts title="What happens" items={facts} />
+    <Hint>Deleting a project needs your passkey. If a running workspace has Git LFS changes not yet committed, GitSpace asks about them before deleting.</Hint>
+    {change.prompt}
+    {change.error ? <FlowError>{change.error}</FlowError> : null}
+  </FlowDialog>;
 }
 
 /** One project setting: its name (with a longer explanation on hover), its value with at most one short line under it,
@@ -381,23 +435,52 @@ function ProjectRepositoryRow({ project, url }: { project: ProjectLifecycleView;
     actions={change.editing || project.lifecycle !== 'active' || url === null ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />;
 }
 
-/** The base branch, and its switch while it runs: Save queues the switch, which shows here until it ends. */
+/** The base branch, and its switch while it runs: Save opens the switch's dialog, where the person's passkey queues the
+ * switch, which shows here until it ends. */
 function ProjectBaseBranchRow({ project, operations, onSetBaseBranch }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[]; onSetBaseBranch?: AccountWorkPagesProps['actions']['onSetProjectBaseBranch'] }) {
-  const change = useSettingChange('Change base branch');
+  const [editing, setEditing] = useState(false);
+  // The branch Save named, while its dialog is open.
+  const [branch, setBranch] = useState<string | null>(null);
   const projectOperation = latestOperation(operations, null);
   const busy = projectOperation !== null && operationActive(projectOperation);
   const switching = latestOperation(operations, null, ['project.setBaseBranch']);
   const minutes = switching?.state === 'succeeded' ? Math.floor((Date.now() - Date.parse(switching.updatedAt)) / 60_000) : null;
-  return <SettingRow label="Base branch"
-    value={change.editing && onSetBaseBranch
-      ? <SettingEditor label="New base branch" placeholder={project.baseBranch} help="Existing workspaces keep their branches; stack status will compare against the new base. The base workspace must have no uncommitted changes. The switch runs in the background: you can leave this page." valid={(value) => value !== '' && value !== project.baseBranch} pending={change.pending} error={change.error}
-        onSave={(branch) => void change.save(async () => { await onSetBaseBranch(project.id, project.revision, branch); })} onCancel={change.cancel} />
-      : <div className="flex flex-col gap-2">
-          <span className="font-mono text-caption">{project.baseBranch}</span>
-          {switching && switching.state !== 'succeeded' ? <OperationProgress operation={switching} /> : null}
-        </div>}
-    note={change.editing || minutes === null || !switching?.summary ? undefined : `Switched ${switching.summary} ${minutes === 0 ? 'just now' : `${minutes} min ago`}.`}
-    actions={change.editing || busy || !onSetBaseBranch || project.lifecycle !== 'active' ? null : <Button variant="ghost" size="compact" onClick={change.open}>Change</Button>} />;
+  return <>
+    <SettingRow label="Base branch"
+      value={editing && onSetBaseBranch
+        ? <SettingEditor label="New base branch" placeholder={project.baseBranch} help="Existing workspaces keep their branches; stack status will compare against the new base. The base workspace must have no uncommitted changes. The switch runs in the background: you can leave this page." valid={(value) => value !== '' && value !== project.baseBranch} pending={branch !== null} error={null}
+          onSave={setBranch} onCancel={() => setEditing(false)} />
+        : <div className="flex flex-col gap-2">
+            <span className="font-mono text-caption">{project.baseBranch}</span>
+            {switching && switching.state !== 'succeeded' ? <OperationProgress operation={switching} /> : null}
+          </div>}
+      note={editing || minutes === null || !switching?.summary ? undefined : `Switched ${switching.summary} ${minutes === 0 ? 'just now' : `${minutes} min ago`}.`}
+      actions={editing || busy || !onSetBaseBranch || project.lifecycle !== 'active' ? null : <Button variant="ghost" size="compact" onClick={() => setEditing(true)}>Change</Button>} />
+    {branch !== null && onSetBaseBranch ? <BaseBranchDialog project={project} branch={branch} onSetBaseBranch={onSetBaseBranch} onClose={() => setBranch(null)} onSwitched={() => { setBranch(null); setEditing(false); }} /> : null}
+  </>;
+}
+
+/** Switching a project's base branch to `branch`, confirmed with the person's passkey (a `project.base-branch.set`
+ * step-up naming the project and the branch). */
+function BaseBranchDialog({ project, branch, onSetBaseBranch, onClose, onSwitched }: {
+  project: ProjectLifecycleView; branch: string; onSetBaseBranch: NonNullable<AccountWorkPagesProps['actions']['onSetProjectBaseBranch']>; onClose(): void; onSwitched(): void;
+}) {
+  const change = useConfirmedChange(procedureStepUp('project.setBaseBranch', { projectId: project.id, expectedRevision: project.revision, baseBranch: branch })?.action ?? null, async (proof) => {
+    try { await onSetBaseBranch(project.id, project.revision, branch, proof); }
+    catch (failure) { return refusalOf(failure, 'Change base branch'); }
+    onSwitched();
+    return null;
+  });
+  return <FlowDialog id="switch-base-branch" title={`Switch ${project.name}’s base branch?`} description="Existing workspaces keep their branches; stack status will compare against the new base." onClose={onClose}
+    footer={<>
+      <Button variant="secondary" disabled={change.busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>Switch with passkey</Button>
+    </>}>
+    <Summary rows={[['From', <span key="from" className="font-mono">{project.baseBranch}</span>], ['To', <span key="to" className="font-mono">{branch}</span>]]} />
+    <Hint>Switching the base branch needs your passkey. The switch runs in the background: you can leave this page.</Hint>
+    {change.prompt}
+    {change.error ? <FlowError>{change.error}</FlowError> : null}
+  </FlowDialog>;
 }
 
 const ORIGIN_CHECK_LABEL: Record<OriginCheckInterval, string> = { daily: 'Once a day', 'every-6-hours': 'Every 6 hours', hourly: 'Every hour', manual: 'Only when I ask' };

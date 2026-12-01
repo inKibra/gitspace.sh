@@ -8,9 +8,10 @@ import { Browser, FileCode01, Fingerprint01, ShieldTick, Terminal } from '@untit
 import { useState } from 'react';
 import type { SecretRuleView } from '@gitspace/protocol/rpc-contract';
 import {
-  SHELL_MAX_MINUTES, SecretRuleSchema, deliveryLine, offeredDeliveries, rolesLine, ruleLine, ruleRefusal, secretRuleStepUp, secretRuleSubject, withShellForbidden,
+  SHELL_MAX_MINUTES, SecretRuleSchema, deliveryLine, offeredDeliveries, rolesLine, ruleLine, ruleRefusal, secretRuleSubject, withShellForbidden,
   type Delivery, type DeliveryKind, type SecretNames, type SecretRule, type SecretRuleTarget,
 } from '@gitspace/protocol/secret-rules';
+import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { useConfirmedChange } from './team-flows.js';
 import { ChipPicker, ChoiceCards, FlowDialog, FlowError, FlowSuccess, Hint, refusalOf, Summary } from './team-kit.js';
@@ -114,9 +115,10 @@ export function EditRuleDialog({ target, view, projects, roles, names, canForbid
   const [tried, setTried] = useState(false);
   const [saved, setSaved] = useState<SecretRule | null>(null);
   const after = ruleFromDraft(draft, before);
-  const change = useConfirmedChange(step === 2 ? secretRuleStepUp(target) : null, async (proof) => {
+  const edit: SecretRuleChange = { kind: 'rule', rule: after };
+  const change = useConfirmedChange(step === 2 ? procedureStepUp('secrets.rule.set', { ...target, change: edit })?.action ?? null : null, async (proof) => {
     try {
-      const next = await send({ kind: 'rule', rule: after }, proof);
+      const next = await send(edit, proof);
       setSaved(SecretRuleSchema.parse(next.rule));
       onSaved(next);
       return null;
@@ -189,9 +191,10 @@ export function ForbidShellDialog({ target, view, names, send, onSaved, onClose 
   const subject = secretRuleSubject(target);
   const forbid = !before.shellForbidden;
   const [done, setDone] = useState<SecretRule | null>(null);
-  const change = useConfirmedChange(done ? null : secretRuleStepUp(target), async (proof) => {
+  const edit: SecretRuleChange = { kind: 'shellForbidden', forbidden: forbid };
+  const change = useConfirmedChange(done ? null : procedureStepUp('secrets.rule.set', { ...target, change: edit })?.action ?? null, async (proof) => {
     try {
-      const next = await send({ kind: 'shellForbidden', forbidden: forbid }, proof);
+      const next = await send(edit, proof);
       setDone(SecretRuleSchema.parse(next.rule));
       onSaved(next);
       return null;

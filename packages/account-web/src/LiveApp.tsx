@@ -39,6 +39,8 @@ import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
 import { ServiceAccessApproval } from './ServiceAccessApproval.js';
 import { SecureInputPage } from './SecureInputPage.js';
 import { SECURE_INPUT_PAGE } from '@gitspace/protocol-runtime/secure-input';
+import { ConfirmPage } from './ConfirmPage.js';
+import { CONFIRM_PAGE } from '@gitspace/protocol/confirmations';
 import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 import { SkillsPage } from './SkillsPage.js';
@@ -1364,7 +1366,7 @@ const projectMembersApi: ProjectMembersApi = {
 };
 
 /** `refreshGraph` reads a project's relation graph again, so the sidebar shows an operation's stack moves once it ends. */
-function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDirectoryContext>>, confirmLfs: ConfirmLfsTransition, refreshGraph: (projectId: string) => Promise<void>): AccountWorkActions {
+export function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDirectoryContext>>, confirmLfs: ConfirmLfsTransition, refreshGraph: (projectId: string) => Promise<void>): AccountWorkActions {
   const inspectTarget = async (spaceId: string): Promise<InspectorView> => {
     const project = account.projects.find((candidate) => candidate.id === spaceId || account.directory[candidate.id]?.workspaces.some((workspace) => workspace.id === spaceId));
     if (!project) throw new Error('This workspace is no longer in the account directory. Refresh before retrying.');
@@ -1437,20 +1439,15 @@ function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDi
       await mutate(rpcClient.workspace.restore({ spaceId, expectedGeneration: canonical.placement?.generation ?? 0 }));
     },
     onArchiveWorkspace: async (spaceId) => { await startArchive(spaceId); },
-    onArchiveProject: async (projectId, expectedRevision) => { await mutate(rpcClient.project.archive({ projectId, expectedRevision })); },
+    onArchiveProject: async (projectId, expectedRevision, proof) => { await mutate((proof ? stepUpRpcClient(proof) : rpcClient).project.archive({ projectId, expectedRevision })); },
     onRestoreProject: async (projectId, expectedRevision) => { await mutate(rpcClient.project.restore({ projectId, expectedRevision })); },
-    onSetProjectBaseBranch: async (projectId, expectedRevision, baseBranch) => { await mutate(rpcClient.project.setBaseBranch({ projectId, expectedRevision, baseBranch })); },
-    onDeleteProject: async (projectId, expectedRevision) => {
-      const project = account.projects.find((candidate) => candidate.id === projectId);
-      const workspaces = account.directory[projectId]?.workspaces ?? [];
-      const named = workspaces.length === 0 ? 'It has no workspaces.'
-        : `Its ${workspaces.length === 1 ? 'workspace is' : `${workspaces.length} workspaces are`} deleted with it: ${workspaces.map((workspace) => workspace.name).join(', ')}.`;
-      if (!window.confirm(`Delete project ${project?.name ?? projectId}? ${named} Their conversations, files and cloud records are removed. This cannot be undone.`)) return;
+    onSetProjectBaseBranch: async (projectId, expectedRevision, baseBranch, proof) => { await mutate((proof ? stepUpRpcClient(proof) : rpcClient).project.setBaseBranch({ projectId, expectedRevision, baseBranch })); },
+    onDeleteProject: async (projectId, expectedRevision, proof) => {
       // Only a running workspace can hold machine LFS files the cloud has not received.
-      for (const workspace of workspaces) {
+      for (const workspace of account.directory[projectId]?.workspaces ?? []) {
         if (workspace.definition?.lifecycle === 'active' && !await confirmLeaving(await inspectTarget(workspace.id))) return;
       }
-      await mutate(rpcClient.project.delete({ projectId, expectedRevision }));
+      await mutate((proof ? stepUpRpcClient(proof) : rpcClient).project.delete({ projectId, expectedRevision }));
     },
     onDeleteWorkspace: async (workspaceId) => {
       const listed = account.projects.flatMap((project) => account.directory[project.id]?.workspaces ?? []).find((workspace) => workspace.id === workspaceId);
@@ -1799,5 +1796,7 @@ export function LiveApp() {
   if (window.location.pathname === MCP_OAUTH_CONSENT_PAGE) return <DeviceGate><OAuthConsentPage requestId={new URLSearchParams(window.location.search).get('request') ?? ''} projects={oauthConsentProjects} /></DeviceGate>;
   const secureInput = SECURE_INPUT_PAGE.exec(window.location.pathname)?.[1];
   if (secureInput) return <DeviceGate><SecureInputPage id={secureInput} /></DeviceGate>;
+  const confirmation = CONFIRM_PAGE.exec(window.location.pathname)?.[1];
+  if (confirmation) return <DeviceGate><ConfirmPage id={confirmation} /></DeviceGate>;
   return <DeviceGate><ResultRpcProvider client={rpcClient}><SynchronizationProvider><InferenceProvider><Toasts><AccountFrame><AccountProductRoute /></AccountFrame></Toasts></InferenceProvider></SynchronizationProvider></ResultRpcProvider></DeviceGate>;
 }

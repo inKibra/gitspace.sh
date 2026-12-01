@@ -2,9 +2,11 @@ import { expect } from 'vitest';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  BROWSER_GRANT_CAPABILITIES, createDeviceBinding, credentialProtocolBase64, decodeBase64Url, encodeStepUpProof, passkeyRegistrationPayload, signDeviceInvite,
+  BROWSER_GRANT_CAPABILITIES, createDeviceBinding, credentialProtocolBase64, decodeBase64Url, encodeStepUpProof, passkeyChallengePayload, passkeyRegistrationPayload, signDeviceInvite,
   signRpcRequest, STEP_UP_HEADER, verifyWebAuthnRegistration, type DeviceInvite, type PasskeyRegistration, type StepUpAction,
 } from '@gitspace/protocol';
+import { procedureStepUp } from '@gitspace/protocol/teams';
+import { parse } from 'devalue';
 import { passkeyChallengeViewSchema, type PasskeyChallengeView } from '@gitspace/protocol/passkey-access';
 import { z } from 'zod';
 import type { CredentialVaultDO } from '../../src/index.js';
@@ -91,4 +93,26 @@ export async function passkeyProof(from: TestBrowser, authenticator: SoftwareAut
   if (!view.required) throw new Error('No step-up was due');
   const assertion = await authenticator.assert({ challenge: decodeBase64Url(view.challenge), ...RP, ...ceremony });
   return encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'passkey', credentialId: authenticator.credentialId, ...assertion } });
+}
+
+/** A recovery-key step-up proof for `action`, issued to `from`. */
+export async function recoveryProof(from: TestBrowser, action: StepUpAction): Promise<string> {
+  const view = await passkeyChallenge(from, action.purpose, action.targets);
+  if (!view.required) throw new Error('No step-up was due');
+  return encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } });
+}
+
+const SingleCall = z.object({ path: z.string(), input: z.unknown() });
+/** A call alone, or as a batch of one. */
+const Envelope = z.union([SingleCall, z.object({ batch: z.tuple([SingleCall]) }).transform((envelope) => envelope.batch[0])]);
+/** `fetch` for `from`'s RPC calls with what the web's passkey dialogs send: a call to a `PROCEDURE_STEP_UP` procedure
+ * carries a recovery-key proof naming it. */
+export function confirmingStepUps(from: TestBrowser, fetch: (request: Request) => Promise<Response>) {
+  return async (request: Request): Promise<Response> => {
+    let call: z.infer<typeof Envelope> | undefined;
+    try { call = Envelope.parse(parse(await request.clone().text())); } catch { call = undefined; }
+    const stepUp = call ? procedureStepUp(call.path, call.input) : null;
+    if (stepUp) request.headers.set(STEP_UP_HEADER, await recoveryProof(from, stepUp.action));
+    return fetch(request);
+  };
 }

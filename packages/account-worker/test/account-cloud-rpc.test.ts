@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
 import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
 import { accountLiveKey, liveNoticeMessageSchema, workspaceLiveKey, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
@@ -2925,6 +2926,89 @@ describe('team management', () => {
         [admin.principalId, null, 'SHARED', 'root'],
         [owner.userId, null, 'SHARED', 'root'],
       ]);
+    });
+  });
+
+  describe('step-up on every surface', () => {
+    const projectOf = async (projectId: string) => {
+      const project = (await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId);
+      if (!project) throw new Error(`No project ${projectId}`);
+      return project;
+    };
+    /** The log's rows of `action` written after `from`. */
+    const auditRows = async (from: string, action: string) => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 })).rows.filter((row) => row.action === action);
+    /** An MCP client labelled Claude Code acting for `principalId`. */
+    async function clientOf(principalId: string) {
+      const key = crypto.getRandomValues(new Uint8Array(32));
+      const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope: { kind: 'user' }, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
+      const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Claude Code', boundAt: Date.now(), signingPrivateKey: key });
+      const enrolled = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite, binding });
+      if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
+      await actAs(binding.deviceId, principalId, 'member');
+      return rpcSigner(binding.deviceId, key);
+    }
+    /** `POST /api/confirm` signed by `from`'s browser, with a step-up when given. */
+    const confirmPage = async (from: Caller, body: object, proof: string | null = null) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(body));
+      const headers: Record<string, string> = { 'content-type': 'application/json', 'x-gitspace-device': signRpcRequest({ deviceId: from.deviceId, signingPrivateKey: from.signingPrivateKey, method: 'POST', path: CONFIRM_API_PATH, body: bytes }) };
+      if (proof) headers[STEP_UP_HEADER] = proof;
+      const response = await SELF.fetch(new Request(new URL(CONFIRM_API_PATH, env.ACCOUNT_URL), { method: 'POST', body: bytes, headers }));
+      return { status: response.status, json: z.looseObject({}).parse(await response.json()) };
+    };
+    const Refusal = z.object({ error: z.object({ code: z.string(), message: z.string(), confirmation: z.object({ id: z.string(), url: z.string(), change: z.string(), expiresAt: z.string() }) }) });
+
+    it('refuses a browser’s base-branch, archive and delete call without its passkey proof, and runs one whose proof names it, recording what confirmed it', async () => {
+      const owner = await account(capabilities);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      const from = new Date().toISOString();
+      const { revision } = await projectOf(projectId);
+      const archive = { projectId, expectedRevision: revision };
+      for (const [path, input] of [['project.setBaseBranch', { ...archive, baseBranch: 'develop' }], ['project.archive', archive], ['project.delete', archive]] as const) {
+        const refused = await call(owner, path, input);
+        expect(refused.status).toBe(403);
+        expect(refused.text).toContain('If GitSpace did not ask you to confirm, reload the page to load the version that does');
+      }
+      expect((await call(owner, 'project.archive', archive, await stepUp(owner, 'project.archive', [`${projectId}-other`]))).text).toContain('issued for another action');
+      expect(await projectOf(projectId)).toMatchObject({ lifecycle: 'active', revision });
+      expect(await value(owner, 'project.archive', archive, await stepUp(owner, 'project.archive', [projectId]))).toMatchObject({ kind: 'project.archive' });
+      expect((await auditRows(from, 'project.archive')).map((row) => [row.actor, row.projectId, row.via, row.confirmedWith])).toEqual([[owner.userId, projectId, null, 'root']]);
+    });
+
+    it('keeps a client’s call as a pending confirmation for its person, who confirms it once in a browser; it runs as them via the client, and the client’s same call reads its answer', async () => {
+      const owner = await account(capabilities);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      const lead = await person('member');
+      await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: lead.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: owner.userId });
+      const client = await clientOf(lead.principalId);
+      const from = new Date().toISOString();
+      const archive = { projectId, expectedRevision: (await projectOf(projectId)).revision };
+
+      const asked = await call(client, 'project.archive', archive);
+      expect(asked.status).toBe(403);
+      const { error } = Refusal.parse(JSON.parse(asked.text));
+      const { id, url } = error.confirmation;
+      expect(error).toMatchObject({ code: 'STEP_UP_CONFIRM', confirmation: { change: `Archive project Saved inspection ${projectId}` } });
+      expect(url).toBe(new URL(`/confirm/${id}`, env.ACCOUNT_URL).href);
+      expect(error.message).toContain(url);
+      // Asked again, it waits on the same confirmation, and nothing changed.
+      expect(Refusal.parse(JSON.parse((await call(client, 'project.archive', archive)).text)).error.confirmation.id).toBe(id);
+      expect(await projectOf(projectId)).toMatchObject({ lifecycle: 'active' });
+      expect(await auditRows(from, 'project.archive')).toEqual([]);
+
+      // Only its person sees it, and only their own browser's step-up naming it confirms it.
+      expect(await confirmPage(owner, { op: 'view', id })).toMatchObject({ status: 404, json: { error: { code: 'CONFIRMATION_NOT_FOUND' } } });
+      expect(await confirmPage(lead, { op: 'view', id })).toMatchObject({ status: 200, json: { value: { id, procedure: 'project.archive', client: 'Claude Code', state: 'open', input: JSON.stringify(archive, null, 2), outcome: null } } });
+      expect((await confirmPage(lead, { op: 'confirm', id })).status).toBe(403);
+      expect(await confirmPage(lead, { op: 'confirm', id }, await stepUp(owner, 'confirm.action', [id]))).toMatchObject({ status: 403, json: { error: { code: 'STEP_UP_INVALID' } } });
+      expect(await confirmPage(lead, { op: 'confirm', id }, await stepUp(lead, 'confirm.action', [id]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      expect(await confirmPage(lead, { op: 'confirm', id }, await stepUp(lead, 'confirm.action', [id]))).toMatchObject({ status: 409, json: { error: { code: 'CONFIRMATION_NOT_OPEN' } } });
+      // It ran once, as the Lead via the client, confirmed with the recovery key.
+      expect((await auditRows(from, 'project.archive')).map((row) => [row.actor, row.via, row.viaDevice, row.confirmedWith])).toEqual([[lead.principalId, 'Claude Code', client.deviceId, 'root']]);
+
+      // The client's same call reads the answer once; after that it is a new change, asked anew.
+      expect(answered.parse(parse((await call(client, 'project.archive', archive)).text)).value).toMatchObject({ kind: 'project.archive' });
+      expect(Refusal.parse(JSON.parse((await call(client, 'project.archive', archive)).text)).error.confirmation.id).not.toBe(id);
+      expect(await auditRows(from, 'project.archive')).toHaveLength(1);
     });
   });
 });

@@ -72,7 +72,7 @@ describe('the RPC audit writer', () => {
     // Every procedure twice: answered ok, then answered with an error.
     const calls = specs.flatMap(([path]) => [{ path, input: {} }, { path, input: {} }]);
     const since = Date.now();
-    const audit = await openBatchAudit(env, env.ACCOUNT_ID, calls, caller);
+    const audit = await openBatchAudit(env, env.ACCOUNT_ID, calls, caller, null);
     await audit?.settle(answered(calls.map((_, position) => position % 2 === 0 ? 'ok' : 'error')));
     const rows = await written(since);
     expect(rows.map((row) => [row.action, row.group_kind])).toEqual(recorded);
@@ -82,7 +82,7 @@ describe('the RPC audit writer', () => {
   it('leaves no row when every call failed', async () => {
     const calls = specs.map(([path]) => ({ path, input: {} }));
     const since = Date.now();
-    const audit = await openBatchAudit(env, env.ACCOUNT_ID, calls, caller);
+    const audit = await openBatchAudit(env, env.ACCOUNT_ID, calls, caller, null);
     await audit?.settle(answered(calls.map(() => 'error')));
     expect(await written(since)).toEqual([]);
   });

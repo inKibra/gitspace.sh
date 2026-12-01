@@ -127,6 +127,28 @@ describe('step-up', () => {
     expect(await create(invite, await passkeyProof(laptop, yubikey, { purpose: 'browser-invitation.create', targets: [crypto.randomUUID()] }))).toMatchObject({ error: { code: 'STEP_UP_INVALID' } });
     expect(await create(invite, await passkeyProof(laptop, yubikey, { purpose: 'browser-invitation.create', targets: [invite.invite.inviteId] }))).toMatchObject({ status: 'ok' });
   });
+
+  it('takes a passkey for a project base branch, archive or delete and for a pending confirmation, even before one is enrolled, each proof naming its project or confirmation', async () => {
+    const laptop = await browser();
+    const actions: StepUpAction[] = [
+      { purpose: 'project.base-branch.set', targets: ['crumb', 'develop'] }, { purpose: 'project.archive', targets: ['crumb'] },
+      { purpose: 'project.delete', targets: ['crumb'] }, { purpose: 'confirm.action', targets: ['confirmation'] },
+    ];
+    for (const action of actions) {
+      expect(await challenge(laptop, action.purpose, action.targets)).toMatchObject({ required: true });
+      expect(await consumeStepUp(laptop.deviceId, action, null)).toBe('STEP_UP_ENROLL_REQUIRED');
+    }
+    const yubikey = await softwareAuthenticator();
+    expect((await enroll(laptop, yubikey)).status).toBe(200);
+    const archive = await passkeyProof(laptop, yubikey, { purpose: 'project.archive', targets: ['crumb'] });
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'project.delete', targets: ['crumb'] }, archive)).toBe('STEP_UP_INVALID');
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'project.archive', targets: ['pantry'] }, archive)).toBe('STEP_UP_INVALID');
+    const branch = await passkeyProof(laptop, yubikey, { purpose: 'project.base-branch.set', targets: ['crumb', 'develop'] });
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'project.base-branch.set', targets: ['crumb', 'main'] }, branch)).toBe('STEP_UP_INVALID');
+    const confirm = await passkeyProof(laptop, yubikey, { purpose: 'confirm.action', targets: ['confirmation'] });
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'confirm.action', targets: ['another'] }, confirm)).toBe('STEP_UP_INVALID');
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'confirm.action', targets: ['confirmation'] }, confirm)).toEqual({ method: 'passkey', credentialId: yubikey.credentialId });
+  });
 });
 
 describe('passkey sign-in', () => {

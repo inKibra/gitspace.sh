@@ -47,14 +47,19 @@ import { readCloudShipPlan } from './cloud-ship-plan.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, isGitSpaceProcedurePath, procedurePolicyFor, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy } from '@gitspace/protocol/teams';
+import { PROCEDURE_POLICY, isGitSpaceProcedurePath, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
-import { namedTargets, openBatchAudit } from './audit-batch.js';
+import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
+import { STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
+import { stepUpConfirmation } from './passkeys.js';
+import type { ConfirmedCall } from './pending-confirmations.js';
+import { acrossRelease } from './release-worker.js';
+import { sha256Hex } from './service-tokens.js';
 
 const MAX_REQUEST_BYTES = 512 * 1024;
 const MAX_BATCH_ITEMS = 32;
@@ -68,8 +73,8 @@ const envelopeSchema = z.union([
 ]);
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-function transportError(status: number, code: string, text: string): Response {
-  return Response.json({ error: { code, message: text } }, { status, headers: { 'cache-control': 'private, no-store' } });
+function transportError(status: number, code: string, text: string, confirmation?: ConfirmationRequired): Response {
+  return Response.json({ error: { code, message: text, ...(confirmation ? { confirmation } : {}) } }, { status, headers: { 'cache-control': 'private, no-store' } });
 }
 
 async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | null> {
@@ -96,8 +101,10 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
 
 /** `deviceId` signed the request; `principalId` is the person, bot or system it acts as (the owner, the account ID, for
  * unmapped devices), and `accountRole` that principal's account role. Projects the principal is not in read as absent.
- * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team or secret-rule change it names. */
-function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string, stepUp: string | null) {
+ * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team change it names.
+ * `confirmation`: the step-up `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call, and the client it came
+ * through, for the audit rows its handler writes. */
+function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -483,7 +490,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     } catch (error) { return err(errors.OperationFailed({ operation: 'assign inference profile', message: message(error) })); }
   });
 
-  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, stepUp);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, confirmation);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer),
@@ -577,6 +584,74 @@ export type AccountRpcRoute =
   | { kind: 'response'; response: Response; procedures?: readonly string[]; target?: 'cloud' }
   | { kind: 'machine'; procedures: readonly string[]; machine: FleetMachineDefinition; settle(response: Response): Promise<void> };
 
+const AUDIT_UNAVAILABLE = 'The audit log could not record this change, so nothing was changed; try again';
+
+/** Answers an admitted cloud batch, its audit rows written ahead (`audit-batch.ts`) with `confirmedWith`, the step-up
+ * its `PROCEDURE_STEP_UP` call spent; null when a fail-closed row could not be written, so nothing ran. */
+async function answerInCloud(env: Env, userId: string, request: Request, items: readonly { path: string; input: unknown }[], caller: Caller, confirmedWith: string | null): Promise<Response | null> {
+  const audit = await openBatchAudit(env, userId, items, caller, confirmedWith);
+  if (!audit) return null;
+  const { device } = caller;
+  const client = device.kind === 'client';
+  const confirmation = confirmedWith === null ? null : { confirmedWith, via: client ? device.label : null, viaDevice: client ? device.deviceId : null };
+  const handler = createFetchHandler({
+    router: accountRouter(env, userId, device.deviceId, caller.principalId, caller.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
+    onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
+      console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
+    },
+  });
+  const response = await handler(request);
+  await audit.settle(response);
+  response.headers.set('cache-control', 'private, no-store');
+  return response;
+}
+
+/** A client's `PROCEDURE_STEP_UP` call (`ConfirmationVault.ask`): the answer its confirmed run gave, sent again once,
+ * else the `STEP_UP_CONFIRM` refusal naming the confirmation it waits on. Calls are matched by device, procedure and
+ * the SHA-256 of their input's JSON. */
+async function pendingConfirmation(env: Env, userId: string, call: { body: Uint8Array; contentType: string; item: { path: string; input: unknown }; stepUp: ProcedureStepUp }, caller: Caller): Promise<Response> {
+  const { projectId } = call.stepUp;
+  const project = projectId === null ? undefined : (await accountObject(env.USER_PROJECTS, userId).list()).find((entry) => entry.id === projectId);
+  const asked = await acrossRelease(async () => accountObject(env.CREDENTIALS, userId).askConfirmation({
+    principalId: caller.principalId, deviceId: caller.device.deviceId, client: caller.device.label, procedure: call.item.path,
+    digest: await sha256Hex(JSON.stringify(call.item.input)), input: JSON.stringify(call.item.input, null, 2), change: call.stepUp.change(project?.name ?? projectId ?? ''),
+    body: new TextDecoder().decode(call.body), contentType: call.contentType,
+  }));
+  if ('answered' in asked) {
+    const { answered } = asked;
+    return new Response(answered.body, { status: answered.status, headers: { 'content-type': answered.contentType, 'x-result-rpc-contract': contractVersion ??= contractDigest(gitspaceContract), 'cache-control': 'private, no-store' } });
+  }
+  const { pending } = asked;
+  return transportError(403, STEP_UP_CONFIRM, `${pending.change}: this needs a passkey confirmation from the person this client acts for. They open ${pending.url} in a signed-in GitSpace browser and confirm it by ${pending.expiresAt}; GitSpace then makes the change once. Send this same call again to read its result.`, pending);
+}
+
+/** Runs a confirmed call once (`confirm-action.ts`), as the client that asked for it acts now: its grant verified again,
+ * its scope, capabilities and procedure policy checked again, and its audit rows recording the passkey that confirmed it
+ * and the client it came through. */
+export async function answerConfirmedCall(env: Env, userId: string, call: ConfirmedCall): Promise<Response> {
+  let items: z.infer<typeof envelopeSchema>;
+  try { items = envelopeSchema.parse(parse(call.body)); }
+  catch { return transportError(400, 'RPC_ENVELOPE_INVALID', 'RPC request envelope is invalid'); }
+  const accountScope = !items.every(item => item.path.startsWith('runtime.') || item.path.startsWith('chatter.'));
+  const admitted = await withDeviceAuthority(env, (view, now) => {
+    const device = view.device(call.deviceId, now);
+    const acting = view.devicePrincipal(call.deviceId);
+    if (!device || !acting) return { status: 'error', error: { code: 'RPC_DEVICE_UNKNOWN', message: 'The client that asked for this change is revoked or expired' }, miss: true };
+    const capable = items.every((item) => {
+      const procedure = gitspaceContract.procedures.get(item.path);
+      return procedure !== undefined && device.capabilities.includes(requiredCapability(item.path, procedure._def.kind));
+    });
+    if (!capable || (accountScope && device.scope.kind !== 'user')) return { status: 'error', error: { code: 'RPC_FORBIDDEN', message: 'The client that asked for this change no longer has the permission for it' }, miss: false };
+    return { status: 'ok', value: { device, ...acting } };
+  });
+  if (admitted.status === 'error') return transportError(admitted.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 403, admitted.error.code, admitted.error.message);
+  const refused = await procedurePolicyRefusal(env, userId, items, admitted.value);
+  if (refused) return transportError(403, refused.code, refused.message);
+  const request = new Request(new URL('/rpc', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': call.contentType }, body: call.body });
+  return await answerInCloud(env, userId, request, items, admitted.value, call.confirmedWith) ?? transportError(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+}
+
 /** Called after the account's active-state and tenant-hostname checks. */
 export async function handleAccountCloudRpc(request: Request, env: Env, userId: string): Promise<AccountRpcRoute> {
   if (request.method !== 'POST') return { kind: 'response', response: transportError(405, 'RPC_METHOD_INVALID', 'RPC requests must use POST') };
@@ -625,22 +700,33 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (authorized.value.joinPending) await applyTeamJoins(env, userId, { principalId: authorized.value.principalId });
   const refused = await procedurePolicyRefusal(env, userId, items, authorized.value);
   if (refused) return reject(403, refused.code, refused.message);
+  // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
+  // proof names one change. Any other device's call waits for its person as a pending confirmation.
+  const stepped = items.flatMap((item) => {
+    const stepUp = procedureStepUp(item.path, item.input);
+    return stepUp ? [{ item, stepUp }] : [];
+  })[0];
+  let confirmedWith: string | null = null;
+  if (stepped) {
+    if (items.length > 1) return reject(400, 'STEP_UP_SEPARATE_BATCH', `${stepped.item.path} is confirmed with a passkey, so it is sent in a batch of its own`);
+    if (authorized.value.device.kind !== 'browser') {
+      return { kind: 'response', response: await pendingConfirmation(env, userId, { body, contentType: request.headers.get('content-type') ?? '', item: stepped.item, stepUp: stepped.stepUp }, authorized.value), procedures };
+    }
+    const proof = request.headers.get(STEP_UP_HEADER);
+    const spent = await accountObject(env.CREDENTIALS, userId).consumeStepUp({ deviceId: authorized.value.device.deviceId, action: stepped.stepUp.action, proof });
+    // An old page sends no proof and cannot ask for one: only a reload loads the page that asks.
+    if (spent.status === 'error') return reject(403, spent.error.code, proof === null ? `${spent.error.message}. If GitSpace did not ask you to confirm, reload the page to load the version that does.` : spent.error.message);
+    confirmedWith = stepUpConfirmation(spent.value);
+  }
   /** Answers the admitted batch, on `machine` or in the cloud, its audit rows written ahead (`audit-batch.ts`). */
   const answer = async (machine: FleetMachineDefinition | null): Promise<AccountRpcRoute> => {
-    const audit = await openBatchAudit(env, userId, items, authorized.value);
-    if (!audit) return reject(503, 'AUDIT_UNAVAILABLE', 'The audit log could not record this change, so nothing was changed; try again');
-    if (machine) return { kind: 'machine', procedures, machine, settle: (response) => audit.settle(response) };
-    const handler = createFetchHandler({
-      router: accountRouter(env, userId, authorized.value.device.deviceId, authorized.value.principalId, authorized.value.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER)), endpoint: url.pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
-      // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
-      onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
-        console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
-      },
-    });
-    const response = await handler(request);
-    await audit.settle(response);
-    response.headers.set('cache-control', 'private, no-store');
-    return { kind: 'response', response, procedures, target: 'cloud' };
+    if (!machine) {
+      const response = await answerInCloud(env, userId, request, items, authorized.value, confirmedWith);
+      return response ? { kind: 'response', response, procedures, target: 'cloud' } : reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+    }
+    const audit = await openBatchAudit(env, userId, items, authorized.value, null);
+    if (!audit) return reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+    return { kind: 'machine', procedures, machine, settle: (response) => audit.settle(response) };
   };
   const terminals = items.filter((item) => accountRpcAuthority(item.path) === 'machine' && item.path.startsWith('terminals.'));
   if (terminals.length > 0) {

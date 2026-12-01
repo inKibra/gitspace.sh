@@ -54,9 +54,9 @@ import {
   listAutomationExceptionsContract,
   setAutomationExceptionContract,
 } from '@gitspace/protocol/rpc-contract';
-import { ruleLine, secretRuleStepUp, secretRuleSubject, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import { ruleLine, secretRuleSubject, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
-import { stepUpConfirmation } from './passkeys.js';
+import type { AuditConfirmation } from './audit-batch.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { err, ok } from 'result-rpc';
@@ -81,8 +81,8 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
  * and automation exception changes name the principal the device acts as. A project the principal is not in reads as
- * absent. */
-export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string, stepUp: string | null) {
+ * absent. `confirmation`: the `secret.rule.set` step-up `handleAccountCloudRpc` spent for a rule change. */
+export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string, confirmation: AuditConfirmation | null) {
   const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
@@ -193,9 +193,10 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'getSecretRule', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  /** A rule change spends the caller's `secret.rule.set` step-up and is recorded with what confirmed it. Changing
-   * whether the shell is forbidden is Owners' and Admins' (`SECRET_RULE_POLICY.shellForbidden`), in a whole rule too;
-   * forbidding it alone needs no membership of the secret's project. */
+  /** A rule change is recorded with the step-up `handleAccountCloudRpc` spent for it (`PROCEDURE_STEP_UP`) and the
+   * client it came through. Changing whether the shell is forbidden is Owners' and Admins'
+   * (`SECRET_RULE_POLICY.shellForbidden`), in a whole rule too; forbidding it alone needs no membership of the secret's
+   * project. */
   const setSecretRule = server.implement(setSecretRuleContract).handler(async ({ input, errors }) => {
     try {
       const target = ruleTarget(input);
@@ -208,8 +209,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       if (rule.shellForbidden !== current.rule.shellForbidden && whyAccount(viewer.accountRole, SECRET_RULE_POLICY.shellForbidden.account) !== null) {
         throw new Error('Only Owners and Admins forbid or allow shell delivery');
       }
-      const stepped = await vault.consumeStepUp({ deviceId, action: secretRuleStepUp(target), proof: stepUp });
-      if (stepped.status === 'error') throw new Error(stepped.error.message);
+      if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       const saved = await secrets.setRule({ target, rule, roleIds: ids, updatedBy: principalId });
       const projectName = new Map(listed.map((entry) => [entry.id, entry.name]));
       const roleName = new Map(roles.map((role) => [role.roleId, role.name]));
@@ -219,7 +219,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       await appendAuditBestEffort(env, {
         actor: principalId, action: 'secret.rule.set', subject: null, projectId: target.scope === 'project' ? target.projectId : null,
         detail: { scope: target.scope, name: target.name, rule: saved.rule.shellForbidden ? `${line} · shell delivery forbidden` : line },
-        confirmedWith: stepUpConfirmation(stepped.value),
+        ...confirmation,
       });
       return ok(saved);
     } catch (error) {
