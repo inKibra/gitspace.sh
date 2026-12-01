@@ -203,7 +203,8 @@ describe('request principal', () => {
   const helper: PrincipalRecord = { principalId: 'helper', kind: 'bot', displayName: 'Helper', createdAt: 2 };
   const other: PrincipalRecord = { principalId: 'other', kind: 'person', displayName: 'Other', createdAt: 3 };
 
-  async function principalOf(value: DeviceRegistrySnapshot, deviceId: string, signingPrivateKey: Uint8Array): Promise<string | null> {
+  /** The request's principal and account role, or the refusal's code. */
+  async function admitted(value: DeviceRegistrySnapshot, deviceId: string, signingPrivateKey: Uint8Array) {
     const view = await new DeviceAuthorityCache(async () => snapshot(value)).current();
     const body = new TextEncoder().encode('{"v":1}');
     const now = Date.now();
@@ -211,8 +212,24 @@ describe('request principal', () => {
       header: signRpcRequest({ deviceId, signingPrivateKey, method: 'POST', path: '/rpc', body, timestamp: now }),
       method: 'POST', target: '/rpc', body, capabilities: ['rpc.read'], accountScope: true,
     }, now);
-    return authorized?.status === 'ok' ? authorized.value.principalId : null;
+    if (!authorized) throw new Error('No view loaded');
+    return authorized.status === 'ok' ? { principalId: authorized.value.principalId, accountRole: authorized.value.accountRole } : authorized.error.code;
   }
+
+  async function principalOf(value: DeviceRegistrySnapshot, deviceId: string, signingPrivateKey: Uint8Array): Promise<string | null> {
+    const result = await admitted(value, deviceId, signingPrivateKey);
+    return typeof result === 'string' ? null : result.principalId;
+  }
+
+  it('returns the principal\'s account role, an owner\'s when the vault predates roles, and refuses a removed or unknown principal', async () => {
+    const mapped = (principals: PrincipalRecord[]) => registry([device], [machine], { principals, devicePrincipals: [{ deviceId: binding.deviceId, principalId: 'other' }] });
+    expect(await admitted(mapped([owner, { ...other, accountRole: 'member' }]), binding.deviceId, deviceKey)).toEqual({ principalId: 'other', accountRole: 'member' });
+    expect(await admitted(mapped([owner, { ...other, accountRole: 'admin', status: 'active' }]), binding.deviceId, deviceKey)).toEqual({ principalId: 'other', accountRole: 'admin' });
+    expect(await admitted(mapped([owner, other]), binding.deviceId, deviceKey)).toEqual({ principalId: 'other', accountRole: 'owner' });
+    expect(await admitted(mapped([owner, { ...other, accountRole: 'member', status: 'removed' }]), binding.deviceId, deviceKey)).toBe('PRINCIPAL_REMOVED');
+    expect(await admitted(mapped([owner]), binding.deviceId, deviceKey)).toBe('PRINCIPAL_UNKNOWN');
+    expect(await admitted(registry([device]), binding.deviceId, deviceKey)).toEqual({ principalId: userId, accountRole: 'owner' });
+  });
 
   it('resolves a device with no mapping row to the owner', async () => {
     const people = { principals: [owner, helper], devicePrincipals: [{ deviceId: parent.binding.deviceId, principalId: 'helper' }] };

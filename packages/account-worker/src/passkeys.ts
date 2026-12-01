@@ -57,7 +57,7 @@ export const PASSKEY_TABLES = `
   );
 `;
 
-/** Purposes an account with no active passkey may perform without a step-up: enrolling its first passkey, and the
+/** Purposes a principal with no active passkey may perform without a step-up: enrolling its first passkey, and the
  * browser invitation links accounts used before passkeys existed. */
 const BOOTSTRAP_PURPOSES: Readonly<Record<string, true>> = { 'passkey.enroll': true, 'browser-invitation.create': true };
 const OPEN_CHALLENGES_PER_DEVICE = 16;
@@ -73,7 +73,8 @@ interface PasskeyRow extends Record<string, SqlStorageValue> {
   sign_count: number;
   last_used_at: number | null;
   revoked_at: number | null;
-  /** The principal the passkey was registered for; null on passkeys registered before principals, read as the owner. */
+  /** The principal the passkey was registered for; null on passkeys registered before principals, read as the owner
+   * (the account ID). Each principal's step-ups take only its own passkeys. */
   principal_id: string | null;
 }
 interface ChallengeRow extends Record<string, SqlStorageValue> {
@@ -94,6 +95,8 @@ export interface PasskeyVaultHost {
   currentDevice(deviceId: string): VerifiedDevice | null;
   /** A request signed by a current, account-wide browser holding `capabilities`. */
   authorizeBrowser(input: { header: string | null; target: string; body: Uint8Array; capabilities: DeviceCapability[] }): CredentialVaultResult<{ deviceId: string; principalId: string }>;
+  /** The principal a registered device acts as (`DeviceVerifier.authorPrincipal`). */
+  devicePrincipal(deviceId: string): string;
   /** Records a verified device grant for `principalId` (`CredentialVaultDO.admitDevice`). */
   admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
 }
@@ -121,6 +124,11 @@ export class PasskeyVault {
     return this.host.storage.sql.exec<PasskeyRow>('SELECT * FROM passkeys WHERE credential_id = ?', credentialId).toArray()[0] ?? null;
   }
 
+  /** The passkeys registered for `principalId`; rows from before principals belong to the owner, `ownerId`. */
+  private principalPasskeys(ownerId: string, principalId: string): PasskeyRow[] {
+    return this.host.storage.sql.exec<PasskeyRow>('SELECT * FROM passkeys WHERE COALESCE(principal_id, ?) = ? ORDER BY rowid', ownerId, principalId).toArray();
+  }
+
   private registration(row: PasskeyRow): SignedPasskeyRegistration {
     return signedPasskeyRegistrationSchema.parse(JSON.parse(row.registration_json));
   }
@@ -133,7 +141,7 @@ export class PasskeyVault {
     };
   }
 
-  /** `POST /v1/passkeys/<operation>` from a signed-in, account-wide browser. */
+  /** `POST /v1/passkeys/<operation>` from a signed-in, account-wide browser, over the passkeys of the principal it acts as. */
   async request(input: { operation: PasskeyOperation; header: string | null; stepUp: string | null; target: string; body: Uint8Array; accountName: string }): Promise<CredentialVaultResult<PasskeyListView | PasskeyChallengeView | PasskeyView>> {
     const config = this.host.config();
     if (!config) return refuse('VAULT_UNCONFIGURED', 'Vault is not configured');
@@ -146,14 +154,13 @@ export class PasskeyVault {
     if (!account.success || account.data.userId !== config.user_id) return refuse('INVALID_PASSKEY_REQUEST', 'Passkey request belongs to another account');
     if (input.operation === 'list') {
       passkeyListRequestSchema.parse(raw);
-      const rows = this.host.storage.sql.exec<PasskeyRow>('SELECT * FROM passkeys ORDER BY rowid').toArray();
-      return { status: 'ok', value: { passkeys: rows.map((row) => this.view(row)), rpId: this.relyingParty().rpId } };
+      return { status: 'ok', value: { passkeys: this.principalPasskeys(config.user_id, principalId).map((row) => this.view(row)), rpId: this.relyingParty().rpId } };
     }
-    if (input.operation === 'challenge') return this.challenge(config.user_id, deviceId, passkeyChallengeRequestSchema.parse(raw), input.accountName);
+    if (input.operation === 'challenge') return this.challenge(config.user_id, deviceId, principalId, passkeyChallengeRequestSchema.parse(raw), input.accountName);
     if (input.operation === 'register') return this.register(config, deviceId, principalId, passkeyRegisterRequestSchema.parse(raw), input.stepUp);
     const { credentialId } = passkeyRevokeRequestSchema.parse(raw);
     const row = this.passkey(credentialId);
-    if (!row) return refuse('PASSKEY_NOT_FOUND', 'No such passkey is enrolled on this account');
+    if (!row || (row.principal_id ?? config.user_id) !== principalId) return refuse('PASSKEY_NOT_FOUND', 'No such passkey is enrolled for you');
     if (row.revoked_at !== null) return { status: 'ok', value: this.view(row) };
     return this.host.storage.transactionSync((): CredentialVaultResult<PasskeyView> => {
       const stepped = this.consumeStepUp({ deviceId, action: { purpose: 'passkey.revoke', targets: [credentialId] }, proof: input.stepUp });
@@ -164,16 +171,18 @@ export class PasskeyVault {
   }
 
   /**
-   * A ceremony challenge for `deviceId`: `passkey.register` for a new passkey's `create()`, any other purpose for a
-   * step-up. `required: false` when the account has no active passkey and the purpose may bootstrap one.
+   * A ceremony challenge for `deviceId`, acting as `principalId`: `passkey.register` for a new passkey's `create()`,
+   * any other purpose for a step-up. Only the principal's own passkeys are offered or excluded, and the WebAuthn user
+   * handle is the principal ID (the account ID for the owner). `required: false` when the principal has no active
+   * passkey and the purpose may bootstrap one.
    */
-  private async challenge(userId: string, deviceId: string, request: { purpose: PasskeyChallenge['purpose']; targets: string[] }, accountName: string): Promise<CredentialVaultResult<PasskeyChallengeView>> {
+  private async challenge(userId: string, deviceId: string, principalId: string, request: { purpose: PasskeyChallenge['purpose']; targets: string[] }, accountName: string): Promise<CredentialVaultResult<PasskeyChallengeView>> {
     const register = request.purpose === 'passkey.register';
     const device = this.host.currentDevice(deviceId);
     if (register && (request.targets.length > 0 || !device?.canDelegate || !deviceHasCapability(device, 'devices.manage'))) {
       return refuse('RPC_FORBIDDEN', 'Only a browser with full account access may enroll a passkey');
     }
-    const rows = this.host.storage.sql.exec<PasskeyRow>('SELECT * FROM passkeys ORDER BY rowid').toArray();
+    const rows = this.principalPasskeys(userId, principalId);
     const active = rows.filter((row) => row.revoked_at === null);
     if (!register && active.length === 0 && BOOTSTRAP_PURPOSES[request.purpose]) return { status: 'ok', value: { required: false } };
     const now = Date.now();
@@ -194,14 +203,14 @@ export class PasskeyVault {
       value: {
         required: true, challengeId: payload.challengeId, payload, challenge, rpId: this.relyingParty().rpId, expiresAt: payload.expiresAt,
         allowCredentials: register ? [] : active.map(descriptor),
-        registration: register ? { user: { id: encodeBase64Url(new TextEncoder().encode(userId)), name: accountName, displayName: `GitSpace (${accountName})` }, excludeCredentials: rows.map(descriptor) } : null,
+        registration: register ? { user: { id: encodeBase64Url(new TextEncoder().encode(principalId)), name: accountName, displayName: `GitSpace (${accountName})` }, excludeCredentials: rows.map(descriptor) } : null,
       },
     };
   }
 
   /**
    * Registers a passkey: the authenticator's answer to this browser's `passkey.register` challenge, the registration
-   * this browser signed over it, and (once the account has an active passkey) a `passkey.enroll` step-up naming the
+   * this browser signed over it, and (once its principal has an active passkey) a `passkey.enroll` step-up naming the
    * challenge.
    */
   private register(config: { user_id: string; root_public_key: string }, deviceId: string, principalId: string, request: z.infer<typeof passkeyRegisterRequestSchema>, stepUp: string | null): CredentialVaultResult<PasskeyView> {
@@ -238,15 +247,17 @@ export class PasskeyVault {
 
   /**
    * The step-up check (docs/PASSKEYS-DESIGN.md). `proof` is the `x-gitspace-step-up` header: an assertion by an active
-   * passkey of this account, or a recovery-key signature, over a challenge this vault issued to `deviceId` for exactly
-   * `action`, unexpired and unused. Spends the challenge. Synchronous, so callers spend it in the same transaction as
-   * the action it authorizes. With no active passkey, the bootstrap purposes pass without a proof.
+   * passkey of the principal `deviceId` acts as, or a recovery-key signature, over a challenge this vault issued to
+   * `deviceId` for exactly `action`, unexpired and unused. Spends the challenge. Synchronous, so callers spend it in the
+   * same transaction as the action it authorizes. While that principal has no active passkey, the bootstrap purposes
+   * pass without a proof.
    */
   consumeStepUp(input: { deviceId: string; action: StepUpAction; proof: string | null }): CredentialVaultResult<StepUpGrant> {
     const config = this.host.config();
     if (!config) return refuse('VAULT_UNCONFIGURED', 'Vault is not configured');
     const now = Date.now();
-    const anyActive = this.host.storage.sql.exec('SELECT 1 FROM passkeys WHERE revoked_at IS NULL LIMIT 1').toArray().length > 0;
+    const own = this.principalPasskeys(config.user_id, this.host.devicePrincipal(input.deviceId));
+    const anyActive = own.some((row) => row.revoked_at === null);
     if (!anyActive && BOOTSTRAP_PURPOSES[input.action.purpose]) return { status: 'ok', value: { method: 'bootstrap', credentialId: null } };
     const decoded = input.proof ? decodeStepUpProof(input.proof) : null;
     if (!decoded) {
@@ -271,8 +282,8 @@ export class PasskeyVault {
       }
       if (!signed) return refuse('STEP_UP_INVALID', 'The recovery key did not sign this confirmation');
     } else {
-      const passkey = this.passkey(proof.credentialId);
-      if (!passkey || passkey.revoked_at !== null) return refuse('STEP_UP_INVALID', 'That passkey is not enrolled on this account, or was revoked');
+      const passkey = own.find((row) => row.credential_id === proof.credentialId);
+      if (!passkey || passkey.revoked_at !== null) return refuse('STEP_UP_INVALID', 'That passkey is not yours, or was revoked');
       const verified = verifyWebAuthnAssertion(this.registration(passkey).registration, proof, decodeBase64Url(row.challenge));
       if (!verified || !counterAdvances(passkey, verified.signCount)) return refuse('STEP_UP_INVALID', 'The passkey signature did not verify');
       this.host.storage.sql.exec('UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?', verified.signCount, now, proof.credentialId);

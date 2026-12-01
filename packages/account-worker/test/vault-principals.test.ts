@@ -1,4 +1,5 @@
-// The vault's principal tables: the account owner is seeded as its first principal and published in the registry snapshot.
+// The vault's principal tables: the account owner is seeded as its first principal, an Owner, and published in the
+// registry snapshot; the account never loses its last active Owner.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { describe, expect, it } from 'vitest';
@@ -11,11 +12,20 @@ async function bootstrapped() {
   return { userId, vault };
 }
 
+/** Nothing in production creates a non-owner principal yet: tests insert the row. */
+async function insertPrincipal(vault: DurableObjectStub<CredentialVaultDO>, accountRole: string, status: string | null = null): Promise<string> {
+  const principalId = `principal-${crypto.randomUUID()}`;
+  await runInDurableObject(vault, (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', 'Robin Meadowlark', ?, ?, ?)", principalId, Date.now(), accountRole, status);
+  });
+  return principalId;
+}
+
 describe('vault principals', () => {
-  it('holds exactly the owner, under the account id, after bootstrap', async () => {
+  it('holds exactly the owner, an Owner under the account id, after bootstrap', async () => {
     const { userId, vault } = await bootstrapped();
     const snapshot = await vault.deviceRegistrySnapshot();
-    expect(snapshot?.principals).toEqual([{ principalId: userId, kind: 'person', displayName: null, createdAt: expect.any(Number) }]);
+    expect(snapshot?.principals).toEqual([{ principalId: userId, kind: 'person', displayName: null, createdAt: expect.any(Number), accountRole: 'owner' }]);
     expect(snapshot?.devicePrincipals).toEqual([]);
   });
 
@@ -25,7 +35,46 @@ describe('vault principals', () => {
       state.storage.sql.exec('DELETE FROM principals');
       new CredentialVaultDO(state, env);
     });
-    const principals = await runInDurableObject(vault, (_instance, state) => state.storage.sql.exec<{ principal_id: string; kind: string }>('SELECT principal_id, kind FROM principals').toArray());
-    expect(principals).toEqual([{ principal_id: userId, kind: 'person' }]);
+    const principals = await runInDurableObject(vault, (_instance, state) => state.storage.sql.exec<{ principal_id: string; kind: string; account_role: string | null }>('SELECT principal_id, kind, account_role FROM principals').toArray());
+    expect(principals).toEqual([{ principal_id: userId, kind: 'person', account_role: 'owner' }]);
+  });
+
+  it('gives the owner row of a vault created before account roles the Owner role when it next opens', async () => {
+    const { userId, vault } = await bootstrapped();
+    await runInDurableObject(vault, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE principals');
+      state.storage.sql.exec("CREATE TABLE principals (principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL)");
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', NULL, 1)", userId);
+      new CredentialVaultDO(state, env);
+    });
+    expect((await vault.deviceRegistrySnapshot())?.principals).toEqual([{ principalId: userId, kind: 'person', displayName: null, createdAt: 1, accountRole: 'owner' }]);
+  });
+
+  it('publishes a principal\'s role and status in the snapshot', async () => {
+    const { vault } = await bootstrapped();
+    const member = await insertPrincipal(vault, 'member', 'active');
+    expect((await vault.deviceRegistrySnapshot())?.principals).toContainEqual({ principalId: member, kind: 'person', displayName: 'Robin Meadowlark', createdAt: expect.any(Number), accountRole: 'member', status: 'active' });
+    expect(await vault.removePrincipal({ principalId: member })).toEqual({ status: 'ok', value: { principalId: member } });
+    expect((await vault.deviceRegistrySnapshot())?.principals).toContainEqual(expect.objectContaining({ principalId: member, status: 'removed' }));
+  });
+
+  it('refuses to demote or remove the last active Owner, and allows it once another Owner is active', async () => {
+    const { userId, vault } = await bootstrapped();
+    const lastOwner = { status: 'error', error: { code: 'LAST_OWNER', message: expect.any(String) } };
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin' })).toEqual(lastOwner);
+    expect(await vault.removePrincipal({ principalId: userId })).toEqual(lastOwner);
+    // An invited or removed Owner is no active Owner.
+    await insertPrincipal(vault, 'owner', 'invited');
+    await insertPrincipal(vault, 'owner', 'removed');
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'member' })).toEqual(lastOwner);
+    const admin = await insertPrincipal(vault, 'admin');
+    expect(await vault.setPrincipalAccountRole({ principalId: admin, accountRole: 'owner' })).toEqual({ status: 'ok', value: { principalId: admin, accountRole: 'owner' } });
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'admin' })).toEqual({ status: 'ok', value: { principalId: userId, accountRole: 'admin' } });
+    // The promoted principal is now the last Owner.
+    expect(await vault.removePrincipal({ principalId: admin })).toEqual(lastOwner);
+    expect(await vault.setPrincipalAccountRole({ principalId: userId, accountRole: 'owner' })).toMatchObject({ status: 'ok' });
+    expect(await vault.removePrincipal({ principalId: admin })).toEqual({ status: 'ok', value: { principalId: admin } });
+    expect(await vault.removePrincipal({ principalId: admin })).toMatchObject({ status: 'error', error: { code: 'PRINCIPAL_NOT_FOUND' } });
+    expect(await vault.removePrincipal({ principalId: userId })).toEqual(lastOwner);
   });
 });

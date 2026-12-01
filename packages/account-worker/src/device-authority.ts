@@ -22,6 +22,7 @@ import {
   type SignedCredentialAuthorityGrant,
   type VerifiedDevice,
 } from '@gitspace/protocol';
+import type { AccountRole } from '@gitspace/protocol/teams';
 import type { AccountAuthorization, AccountRecord } from './account-state.js';
 import type { CredentialVaultResult } from './application.js';
 
@@ -58,7 +59,13 @@ export interface PrincipalRecord {
   kind: 'person' | 'bot' | 'system';
   displayName: string | null;
   createdAt: number;
+  /** Absent from vaults older than account roles: the principal is then an owner. */
+  accountRole?: AccountRole;
+  /** Absent means active. A removed principal's requests are refused. */
+  status?: PrincipalStatus;
 }
+
+export type PrincipalStatus = 'invited' | 'active' | 'removed';
 
 /** A device that acts as a principal other than the owner; devices with no row act as the owner. */
 export interface DevicePrincipalRecord {
@@ -248,7 +255,7 @@ export class DeviceVerifier {
     capabilities: readonly DeviceCapability[];
     browserOnly?: boolean;
     accountScope: boolean;
-  }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; bodySha256: string }> {
+  }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; accountRole: AccountRole; bodySha256: string }> {
     if (!this.registry) return reject('RPC_FORBIDDEN', 'Account credential authority does not own this tenant', true);
     const header = input.header ? decodeSignedRpcHeader(input.header) : null;
     if (!header) return reject('RPC_UNAUTHORIZED', 'Device signature is missing or invalid');
@@ -264,7 +271,12 @@ export class DeviceVerifier {
       return reject('RPC_FORBIDDEN', 'Device is out of scope or lacks permission');
     }
     if (Math.abs(now - header.timestamp) > SIGNED_REQUEST_MAX_AGE_MS) return reject(SIGNED_REQUEST_EXPIRED_CODE, SIGNED_REQUEST_EXPIRED_MESSAGE);
-    return { status: 'ok', value: { device, principalId: this.principal(this.registry, device.deviceId), bodySha256: header.bodySha256 } };
+    const principalId = this.principal(this.registry, device.deviceId);
+    // A vault older than the principal tables lists none; every device then acts as the owner.
+    const principal = this.registry.principals?.find((record) => record.principalId === principalId);
+    if (this.registry.principals && !principal) return reject('PRINCIPAL_UNKNOWN', 'Device acts for no person of this account');
+    if (principal?.status === 'removed') return reject('PRINCIPAL_REMOVED', 'This person was removed from the account');
+    return { status: 'ok', value: { device, principalId, accountRole: principal?.accountRole ?? 'owner', bodySha256: header.bodySha256 } };
   }
 
   /**

@@ -143,7 +143,8 @@ import { acrossRelease, deployReleaseWorker, ReleaseUpdatingError, restartObject
 import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
-import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential } from './device-authority.js';
+import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
+import { isAccountRole, lastOwnerRefusal, type AccountRole } from '@gitspace/protocol/teams';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
@@ -315,6 +316,17 @@ async function accountIdForRootPublicKey(rootPublicKey: string): Promise<string 
 export type CredentialVaultResult<T> =
   | { status: 'ok'; value: T }
   | { status: 'error'; error: { code: string; message: string; retryAfterMs?: number } };
+
+interface PrincipalRow extends Record<string, SqlStorageValue> {
+  principal_id: string;
+  kind: string;
+  display_name: string | null;
+  created_at: number;
+  /** Null on rows written before account roles, read as owner. */
+  account_role: string | null;
+  /** Null means active. */
+  status: string | null;
+}
 
 interface MachineRow extends Record<string, SqlStorageValue> {
   machine_id: string;
@@ -646,13 +658,18 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           workspace_id TEXT NOT NULL, detail TEXT
         );
         CREATE TABLE IF NOT EXISTS principals (
-          principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL
+          principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('person','bot','system')), display_name TEXT, created_at INTEGER NOT NULL,
+          account_role TEXT CHECK (account_role IN ('owner','admin','member')), status TEXT CHECK (status IN ('invited','active','removed'))
         );
         CREATE TABLE IF NOT EXISTS device_principal (device_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
+      // Principals gained an account role and a status; a null role reads as owner, a null status as active.
+      const principalColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(principals)').toArray();
+      if (!principalColumns.some(column => column.name === 'account_role')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN account_role TEXT CHECK (account_role IN ('owner','admin','member'))");
+      if (!principalColumns.some(column => column.name === 'status')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN status TEXT CHECK (status IN ('invited','active','removed'))");
       this.seedOwnerPrincipal();
       // Passkeys and browser invitations name the principal they were registered for; older rows read as the owner.
       for (const table of ['passkeys', 'browser_invitations']) {
@@ -1020,13 +1037,59 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { status: 'ok', value: { userId: input.userId } };
   }
 
-  /** The account owner is the first principal; vaults created before the `principals` table gain it on next open. */
+  /** The account owner is the first principal, an Owner; vaults created before the `principals` table, or before
+   * account roles, gain the row or the role on next open. */
   private seedOwnerPrincipal(): void {
     const config = this.config();
     if (!config) return;
-    if (this.ctx.storage.sql.exec("INSERT OR IGNORE INTO principals(principal_id, kind, display_name, created_at) VALUES (?, 'person', NULL, ?)", config.user_id, Date.now()).rowsWritten) {
-      this.deviceCredentialsChanged();
-    }
+    const { sql } = this.ctx.storage;
+    const inserted = sql.exec("INSERT OR IGNORE INTO principals(principal_id, kind, display_name, created_at, account_role) VALUES (?, 'person', NULL, ?, 'owner')", config.user_id, Date.now()).rowsWritten;
+    const backfilled = sql.exec("UPDATE principals SET account_role = 'owner' WHERE principal_id = ? AND account_role IS NULL", config.user_id).rowsWritten;
+    if (inserted || backfilled) this.deviceCredentialsChanged();
+  }
+
+  private principalRecords(): PrincipalRecord[] {
+    return this.ctx.storage.sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals').toArray().map((row) => ({
+      principalId: row.principal_id,
+      kind: z.enum(['person', 'bot', 'system']).parse(row.kind),
+      displayName: row.display_name,
+      createdAt: row.created_at,
+      ...(isAccountRole(row.account_role) ? { accountRole: row.account_role } : {}),
+      ...(row.status === null ? {} : { status: z.enum(['invited', 'active', 'removed']).parse(row.status) }),
+    }));
+  }
+
+  /** Changes a principal's account role. Refuses to leave the account without an active Owner. */
+  setPrincipalAccountRole(input: { principalId: string; accountRole: AccountRole }): CredentialVaultResult<{ principalId: string; accountRole: AccountRole }> {
+    const changed = this.changePrincipal(input.principalId, input.accountRole);
+    return changed.status === 'ok' ? { status: 'ok', value: { principalId: input.principalId, accountRole: input.accountRole } } : changed;
+  }
+
+  /** Marks a principal removed, so its requests are refused. Refuses to remove the last active Owner. */
+  removePrincipal(input: { principalId: string }): CredentialVaultResult<{ principalId: string }> {
+    const changed = this.changePrincipal(input.principalId, 'removed');
+    return changed.status === 'ok' ? { status: 'ok', value: { principalId: input.principalId } } : changed;
+  }
+
+  /** The last-owner check and the write run in one transaction, so two changes cannot each leave the other Owner last. */
+  private changePrincipal(principalId: string, next: AccountRole | 'removed'): CredentialVaultResult<null> {
+    const { sql } = this.ctx.storage;
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
+      if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
+      const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
+      // Only an active principal counts toward the account's Owners, so only its change can remove the last one.
+      if (row.status === null || row.status === 'active') {
+        const activeOwners = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM principals WHERE COALESCE(account_role, 'owner') = 'owner' AND COALESCE(status, 'active') = 'active'").one().count;
+        const refusal = lastOwnerRefusal({ activeOwners, current, next });
+        if (refusal) return publicError('LAST_OWNER', refusal);
+      }
+      if (next === 'removed') sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
+      else sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'ok') this.deviceCredentialsChanged();
+    return result;
   }
 
   /** The one read per-request authentication makes: each isolate caches it (`device-authority.ts`). */
@@ -1036,12 +1099,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const machines = this.ctx.storage.sql.exec<MachineRow>(
       'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json FROM credential_devices',
     ).toArray().flatMap((row) => machineCredential(row) ?? []);
-    const principals = this.ctx.storage.sql.exec<{ principal_id: string; kind: string; display_name: string | null; created_at: number }>(
-      'SELECT principal_id, kind, display_name, created_at FROM principals',
-    ).toArray().map((row) => ({ principalId: row.principal_id, kind: z.enum(['person', 'bot', 'system']).parse(row.kind), displayName: row.display_name, createdAt: row.created_at }));
     const devicePrincipals = this.ctx.storage.sql.exec<{ device_id: string; principal_id: string }>('SELECT device_id, principal_id FROM device_principal')
       .toArray().map((row) => ({ deviceId: row.device_id, principalId: row.principal_id }));
-    return { userId: config.user_id, rootPublicKey: config.root_public_key, machines, devices: this.listDeviceGrants(), principals, devicePrincipals };
+    return { userId: config.user_id, rootPublicKey: config.root_public_key, machines, devices: this.listDeviceGrants(), principals: this.principalRecords(), devicePrincipals };
   }
 
   /** The same checks the worker runs on its snapshot, over this vault's current rows. */
@@ -1050,6 +1110,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return new DeviceVerifier(config ? {
       userId: config.user_id,
       rootPublicKey: config.root_public_key,
+      principals: this.principalRecords(),
       machine: (machineId) => {
         const row = this.ctx.storage.sql.exec<MachineRow>(
           'SELECT machine_id, signing_public_key, exchange_public_key, capabilities_json, generation, grant_json FROM credential_devices WHERE machine_id = ?', machineId,
@@ -1134,6 +1195,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     deviceGrant: (deviceId) => this.deviceGrant(deviceId),
     currentDevice: (deviceId) => this.currentDeviceGrant(deviceId),
     authorizeBrowser: (input) => this.authorizeBrowserRequest(input),
+    devicePrincipal: (deviceId) => this.verifier().authorPrincipal(deviceId),
     admitDevice: (input) => this.admitDevice(input),
   });
 

@@ -257,3 +257,86 @@ describe('browser invitation principals', () => {
     expect(await devices()).toEqual([{ device_id: deviceId, principal_id: member }]);
   });
 });
+
+describe('passkeys per principal', () => {
+  /** A browser acting as a new principal with `accountRole`. Nothing in production creates one yet: the test inserts the rows. */
+  async function person(accountRole: 'admin' | 'member') {
+    const signedIn = await browser();
+    const principalId = `principal-${crypto.randomUUID()}`;
+    await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => {
+      state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', 'Ledger Northwind', ?, ?, 'active')", principalId, Date.now(), accountRole);
+      state.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', signedIn.deviceId, principalId);
+    });
+    return { ...signedIn, principalId };
+  }
+  const ids = (credentials: { id: string }[]) => credentials.map((credential) => credential.id);
+  const open: StepUpAction = { purpose: 'secure-input.open', targets: ['a'] };
+
+  it('lets the owner step up with a passkey registered before principals', async () => {
+    const laptop = await browser();
+    const yubikey = await softwareAuthenticator();
+    expect((await enroll(laptop, yubikey)).status).toBe(200);
+    await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => { state.storage.sql.exec('UPDATE passkeys SET principal_id = NULL'); });
+    const view = await challenge(laptop, open.purpose, open.targets);
+    if (!view.required) throw new Error('Step-up expected');
+    expect(ids(view.allowCredentials)).toEqual([yubikey.credentialId]);
+    expect(await consumeStepUp(laptop.deviceId, open, await passkeyProof(laptop, yubikey, open))).toEqual({ method: 'passkey', credentialId: yubikey.credentialId });
+    expect(await consumeStepUp(laptop.deviceId, { purpose: 'passkey.enroll', targets: ['x'] }, null)).toBe('STEP_UP_REQUIRED');
+  });
+
+  it('enrolls a principal\'s first passkey without a step-up while the account has others, and answers only that principal\'s challenges', async () => {
+    const laptop = await browser();
+    const ownerKey = await softwareAuthenticator();
+    expect((await enroll(laptop, ownerKey)).status).toBe(200);
+    const admin = await person('admin');
+    const member = await person('member');
+    const adminKey = await softwareAuthenticator();
+    const memberKey = await softwareAuthenticator();
+    expect(await enroll(admin, adminKey)).toMatchObject({ status: 200, json: { value: { credentialId: adminKey.credentialId } } });
+    expect(await enroll(member, memberKey)).toMatchObject({ status: 200 });
+    // The second passkey of a principal needs that principal's step-up; another principal's passkey cannot give it.
+    const spare = await softwareAuthenticator();
+    expect(await enroll(member, spare)).toMatchObject({ status: 403, json: { error: { code: 'STEP_UP_REQUIRED' } } });
+    expect(await enroll(member, spare, { stepUp: (challengeId) => passkeyProof(member, ownerKey, { purpose: 'passkey.enroll', targets: [challengeId] }) })).toMatchObject({ status: 403, json: { error: { code: 'STEP_UP_INVALID' } } });
+    expect(await enroll(member, spare, { stepUp: (challengeId) => passkeyProof(member, memberKey, { purpose: 'passkey.enroll', targets: [challengeId] }) })).toMatchObject({ status: 200 });
+    // A Member's passkey cannot answer an Admin's challenge, nor the owner's.
+    expect(await consumeStepUp(admin.deviceId, open, await passkeyProof(admin, memberKey, open))).toBe('STEP_UP_INVALID');
+    expect(await consumeStepUp(laptop.deviceId, open, await passkeyProof(laptop, memberKey, open))).toBe('STEP_UP_INVALID');
+    expect(await consumeStepUp(admin.deviceId, open, await passkeyProof(admin, adminKey, open))).toEqual({ method: 'passkey', credentialId: adminKey.credentialId });
+    // Each principal is offered, lists and may revoke only its own passkeys.
+    const adminStepUp = await challenge(admin, open.purpose, open.targets);
+    if (!adminStepUp.required) throw new Error('Step-up expected');
+    expect(ids(adminStepUp.allowCredentials)).toEqual([adminKey.credentialId]);
+    const ownerStepUp = await challenge(laptop, open.purpose, open.targets);
+    if (!ownerStepUp.required) throw new Error('Step-up expected');
+    expect(ids(ownerStepUp.allowCredentials)).toEqual([ownerKey.credentialId]);
+    expect((await post(member, 'list', {})).json.value).toMatchObject({ passkeys: [{ credentialId: memberKey.credentialId }, { credentialId: spare.credentialId }] });
+    expect(await post(member, 'revoke', { credentialId: ownerKey.credentialId }, await passkeyProof(member, memberKey, { purpose: 'passkey.revoke', targets: [ownerKey.credentialId] }))).toMatchObject({ json: { error: { code: 'PASSKEY_NOT_FOUND' } } });
+  });
+
+  it('excludes only the principal\'s own passkeys from a registration, under the principal\'s user handle', async () => {
+    const laptop = await browser();
+    const ownerKey = await softwareAuthenticator();
+    expect((await enroll(laptop, ownerKey)).status).toBe(200);
+    const member = await person('member');
+    const memberKey = await softwareAuthenticator();
+    const first = await challenge(member, 'passkey.register', []);
+    expect(first).toMatchObject({ required: true, allowCredentials: [], registration: { user: { id: encodeBase64Url(new TextEncoder().encode(member.principalId)) }, excludeCredentials: [] } });
+    expect((await enroll(member, memberKey)).status).toBe(200);
+    const memberRegistration = await challenge(member, 'passkey.register', []);
+    if (!memberRegistration.required || !memberRegistration.registration) throw new Error('Registration expected');
+    expect(ids(memberRegistration.registration.excludeCredentials)).toEqual([memberKey.credentialId]);
+    const ownerRegistration = await challenge(laptop, 'passkey.register', []);
+    if (!ownerRegistration.required || !ownerRegistration.registration) throw new Error('Registration expected');
+    expect(ownerRegistration.registration.user.id).toBe(encodeBase64Url(new TextEncoder().encode(env.ACCOUNT_ID)));
+    expect(ids(ownerRegistration.registration.excludeCredentials)).toEqual([ownerKey.credentialId]);
+  });
+
+  it('refuses every request from a removed principal\'s browser', async () => {
+    await browser();
+    const member = await person('member');
+    expect((await post(member, 'list', {})).status).toBe(200);
+    expect(await vault().removePrincipal({ principalId: member.principalId })).toMatchObject({ status: 'ok' });
+    expect(await post(member, 'list', {})).toMatchObject({ json: { error: { code: 'PRINCIPAL_REMOVED' } } });
+  });
+});
