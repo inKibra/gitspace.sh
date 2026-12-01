@@ -62,6 +62,10 @@ const ATTACH_DEADLINE_MS = 30 * 60_000;
  * edit queued before the snapshot, and finishes a commit whether or not the machine still waits: committing the same
  * snapshot again returns that commit. */
 const SNAPSHOT_COMMIT_MS = 5 * 60_000;
+/** How long a capture of a ready checkout may take to send its changes when its caller gives no deadline of its own.
+ * Past it the capture is dropped, killing its git processes, and the failure is retried like any failed sync. */
+const PUBLISH_DEADLINE_MS = 30 * 60_000;
+const duration = (ms: number) => ms % 60_000 ? `${ms / 1000} s` : `${ms / 60_000} minutes`;
 
 /** One workspace, named as the cloud addresses it. */
 export type WorkspaceIdentity = { projectId: string; workspaceId: string };
@@ -88,6 +92,8 @@ export async function createMachineExecutor(options: {
   assignmentsReadDeadlines?: typeof ASSIGNMENTS_READ_DEADLINES;
   /** Overrides `ATTACH_DEADLINE_MS`. */
   attachDeadlineMs?: number;
+  /** Overrides `PUBLISH_DEADLINE_MS`. */
+  publishDeadlineMs?: number;
 }): Promise<MachineExecutorRuntime> {
   const directory = join(options.environmentRoot, 'executor');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -156,15 +162,18 @@ export async function createMachineExecutor(options: {
   const install = async (local: LocalAttachment, previous: GitIntermediateCheckpoint, checkpoint: GitIntermediateCheckpoint, incoming = false, signal?: AbortSignal) => {
     await options.gitRemote.fetchCheckpoint({ binding: { projectId: local.attachment.projectId, repository: `workspace-${local.attachment.workspaceId}` }, repositoryPath: local.rootPath, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
     if (incoming && await gitCheckpointIncludes(local.rootPath, previous, checkpoint)) return false;
-    await applyGitCacheCheckpoint({ repositoryPath: local.rootPath, previous, checkpoint, lfs: await lfs?.read(local) });
+    await applyGitCacheCheckpoint({ repositoryPath: local.rootPath, previous, checkpoint, lfs: await lfs?.read(local), signal });
     return true;
   };
-  /** Sends what changed in the checkout. A capture still running when `signal` ends is dropped without waiting for it,
-   * which stops the git and cloud calls it runs; the snapshot it journaled is sent by the next capture. */
-  const capture = async (local: LocalAttachment, signal?: AbortSignal): Promise<GitIntermediateCheckpoint | null> => {
+  const publishMs = options.publishDeadlineMs ?? PUBLISH_DEADLINE_MS;
+  /** Sends what changed in the checkout. A capture still running when `deadline` ends, `publishMs` without one, is
+   * dropped without waiting for it, which stops the git and cloud calls it runs; the snapshot it journaled is sent by
+   * the next capture. */
+  const capture = async (local: LocalAttachment, deadline?: AbortSignal): Promise<GitIntermediateCheckpoint | null> => {
     if (local.attachment.state === 'detached') return null;
     stopping.signal.throwIfAborted();
-    signal?.throwIfAborted();
+    deadline?.throwIfAborted();
+    const signal = deadline ?? timeoutSignal(publishMs, `Sending the checkout's changes took longer than ${duration(publishMs)}`);
     const key = keyOf(local.attachment);
     let stream = captures.get(key);
     if (!stream) {
@@ -203,7 +212,7 @@ export async function createMachineExecutor(options: {
           repositoryPath: local.rootPath, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: committed?.headCommit ?? null, watch: { signal: streamSignal },
         }),
         commit: async (checkpoint, base) => {
-          const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${SNAPSHOT_COMMIT_MS / 60_000} minutes`)]));
+          const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${duration(SNAPSHOT_COMMIT_MS)}`)]));
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
             try { await install(local, checkpoint, accepted, false, streamSignal); }
             catch (error) {
@@ -221,17 +230,15 @@ export async function createMachineExecutor(options: {
       captures.set(key, stream);
     }
     try {
+      const { promise: ended, reject } = Promise.withResolvers<never>();
+      const end = () => {
+        if (captures.get(key) === stream) dropCapture(key, signal.reason);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', end, { once: true });
       let checkpoint: GitIntermediateCheckpoint;
-      if (signal) {
-        const { promise: ended, reject } = Promise.withResolvers<never>();
-        const end = () => {
-          if (captures.get(key) === stream) dropCapture(key, signal.reason);
-          reject(signal.reason);
-        };
-        signal.addEventListener('abort', end, { once: true });
-        try { checkpoint = await Promise.race([stream.capture(), ended]); }
-        finally { signal.removeEventListener('abort', end); }
-      } else checkpoint = await stream.capture();
+      try { checkpoint = await Promise.race([stream.capture(), ended]); }
+      finally { signal.removeEventListener('abort', end); }
       const operation = journal.attachment(local.attachment.attachmentId)?.attachment.failure?.operation;
       if (operation === 'sync' || operation === 'publish') clearFailure(local.attachment);
       return checkpoint;
@@ -712,7 +719,7 @@ export async function createMachineExecutor(options: {
     const source = assignment.source;
     const sourceCheckpoint = source?.checkpoint ?? assignment.checkpoint;
     const attachMs = options.attachDeadlineMs ?? ATTACH_DEADLINE_MS;
-    const signal = AbortSignal.any([stopping.signal, timeoutSignal(attachMs, `Preparing the checkout took longer than ${attachMs % 60_000 ? `${attachMs / 1000} s` : `${attachMs / 60_000} minutes`}`)]);
+    const signal = AbortSignal.any([stopping.signal, timeoutSignal(attachMs, `Preparing the checkout took longer than ${duration(attachMs)}`)]);
     const deadlineAt = new Date(Date.now() + attachMs).toISOString();
     const grant: LocalAttachment = { ...assignment.grant, rootPath: canonicalPath, prerequisitesComplete: false };
     const env = source?.remote ? credentialHelper.environment(grant, source.remote) : {};
@@ -755,8 +762,8 @@ export async function createMachineExecutor(options: {
               if (result.exitCode !== 0) throw new Error(result.output);
             }
           }
-          await hydrateGitLfs(path, [source.commit], sourceCheckpoint?.lfs, await lfs?.read(grant));
-          await checkoutGitLfs(path, source.commit);
+          await hydrateGitLfs(path, [source.commit], sourceCheckpoint?.lfs, await lfs?.read(grant), signal);
+          await checkoutGitLfs(path, source.commit, undefined, signal);
         },
         submoduleEnvironment: (path: string) => options.originEnvironment({ ...grant, rootPath: path }),
       } : null,
@@ -773,7 +780,7 @@ export async function createMachineExecutor(options: {
           let base = await readGitCacheBase(prepared.rootPath);
           if (!base && sourceCheckpoint && acquired) {
             enter('restoring the cloud version');
-            await restoreGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, checkpoint: sourceCheckpoint, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared) });
+            await restoreGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, checkpoint: sourceCheckpoint, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared), signal: prepareSignal });
             base = sourceCheckpoint;
           }
           if (!base && assignment.checkpoint) {
@@ -782,16 +789,16 @@ export async function createMachineExecutor(options: {
             const revision = Date.now();
             // Admission only compares trees; its publication pins nothing beyond the comparison.
             const publication = await lfs?.publish(prepared, spaceGitCheckpointRef(captureId, revision));
-            const observed = await createGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, spaceId: attachment.workspaceId, captureId, revision, lfs: publication })
+            const observed = await createGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, spaceId: attachment.workspaceId, captureId, revision, lfs: publication, signal: prepareSignal })
               .finally(async () => { await publication?.releasePublication?.(); });
             const cloud = assignment.checkpoint;
             if (observed.headCommit !== cloud.headCommit || observed.branch !== cloud.branch || observed.indexTree !== cloud.indexTree || observed.worktreeTree !== cloud.worktreeTree) {
               // A checkout holding nothing the cloud lacks takes the cloud's version, so nothing in it is published as a change.
               enter('checking the existing checkout against the cloud version');
-              const unsynced = await gitCheckoutUnsyncedWork({ repositoryPath: prepared.rootPath, observed, cloud, remote: source?.remote ?? null, env });
+              const unsynced = await gitCheckoutUnsyncedWork({ repositoryPath: prepared.rootPath, observed, cloud, remote: source?.remote ?? null, env, signal: prepareSignal });
               if (unsynced) throw new Error(`The checkout at ${prepared.rootPath} ${unsynced}; move it aside to attach`);
               enter('restoring the cloud version over the existing checkout');
-              await restoreGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, checkpoint: cloud, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared) });
+              await restoreGitIntermediateCheckpoint({ repositoryPath: prepared.rootPath, checkpoint: cloud, branch: attachment.checkout.branch, lfs: await lfs?.read(prepared), signal: prepareSignal });
               console.log(JSON.stringify({ event: 'checkout_admitted_at_cloud_version', directory: prepared.rootPath, from: observed.headCommit, to: cloud.headCommit }));
             }
             base = cloud;

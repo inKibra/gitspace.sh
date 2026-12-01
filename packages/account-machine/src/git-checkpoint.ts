@@ -23,7 +23,10 @@ interface CommandResult {
   stderr: string;
 }
 
-async function runGit(repositoryPath: string, args: string[], options: { env?: Record<string, string>; input?: string; raw?: boolean; allowMissingRef?: boolean } = {}): Promise<CommandResult> {
+/** Runs git; `signal` aborting kills it and rejects with the signal's reason. */
+async function runGit(repositoryPath: string, args: string[], options: { env?: Record<string, string>; input?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const child = Bun.spawn(['git', ...args], {
     cwd: repositoryPath,
     env: { ...Bun.env, ...options.env },
@@ -31,11 +34,18 @@ async function runGit(repositoryPath: string, args: string[], options: { env?: R
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill, { once: true });
+  const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  let exitCode: number;
+  try { exitCode = await child.exited; }
+  finally { signal?.removeEventListener('abort', kill); }
+  if (signal?.aborted) {
+    // A transport git started can hold its pipes open after it was killed.
+    void output.catch(() => undefined);
+    throw signal.reason;
+  }
+  const [stdout, stderr] = await output;
   if (exitCode !== 0 && !(options.allowMissingRef && exitCode === 1)) throw new GitCheckpointError(`git ${args[0] ?? ''}`.trim(), stderr.trim() || `exited with ${exitCode}`);
   return { exitCode, stdout: options.raw ? stdout : stdout.trim(), stderr: stderr.trim() };
 }
@@ -59,20 +69,21 @@ function checkpointEnvironment(): Record<string, string> {
   };
 }
 
-async function commitTree(repositoryPath: string, tree: string, parent: string | null, message: string): Promise<string> {
+async function commitTree(repositoryPath: string, tree: string, parent: string | null, message: string, signal?: AbortSignal): Promise<string> {
   const committed = await runGit(repositoryPath, ['commit-tree', tree, ...(parent === null ? [] : ['-p', parent])], {
     env: checkpointEnvironment(),
     input: `${message}\n`,
+    signal,
   });
   return committed.stdout;
 }
 
-export async function readGitCheckpointHead(repositoryPath: string): Promise<Pick<GitIntermediateCheckpoint, 'branch' | 'headCommit'>> {
-  const branchRef = (await runGit(repositoryPath, ['symbolic-ref', 'HEAD'])).stdout;
+export async function readGitCheckpointHead(repositoryPath: string, signal?: AbortSignal): Promise<Pick<GitIntermediateCheckpoint, 'branch' | 'headCommit'>> {
+  const branchRef = (await runGit(repositoryPath, ['symbolic-ref', 'HEAD'], { signal })).stdout;
   if (!branchRef.startsWith('refs/heads/')) throw new GitCheckpointError('branch', 'HEAD must name a branch');
   const branch = branchRef.slice('refs/heads/'.length);
-  const branchExists = await runGit(repositoryPath, ['show-ref', '--verify', '--quiet', branchRef], { allowMissingRef: true });
-  const headCommit = branchExists.exitCode === 1 ? null : (await runGit(repositoryPath, ['rev-parse', '--verify', 'HEAD^{commit}'])).stdout;
+  const branchExists = await runGit(repositoryPath, ['show-ref', '--verify', '--quiet', branchRef], { allowMissingRef: true, signal });
+  const headCommit = branchExists.exitCode === 1 ? null : (await runGit(repositoryPath, ['rev-parse', '--verify', 'HEAD^{commit}'], { signal })).stdout;
   return { branch, headCommit };
 }
 
@@ -127,60 +138,66 @@ export async function createGitIntermediateCheckpoint(input: {
   lfs?: MachineGitLfsPublication;
   /** The LFS objects of the snapshot this capture follows; objects it placed are not confirmed or stored again. */
   committedLfs?: GitIntermediateCheckpoint['lfs'];
+  /** Aborting kills the git processes the capture runs. */
+  signal?: AbortSignal;
 }): Promise<GitIntermediateCheckpoint> {
-  const { branch, headCommit } = await readGitCheckpointHead(input.repositoryPath);
+  const { signal } = input;
+  const { branch, headCommit } = await readGitCheckpointHead(input.repositoryPath, signal);
   const checkpointRef = input.checkpointRef ?? spaceGitCheckpointRef(input.captureId ?? input.spaceId, input.revision);
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-checkpoint-'));
   const temporaryIndex = join(temporary, 'index');
   const indexEnvironment = { GIT_INDEX_FILE: temporaryIndex };
   try {
-    const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs);
-    const realIndex = (await runGit(input.repositoryPath, ['rev-parse', '--git-path', 'index'])).stdout;
+    const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs, signal);
+    const realIndex = (await runGit(input.repositoryPath, ['rev-parse', '--git-path', 'index'], { signal })).stdout;
     try { await copyFile(resolve(input.repositoryPath, realIndex), temporaryIndex); }
     catch (error) {
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
-      await runGit(input.repositoryPath, ['read-tree', '--empty'], { env: indexEnvironment });
+      await runGit(input.repositoryPath, ['read-tree', '--empty'], { env: indexEnvironment, signal });
     }
     await lfs.sanitize(temporaryIndex, 'staged');
-    const indexTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment })).stdout;
-    const indexCommit = await commitTree(input.repositoryPath, indexTree, headCommit, `GitSpace index checkpoint ${input.revision}`);
-    await runGit(input.repositoryPath, [...rawFilters, 'add', '-u', '--', '.'], { env: indexEnvironment });
+    const indexTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
+    const indexCommit = await commitTree(input.repositoryPath, indexTree, headCommit, `GitSpace index checkpoint ${input.revision}`, signal);
+    await runGit(input.repositoryPath, [...rawFilters, 'add', '-u', '--', '.'], { env: indexEnvironment, signal });
     await lfs.sanitize(temporaryIndex, 'modified');
-    const trackedWorktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment })).stdout;
+    const trackedWorktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const trackedWorktreeCommit = await commitTree(
       input.repositoryPath,
       trackedWorktreeTree,
       indexCommit,
       `GitSpace tracked worktree checkpoint ${input.revision}`,
+      signal,
     );
-    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', '-z'], { raw: true })).stdout.split('\0').filter(Boolean);
+    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', '-z'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
     for (const path of portablePaths) {
+      signal?.throwIfAborted();
       const ignored = Bun.spawn(['git', 'check-ignore', '-q', '--', path], { cwd: input.repositoryPath, stdout: 'ignore', stderr: 'ignore' });
       if (await ignored.exited === 0) throw new GitCheckpointError('portable path', `${path} is ignored and may contain machine-local or secret state`);
     }
-    if (portablePaths.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...portablePaths], { env: indexEnvironment });
+    if (portablePaths.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...portablePaths], { env: indexEnvironment, signal });
     await lfs.sanitize(temporaryIndex, 'added');
-    const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment })).stdout;
+    const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const worktreeCommit = await commitTree(
       input.repositoryPath,
       worktreeTree,
       trackedWorktreeCommit,
       `GitSpace portable worktree checkpoint ${input.revision}`,
+      signal,
     );
-    await runGit(input.repositoryPath, ['update-ref', checkpointRef, worktreeCommit]);
+    await runGit(input.repositoryPath, ['update-ref', checkpointRef, worktreeCommit], { signal });
     return { checkpointRef, headCommit, branch, indexCommit, trackedWorktreeCommit, worktreeCommit, indexTree, worktreeTree, lfs: lfs.snapshot };
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
 }
-export async function completeGitCheckpoint(repositoryPath: string, checkpoint: SpaceCheckpointManifest['repository']): Promise<GitIntermediateCheckpoint> {
+export async function completeGitCheckpoint(repositoryPath: string, checkpoint: SpaceCheckpointManifest['repository'], signal?: AbortSignal): Promise<GitIntermediateCheckpoint> {
   const complete = RuntimeGitCheckpointSchema.safeParse(checkpoint);
   if (complete.success) return complete.data;
   const [trackedWorktreeCommit, indexTree, worktreeTree] = await Promise.all([
-    runGit(repositoryPath, ['rev-parse', `${checkpoint.worktreeCommit}^`]),
-    runGit(repositoryPath, ['rev-parse', `${checkpoint.indexCommit}^{tree}`]),
-    runGit(repositoryPath, ['rev-parse', `${checkpoint.worktreeCommit}^{tree}`]),
+    runGit(repositoryPath, ['rev-parse', `${checkpoint.worktreeCommit}^`], { signal }),
+    runGit(repositoryPath, ['rev-parse', `${checkpoint.indexCommit}^{tree}`], { signal }),
+    runGit(repositoryPath, ['rev-parse', `${checkpoint.worktreeCommit}^{tree}`], { signal }),
   ]);
   return RuntimeGitCheckpointSchema.parse({ ...checkpoint, trackedWorktreeCommit: trackedWorktreeCommit.stdout, indexTree: indexTree.stdout, worktreeTree: worktreeTree.stdout });
 }
@@ -214,24 +231,27 @@ export async function restoreGitIntermediateCheckpoint(input: {
   checkpoint: SpaceCheckpointManifest['repository'];
   branch: string;
   lfs?: MachineGitLfs;
+  /** Aborting kills the git processes the restore runs. */
+  signal?: AbortSignal;
 }): Promise<void> {
+  const { signal } = input;
   if (!/^[A-Za-z0-9._/-]+$/u.test(input.branch) || input.branch.startsWith('/') || input.branch.includes('..')) {
     throw new GitCheckpointError('restore branch', `invalid branch ${input.branch}`);
   }
-  await hydrateGitLfs(input.repositoryPath, [input.checkpoint.worktreeCommit], input.checkpoint.lfs, input.lfs);
+  await hydrateGitLfs(input.repositoryPath, [input.checkpoint.worktreeCommit], input.checkpoint.lfs, input.lfs, signal);
   const branchRef = `refs/heads/${input.branch}`;
-  await runGit(input.repositoryPath, ['symbolic-ref', 'HEAD', branchRef]);
+  await runGit(input.repositoryPath, ['symbolic-ref', 'HEAD', branchRef], { signal });
   if (input.checkpoint.headCommit === null) {
-    await runGit(input.repositoryPath, ['update-ref', '-d', branchRef]);
+    await runGit(input.repositoryPath, ['update-ref', '-d', branchRef], { signal });
   } else {
-    await runGit(input.repositoryPath, ['update-ref', branchRef, input.checkpoint.headCommit]);
-    await runGit(input.repositoryPath, ['reset', '--hard', input.checkpoint.headCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' } });
+    await runGit(input.repositoryPath, ['update-ref', branchRef, input.checkpoint.headCommit], { signal });
+    await runGit(input.repositoryPath, ['reset', '--hard', input.checkpoint.headCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
   }
-  await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', input.checkpoint.worktreeCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' } });
-  await runGit(input.repositoryPath, ['read-tree', input.checkpoint.indexCommit]);
-  await checkoutGitLfs(input.repositoryPath, input.checkpoint.worktreeCommit);
-  await gitLfsRestoreReceipt(input.repositoryPath, await restoredGitLfsPaths(input.repositoryPath, input.checkpoint.worktreeCommit, input.checkpoint.lfs));
-  await saveGitCacheBase(input.repositoryPath, await completeGitCheckpoint(input.repositoryPath, input.checkpoint));
+  await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', input.checkpoint.worktreeCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
+  await runGit(input.repositoryPath, ['read-tree', input.checkpoint.indexCommit], { signal });
+  await checkoutGitLfs(input.repositoryPath, input.checkpoint.worktreeCommit, undefined, signal);
+  await gitLfsRestoreReceipt(input.repositoryPath, await restoredGitLfsPaths(input.repositoryPath, input.checkpoint.worktreeCommit, input.checkpoint.lfs, signal));
+  await saveGitCacheBase(input.repositoryPath, await completeGitCheckpoint(input.repositoryPath, input.checkpoint, signal));
 }
 
 export interface GitTreeChange { status: string; path: string }
@@ -288,32 +308,34 @@ export async function gitCheckoutUnsyncedWork(input: {
   cloud: GitIntermediateCheckpoint;
   remote: string | null;
   env: Record<string, string>;
+  /** Aborting kills the git processes the check runs. */
+  signal?: AbortSignal;
 }): Promise<string | null> {
-  const { repositoryPath, observed, cloud } = input;
+  const { repositoryPath, observed, cloud, signal } = input;
   const head = observed.headCommit;
-  const headTree = (head === null ? await runGit(repositoryPath, ['hash-object', '-t', 'tree', '--stdin'], { input: '' }) : await runGit(repositoryPath, ['rev-parse', `${head}^{tree}`])).stdout;
+  const headTree = (head === null ? await runGit(repositoryPath, ['hash-object', '-t', 'tree', '--stdin'], { input: '', signal }) : await runGit(repositoryPath, ['rev-parse', `${head}^{tree}`], { signal })).stdout;
   if (observed.indexTree !== headTree || observed.worktreeTree !== headTree) return 'has uncommitted changes';
   const env = { ...input.env, GIT_LFS_SKIP_SMUDGE: '1' };
   const absent = async (commits: string[]) => {
-    const checked = await runGit(repositoryPath, ['cat-file', '--batch-check=%(objectname)'], { input: commits.map(commit => `${commit}\n`).join('') });
+    const checked = await runGit(repositoryPath, ['cat-file', '--batch-check=%(objectname)'], { input: commits.map(commit => `${commit}\n`).join(''), signal });
     return checked.stdout.split('\n').flatMap(line => line.endsWith(' missing') ? [line.slice(0, -' missing'.length)] : []);
   };
   const unsent = async (from: string) => {
     const tips = cloud.headCommit !== null && !(await absent([cloud.headCommit])).length ? [cloud.headCommit] : [];
-    return (await runGit(repositoryPath, ['rev-list', '--abbrev-commit', from, '--not', '--remotes', ...tips])).stdout.split('\n').filter(Boolean);
+    return (await runGit(repositoryPath, ['rev-list', '--abbrev-commit', from, '--not', '--remotes', ...tips], { signal })).stdout.split('\n').filter(Boolean);
   };
   let commits = head === null ? [] : await unsent(head);
   if (head !== null && commits.length && input.remote && cloud.headCommit !== null) {
     // The remote fails a fetch it cannot serve: Artifacts with HTTP 500 when no commit of HEAD's history is one it holds
     // and its own history ends at a boundary it never recorded. HEAD then stays outside `cloud`'s history.
-    await runGit(repositoryPath, ['fetch', '--no-tags', '--update-shallow', input.remote, cloud.headCommit], { env }).catch((error: unknown) => {
+    await runGit(repositoryPath, ['fetch', '--no-tags', '--update-shallow', input.remote, cloud.headCommit], { env, signal }).catch((error: unknown) => {
       if (!(error instanceof GitCheckpointError)) throw error;
     });
     commits = await unsent(head);
   }
   if (commits.length) return `has commits ${commits.slice(0, 5).join(', ')}${commits.length > 5 ? ` and ${commits.length - 5} more` : ''} that GitSpace never received`;
   const needed = await absent([cloud.headCommit, cloud.indexCommit, cloud.trackedWorktreeCommit, cloud.worktreeCommit].filter(commit => commit !== null));
-  if (input.remote && needed.length) await runGit(repositoryPath, ['fetch', '--depth', '1', '--update-shallow', '--no-tags', input.remote, ...needed], { env });
+  if (input.remote && needed.length) await runGit(repositoryPath, ['fetch', '--depth', '1', '--update-shallow', '--no-tags', input.remote, ...needed], { env, signal });
   return null;
 }
 
@@ -357,45 +379,47 @@ export async function applyGitCacheCheckpoint(input: {
   previous: GitIntermediateCheckpoint;
   checkpoint: GitIntermediateCheckpoint;
   lfs?: MachineGitLfs;
+  /** Aborting kills the git processes the apply runs. */
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { repositoryPath, previous, checkpoint } = input;
-  await hydrateGitLfs(repositoryPath, [previous.worktreeCommit], previous.lfs, input.lfs);
-  await hydrateGitLfs(repositoryPath, [checkpoint.worktreeCommit], checkpoint.lfs, input.lfs);
+  const { repositoryPath, previous, checkpoint, signal } = input;
+  await hydrateGitLfs(repositoryPath, [previous.worktreeCommit], previous.lfs, input.lfs, signal);
+  await hydrateGitLfs(repositoryPath, [checkpoint.worktreeCommit], checkpoint.lfs, input.lfs, signal);
   const protectedPaths = [...new Set([...(previous.lfs?.heldBack ?? []), ...(checkpoint.lfs?.heldBack ?? [])].map(item => item.path))];
   const [beforeTree, afterTree] = await Promise.all([
-    gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths),
-    gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths),
+    gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, signal),
+    gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, signal),
   ]);
-  const patch = (await runGit(repositoryPath, ['diff', '--binary', beforeTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { raw: true })).stdout;
+  const patch = (await runGit(repositoryPath, ['diff', '--binary', beforeTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { raw: true, signal })).stdout;
   if (patch) {
-    try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', '-'], { input: patch }); }
+    try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', '-'], { input: patch, signal }); }
     catch (error) {
       // The worktree update may have completed before a process stopped while
       // updating the index/HEAD. Accept only a verifiably installed delta.
-      try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', '-'], { input: patch }); }
+      try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', '-'], { input: patch, signal }); }
       catch { throw error; }
     }
   }
   // Two-tree merging preserves concurrently staged changes or refuses them.
-  await runGit(repositoryPath, ['read-tree', '-i', '-m', previous.indexCommit, checkpoint.indexCommit]);
+  await runGit(repositoryPath, ['read-tree', '-i', '-m', previous.indexCommit, checkpoint.indexCommit], { signal });
   if (checkpoint.headCommit !== previous.headCommit || checkpoint.branch !== previous.branch) {
-    const head = await readGitCheckpointHead(repositoryPath);
+    const head = await readGitCheckpointHead(repositoryPath, signal);
     if (head.headCommit !== checkpoint.headCommit || head.branch !== checkpoint.branch) {
       if (head.headCommit !== previous.headCommit || head.branch !== previous.branch) throw new GitCheckpointError('cache HEAD', 'HEAD changed during reconciliation');
       const target = `refs/heads/${checkpoint.branch}`;
       const zero = '0000000000000000000000000000000000000000';
       if (checkpoint.branch === previous.branch) {
-        if (checkpoint.headCommit) await runGit(repositoryPath, ['update-ref', target, checkpoint.headCommit, previous.headCommit ?? zero]);
-        else await runGit(repositoryPath, ['update-ref', '-d', target, previous.headCommit ?? zero]);
+        if (checkpoint.headCommit) await runGit(repositoryPath, ['update-ref', target, checkpoint.headCommit, previous.headCommit ?? zero], { signal });
+        else await runGit(repositoryPath, ['update-ref', '-d', target, previous.headCommit ?? zero], { signal });
       } else {
-        const existing = await runGit(repositoryPath, ['show-ref', '--verify', '--quiet', target], { allowMissingRef: true });
-        if (existing.exitCode === 0 && (await runGit(repositoryPath, ['rev-parse', target])).stdout !== checkpoint.headCommit) throw new GitCheckpointError('cache branch', 'Target branch changed during reconciliation');
-        if (existing.exitCode === 1 && checkpoint.headCommit) await runGit(repositoryPath, ['update-ref', target, checkpoint.headCommit, zero]);
-        await runGit(repositoryPath, ['symbolic-ref', 'HEAD', target]);
+        const existing = await runGit(repositoryPath, ['show-ref', '--verify', '--quiet', target], { allowMissingRef: true, signal });
+        if (existing.exitCode === 0 && (await runGit(repositoryPath, ['rev-parse', target], { signal })).stdout !== checkpoint.headCommit) throw new GitCheckpointError('cache branch', 'Target branch changed during reconciliation');
+        if (existing.exitCode === 1 && checkpoint.headCommit) await runGit(repositoryPath, ['update-ref', target, checkpoint.headCommit, zero], { signal });
+        await runGit(repositoryPath, ['symbolic-ref', 'HEAD', target], { signal });
       }
     }
   }
-  await checkoutGitLfs(repositoryPath, checkpoint.worktreeCommit, protectedPaths);
+  await checkoutGitLfs(repositoryPath, checkpoint.worktreeCommit, protectedPaths, signal);
 }
 
 export async function gitCheckpointIncludes(repositoryPath: string, checkpoint: GitIntermediateCheckpoint, previous: GitIntermediateCheckpoint): Promise<boolean> {
@@ -499,6 +523,7 @@ export class IncrementalGitSnapshots {
           checkpointRef: publicationId,
           lfs,
           committedLfs: committed?.lfs,
+          signal: this.options.signal,
         });
         if (stable !== await readGitCheckpointInputStamp(this.options.repositoryPath)) {
           // Never journal, upload, or admit a candidate captured across a write.

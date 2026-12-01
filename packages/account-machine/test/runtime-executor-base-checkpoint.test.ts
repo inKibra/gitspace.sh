@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -65,7 +66,7 @@ async function journalSnapshots(root: string, committed: GitIntermediateCheckpoi
 /** Starts the machine against a cloud whose base workspace is at `checkpoint`, carrying `failure` as the cloud last
  * heard it, and waits for a sync: its startup read and that sync's each assign the attaching attachment, so it is
  * processed twice. The cloud never answers a snapshot commit. */
-async function attach(root: string, checkpoint: GitIntermediateCheckpoint, options: { failure?: RuntimeAttachmentFailure; attachDeadlineMs?: number } = {}) {
+async function attach(root: string, checkpoint: GitIntermediateCheckpoint, options: { failure?: RuntimeAttachmentFailure; attachDeadlineMs?: number; publishDeadlineMs?: number } = {}) {
   let attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: GENERATION, checkout: { kind: 'shared', branch: 'main' }, state: 'attaching', capabilities: ['read', 'write', 'edit', 'checkpoint'], updatedAt: new Date().toISOString(), failure: options.failure ?? null });
   /** Each publication and each commit the machine asked for, by checkpoint ref. */
   const published: string[] = [];
@@ -76,6 +77,12 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
   const ReadySchema = z.object({ commit: z.string() });
   /** Whether the cloud fails every assignments read. */
   let readsFail = false;
+  /** Each push's signal while pushes hang: a hung push ends only when the machine aborts it. */
+  const hungPushes: AbortSignal[] = [];
+  let pushesHang = false;
+  let nextPush = Promise.withResolvers<AbortSignal>();
+  /** The checkout's file watcher, once the machine follows it. */
+  let edited: ((path: string) => Promise<void>) | undefined;
   class LocalCloud extends CloudRuntimeClient {
     override async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
       if (operation === 'runtime.assignments' && readsFail) throw new Error('internal error; reference = assignments unavailable');
@@ -92,7 +99,17 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
     }
   }
   class LocalGitRemote extends ArtifactsGitRemote {
-    override async publishCheckpoint(input: Parameters<ArtifactsGitRemote['publishCheckpoint']>[0]) { published.push(input.checkpointRef); }
+    override async publishCheckpoint(input: Parameters<ArtifactsGitRemote['publishCheckpoint']>[0]) {
+      published.push(input.checkpointRef);
+      const signal = input.watch?.signal;
+      if (!pushesHang || !signal) return;
+      hungPushes.push(signal);
+      nextPush.resolve(signal);
+      nextPush = Promise.withResolvers();
+      const hung = Promise.withResolvers<never>();
+      signal.addEventListener('abort', () => hung.reject(signal.reason), { once: true });
+      await hung.promise;
+    }
     /** Downloads the commit from the cloud repository, as Artifacts serves it. */
     override async fetchCheckpoint(input: Parameters<ArtifactsGitRemote['fetchCheckpoint']>[0]) {
       await git(input.repositoryPath, 'fetch', '--no-tags', REMOTE, input.commit ?? input.checkpointRef);
@@ -114,15 +131,23 @@ async function attach(root: string, checkpoint: GitIntermediateCheckpoint, optio
       return unanswered.promise;
     },
     originEnvironment: async () => ({}),
-    checkpointClock: clock, checkpointEvents: () => () => {},
+    checkpointClock: clock, checkpointEvents: (_root, changed) => { edited = changed; return () => {}; },
     ...(options.attachDeadlineMs ? { attachDeadlineMs: options.attachDeadlineMs } : {}),
+    ...(options.publishDeadlineMs ? { publishDeadlineMs: options.publishDeadlineMs } : {}),
   });
   const started = runtime;
   cleanups.unshift(() => started.close());
   await clock.until(runtime.sync(), 20_000);
   return {
-    clock, published, announced, commits,
+    clock, published, announced, commits, hungPushes,
     failReads: () => { readsFail = true; },
+    hangPushes: () => { pushesHang = true; },
+    /** The signal of the next push to hang. */
+    nextPush: () => nextPush.promise,
+    edit: async (path: string) => {
+      if (!edited) throw new Error('The checkout is not followed');
+      await edited(path);
+    },
     state: () => attachment.state,
     failure: () => started.journal.attachment('attachment')?.attachment.failure ?? null,
   };

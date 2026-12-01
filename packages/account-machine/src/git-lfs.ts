@@ -26,18 +26,36 @@ export type MachineGitLfsAccess = {
   read(checkout: LocalAttachment): Promise<MachineGitLfs>;
   publish(checkout: LocalAttachment, publicationId: string): Promise<MachineGitLfsPublication>;
 };
-async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array): Promise<Uint8Array> {
+/** Runs git in `root`; `signal` aborting kills it and rejects with the signal's reason. */
+async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
   const child = Bun.spawn(['git', ...args], { cwd: root, env: { ...Bun.env, ...env }, stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
-  const [code, bytes, error] = await Promise.all([child.exited, new Response(child.stdout).bytes(), new Response(child.stderr).text()]);
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill, { once: true });
+  const output = Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text()]);
+  let code: number;
+  try { code = await child.exited; }
+  finally { signal?.removeEventListener('abort', kill); }
+  if (signal?.aborted) {
+    // A transport git started can hold its pipes open after it was killed.
+    void output.catch(() => undefined);
+    throw signal.reason;
+  }
+  const [bytes, error] = await output;
   if (code !== 0) throw new Error(`Git LFS ${args[0]}: ${error.trim()}`);
   return bytes;
 }
-async function* gitPayload(root: string, args: string[], env: Record<string, string> = {}, input?: string): AsyncGenerator<Uint8Array> {
+async function* gitPayload(root: string, args: string[], env: Record<string, string> = {}, input?: string, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+  signal?.throwIfAborted();
   const child = Bun.spawn(['git', ...args], { cwd: root, env: { ...Bun.env, ...env }, stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'ignore' });
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill, { once: true });
   try {
     yield* streamBytes(child.stdout);
+    signal?.throwIfAborted();
     if (await child.exited !== 0) throw new Error(`Git LFS ${args[0]} failed`);
   } finally {
+    signal?.removeEventListener('abort', kill);
     if (child.exitCode === null) child.kill();
     await child.exited;
   }
@@ -59,28 +77,28 @@ export function requireGitLfs(): Promise<void> {
   })().catch(error => { gitLfsReady = undefined; throw error; });
   return gitLfsReady;
 }
-async function blobMatches(root: string, oid: string, object: GitLfsObject): Promise<boolean> {
+async function blobMatches(root: string, oid: string, object: GitLfsObject, signal?: AbortSignal): Promise<boolean> {
   const hash = createHash('sha256');
   let size = 0;
-  for await (const chunk of gitPayload(root, ['cat-file', 'blob', oid])) {
+  for await (const chunk of gitPayload(root, ['cat-file', 'blob', oid], {}, undefined, signal)) {
     if (chunk.byteLength > object.size - size) return false;
     size += chunk.byteLength;
     hash.update(chunk);
   }
   return size === object.size && hash.digest('hex') === object.oid;
 }
-async function cachePath(root: string, object: GitLfsObject): Promise<string> {
-  const configured = text(await git(root, ['rev-parse', '--git-path', 'lfs/objects'])).trim();
+async function cachePath(root: string, object: GitLfsObject, signal?: AbortSignal): Promise<string> {
+  const configured = text(await git(root, ['rev-parse', '--git-path', 'lfs/objects'], {}, undefined, signal)).trim();
   return resolve(root, configured, object.oid.slice(0, 2), object.oid.slice(2, 4), object.oid);
 }
-async function cached(root: string, object: GitLfsObject): Promise<string | null> {
-  const path = await cachePath(root, object);
+async function cached(root: string, object: GitLfsObject, signal?: AbortSignal): Promise<string | null> {
+  const path = await cachePath(root, object, signal);
   return await cachedLfsObject(path, object) ? path : null;
 }
 type Entry = { mode: string; oid: string };
-async function tree(root: string, ref: string): Promise<Map<string, Entry>> {
+async function tree(root: string, ref: string, signal?: AbortSignal): Promise<Map<string, Entry>> {
   const entries = new Map<string, Entry>();
-  for (const record of text(await git(root, ['ls-tree', '-r', '-z', ref])).split('\0').filter(Boolean)) {
+  for (const record of text(await git(root, ['ls-tree', '-r', '-z', ref], {}, undefined, signal)).split('\0').filter(Boolean)) {
     const tab = record.indexOf('\t'); const [mode, kind, oid] = record.slice(0, tab).split(' ');
     if (mode && oid && kind === 'blob') entries.set(record.slice(tab + 1), { mode, oid });
   }
@@ -89,18 +107,18 @@ async function tree(root: string, ref: string): Promise<Map<string, Entry>> {
 /** All reachable LFS pointers, including payloads deleted from the current tree. Every blob small enough to be a pointer
  * is read in one `cat-file --batch`: one `cat-file blob` process per blob took 23 minutes on the first scan of a large
  * monorepo's history (2026-11-28), where the saved inventory had no boundary yet. */
-export async function readGitLfsPointers(root: string, revisions: string[]): Promise<Map<string, GitLfsObject>> {
+export async function readGitLfsPointers(root: string, revisions: string[], signal?: AbortSignal): Promise<Map<string, GitLfsObject>> {
   const result = new Map<string, GitLfsObject>();
   if (!revisions.length) return result;
-  const objects = text(await git(root, ['rev-list', '--objects', '--no-object-names', ...revisions])).trim();
-  const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects}\n`));
+  const objects = text(await git(root, ['rev-list', '--objects', '--no-object-names', ...revisions], {}, undefined, signal)).trim();
+  const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects}\n`, signal));
   const small = metadata.trim().split('\n').flatMap(line => {
     const [oid, kind, size] = line.split(' ');
     return oid && kind === 'blob' && Number(size) <= 1024 ? [oid] : [];
   });
   if (!small.length) return result;
   // `--batch` answers each object as `<oid> <type> <size>\n<content>\n`.
-  const contents = await git(root, ['cat-file', '--batch'], {}, `${small.join('\n')}\n`);
+  const contents = await git(root, ['cat-file', '--batch'], {}, `${small.join('\n')}\n`, signal);
   const decoder = new TextDecoder();
   for (let at = 0; at < contents.length;) {
     const end = contents.indexOf(10, at);
@@ -117,16 +135,17 @@ export async function readGitLfsPointers(root: string, revisions: string[]): Pro
 /** `committed` is the snapshot this capture follows. An object it already placed keeps that place: objects are
  * content-addressed and do not move, and asking again costs an origin grant, a GitHub token and a store check on every
  * capture. Only objects it does not list are confirmed at the origin or stored. */
-export async function captureGitLfs(root: string, head: string | null, authorityIndex: string, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot) {
+export async function captureGitLfs(root: string, head: string | null, authorityIndex: string, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot, signal?: AbortSignal) {
+  const run = (at: string, args: string[], env?: Record<string, string>, input?: string | Uint8Array) => git(at, args, env, input, signal);
   const snapshot: GitLfsSnapshot = { objects: [], heldBack: [] };
-  const headEntries = head ? await tree(root, head) : new Map<string, Entry>();
-  const history = await committedLfsInventory(root, head, git, readGitLfsPointers);
+  const headEntries = head ? await tree(root, head, signal) : new Map<string, Entry>();
+  const history = await committedLfsInventory(root, head, run, (at, revisions) => readGitLfsPointers(at, revisions, signal));
   const placed = new Map((committed?.objects ?? []).map(object => [object.oid, object]));
   const unplaced = [...history.values()].filter(object => placed.get(object.oid)?.size !== object.size);
   // Set up on first use: only an object nobody placed yet costs an origin grant and a GitHub token.
   let confirmation: Promise<GitLfsOriginConfirm> | undefined;
   const confirm = async (objects: readonly GitLfsObject[]) => {
-    confirmation ??= (async () => originConfirmation(root, head, git, access?.canonicalOrigin === null ? {} : await access?.originEnvironment() ?? {}, access))();
+    confirmation ??= (async () => originConfirmation(root, head, run, access?.canonicalOrigin === null ? {} : await access?.originEnvironment() ?? {}, access))();
     return (await confirmation)(objects);
   };
   const origin = new Map((unplaced.length ? await confirm(unplaced) : []).map(object => [object.oid, object]));
@@ -140,49 +159,49 @@ export async function captureGitLfs(root: string, head: string | null, authority
     else if (protectedObjects ? protectedObjects.get(object.oid) === object.size : await access?.store.has(object)) snapshot.objects.push({ ...object, source: 'r2' });
     else {
       if (!access) throw new Error(`Git LFS store required for committed object ${object.oid}`);
-      const path = await cached(root, object);
+      const path = await cached(root, object, signal);
       if (!path) throw new Error(`Missing committed Git LFS object ${object.oid}; fetch it from origin before checkpointing`);
-      await access.store.put(object, verifiedLfsSource(object, createReadStream(path)));
+      await access.store.put(object, verifiedLfsSource(object, createReadStream(path), signal));
       snapshot.objects.push({ ...object, source: 'r2' });
     }
   }
   const available = new Map(snapshot.objects.map(object => [object.oid, object]));
   const held = new Map<string, GitLfsSnapshot['heldBack'][number]>();
   const authorityGit = join(dirname(authorityIndex), 'attributes.git');
-  await git(root, ['init', '--bare', authorityGit]);
-  const objectDirectory = resolve(root, text(await git(root, ['rev-parse', '--git-path', 'objects'])).trim());
+  await run(root, ['init', '--bare', authorityGit]);
+  const objectDirectory = resolve(root, text(await run(root, ['rev-parse', '--git-path', 'objects'])).trim());
   const authorityEnv = { GIT_INDEX_FILE: authorityIndex, GIT_DIR: authorityGit, GIT_OBJECT_DIRECTORY: objectDirectory, GIT_WORK_TREE: root, GIT_ATTR_NOSYSTEM: '1' };
-  await git(root, head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
+  await run(root, head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
   return {
     snapshot,
     async sanitize(index: string, kind: 'staged' | 'modified' | 'added'): Promise<void> {
       const env = { GIT_INDEX_FILE: index };
-      const current = await tree(root, text(await git(root, ['write-tree'], env)).trim());
+      const current = await tree(root, text(await run(root, ['write-tree'], env)).trim(), signal);
       const paths = [...new Set([...current.keys(), ...headEntries.keys()])];
-      const attrs = paths.length ? text(await git(root, ['-c', 'core.attributesFile=/dev/null', 'check-attr', '--cached', '-z', '--stdin', 'filter'], authorityEnv, `${paths.join('\0')}\0`)).split('\0') : [];
+      const attrs = paths.length ? text(await run(root, ['-c', 'core.attributesFile=/dev/null', 'check-attr', '--cached', '-z', '--stdin', 'filter'], authorityEnv, `${paths.join('\0')}\0`)).split('\0') : [];
       const tracked = new Set<string>();
       for (let i = 0; i + 2 < attrs.length; i += 3) if (attrs[i + 2] === 'lfs' && attrs[i]) tracked.add(attrs[i]!);
       for (const path of paths) {
         const entry = current.get(path); const original = headEntries.get(path);
         if (!entry || entry.oid === original?.oid) continue;
-        const oldBytes = original && Number(text(await git(root, ['cat-file', '-s', original.oid]))) <= 1024 ? await git(root, ['cat-file', 'blob', original.oid]) : null;
+        const oldBytes = original && Number(text(await run(root, ['cat-file', '-s', original.oid]))) <= 1024 ? await run(root, ['cat-file', 'blob', original.oid]) : null;
         const oldPointer = oldBytes ? parseGitLfsPointer(oldBytes) : null;
         if (!tracked.has(path) && !oldPointer) {
           // A working attribute edit may already have run a clean filter in the real index.
           // Recover that ordinary staged content without granting the edited attributes authority.
-          if (kind === 'staged' && Number(text(await git(root, ['cat-file', '-s', entry.oid]))) <= 1024) {
-            const pointer = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid]));
-            if (pointer && text(await git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2] === 'lfs') {
-              const cachedPath = await cached(root, pointer);
+          if (kind === 'staged' && Number(text(await run(root, ['cat-file', '-s', entry.oid]))) <= 1024) {
+            const pointer = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
+            if (pointer && text(await run(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2] === 'lfs') {
+              const cachedPath = await cached(root, pointer, signal);
               if (!cachedPath) throw new Error(`Cannot recover ordinary staged content for ${path}: missing local Git LFS object ${pointer.oid}`);
-              const oid = text(await git(root, ['hash-object', '-w', '--no-filters', cachedPath])).trim();
-              await git(root, ['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`], env);
+              const oid = text(await run(root, ['hash-object', '-w', '--no-filters', cachedPath])).trim();
+              await run(root, ['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`], env);
             }
           }
           continue;
         }
-        const size = Number(text(await git(root, ['cat-file', '-s', entry.oid])));
-        const pointer = size <= 1024 ? parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid])) : null;
+        const size = Number(text(await run(root, ['cat-file', '-s', entry.oid])));
+        const pointer = size <= 1024 ? parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid])) : null;
         if (kind !== 'staged' && pointer && !available.has(pointer.oid)) {
           const confirmed = (await confirm([pointer]))[0];
           const source = confirmed ? 'origin' : await access?.store.has(pointer) ? 'r2' : null;
@@ -192,12 +211,12 @@ export async function captureGitLfs(root: string, head: string | null, authority
             snapshot.objects.push(object);
           }
         }
-        const unchangedPayload = oldPointer && size === oldPointer.size && await blobMatches(root, entry.oid, oldPointer);
+        const unchangedPayload = oldPointer && size === oldPointer.size && await blobMatches(root, entry.oid, oldPointer, signal);
         let replacement = original;
         if (kind !== 'staged' && pointer && available.has(pointer.oid)) replacement = entry;
         if (!unchangedPayload && replacement?.oid !== entry.oid && !held.has(path)) held.set(path, { path, kind: kind === 'staged' ? 'staged' : original ? 'modified' : 'added' });
-        if (replacement && (oldPointer || replacement === entry)) await git(root, ['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`], env);
-        else await git(root, ['update-index', '--force-remove', '--', path], env);
+        if (replacement && (oldPointer || replacement === entry)) await run(root, ['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`], env);
+        else await run(root, ['update-index', '--force-remove', '--', path], env);
       }
       snapshot.heldBack = [...held.values()].sort((a, b) => a.path.localeCompare(b.path));
       snapshot.objects.sort((a, b) => a.oid.localeCompare(b.oid));
@@ -205,76 +224,82 @@ export async function captureGitLfs(root: string, head: string | null, authority
   };
 }
 
-/** Resolve every required object before changing HEAD, index or worktree. */
-export async function hydrateGitLfs(root: string, refs: string[], snapshot: GitLfsSnapshot | undefined, access?: MachineGitLfs): Promise<void> {
-  const required = await readGitLfsPointers(root, refs);
+/** Resolve every required object before changing HEAD, index or worktree. `signal` aborting kills the git processes
+ * this runs and stops a download. */
+export async function hydrateGitLfs(root: string, refs: string[], snapshot: GitLfsSnapshot | undefined, access?: MachineGitLfs, signal?: AbortSignal): Promise<void> {
+  const run = (at: string, args: string[], env?: Record<string, string>, input?: string | Uint8Array) => git(at, args, env, input, signal);
+  const required = await readGitLfsPointers(root, refs, signal);
   for (const object of snapshot?.objects ?? []) required.set(object.oid, object);
   const sources = new Map(snapshot?.objects.map(object => [object.oid, object]));
   for (const object of required.values()) {
-    if (await cached(root, object)) continue;
+    if (await cached(root, object, signal)) continue;
     const stored = await access?.store.get(object);
     if (stored) {
-      await installLfsObject(await cachePath(root, object), object, stored); continue;
+      await installLfsObject(await cachePath(root, object, signal), object, stored, signal); continue;
     }
     const routing = await mkdtemp(join(tmpdir(), 'gitspace-lfs-routing-'));
     try {
       const ref = refs[0];
-      const config = ref ? (await tree(root, ref)).get('.lfsconfig') : undefined;
-      if (config) await writeFile(join(routing, '.lfsconfig'), await git(root, ['cat-file', 'blob', config.oid]));
-      const gitDirectory = text(await git(root, ['rev-parse', '--absolute-git-dir'])).trim();
+      const config = ref ? (await tree(root, ref, signal)).get('.lfsconfig') : undefined;
+      if (config) await writeFile(join(routing, '.lfsconfig'), await run(root, ['cat-file', 'blob', config.oid]));
+      const gitDirectory = text(await run(root, ['rev-parse', '--absolute-git-dir'])).trim();
       const source = sources.get(object.oid);
       const location = source?.source === 'origin' ? source.location : undefined;
       const environment = await access?.originEnvironment() ?? {};
-      const endpoint = location ? await hydrationEndpoint(root, ref, location.endpoint, git, environment) : undefined;
+      const endpoint = location ? await hydrationEndpoint(root, ref, location.endpoint, run, environment) : undefined;
       const route = location ? ['-c', `remote.origin.url=${location.origin}`, '-c', `lfs.url=${endpoint}`] : [];
       const sourceBytes = endpoint && new URL(endpoint).search
-        ? await downloadQueryObject(root, endpoint, object, git, environment)
+        ? await downloadQueryObject(root, endpoint, object, run, environment)
         : gitPayload(root, [...route, '-c', `lfs.storage=${join(routing, 'lfs')}`, '-c', 'remote.lfsdefault=origin', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=', 'lfs', 'smudge'], {
           ...environment, GIT_DIR: gitDirectory, GIT_WORK_TREE: routing,
           GIT_LFS_SKIP_SMUDGE: '0', GIT_LFS_SKIP_DOWNLOAD_ERRORS: '0',
-        }, `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`);
-      const path = await cachePath(root, object);
-      await installLfsObject(path, object, sourceBytes);
+        }, `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`, signal);
+      const path = await cachePath(root, object, signal);
+      await installLfsObject(path, object, sourceBytes, signal);
     }
-    catch (error) { throw new Error(`Missing Git LFS object ${object.oid}: R2 and origin hydration failed`, { cause: error }); }
+    catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      throw new Error(`Missing Git LFS object ${object.oid}: R2 and origin hydration failed`, { cause: error });
+    }
     finally { await rm(routing, { recursive: true, force: true }); }
-    if (!await cached(root, object)) throw new Error(`Missing Git LFS object ${object.oid} after origin hydration`);
+    if (!await cached(root, object, signal)) throw new Error(`Missing Git LFS object ${object.oid} after origin hydration`);
   }
 }
 
-export async function restoredGitLfsPaths(root: string, worktreeCommit: string, snapshot: GitLfsSnapshot | undefined) {
-  const entries = await tree(root, worktreeCommit);
+export async function restoredGitLfsPaths(root: string, worktreeCommit: string, snapshot: GitLfsSnapshot | undefined, signal?: AbortSignal) {
+  const entries = await tree(root, worktreeCommit, signal);
   return (snapshot?.heldBack ?? []).map(item => ({ path: item.path, outcome: entries.has(item.path) ? 'committed' as const : 'omitted' as const }));
 }
 
 /** A local-only tree for patch preimages; hydrated payloads are never checkpoint parents. */
-export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[]): Promise<string> {
-  const entries = await tree(root, ref);
-  const other = await tree(root, otherRef);
+export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[], signal?: AbortSignal): Promise<string> {
+  const run = (at: string, args: string[], env?: Record<string, string>) => git(at, args, env, undefined, signal);
+  const entries = await tree(root, ref, signal);
+  const other = await tree(root, otherRef, signal);
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-lfs-delta-'));
   const env = { GIT_INDEX_FILE: join(temporary, 'index') };
   try {
-    await git(root, ['read-tree', ref], env);
+    await run(root, ['read-tree', ref], env);
     for (const [path, entry] of entries) {
-      if (protectedPaths.includes(path) || other.get(path)?.oid === entry.oid || entry.mode === '120000' || Number(text(await git(root, ['cat-file', '-s', entry.oid]))) > 1024) continue;
-      const object = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid]));
+      if (protectedPaths.includes(path) || other.get(path)?.oid === entry.oid || entry.mode === '120000' || Number(text(await run(root, ['cat-file', '-s', entry.oid]))) > 1024) continue;
+      const object = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
       if (!object) continue;
-      const payload = await cached(root, object);
+      const payload = await cached(root, object, signal);
       if (!payload) throw new Error(`Missing Git LFS object ${object.oid} for cache delta`);
-      const oid = text(await git(root, ['hash-object', '-w', '--no-filters', '--', payload])).trim();
-      await git(root, ['update-index', '--add', '--cacheinfo', entry.mode, oid, path], env);
+      const oid = text(await run(root, ['hash-object', '-w', '--no-filters', '--', payload])).trim();
+      await run(root, ['update-index', '--add', '--cacheinfo', entry.mode, oid, path], env);
     }
-    return text(await git(root, ['write-tree'], env)).trim();
+    return text(await run(root, ['write-tree'], env)).trim();
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-export async function checkoutGitLfs(root: string, ref: string, protectedPaths?: readonly string[]): Promise<void> {
+export async function checkoutGitLfs(root: string, ref: string, protectedPaths?: readonly string[], signal?: AbortSignal): Promise<void> {
   await requireGitLfs();
   const written: Array<{ path: string; oid: string }> = [];
-  for (const [path, entry] of await tree(root, ref)) {
+  for (const [path, entry] of await tree(root, ref, signal)) {
     if (protectedPaths?.includes(path)) continue;
-    if (entry.mode === '120000' || Number(text(await git(root, ['cat-file', '-s', entry.oid]))) > 1024) continue;
-    const object = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid]));
+    if (entry.mode === '120000' || Number(text(await git(root, ['cat-file', '-s', entry.oid], {}, undefined, signal))) > 1024) continue;
+    const object = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid], {}, undefined, signal));
     if (!object) continue;
     if (protectedPaths) {
       const current = parseGitLfsPointer(await readFile(resolve(root, path)));
@@ -282,28 +307,28 @@ export async function checkoutGitLfs(root: string, ref: string, protectedPaths?:
       // local content. Only the exact newly installed pointer is hydrated.
       if (!current || current.oid !== object.oid || current.size !== object.size) continue;
     }
-    const cachedPath = await cached(root, object);
+    const cachedPath = await cached(root, object, signal);
     if (!cachedPath) throw new Error(`Missing Git LFS object ${object.oid} during checkout`);
     await writeFile(resolve(root, path), createReadStream(cachedPath));
     written.push({ path, oid: entry.oid });
   }
-  await refreshIndexStat(root, written);
+  await refreshIndexStat(root, written, signal);
 }
 
 /** Writing an LFS payload over its pointer leaves the index's stat for the pointer, and git reports a file whose size
  * differs from that stat as modified without reading it. Re-adding each path through the LFS filter stores the same
  * pointer blob with the new stat. Only paths whose index entry is that pointer are touched: a staged change stays. */
-async function refreshIndexStat(root: string, written: readonly { path: string; oid: string }[]): Promise<void> {
+async function refreshIndexStat(root: string, written: readonly { path: string; oid: string }[], signal?: AbortSignal): Promise<void> {
   if (!written.length) return;
   const indexed = new Map<string, string>();
-  const listing = text(await git(root, ['ls-files', '-s', '-z', '--', ...written.map(file => file.path)]));
+  const listing = text(await git(root, ['ls-files', '-s', '-z', '--', ...written.map(file => file.path)], {}, undefined, signal));
   for (const record of listing.split('\0').filter(Boolean)) {
     const tab = record.indexOf('\t');
     const [, oid, stage] = record.slice(0, tab).split(' ');
     if (oid && stage === '0') indexed.set(record.slice(tab + 1), oid);
   }
   const paths = written.filter(file => indexed.get(file.path) === file.oid).map(file => file.path);
-  if (paths.length) await git(root, ['update-index', '-q', '-z', '--stdin'], {}, paths.join('\0') + '\0');
+  if (paths.length) await git(root, ['update-index', '-q', '-z', '--stdin'], {}, paths.join('\0') + '\0', signal);
 }
 
 export async function gitLfsRestoreReceipt(root: string, action: 'read' | 'clear' | GitLfsRestored[]): Promise<GitLfsRestored[] | undefined> {
