@@ -7,8 +7,8 @@ import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, Runti
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { RuntimeAttachmentLeaseSchema, RuntimeGitHubTokenInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
 import { githubRepositoryOf, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
-import { ArtifactsCodeStore, ArtifactsNotFoundSchema, artifactsProjectRepository, artifactsRepositoryOf } from '@gitspace/runtime-workspace-do';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { ArtifactsCodeStore, ArtifactsNotFoundSchema, artifactsProjectRepository } from '@gitspace/runtime-workspace-do';
+import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';

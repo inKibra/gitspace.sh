@@ -3,7 +3,7 @@ import { mkdir, chmod, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
+import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
 import { locate, workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
@@ -11,7 +11,7 @@ import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
 import type { GitIntermediateCheckpoint, GitTreeChange } from './git-checkpoint.js';
-import { artifactsPublicationRejection, type ArtifactsGitRemote } from './artifacts-git-remote.js';
+import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
@@ -82,7 +82,8 @@ export async function createMachineExecutor(options: {
   operations?: Record<string, ExecutorOperationHandler>;
   storeImage?: MachineExecutorOptions['storeImage'];
   browser?: Pick<MachineBrowserOptions, 'enabled' | 'services'>;
-  commitSnapshot(local: LocalAttachment, checkpoint: GitIntermediateCheckpoint, previousWorktreeCommit: string | null, signal: AbortSignal): Promise<GitIntermediateCheckpoint>;
+  /** `repoId` names the workspace repository the checkpoint belongs to; absent for the first. */
+  commitSnapshot(local: LocalAttachment, checkpoint: GitIntermediateCheckpoint, previousWorktreeCommit: string | null, signal: AbortSignal, repoId?: string): Promise<GitIntermediateCheckpoint>;
   prepareAttachment(local: LocalAttachment, signal: AbortSignal, progress: (step: RuntimeCacheObservation['setup'][number]) => Promise<void>): Promise<void>;
   /** How Git reaches remotes other than Artifacts from a checkout (its origin, its submodules). */
   originEnvironment(checkout: LocalAttachment): Promise<Record<string, string>>;
@@ -117,7 +118,9 @@ export async function createMachineExecutor(options: {
   // sync its attempts back.
   snapshots.exec('CREATE TABLE IF NOT EXISTS sync_failures (attachment TEXT PRIMARY KEY, failures INTEGER NOT NULL, incoming TEXT)');
   const resetSyncFailures = (key: string) => { snapshots.query('DELETE FROM sync_failures WHERE attachment=?').run(key); };
-  const keyOf = (attachment: RuntimeAttachment) => `${attachment.attachmentId}:${attachment.generation}`;
+  /** The snapshot journal's key for one repository of a checkout. `repoId` is absent for the first repository, whose
+   * key is the attachment's own, as journaled before workspaces had several repositories. */
+  const keyOf = (attachment: RuntimeAttachment, repoId?: string) => repoId === undefined ? `${attachment.attachmentId}:${attachment.generation}` : `${attachment.attachmentId}:${attachment.generation}:${JSON.stringify(repoId)}`;
   const snapshotRow = (key: string) => snapshots.query<{ committed: string | null; pending: string | null }, [string]>('SELECT committed,pending FROM snapshots WHERE attachment=?').get(key);
   const committedOf = (key: string) => {
     const row = snapshotRow(key);
@@ -160,23 +163,25 @@ export async function createMachineExecutor(options: {
     watchers.get(local.rootPath)?.close();
     watchers.delete(local.rootPath);
   };
-  const install = async (local: LocalAttachment, previous: GitIntermediateCheckpoint, checkpoint: GitIntermediateCheckpoint, incoming = false, signal?: AbortSignal) => {
-    const { root } = checkpointRepository(local);
-    await options.gitRemote.fetchCheckpoint({ binding: { projectId: local.attachment.projectId, repository: `workspace-${local.attachment.workspaceId}` }, repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
+  const install = async (local: LocalAttachment, previous: GitIntermediateCheckpoint, checkpoint: GitIntermediateCheckpoint, incoming = false, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)) => {
+    const { root } = target;
+    await options.gitRemote.fetchCheckpoint({ binding: repositoryBindingOf(local, target.repo), repositoryPath: root, checkpointRef: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, watch: { signal } });
     if (incoming && await gitCheckpointIncludes(root, previous, checkpoint)) return false;
     await applyGitCacheCheckpoint({ repositoryPath: root, previous, checkpoint, lfs: await lfs?.read(local), signal });
     return true;
   };
   const publishMs = options.publishDeadlineMs ?? PUBLISH_DEADLINE_MS;
-  /** Sends what changed in the checkout. A capture still running when `deadline` ends, `publishMs` without one, is
-   * dropped without waiting for it, which stops the git and cloud calls it runs; the snapshot it journaled is sent by
-   * the next capture. */
-  const capture = async (local: LocalAttachment, deadline?: AbortSignal): Promise<GitIntermediateCheckpoint | null> => {
+  /** Sends what changed in one repository of the checkout, the first unless `target` names another. A capture still
+   * running when `deadline` ends, `publishMs` without one, is dropped without waiting for it, which stops the git and
+   * cloud calls it runs; the snapshot it journaled is sent by the next capture. */
+  const capture = async (local: LocalAttachment, deadline?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)): Promise<GitIntermediateCheckpoint | null> => {
     if (local.attachment.state === 'detached') return null;
     stopping.signal.throwIfAborted();
     deadline?.throwIfAborted();
     const signal = deadline ?? timeoutSignal(publishMs, `Sending the checkout's changes took longer than ${duration(publishMs)}`);
-    const key = keyOf(local.attachment);
+    const repoId = workspaceRepositories(local)[0]?.repoId === target.repo.repoId ? undefined : target.repo.repoId;
+    const key = keyOf(local.attachment, repoId);
+    const binding = repositoryBindingOf(local, target.repo);
     let stream = captures.get(key);
     if (!stream) {
       snapshots.query('INSERT OR IGNORE INTO snapshots (attachment, revision) VALUES (?, ?)').run(key, Date.now());
@@ -184,7 +189,7 @@ export async function createMachineExecutor(options: {
       captureAborts.set(key, abort);
       const streamSignal = AbortSignal.any([stopping.signal, abort.signal]);
       stream = new IncrementalGitSnapshots({
-        repositoryPath: checkpointRepository(local).root,
+        repositoryPath: target.root,
         spaceId: local.attachment.workspaceId,
         captureId: `cache-${createHash('sha256').update(`${options.machineId}:${key}`).digest('hex')}`,
         lfs: lfs && (publicationId => lfs.publish(local, publicationId)),
@@ -210,13 +215,12 @@ export async function createMachineExecutor(options: {
         savePending: async pending => { snapshots.query('UPDATE snapshots SET pending=? WHERE attachment=?').run(JSON.stringify(pending), key); },
         clearPending: async () => { snapshots.query('UPDATE snapshots SET pending=NULL WHERE attachment=?').run(key); },
         publish: (checkpoint, committed) => options.gitRemote.publishCheckpoint({
-          binding: { projectId: local.attachment.projectId, repository: `workspace-${local.attachment.workspaceId}` },
-          repositoryPath: checkpointRepository(local).root, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: committed?.headCommit ?? null, watch: { signal: streamSignal },
+          binding, repositoryPath: target.root, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: committed?.headCommit ?? null, watch: { signal: streamSignal },
         }),
         commit: async (checkpoint, base) => {
-          const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${duration(SNAPSHOT_COMMIT_MS)}`)]));
+          const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${duration(SNAPSHOT_COMMIT_MS)}`)]), repoId);
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
-            try { await install(local, checkpoint, accepted, false, streamSignal); }
+            try { await install(local, checkpoint, accepted, false, streamSignal, target); }
             catch (error) {
               // Keep human edits made during fetch/apply against the actual uploaded base; the next capture retries.
               snapshots.query('UPDATE snapshots SET pending=NULL, committed=? WHERE attachment=?').run(JSON.stringify(checkpoint), key);
@@ -224,7 +228,7 @@ export async function createMachineExecutor(options: {
             }
           }
           snapshots.query('UPDATE snapshots SET pending=NULL, committed=? WHERE attachment=?').run(JSON.stringify(accepted), key);
-          await saveGitCacheBase(checkpointRepository(local).root, accepted);
+          await saveGitCacheBase(target.root, accepted);
           synced(local);
           return accepted;
         },
@@ -429,13 +433,13 @@ export async function createMachineExecutor(options: {
     const args = RuntimeSyncMachineArgumentsSchema.parse(dispatch.args);
     const key = keyOf(local.attachment);
     const reply = (value: unknown): ExecutorContent => [{ type: 'text', text: JSON.stringify(value) }];
-    const binding = { projectId: local.attachment.projectId, repository: `workspace-${local.attachment.workspaceId}` };
     if (args.op === 'capture') {
       const accepted = await syncNow(local, () => capture(local));
       return reply(RuntimeSyncMachineCaptureSchema.parse({ version: accepted?.worktreeCommit ?? null, conflicts: accepted?.conflicts ?? [] }));
     }
     const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
     const { list, repo, root } = checkpointRepository(local);
+    const binding = repositoryBindingOf(local, repo);
     /** Git reports paths in the checkpointed repository; the tool's paths are the workspace's. */
     const inWorkspace = (changes: GitTreeChange[]) => changes.map(change => ({ ...change, path: workspacePathOf(repo, change.path) }));
     if (args.op === 'status' || args.op === 'diff') {

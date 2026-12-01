@@ -5,10 +5,10 @@ import { collectBytes, GitLfsSnapshotSchema, parseGitLfsPointer, sameGitLfsSnaps
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AttachmentStore } from './attachments.js';
-import { ArtifactsCodeStore, artifactsRepositoryOf, artifactsWorkspaceRepository } from './artifacts.js';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
-import { locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { advanceWorkspaceState, checkpointIdentity, readWorkspaceState, workspaceRepositoryState } from './workspace-state.js';
 
 /** `resolve_head` keeps the cloud's branch head over a machine's: it clears the HEAD conflict and changes no file. */

@@ -3,7 +3,8 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeActionResultSchem
 import { RuntimeGitCheckpointSchema } from './git-checkpoint.js';
 export { RuntimeGitCheckpointSchema } from './git-checkpoint.js';
 const gitObjectId = z.string().regex(/^[0-9a-f]{40}$/u);
-export const RuntimeSnapshotCommitInputSchema = RuntimeIdentitySchema.extend({ attachmentId: z.string(), generation: z.number().int().nonnegative(), checkpoint: RuntimeGitCheckpointSchema, previousWorktreeCommit: gitObjectId.nullable() });
+/** `repoId` names the workspace repository the checkpoint belongs to; absent means the first. */
+export const RuntimeSnapshotCommitInputSchema = RuntimeIdentitySchema.extend({ attachmentId: z.string(), generation: z.number().int().nonnegative(), checkpoint: RuntimeGitCheckpointSchema, previousWorktreeCommit: gitObjectId.nullable(), repoId: z.string().min(1).optional() });
 export const RuntimeSnapshotCommitResultSchema = RuntimeActionResultSchema.extend({ checkpoint: RuntimeGitCheckpointSchema });
 export const RuntimeCreationSchema = z.object({ state: z.enum(['pending', 'forking', 'checkout', 'materializing', 'ready', 'failed']), taskId: z.string().nullable(), message: z.string().nullable() });
 /** The reviewed copy of an issue sent with "File with GitSpace", at most this many characters. */

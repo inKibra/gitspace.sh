@@ -15,6 +15,14 @@ export function checkpointRepository(local: LocalAttachment): { list: WorkspaceR
   if (!repo) throw new Error(`Workspace ${local.attachment.workspaceId} has no repositories`);
   return { list, repo, root: checkoutRootOf(list, local.rootPath, repo.repoId) };
 }
+
+/** A workspace repository and its Git root on the machine. */
+export interface CheckoutRepository { repo: WorkspaceRepository; root: string }
+/** Every repository of the checkout and its Git root, in the workspace's order: the first is `checkpointRepository`'s. */
+export function checkpointRepositories(local: LocalAttachment): CheckoutRepository[] {
+  const list = workspaceRepositories(local);
+  return list.map(repo => ({ repo, root: checkoutRootOf(list, local.rootPath, repo.repoId) }));
+}
 const RowSchema = z.object({ payload: z.string() });
 
 /** The machine's local checkouts (one row per attachment), staged AST proposals, and the results of commands finished

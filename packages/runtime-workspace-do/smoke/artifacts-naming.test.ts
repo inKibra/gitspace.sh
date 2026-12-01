@@ -1,6 +1,5 @@
 import { test, expect } from 'bun:test';
-import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
-import { artifactsRepositoryOf } from '../src/artifacts.js';
+import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { cloudRepositoryOf } from '../src/cloud-files.js';
 
 const list = workspaceRepositories({ repositories: [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }, { repoId: 'docs', path: 'docs' }] });

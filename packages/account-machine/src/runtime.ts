@@ -400,10 +400,10 @@ export async function startMachineRuntime() {
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     originEnvironment: checkout => gitIdentity.originEnvironment(checkout),
-    commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal) => {
+    commitSnapshot: async (local, checkpoint, previousWorktreeCommit, signal, repoId) => {
       const accepted = await cloudRuntime.call('runtime.snapshot.commit', RuntimeSnapshotCommitInputSchema.parse({
         projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
-        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit,
+        attachmentId: local.attachment.attachmentId, generation: local.attachment.generation, checkpoint, previousWorktreeCommit, repoId,
       }), RuntimeSnapshotCommitResultSchema, signal);
       return accepted.checkpoint;
     },

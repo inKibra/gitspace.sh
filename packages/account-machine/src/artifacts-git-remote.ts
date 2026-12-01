@@ -3,8 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { artifactsPushRefusal, smallerArtifactsPush } from '@gitspace/protocol-workspace';
+import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import type { LocalAttachment } from '@gitspace/runtime-machine';
 
 export type ArtifactsRepositoryBinding = { projectId: string; repository: string };
+/** The Artifacts repository one repository of the checkout publishes to and fetches from (`artifactsRepositoryOf`). */
+export function repositoryBindingOf(local: LocalAttachment, repo: WorkspaceRepository): ArtifactsRepositoryBinding {
+  return { projectId: local.attachment.projectId, repository: artifactsRepositoryOf(workspaceRepositories(local), local.attachment.workspaceId, repo.repoId) };
+}
 export type ArtifactsRepositoryCredentials = { remote: string; plaintext: string; expiresAt: string };
 export type ArtifactsGitRemoteOptions = {
   /** Asks the account for a lease on the repository; stops when `signal` aborts. */

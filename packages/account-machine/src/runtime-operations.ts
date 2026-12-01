@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import type { CloudSpaceCheckpointAuthority } from './cloud-space-authority.js';
 import type { MachineMcpCoordinator } from './local-mcp.js';
 import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools } from '@gitspace/protocol-runtime';
-import type { ArtifactsGitRemote } from './artifacts-git-remote.js';
+import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { workspaceProcessVisible } from './workspace-process.js';
 
 
@@ -44,7 +44,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
     publish_commit: async (dispatch, local, signal) => {
       const { commit } = RuntimePublishCommitArgumentsSchema.parse(dispatch.args);
       const ref = `refs/gitspace/commits/${commit}`;
-      const { root } = checkpointRepository(local);
+      const { repo, root } = checkpointRepository(local);
       const present = await runGit(root, ['cat-file', '-e', `${commit}^{commit}`], {}, signal).then(() => true, () => false);
       const owned = `refs/gitspace/import/${createHash('sha256').update(dispatch.attemptId).digest('hex').slice(0, 32)}`;
       try {
@@ -53,7 +53,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
           await runGit(root, ['fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', ...shallow ? ['--depth=1'] : [], 'origin', `+${commit}:${owned}`], { ...await options.originEnvironment(local), GIT_LFS_SKIP_SMUDGE: '1' }, signal)
             .catch((error: unknown) => { throw new Error(`Commit ${commit} is not in this checkout and its origin did not serve it: ${error instanceof Error ? error.message : String(error)}`); });
         }
-        await options.gitRemote.publishRef({ binding: { projectId: dispatch.projectId, repository: `workspace-${dispatch.workspaceId}` }, repositoryPath: root, ref, commit });
+        await options.gitRemote.publishRef({ binding: repositoryBindingOf(local, repo), repositoryPath: root, ref, commit });
         return [{ type: 'text', text: JSON.stringify({ ref, commit }) }];
       } finally {
         if (!present) await runGit(root, ['update-ref', '-d', owned], {}, AbortSignal.timeout(10_000)).catch(() => undefined);
