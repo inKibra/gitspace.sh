@@ -50,7 +50,8 @@
     "./storage-migration": "./src/storage-migration.ts",
     "./install-script": "./src/install-script.ts",
     "./machine-release": "./src/machine-release.ts",
-    "./workspace-repositories": "./src/workspace-repositories.ts"
+    "./workspace-repositories": "./src/workspace-repositories.ts",
+    "./teams": "./src/teams.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",

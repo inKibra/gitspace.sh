@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'bun:test';
+import { ACCOUNT_RPC_AUTHORITY } from '../src/account-rpc.js';
+import {
+  ACCOUNT_ROLES,
+  DEFAULT_PROJECT_ROLES,
+  PROCEDURE_POLICY,
+  isAccountRole,
+  lastOwnerRefusal,
+  projectActionsFor,
+  whyAccount,
+  whyChangeMemberRole,
+  whyMembers,
+  whyProject,
+  type AccountAction,
+  type AccountRole,
+  type ProjectAction,
+} from '@gitspace/protocol/teams';
+
+describe('account roles', () => {
+  const cases: ReadonlyArray<readonly [AccountRole, AccountAction, boolean]> = [
+    ['owner', 'account.owners', true],
+    ['owner', 'account.billing', true],
+    ['owner', 'account.source', true],
+    ['admin', 'account.team', true],
+    ['admin', 'account.inference', true],
+    ['admin', 'account.resources', true],
+    ['admin', 'account.owners', false],
+    ['admin', 'account.source', false],
+    ['admin', 'account.billing', false],
+    ['member', 'account.view', true],
+    ['member', 'account.team', false],
+    ['member', 'account.inference', false],
+  ];
+  it.each(cases)('%s may %s: %p', (role, action, allowed) => {
+    expect(whyAccount(role, action) === null).toBe(allowed);
+  });
+
+  it('names the level and the role when refusing', () => {
+    expect(whyAccount('member', 'account.inference')).toBe("Your account role (Member) can't edit inference profiles");
+    expect(whyAccount('admin', 'account.owners', 'Sam')).toBe("Sam’s account role (Admin) can't change Owners");
+    expect(whyAccount(null, 'account.view')).toBe('Not a user of this account');
+  });
+
+  it('parses stored role values', () => {
+    expect(ACCOUNT_ROLES.filter(isAccountRole)).toEqual(['owner', 'admin', 'member']);
+    expect(isAccountRole('lead')).toBe(false);
+    expect(isAccountRole(null)).toBe(false);
+  });
+});
+
+describe('project roles', () => {
+  const cases: ReadonlyArray<readonly [keyof typeof DEFAULT_PROJECT_ROLES, ProjectAction, boolean]> = [
+    ['lead', 'members.manage', true],
+    ['lead', 'phase.ship', true],
+    ['engineer', 'phase.code', true],
+    ['engineer', 'phase.ship', true],
+    ['engineer', 'members.manage', false],
+    ['designer', 'phase.review', true],
+    ['designer', 'phase.code', false],
+    ['designer', 'phase.ship', false],
+    ['contributor', 'phase.code', true],
+    ['contributor', 'secrets.view', false],
+    ['viewer', 'chatter.post', true],
+    ['viewer', 'workspace.claim', false],
+    ['viewer', 'workspace.create', false],
+  ];
+  it.each(cases)('%s may %s: %p', (role, action, allowed) => {
+    expect(whyProject(DEFAULT_PROJECT_ROLES[role], 'Crumb', action) === null).toBe(allowed);
+  });
+
+  it('names the project, level and role when refusing', () => {
+    expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', 'phase.code')).toBe("Your project role in Crumb (Designer) can't move into Code");
+    expect(whyProject(DEFAULT_PROJECT_ROLES.contributor, 'Ledger', 'phase.review', 'Deps bot')).toBe("Deps bot’s project role in Ledger (Contributor) can't move into Review");
+    expect(whyProject(null, 'Crumb', 'chatter.post')).toBe('You’re not a member of Crumb');
+  });
+});
+
+describe('members', () => {
+  it('lets Leads, and Owners and Admins in the project, manage members', () => {
+    expect(whyMembers({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.lead }, 'Crumb')).toBeNull();
+    expect(whyMembers({ accountRole: 'admin', projectRole: DEFAULT_PROJECT_ROLES.viewer }, 'Crumb')).toBeNull();
+    expect(whyMembers({ accountRole: 'owner', projectRole: DEFAULT_PROJECT_ROLES.lead }, 'Crumb')).toBeNull();
+  });
+  it('sends an Admin outside the project to join it first', () => {
+    expect(whyMembers({ accountRole: 'admin', projectRole: null }, 'Crumb')).toBe('You’re not a member of Crumb: join it first');
+  });
+  it('refuses a Member without Manage members, naming their project role', () => {
+    expect(whyMembers({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb')).toBe("Your project role in Crumb (Engineer) can't manage members");
+  });
+
+  const changes: ReadonlyArray<readonly [AccountRole, AccountRole, boolean]> = [
+    ['member', 'member', true],
+    ['member', 'admin', false],
+    ['member', 'owner', false],
+    ['admin', 'admin', true],
+    ['admin', 'owner', false],
+    ['owner', 'owner', true],
+    ['owner', 'admin', true],
+  ];
+  it.each(changes)("a %s may change a %s's project role: %p", (actor, target, allowed) => {
+    expect(whyChangeMemberRole({ actor, target, targetName: 'Sam' }) === null).toBe(allowed);
+  });
+  it('says why a Lead cannot change an Admin', () => {
+    expect(whyChangeMemberRole({ actor: 'member', target: 'admin', targetName: 'Sam' })).toBe("Sam is an Admin: a Lead can't change an Admin’s project role");
+  });
+});
+
+describe('last owner', () => {
+  it('refuses demoting or removing the last active Owner', () => {
+    expect(lastOwnerRefusal({ activeOwners: 1, current: 'owner', next: 'admin' })).toBe('The last Owner can’t be demoted');
+    expect(lastOwnerRefusal({ activeOwners: 1, current: 'owner', next: 'removed' })).toBe('The last Owner can’t be removed');
+  });
+  it('allows it when another Owner remains, and for non-Owners', () => {
+    expect(lastOwnerRefusal({ activeOwners: 2, current: 'owner', next: 'member' })).toBeNull();
+    expect(lastOwnerRefusal({ activeOwners: 1, current: 'owner', next: 'owner' })).toBeNull();
+    expect(lastOwnerRefusal({ activeOwners: 1, current: 'admin', next: 'removed' })).toBeNull();
+  });
+});
+
+describe('procedure policy', () => {
+  it('has exactly one entry per public procedure', () => {
+    expect(Object.keys(PROCEDURE_POLICY).sort()).toEqual(Object.keys(ACCOUNT_RPC_AUTHORITY).sort());
+  });
+
+  it('gates account and project procedures by role', () => {
+    expect(whyAccount('member', PROCEDURE_POLICY['inference.create'].account)).toBe("Your account role (Member) can't edit inference profiles");
+    expect(whyAccount('admin', PROCEDURE_POLICY['deployment.launch'].account)).not.toBeNull();
+    expect(whyAccount('member', PROCEDURE_POLICY['machines'].account)).toBeNull();
+    expect(whyProject(DEFAULT_PROJECT_ROLES.viewer, 'Crumb', PROCEDURE_POLICY['runtime.submit'].project)).toBe("Your project role in Crumb (Viewer) can't claim workspaces");
+  });
+
+  it('refines topic and create actions by input', () => {
+    expect(projectActionsFor('chatter.topicAct', { projectId: 'p', key: 'k', action: { kind: 'state', state: 'resolved', fixedIn: null } })).toEqual(['chatter.close']);
+    expect(projectActionsFor('chatter.topicAct', { projectId: 'p', key: 'k', action: { kind: 'mark' } })).toEqual(['chatter.pin']);
+    expect(projectActionsFor('workspace.create', { projectId: 'p', phase: 'code' })).toEqual(['workspace.create', 'phase.code']);
+    expect(projectActionsFor('workspace.create', { projectId: 'p' })).toEqual(['workspace.create']);
+    expect(projectActionsFor('space.view', {})).toEqual([]);
+    expect(projectActionsFor('secrets.put', {})).toEqual(['secrets.edit']);
+  });
+});

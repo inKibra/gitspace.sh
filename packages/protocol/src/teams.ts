@@ -1,0 +1,476 @@
+// Teams roles at two levels, with no shared names (TEAMS-DESIGN §3, §4). An account role (fixed: Owner, Admin, Member)
+// decides only the account pages. A project role (one per project membership) decides everything inside that project;
+// Lead is fixed with every permission, the defaults are editable, and teams add custom roles. Owners are implicitly
+// Lead in every project. Pure data and functions: the worker enforces with them and the web mirrors them for disabled
+// states and refusal text.
+import { z } from 'zod';
+import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
+import type { GitSpaceProcedurePath } from './account-rpc.js';
+import { ChatterTopicActionSchema } from './chatter-contract.js';
+
+export type AccountRole = 'owner' | 'admin' | 'member';
+export const ACCOUNT_ROLES: readonly AccountRole[] = ['owner', 'admin', 'member'];
+const ACCOUNT_ROLE_SET: ReadonlySet<unknown> = new Set(ACCOUNT_ROLES);
+export function isAccountRole(value: unknown): value is AccountRole {
+  return ACCOUNT_ROLE_SET.has(value);
+}
+
+export type AccountAction =
+  | 'account.view' | 'account.team' | 'account.bots' | 'account.owners' | 'account.roles' | 'account.inference'
+  | 'account.connections' | 'account.credentials' | 'account.resources' | 'account.source' | 'account.audit'
+  | 'account.billing';
+
+export type ProjectAction =
+  | 'members.manage' | 'project.settings'
+  | 'workspace.create' | 'workspace.claim' | 'workspace.ask' | 'workspace.takeover' | 'workspace.assign'
+  | 'workspace.archive' | 'workspace.delete'
+  | 'phase.plan' | 'phase.code' | 'phase.review' | 'phase.ship'
+  | 'environment.approve'
+  | 'secrets.view' | 'secrets.edit' | 'connections.edit'
+  | 'automations.propose' | 'automations.enable'
+  | 'chatter.post' | 'chatter.pin' | 'chatter.close';
+
+export interface PermissionRow<A extends AccountAction | ProjectAction> {
+  readonly action: A;
+  readonly label: string;
+  /** Completes "… can't <phrase>". */
+  readonly phrase: string;
+}
+export interface PermissionGroup<A extends AccountAction | ProjectAction> {
+  readonly title: string;
+  readonly description: string;
+  readonly rows: readonly PermissionRow<A>[];
+}
+
+/** The project matrix's rows, grouped as the role editor shows them. */
+export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
+  { title: 'Members and settings', description: 'Who is in the project and with which project role, and the project’s own settings.', rows: [
+    { action: 'members.manage', label: 'Manage members: add, remove, set project roles', phrase: 'manage members' },
+    { action: 'project.settings', label: 'Edit project settings: repositories, base branch, inference profile, plugins', phrase: 'edit project settings' },
+  ] },
+  { title: 'Workspaces', description: 'Who may start work and who may hold the handle.', rows: [
+    { action: 'workspace.create', label: 'Create workspaces', phrase: 'create workspaces' },
+    { action: 'workspace.claim', label: 'Claim a free workspace', phrase: 'claim workspaces' },
+    { action: 'workspace.ask', label: 'Ask a holder for the handle', phrase: 'ask for the handle' },
+    { action: 'workspace.takeover', label: 'Take over a held workspace', phrase: 'take over a held workspace' },
+    { action: 'workspace.assign', label: 'Assign holders', phrase: 'assign holders' },
+    { action: 'workspace.archive', label: 'Archive workspaces', phrase: 'archive workspaces' },
+    { action: 'workspace.delete', label: 'Delete workspaces', phrase: 'delete workspaces' },
+  ] },
+  { title: 'Phase moves', description: 'Per target phase, checked against whoever started the turn.', rows: [
+    { action: 'phase.plan', label: 'Move into Plan', phrase: 'move into Plan' },
+    { action: 'phase.code', label: 'Move into Code', phrase: 'move into Code' },
+    { action: 'phase.review', label: 'Move into Review', phrase: 'move into Review' },
+    { action: 'phase.ship', label: 'Move into Ship', phrase: 'move into Ship' },
+  ] },
+  { title: 'Environment', description: 'Edit the project’s Instructions and approve environment requests. Any member may propose.', rows: [
+    { action: 'environment.approve', label: 'Approve environment requests', phrase: 'approve environment requests' },
+  ] },
+  { title: 'Secrets & connections', description: 'Values are write-only; seeing means names, rules and use.', rows: [
+    { action: 'secrets.view', label: 'See project secrets and their rules', phrase: 'see project secrets' },
+    { action: 'secrets.edit', label: 'Add, rotate and replace project secrets', phrase: 'edit project secrets' },
+    { action: 'connections.edit', label: 'Edit project connections', phrase: 'edit project connections' },
+  ] },
+  { title: 'Automations', description: 'Agents can propose automations too; enabling one is a person’s call.', rows: [
+    { action: 'automations.propose', label: 'Propose automations', phrase: 'propose automations' },
+    { action: 'automations.enable', label: 'Enable and pause automations', phrase: 'enable automations' },
+  ] },
+  { title: 'Chatter', description: 'Topic actions in the project’s Chatter.', rows: [
+    { action: 'chatter.post', label: 'Post', phrase: 'post in Chatter' },
+    { action: 'chatter.pin', label: 'Pin and rename topics', phrase: 'pin topics' },
+    { action: 'chatter.close', label: 'Close topics', phrase: 'close topics' },
+  ] },
+];
+
+/** The account matrix's rows: account pages only, nothing inside a project. */
+export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Account', description: 'Account pages only. What someone may do inside a project comes from their project role there.', rows: [
+  { action: 'account.view', label: 'See account pages (read only) and their own sections', phrase: 'see account pages' },
+  { action: 'account.team', label: 'Invite and remove users, set account roles, allowed email domains, create projects', phrase: 'manage the team' },
+  { action: 'account.bots', label: 'Create bots, reassign and suspend bots', phrase: 'manage bots' },
+  { action: 'account.roles', label: 'Edit project roles', phrase: 'edit project roles' },
+  { action: 'account.inference', label: 'Edit inference profiles and providers', phrase: 'edit inference profiles' },
+  { action: 'account.connections', label: 'Manage team plugins, skills and the Slack app', phrase: 'manage team plugins and skills' },
+  { action: 'account.credentials', label: 'Manage team secrets and their rules', phrase: 'manage team secrets' },
+  { action: 'account.resources', label: 'Manage team machines and browsers', phrase: 'manage team machines and browsers' },
+  { action: 'account.source', label: 'Manage source, releases and the GitHub App', phrase: 'manage source, releases and the GitHub App' },
+  { action: 'account.audit', label: 'Read the audit log', phrase: 'read the audit log' },
+  { action: 'account.owners', label: 'Make, change or remove Owners', phrase: 'change Owners' },
+  { action: 'account.billing', label: 'Billing', phrase: 'see billing' },
+] };
+
+const ROLE_NAMES: Readonly<Record<AccountRole, string>> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
+const ADMIN_ACTIONS: readonly AccountAction[] = ['account.view', 'account.team', 'account.bots', 'account.roles', 'account.inference', 'account.connections', 'account.credentials', 'account.resources', 'account.audit'];
+/** Fixed; not editable. */
+export const ACCOUNT_ROLE_ACTIONS: Readonly<Record<AccountRole, ReadonlySet<AccountAction>>> = {
+  owner: new Set(ACCOUNT_PERMISSIONS.rows.map((row) => row.action)),
+  admin: new Set(ADMIN_ACTIONS),
+  member: new Set<AccountAction>(['account.view']),
+};
+export function accountRoleName(role: AccountRole): string {
+  return ROLE_NAMES[role];
+}
+
+export type DefaultProjectRoleId = 'lead' | 'engineer' | 'designer' | 'contributor' | 'viewer';
+export interface ProjectRole {
+  /** A default's id, or `custom-<uuid>`. */
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  /** Lead: every permission, not editable. */
+  readonly fixed: boolean;
+  /** Made by the team; the defaults can be edited but not deleted. */
+  readonly custom: boolean;
+  readonly allowed: ReadonlySet<ProjectAction>;
+}
+const PROJECT_ALL = PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) => row.action));
+const BASE: readonly ProjectAction[] = ['workspace.create', 'workspace.claim', 'workspace.ask', 'workspace.archive', 'phase.plan', 'automations.propose', 'chatter.post'];
+export const DEFAULT_PROJECT_ROLES: Readonly<Record<DefaultProjectRoleId, ProjectRole>> = {
+  lead: { id: 'lead', name: 'Lead', description: 'Fixed, with every permission, including managing members and their project roles.', fixed: true, custom: false, allowed: new Set(PROJECT_ALL) },
+  engineer: { id: 'engineer', name: 'Engineer', description: 'Builds: every phase move, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
+    allowed: new Set<ProjectAction>([...BASE, 'phase.code', 'phase.review', 'phase.ship', 'environment.approve', 'secrets.view', 'secrets.edit', 'chatter.pin', 'chatter.close']) },
+  designer: { id: 'designer', name: 'Designer', description: 'Plans and reviews; may not move into Code or Ship.', fixed: false, custom: false,
+    allowed: new Set<ProjectAction>([...BASE, 'phase.review', 'secrets.view', 'chatter.pin']) },
+  contributor: { id: 'contributor', name: 'Contributor', description: 'Claims free workspaces, plans and codes; asks for held ones.', fixed: false, custom: false,
+    allowed: new Set<ProjectAction>([...BASE, 'phase.code']) },
+  viewer: { id: 'viewer', name: 'Viewer', description: 'Reads, posts in Chatter, asks for the handle.', fixed: false, custom: false,
+    allowed: new Set<ProjectAction>(['workspace.ask', 'chatter.post']) },
+};
+
+function phraseOf(action: AccountAction | ProjectAction): string {
+  for (const group of [...PROJECT_PERMISSIONS, ACCOUNT_PERMISSIONS]) {
+    const row = group.rows.find((entry) => entry.action === action);
+    if (row) return row.phrase;
+  }
+  return action;
+}
+
+/** Null when `role` may do `action`, else "Your account role (Member) can't edit inference profiles". A null role is
+ * not a user of this account. `subject` names someone other than the viewer. */
+export function whyAccount(role: AccountRole | null, action: AccountAction, subject?: string): string | null {
+  if (role === null) return 'Not a user of this account';
+  return ACCOUNT_ROLE_ACTIONS[role].has(action) ? null : `${subject === undefined ? 'Your' : `${subject}’s`} account role (${ROLE_NAMES[role]}) can't ${phraseOf(action)}`;
+}
+
+/** Null when `role` may do `action` in `project`, else "Your project role in Crumb (Designer) can't move into Code".
+ * A null role is not a member; Owners pass Lead. */
+export function whyProject(role: ProjectRole | null, project: string, action: ProjectAction, subject?: string): string | null {
+  if (role === null) return subject === undefined ? `You’re not a member of ${project}` : `${subject} isn’t a member of ${project}`;
+  return role.allowed.has(action) ? null : `${subject === undefined ? 'Your' : `${subject}’s`} project role in ${project} (${role.name}) can't ${phraseOf(action)}`;
+}
+
+/** Who may change a project's members: its Leads (Manage members), and Owners and Admins in projects they are in. An
+ * Admin outside a project joins it first. */
+export function whyMembers(actor: { accountRole: AccountRole; projectRole: ProjectRole | null }, project: string): string | null {
+  const team = whyAccount(actor.accountRole, 'account.team') === null;
+  if (team && actor.projectRole !== null) return null;
+  if (team) return `You’re not a member of ${project}: join it first`;
+  return whyProject(actor.projectRole, project, 'members.manage');
+}
+
+/** The last active Owner can't be demoted or removed. `activeOwners` counts active Owners including the subject. */
+export function lastOwnerRefusal(change: { activeOwners: number; current: AccountRole; next: AccountRole | 'removed' }): string | null {
+  if (change.current !== 'owner' || change.next === 'owner' || change.activeOwners > 1) return null;
+  return change.next === 'removed' ? 'The last Owner can’t be removed' : 'The last Owner can’t be demoted';
+}
+
+/** Rank beside Manage members: a Lead can't change an Admin's or an Owner's project role, and only an Owner changes an
+ * Owner's. `target` names the person whose role would change. */
+export function whyChangeMemberRole(change: { actor: AccountRole; target: AccountRole; targetName: string }): string | null {
+  if (change.target === 'owner' && change.actor !== 'owner') return `${change.targetName} is an Owner: only an Owner can change an Owner’s project role`;
+  if (change.target === 'admin' && change.actor === 'member') return `${change.targetName} is an Admin: a Lead can't change an Admin’s project role`;
+  return null;
+}
+
+/** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
+ * in the procedure's project, or `'visible'` (membership only). An empty policy is personal or self-scoped: any
+ * principal, with the handler scoping data to the caller (devices, settings, personal connections). */
+export interface ProcedurePolicy {
+  readonly account?: AccountAction;
+  readonly project?: ProjectAction | 'visible';
+}
+
+const personal = {} as const satisfies ProcedurePolicy;
+const view = { account: 'account.view' } as const satisfies ProcedurePolicy;
+const visible = { project: 'visible' } as const satisfies ProcedurePolicy;
+const prompt = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
+const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
+const inference = { account: 'account.inference' } as const satisfies ProcedurePolicy;
+const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
+const settings = { project: 'project.settings' } as const satisfies ProcedurePolicy;
+const environment = { project: 'environment.approve' } as const satisfies ProcedurePolicy;
+const propose = { project: 'automations.propose' } as const satisfies ProcedurePolicy;
+const enable = { project: 'automations.enable' } as const satisfies ProcedurePolicy;
+
+/** Every public procedure has one policy; adding a contract requires a decision here. Until handles exist (step 5),
+ * `workspace.claim` stands in for "may drive the agent" on prompts and workspace writes. */
+export const PROCEDURE_POLICY = {
+  'runtime.snapshot': visible,
+  'runtime.draft': visible,
+  'runtime.submit': prompt,
+  'runtime.cancel': prompt,
+  'runtime.answer': prompt,
+  'runtime.browserTrust': resources,
+  'runtime.watch': visible,
+  'runtime.session': visible,
+  'runtime.services': visible,
+  'runtime.sync': visible,
+  'runtime.attachment.cache.request': visible,
+  'runtime.attachment.detach': prompt,
+  'machines': view,
+  'machine.updateNotes': resources,
+  'machine.updateAgentAttach': resources,
+  'machine.createSandbox': resources,
+  'machine.sleep': resources,
+  'machine.resume': resources,
+  'machine.destroy': resources,
+  'machine.remove': resources,
+  'machine.image.list': view,
+  'machine.image.set': resources,
+  'machine.image.retry': resources,
+  'machine.image.cancel': resources,
+  'machine.image.recover': resources,
+  'machine.image.defaults.get': view,
+  'machine.image.defaults.set': resources,
+  'settings.get': personal,
+  'settings.git.get': personal,
+  'settings.update': personal,
+  'settings.reserveHandle': { account: 'account.team' },
+  'settings.runtime.get': view,
+  'settings.runtime.set': resources,
+  'settings.state': personal,
+  'inference.list': view,
+  'inference.create': inference,
+  'inference.update': inference,
+  'inference.delete': inference,
+  'inference.assign': inference,
+  'speech.clip': personal,
+  'providers.list': view,
+  'providers.login.start': inference,
+  'providers.login.events': inference,
+  'providers.login.respond': inference,
+  'providers.login.cancel': inference,
+  'providers.logout': inference,
+  'providers.account.disable': inference,
+  'providers.account.enable': inference,
+  'providers.account.remove': inference,
+  'providers.apiKey.set': inference,
+  'providers.usage': view,
+  'providers.serviceUsage': view,
+  'providers.models': view,
+  'devices.list': personal,
+  'devices.revoke': personal,
+  'deployment.status': view,
+  'deployment.launch': source,
+  'deployment.checkCanonical': view,
+  'deployment.backToDefault': source,
+  'deployment.launchPublished': source,
+  'deployment.discardLaunch': source,
+  'secrets.list': { project: 'secrets.view' },
+  'secrets.put': { project: 'secrets.edit' },
+  'secrets.delete': { project: 'secrets.edit' },
+  'secrets.account.list': view,
+  'secrets.account.put': { account: 'account.credentials' },
+  'secrets.account.delete': { account: 'account.credentials' },
+  'secrets.account.grant': { account: 'account.credentials' },
+  'secrets.account.revoke': { account: 'account.credentials' },
+  'configuration.values.get': visible,
+  'configuration.values.put': settings,
+  'configuration.values.delete': settings,
+  'environment.state': visible,
+  'environment.get': visible,
+  'environment.putBundle': environment,
+  'environment.setProfile': environment,
+  'environment.putValue': environment,
+  'environment.deleteValue': environment,
+  'environment.approve': environment,
+  'environment.revokeApproval': environment,
+  'environment.runChecks': prompt,
+  'environment.runPhase': prompt,
+  'environment.cancelRun': environment,
+  'environment.runLog': visible,
+  'environment.serviceTokens': visible,
+  'environment.mintServiceToken': environment,
+  'environment.rotateServiceTokenKey': environment,
+  'environment.revokeServiceToken': environment,
+  'mcp.connections.list': personal,
+  'mcp.connections.create': personal,
+  'mcp.connections.update': personal,
+  'mcp.connections.delete': personal,
+  'mcp.connections.status': personal,
+  'mcp.connections.signIn': personal,
+  'mcp.composio.setup.get': view,
+  'mcp.composio.setup.put': { account: 'account.connections' },
+  'mcp.composio.setup.delete': { account: 'account.connections' },
+  'mcp.composio.catalog': personal,
+  'mcp.composio.authorize': personal,
+  'mcp.composio.reconnect': personal,
+  'mcp.composio.refresh': personal,
+  'mcp.composio.tools': personal,
+  'mcp.composio.updateTools': personal,
+  'mcp.composio.disconnect': personal,
+  'storageIncidents.list': view,
+  'storageIncidents.resume': resources,
+  'storageIncidents.pause': resources,
+  'storageIncidents.inspect': view,
+  'github.state': view,
+  'github.app.start': source,
+  'github.app.rotateKey': source,
+  'github.install.start': source,
+  'github.request.cancel': source,
+  'github.request.record': source,
+  'github.installation.confirm': source,
+  'github.installation.uninstall': source,
+  'github.uninstalled.dismiss': source,
+  'github.removed.clear': source,
+  'github.person.set': personal,
+  'github.projectAccess': visible,
+  'github.repositoryAccess': view,
+  'github.remoteAccess': view,
+  'mcp.grants.list': visible,
+  'mcp.grants.put': { project: 'connections.edit' },
+  'mcp.grants.delete': { project: 'connections.edit' },
+  'mcp.discover': personal,
+  'automations.list': visible,
+  'automations.create': propose,
+  'automations.update': propose,
+  'automations.delete': propose,
+  'automations.approve': enable,
+  'automations.runNow': enable,
+  'automations.cancelRun': enable,
+  'automations.retryRun': enable,
+  'automations.runs': visible,
+  'automations.test': propose,
+  'automations.events': visible,
+  'automations.authors': visible,
+  'automations.runOnEvent': enable,
+  'automations.link': propose,
+  'automations.unlink': propose,
+  'automations.updateSettings': enable,
+  'automations.overview': visible,
+  'automations.exceptions.list': visible,
+  'automations.exceptions.set': enable,
+  'chatter.watch': visible,
+  'chatter.post': { project: 'chatter.post' },
+  'chatter.topics': visible,
+  'chatter.topicAct': { project: 'chatter.pin' },
+  'chatter.issues': visible,
+  'chatter.fileIssue': { project: 'chatter.pin' },
+  'chatter.volumes': visible,
+  'chatter.setVolume': visible,
+  'chatter.setProjectMute': visible,
+  'chatter.hearings': visible,
+  'chatter.digestPreview': visible,
+  'skills.list': personal,
+  'skills.update': personal,
+  'inspector.view': visible,
+  'inspector.transcript': visible,
+  'inspector.transcriptPage': visible,
+  'inspector.transcriptContent': visible,
+  'inspector.availability': visible,
+  'inspector.overview': visible,
+  'inspector.goal.put': prompt,
+  'inspector.goal.attachEvidence': prompt,
+  'inspector.requirement.setAcceptance': prompt,
+  'inspector.workflow.put': prompt,
+  'inspector.workflow.waiveGate': settings,
+  'inspector.rubric.put': prompt,
+  'inspector.rubric.appendJudgment': prompt,
+  'inspector.journal.list': visible,
+  'inspector.journal.startPhase': prompt,
+  'inspector.journal.endPhase': prompt,
+  'inspector.journal.append': prompt,
+  'inspector.guide.put': prompt,
+  'inspector.guide.putSection': prompt,
+  'inspector.guide.removeSection': prompt,
+  'inspector.guide.moveSection': prompt,
+  'inspector.guide.analyze': prompt,
+  'inspector.guide.submit': prompt,
+  'inspector.guide.markSectionRead': visible,
+  'inspector.guide.setApproval': { project: 'phase.ship' },
+  'inspector.guide.diff': visible,
+  'inspector.guide.revisions': visible,
+  'inspector.guide.get': visible,
+  'inspector.guide.shares.list': visible,
+  'inspector.guide.shares.create': prompt,
+  'inspector.guide.shares.revoke': visible,
+  'inspector.review.list': visible,
+  'inspector.repository.tree': visible,
+  'inspector.repository.treePage': visible,
+  'inspector.repository.status': visible,
+  'inspector.repository.file': visible,
+  'inspector.repository.diff': visible,
+  'inspector.resources.read': visible,
+  'inspector.resources.readPage': visible,
+  'inspector.artifacts.read': visible,
+  'inspector.artifacts.write': prompt,
+  'inspector.artifacts.import': prompt,
+  'inspector.artifacts.uploadBegin': prompt,
+  'inspector.artifacts.uploadChunk': prompt,
+  'inspector.artifacts.uploadCommit': prompt,
+  'inspector.artifacts.uploadAbort': prompt,
+  'inspector.artifacts.readPage': visible,
+  'inspector.artifacts.file': visible,
+  'inspector.artifacts.list': visible,
+  'inspector.artifacts.copyToProject': prompt,
+  'inspector.artifacts.delete': prompt,
+  'inspector.artifacts.shares.list': visible,
+  'inspector.artifacts.shares.create': prompt,
+  'inspector.artifacts.shares.revoke': visible,
+  'inspector.services.list': visible,
+  'inspector.services.start': prompt,
+  'inspector.services.stop': prompt,
+  'project.list': personal,
+  'project.create': { account: 'account.team' },
+  'project.ensureGitSpace': personal,
+  'project.archive': settings,
+  'project.restore': settings,
+  'project.setBaseBranch': settings,
+  'project.setRepository': settings,
+  'project.updateBase': settings,
+  'project.seed': settings,
+  'project.seedOperation': visible,
+  'project.remote.refresh': visible,
+  'project.remote.branches': visible,
+  'project.remote.checkInterval': visible,
+  'project.remote.setCheckInterval': settings,
+  'project.delete': settings,
+  'project.operation': visible,
+  'project.operations.retry': settings,
+  'project.operations.dismiss': settings,
+  'space.view': visible,
+  'workspace.create': { project: 'workspace.create' },
+  'workspace.retryCreate': { project: 'workspace.create' },
+  'workspace.archive': { project: 'workspace.archive' },
+  'workspace.restore': { project: 'workspace.archive' },
+  'workspace.delete': { project: 'workspace.delete' },
+  'workspace.setRelations': prompt,
+  'workspace.rename': prompt,
+  'workspace.stackStatus': visible,
+  'terminals.events': resources,
+  'terminals.live': resources,
+  'terminals.list': resources,
+  'terminals.create': resources,
+  'terminals.read': resources,
+  'terminals.send': resources,
+  'terminals.stop': resources,
+  'incidents.record': personal,
+} as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
+
+const TopicActInput = z.object({ action: ChatterTopicActionSchema });
+const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
+
+/** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's
+ * issue state closes it (`chatter.close`); creating a workspace in a phase moves it into that phase. */
+export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): readonly ProjectAction[] {
+  if (path === 'chatter.topicAct') {
+    const parsed = TopicActInput.safeParse(input);
+    return [parsed.success && parsed.data.action.kind === 'state' ? 'chatter.close' : 'chatter.pin'];
+  }
+  if (path === 'workspace.create') {
+    const parsed = CreateWorkspaceInput.safeParse(input);
+    const phase = parsed.success ? parsed.data.phase : undefined;
+    return phase === undefined ? ['workspace.create'] : ['workspace.create', `phase.${phase}`];
+  }
+  const policy: ProcedurePolicy = PROCEDURE_POLICY[path];
+  return policy.project === undefined || policy.project === 'visible' ? [] : [policy.project];
+}
