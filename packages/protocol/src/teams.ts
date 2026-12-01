@@ -796,6 +796,9 @@ const BOT_MANAGED_PATHS: Readonly<Record<string, true>> = BOT_MANAGED_PROCEDURES
 export function isBotManagedProcedure(path: string): boolean {
   return Object.hasOwn(BOT_MANAGED_PATHS, path);
 }
+/** The `/rpc` query parameter naming the bot a signed batch is for (`?as=<principalId>`): the signature covers it, and
+ * every call of the batch must be one of `BOT_MANAGED_PROCEDURES`. */
+export const BOT_ACT_PARAM = 'as';
 
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });

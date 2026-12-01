@@ -1,11 +1,13 @@
 // Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then your own
-// pages, then the account's. Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`.
+// pages, then the account's. Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`. Someone who
+// manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own pages in place of yours
+// (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
 import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
-import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
+import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
-import { SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, type SettingsPageId } from '../routes.js';
+import { SETTINGS_BOT_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, type SettingsPageId } from '../routes.js';
 import {
   DefaultsSettings, GitHubSettings, GitSettings, HostnameSettings, MachineSettings, McpAccessSettings, PasskeysAndDevicesSettings, ProfileSettings, RuntimeSettingsEditor,
   RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
@@ -13,18 +15,23 @@ import {
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AuditLogPage } from './audit.js';
-import { FullPage, NavGroup, NavItem } from './frame.js';
+import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
+import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { MySecretsSettings } from './my-secrets.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
+import { personName } from './team-flows.js';
 
 /** The pages the app renders with their own data, canvas and header. */
 export type SettingsSurfaceId = 'inference' | 'plugins' | 'skills' | 'secrets';
 
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
+  /** The bot whose own pages show ("Settings for"); null for the viewer's. */
+  bot: string | null;
   surfaces: Readonly<Record<SettingsSurfaceId, ReactNode>>;
-  onOpenPage(page: SettingsPageId): void;
+  /** Opens `page`, for `bot` or (null) for the viewer. */
+  onOpenPage(page: SettingsPageId, bot: string | null): void;
   /** Back to work. */
   onBack(): void;
 }
@@ -51,7 +58,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys, connected browsers and API clients; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
-  'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: MyInferenceSettings, Actions: NoActions },
+  'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: () => <MyInferenceSettings />, Actions: NoActions },
   'my-secrets': { group: 'you', icon: glyph(Lock01), description: 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.', Page: MySecretsSettings, Actions: NoActions },
   people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   audit: { group: 'account', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
@@ -66,23 +73,46 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   github: { group: 'account', icon: glyph(GitPullRequest), description: 'An App of your own that GitHub installs on your repositories; it links your projects and sends their webhooks here.', Page: GitHubSettings, Actions: SaveState },
 };
 
-/** Settings: its nav beside the page the URL names. */
-export function SettingsPage({ page, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
+/** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
+export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
   const you = `You · ${props.settings.profile.displayName.trim() || 'you'}`;
   const entry = SETTINGS_PAGES[page];
   const viewer = useViewer();
+  const managed = useManagedBots(viewer?.accountRole ?? null);
+  const bot = botId === null ? null : managed.bots?.find((candidate) => candidate.principalId === botId) ?? null;
+  const botPage = botPageOf(page);
   const visible = (candidate: SettingsPageId) => {
     const action = SETTINGS_PAGES[candidate].action;
     return action === undefined || (viewer !== null && whyAccount(viewer.accountRole, action) === null);
   };
-  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate)).map((candidate) =>
-    <NavItem key={candidate} id={candidate} label={SETTINGS_PAGE_LABELS[candidate]} icon={SETTINGS_PAGES[candidate].icon} href={`/settings?${SETTINGS_PAGE_PARAM}=${candidate}`} active={candidate === page} onOpen={() => onOpenPage(candidate)} />);
+  const item = (candidate: SettingsPageId, label: string, active: boolean, forBot: string | null) => <NavItem key={candidate} id={candidate} label={label} icon={SETTINGS_PAGES[candidate].icon}
+    href={`/settings?${SETTINGS_PAGE_PARAM}=${candidate}${forBot === null ? '' : `&${SETTINGS_BOT_PARAM}=${encodeURIComponent(forBot)}`}`} active={active} onOpen={() => onOpenPage(candidate, forBot)} />;
+  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate))
+    .map((candidate) => item(candidate, SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
+  const botName = bot ? personName(bot) : '';
+  const picker = viewer && managed.bots?.length ? <SettingsFor current={bot?.principalId ?? viewer.principalId}
+    choices={[{ id: viewer.principalId, label: `${props.settings.profile.displayName.trim() || 'You'} (you)` }, ...managed.bots.map((candidate) => {
+      const sponsor = candidate.bot?.sponsor ?? null;
+      return { id: candidate.principalId, label: `${personName(candidate)} · ${sponsor ? `sponsored by ${sponsor.principalId === viewer.principalId ? 'you' : sponsor.name}` : 'no sponsor'}` };
+    })]}
+    onPick={(id) => id === viewer.principalId ? onOpenPage(botId === null ? page : botPage, null) : onOpenPage(botPageOf(page), id)} /> : null;
   const nav = <>
-    <NavGroup id="you" title={you}>{group('you')}</NavGroup>
+    {picker}
+    {bot ? <NavGroup id="bot" title={`Bot · ${botName}`}>{BOT_PAGE_IDS.map((candidate) =>
+      item(candidate, BOT_PAGES[candidate]?.(botName).label ?? SETTINGS_PAGE_LABELS[candidate], candidate === botPage, bot.principalId))}</NavGroup>
+      : <NavGroup id="you" title={you}>{group('you')}</NavGroup>}
     <NavGroup id="account" title="Account">{group('account')}</NavGroup>
   </>;
+  // A bot's pages, for someone who manages it; anyone else is told why not.
+  const refusal = viewer === null ? null : whyAccount(viewer.accountRole, 'account.bots');
+  const botView = botId === null ? null
+    : bot ? <BotSettingsPage bot={bot} page={botPage} projects={props.projects} machines={props.machines.map(({ id, label }) => ({ id, label }))} onChanged={managed.reload} />
+    : <PageCanvas>{refusal !== null ? <EmptyState title="You can’t open this bot’s settings" description={`${refusal}: its sponsor, Owners and Admins manage a bot`} />
+      : managed.bots === null ? <EmptyState title="Loading the bot’s settings…" />
+      : <EmptyState title="No such bot is on this account" description="It may have been removed. Pick another under Settings for." />}</PageCanvas>;
   return <FullPage back="Back to work" onBack={onBack} nav={nav}>
-    {'surface' in entry ? <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">{surfaces[entry.surface]}</div>
+    {botView !== null ? <div key={`${botId}:${botPage}`} data-settings-page={botPage} data-settings-for-bot={botId} className="flex min-h-0 flex-1 flex-col">{botView}</div>
+      : 'surface' in entry ? <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">{surfaces[entry.surface]}</div>
       : <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col"><PageCanvas>
         <PageHeader kicker={entry.group === 'you' ? you : 'Account · Settings'} title={SETTINGS_PAGE_LABELS[page]} description={entry.description} actions={<entry.Actions {...props} />} />
         <div className="flex flex-col gap-8"><entry.Page {...props} /></div>

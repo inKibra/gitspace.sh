@@ -1,7 +1,7 @@
 // The full-page frame of Settings: it replaces the app sidebar (there are never two sidebars). Its nav column starts
-// with "← Back to work", then the page groups; the page sits beside it. At half width the nav narrows and long labels
-// truncate (their full text in the tooltip).
-import { Button, type IconComponent } from '@gitspace/ui';
+// with "← Back to work", then, for someone who manages a bot, "Settings for", then the page groups; the page sits beside
+// it. At half width the nav narrows and long labels truncate (their full text in the tooltip).
+import { Button, Select, SelectContent, SelectItem, SelectTrigger, type IconComponent } from '@gitspace/ui';
 import { ArrowLeft } from '@untitledui/icons';
 import type { ReactNode } from 'react';
 import { glyph } from '../glyph.js';
@@ -32,4 +32,16 @@ export function NavItem({ id, label, icon: Icon, href, active, onOpen }: { id: s
     className={`flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] ${active ? 'bg-active font-medium text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground'}`}>
     <span className="shrink-0"><Icon size={15} strokeWidth={1.5} /></span><span className="truncate">{label}</span>
   </a>;
+}
+
+/** "Settings for": whose own pages the nav shows, the viewer's (first) or a bot's they manage, by principal id. Shown
+ * only to someone who manages a bot (Q-B9). */
+export function SettingsFor({ choices, current, onPick }: { choices: readonly { id: string; label: string }[]; current: string; onPick(id: string): void }) {
+  return <div data-settings-for="" className="flex flex-col gap-1">
+    <span className="px-2 text-caption font-semibold uppercase tracking-wide text-muted-foreground">Settings for</span>
+    <Select value={current} onValueChange={onPick}>
+      <SelectTrigger aria-label="Settings for" className="w-full" />
+      <SelectContent>{choices.map((choice, index) => <SelectItem key={choice.id} value={choice.id} index={index}>{choice.label}</SelectItem>)}</SelectContent>
+    </Select>
+  </div>;
 }

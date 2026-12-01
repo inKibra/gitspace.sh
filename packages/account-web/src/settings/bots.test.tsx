@@ -4,17 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PersonView, ProjectRoleView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, type AccountRole } from '@gitspace/protocol/teams';
-import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
-import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
 import { BotsSection } from './bots.js';
 
-const rpc = vi.hoisted(() => ({ roles: vi.fn(), getPerson: vi.fn(), create: vi.fn(), steppedCreate: vi.fn(), stepUpRpcClient: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn(), mcpAccess: vi.fn() }));
+const rpc = vi.hoisted(() => ({ roles: vi.fn(), getPerson: vi.fn(), create: vi.fn(), steppedCreate: vi.fn(), stepUpRpcClient: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: { projectRoles: { list: rpc.roles }, people: { get: rpc.getPerson }, bots: { create: rpc.create } },
   stepUpRpcClient: rpc.stepUpRpcClient,
 }));
 vi.mock('../passkeys.js', () => ({ requestStepUp: rpc.requestStepUp }));
-vi.mock('../mcp-access.js', () => ({ requestMcpAccess: rpc.mcpAccess }));
 
 const stamp = '2026-11-01T00:00:00.000Z';
 const person = (principalId: string, displayName: string, accountRole: AccountRole, extra: Partial<PersonView> = {}): PersonView => ({
@@ -116,60 +113,13 @@ it('creates a bot: suggests its handle, takes only an Owner or Admin as sponsor,
   expect(onChanged).toHaveBeenCalledOnce();
 });
 
-const signIn = (connectionId: string, label: string, kind: McpConnectionView['kind'], extra: Partial<McpConnectionView> = {}): McpConnectionView => ({
-  connectionId, label, kind, clientId: kind === 'client-secret' ? `gsc_${connectionId}` : null, active: true, deviceId: `d-${connectionId}`, scope: { kind: 'project', projectId: 'crumb' },
-  capabilities: ['rpc.read'], expiresAt: Date.parse('2027-01-01T00:00:00Z'), createdAt: stamp, updatedAt: stamp, oauth: null, ...extra,
-});
-const botCeiling = sliceCeiling({ accountRole: 'member', holder: 'Release bot', memberships: [{ projectId: 'crumb', projectName: 'Crumb', role: DEFAULT_PROJECT_ROLES.engineer }] });
-const status = (connections: McpConnectionView[], extra: { token?: string; connectionId?: string } = {}) => ({ revision: 4, endpoint: 'https://crumbco.gitspace.sh/mcp', connections, ceiling: botCeiling, ...extra });
-it('refuses a Member the bot’s sign-ins', async () => {
+it('opens a bot’s own pages for an Owner or Admin, and refuses a Member', async () => {
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="rina" role="member" projects={projects} onChanged={() => {}} />));
-  expect(document.body.querySelector('[data-bot-signins="b-release"]')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Member) can\'t manage bots');
-});
-
-it('lists a bot’s sign-ins and makes a client secret within its roles with a passkey naming the bot, showing the id and secret once', async () => {
-  const connected = signIn('app', 'Claude Code', 'oauth', { oauth: { client: { clientId: 'gsdc_1', name: 'Claude Code', logoUri: null, clientUri: null, host: null, registration: 'dynamic' }, redirectHost: 'localhost:4321' } });
-  rpc.mcpAccess.mockResolvedValueOnce(status([connected]));
+  expect(document.body.querySelector('[data-bot-open="b-release"]')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Member) can\'t manage bots');
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="theo" role="admin" projects={projects} onChanged={() => {}} />));
-  await click(document.body.querySelector<HTMLButtonElement>('[data-bot-signins="b-release"]'));
-  expect(rpc.mcpAccess).toHaveBeenCalledWith({ operation: 'status', bot: 'b-release' });
-  expect(document.body.querySelector('[data-bot-signin="app"]')?.textContent).toBe('Claude CodeConnected app');
-  expect(document.body.textContent).toContain('Connected from localhost:4321 · Crumb');
-  expect(document.body.textContent).toContain('pick Release bot under “Connect as” on GitSpace’s consent page');
-
-  await click(button('New client secret'));
-  expect(document.body.querySelector<HTMLInputElement>('input[placeholder="release-ci"]')?.value).toBe('release-bot-ci');
-  await click(button('Next'));
-  // Only Crumb, where Release bot is an Engineer; never the whole account.
-  expect(document.body.textContent).toContain('Release bot’s account role (Member) can\'t grant the whole account: pick projects. Only projects Release bot is in; in each, the client acts with its project role there.');
-  await click(button('Next'));
-  expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'bot.client-secret', targets: ['b-release', expect.any(String)] });
-  rpc.mcpAccess.mockResolvedValueOnce(status([connected, signIn('ci', 'release-bot-ci', 'client-secret')], { token: 'gscs_shown-once', connectionId: 'ci' }));
-  await click(button('Create with passkey'));
-  expect(rpc.mcpAccess).toHaveBeenLastCalledWith({ operation: 'create', bot: 'b-release', expectedRevision: 4, draft: {
-    label: 'release-bot-ci', scope: { kind: 'project', projectId: 'crumb' }, capabilities: ['rpc.read'], ttlMs: 30 * 86_400_000, inviteId: expect.any(String), stepUp: 'proof-1',
-  } });
-  const shown = document.body.querySelector('[data-flow="client-secret"]')?.textContent ?? '';
-  for (const value of ['Client id', 'gsc_ci', 'Client secret', 'gscs_shown-once', 'https://crumbco.gitspace.sh/oauth/token']) expect(shown).toContain(value);
-});
-
-it('rotates a client secret with a passkey naming the bot and the secret, and revokes a sign-in without one', async () => {
-  const secret = signIn('ci', 'release-bot-ci', 'client-secret');
-  rpc.mcpAccess.mockResolvedValueOnce(status([secret]));
-  await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="theo" role="admin" projects={projects} onChanged={() => {}} />));
-  await click(document.body.querySelector<HTMLButtonElement>('[data-bot-signins="b-release"]'));
-  await click(button('Rotate secret'));
-  expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'bot.client-secret', targets: ['b-release', 'ci'] });
-  rpc.mcpAccess.mockResolvedValueOnce(status([secret], { token: 'gscs_new', connectionId: 'ci' }));
-  await click(button('Rotate with passkey'));
-  expect(rpc.mcpAccess).toHaveBeenLastCalledWith({ operation: 'rotate', bot: 'b-release', expectedRevision: 4, connectionId: 'ci', stepUp: 'proof-1' });
-  expect(document.body.querySelector('[data-flow="rotate-secret"]')?.textContent).toContain('gscs_new');
-  await click(button('Done'));
-  const asked = rpc.requestStepUp.mock.calls.length;
-  await click(button('Revoke'));
-  rpc.mcpAccess.mockResolvedValueOnce(status([]));
-  await click(button('Revoke'));
-  expect(rpc.mcpAccess).toHaveBeenLastCalledWith({ operation: 'disable', bot: 'b-release', expectedRevision: 4, connectionId: 'ci' });
-  expect(rpc.requestStepUp.mock.calls.length).toBe(asked);
-  expect(document.body.textContent).toContain('No sign-ins yet');
+  const open = document.body.querySelector<HTMLAnchorElement>('a[data-bot-open="b-release"]');
+  expect(new URL(open?.href ?? '').search).toBe('?page=profile&bot=b-release');
+  await click(open);
+  expect(window.location.pathname).toBe('/settings');
+  expect(new URLSearchParams(window.location.search).get('bot')).toBe('b-release');
 });

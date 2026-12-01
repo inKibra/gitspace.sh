@@ -28,7 +28,7 @@ import { ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
-import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
+import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, selectInspection, setProductRoute, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
@@ -1203,7 +1203,7 @@ function GitSpaceProduct() {
     skills: <AccountConfiguration view="skills" />,
     secrets: <AccountConfiguration view="secrets" />,
   };
-  return <SettingsPage {...props} page={settingsPage ?? 'profile'} surfaces={surfaces} onOpenPage={(page) => navigateProductUrl(settingsUrl(page))} onBack={leaveSettings} />;
+  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
 }
 
 type DeviceGateState =

@@ -1,7 +1,7 @@
 // Bots on Settings › People & roles (TEAMS-DESIGN §10): each bot with its handle, sponsor and what it is for, and
 // Create bot for Owners and Admins: Name → Sponsor → Projects → Review, confirmed with the viewer's passkey (`bot.create`,
-// naming its handle and sponsor). A bot's account role is Member; its project roles are within the creator's own. Each
-// bot's Sign-ins (`bot-signins.tsx`) are for those who manage it.
+// naming its handle and sponsor). A bot's account role is Member; its project roles are within the creator's own. Open
+// shows a bot's own pages ("Settings for", `bot-settings.tsx`), for those who manage it.
 import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { Fingerprint01, Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -9,8 +9,8 @@ import type { PersonView, ProjectRoleView } from '@gitspace/protocol/rpc-contrac
 import { botHandleRefusal, botRoleRefusal, handleFor, sponsorRefusal } from '@gitspace/protocol/bots';
 import { isProjectAction, procedureStepUp, whyAccount, type AccountRole, type ProjectRole } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
+import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import { BotSignIns } from './bot-signins.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
 import { Act, ChoiceCards, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
@@ -25,7 +25,6 @@ function projectRole(view: ProjectRoleView): ProjectRole {
  * an Owner or Admin takes it over: they become its sponsor and it is unblocked. */
 export function BotsSection({ people, viewerId, role, projects, onChanged }: { people: readonly PersonView[]; viewerId: string; role: AccountRole; projects: readonly InviteProject[]; onChanged(): void }) {
   const [creating, setCreating] = useState(false);
-  const [signIns, setSignIns] = useState<PersonView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const bots = people.filter((entry) => entry.kind === 'bot' && entry.status === 'active');
   const manage = whyAccount(role, 'account.bots');
@@ -49,11 +48,16 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
         title={<span data-bot-row={bot.principalId} className="flex flex-wrap items-center gap-2">{personName(bot)}<Pill tone="violet">Bot</Pill><Pill>{bot.bot?.handle ?? ''}</Pill>{sponsor ? null : <Pill tone="amber">Blocked</Pill>}</span>}
         description={[standing, bot.bot?.description || null].filter((part) => part !== null).join(' · ')}>
         {sponsor ? null : <Act reason={manage} variant="primary" data-bot-take-over={bot.principalId} onClick={() => void takeOver(bot)}>Take it over</Act>}
-        <Act reason={manage} variant="secondary" data-bot-signins={bot.principalId} onClick={() => setSignIns(bot)}>Sign-ins</Act>
+        {manage ? <Act reason={manage} variant="secondary" data-bot-open={bot.principalId}>Open</Act> : <Button variant="secondary" asChild>
+          <a data-bot-open={bot.principalId} href={settingsForUrl('profile', bot.principalId).href} onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            navigateProductUrl(settingsForUrl('profile', bot.principalId));
+          }}>Open</a>
+        </Button>}
       </Row>;
     }) : <Row title="No bots yet" description={manage ? 'An Owner or Admin creates them here.' : 'Create one for an agent or script that works on its own.'} />}</Rows>
     {creating ? <CreateBotFlow viewer={{ principalId: viewerId, accountRole: role }} people={people} projects={projects} onClose={() => setCreating(false)} onCreated={onChanged} /> : null}
-    {signIns ? <BotSignIns bot={signIns} projects={projects} onClose={() => setSignIns(null)} /> : null}
   </Section>;
 }
 

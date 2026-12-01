@@ -1,6 +1,7 @@
-// A bot's sign-ins (TEAMS-DESIGN §10), for the Owners and Admins who manage it: the clients connected as it from the
-// consent page ("Connect as") and its client secrets for headless clients. Creating, widening or rotating a client
-// secret takes the viewer's passkey (`bot.client-secret`, naming the bot); narrowing and revoking don't (Q-B8).
+// A bot's Sign-ins page (TEAMS-DESIGN §10), one of its own pages under "Settings for", for the Owners and Admins who
+// manage it: the clients connected as it from the consent page ("Connect as") and its client secrets for headless
+// clients. Creating, widening or rotating a client secret takes the viewer's passkey (`bot.client-secret`, naming the
+// bot); narrowing and revoking don't (Q-B8).
 import { Button, InputCopy } from '@gitspace/ui';
 import { Fingerprint01, Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -13,7 +14,7 @@ import { glyph } from '../glyph.js';
 import { requestMcpAccess, type McpAccessValue } from '../mcp-access.js';
 import { ApiClientPermissions, McpEditFlow } from '../SettingsPage.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
-import { Act, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows } from './team-kit.js';
+import { Act, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section } from './team-kit.js';
 
 type Mode =
   | { kind: 'list' }
@@ -28,7 +29,7 @@ function reach(scope: DeviceScope | null, projects: readonly InviteProject[]): s
 }
 
 /** The bot's sign-ins, each with Edit access, Rotate secret (client secrets) and Revoke, and New client secret. */
-export function BotSignIns({ bot, projects, onClose }: { bot: PersonView; projects: readonly InviteProject[]; onClose(): void }) {
+export function BotSignIns({ bot, projects }: { bot: PersonView; projects: readonly InviteProject[] }) {
   const name = personName(bot);
   const [view, setView] = useState<McpAccessValue | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -41,40 +42,38 @@ export function BotSignIns({ bot, projects, onClose }: { bot: PersonView; projec
   }, [bot.principalId]);
   const blocked = bot.bot?.sponsor === null ? botSignInRefusal({ name, sponsor: null }) : null;
   const back = (next: McpAccessValue) => { setView(next); setMode({ kind: 'list' }); };
-  if (view && mode.kind === 'create') return <ClientSecretFlow bot={bot} view={view} projects={projects} onDone={back} onCancel={() => setMode({ kind: 'list' })} />;
-  if (view && mode.kind === 'rotate') return <RotateSecretFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={() => setMode({ kind: 'list' })} />;
-  if (view && mode.kind === 'revoke') return <RevokeSignInFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={() => setMode({ kind: 'list' })} />;
-  if (view && mode.kind === 'edit') {
-    const { connection } = mode;
-    return <McpEditFlow connection={connection} ceiling={view.ceiling ?? null} projects={projects} pending={pending} bot={bot.principalId} onCancel={() => setMode({ kind: 'list' })}
+  const list = () => setMode({ kind: 'list' });
+  return <>
+    <Section title="Sign-ins"
+      description={`To connect an app as ${name}, start its connection from the app, then pick ${name} under “Connect as” on GitSpace’s consent page. A headless client uses a client secret.`}
+      actions={<Act reason={blocked ?? (view ? null : 'Loading its sign-ins')} variant="primary" leadingIcon={glyph(Plus)} onClick={() => setMode({ kind: 'create' })}>New client secret</Act>}>
+      {blocked ? <FlowError>{blocked}</FlowError> : null}
+      {problem ? <FlowError>{problem}</FlowError> : null}
+      {view === null && !problem ? <Hint>Loading its sign-ins…</Hint> : null}
+      {view ? <Rows label="Sign-ins">{view.connections.length ? view.connections.map((connection, index) => <Row key={connection.connectionId} index={index}
+        title={<span data-bot-signin={connection.connectionId} className="flex flex-wrap items-center gap-2">{connection.label}<Pill tone={connection.kind === 'client-secret' ? 'amber' : 'blue'}>{connection.kind === 'client-secret' ? 'Client secret' : connection.kind === 'oauth' ? 'Connected app' : 'Token'}</Pill>{connection.active ? null : <Pill>Not active</Pill>}</span>}
+        description={[
+          connection.kind === 'client-secret' ? `Client id ${connection.clientId ?? ''}` : connection.oauth ? `Connected from ${connection.oauth.redirectHost}` : null,
+          reach(connection.scope, projects),
+          connection.expiresAt === null ? 'Until revoked' : `Expires ${new Date(connection.expiresAt).toLocaleDateString()}`,
+        ].filter((part) => part !== null).join(' · ')}>
+        <Act reason={blocked ?? (connection.active ? null : 'Its grant was revoked or expired')} variant="secondary" onClick={() => setMode({ kind: 'edit', connection })}>Edit access</Act>
+        {connection.kind === 'client-secret' ? <Act reason={blocked ?? (connection.active ? null : 'Its grant was revoked or expired')} variant="secondary" onClick={() => setMode({ kind: 'rotate', connection })}>Rotate secret</Act> : null}
+        <Button variant="secondary" onClick={() => setMode({ kind: 'revoke', connection })}>Revoke</Button>
+      </Row>) : <Row title="No sign-ins yet" description={`Nothing acts as ${name} until an app connects as it or a client secret is made.`} />}</Rows> : null}
+    </Section>
+    {view && mode.kind === 'create' ? <ClientSecretFlow bot={bot} view={view} projects={projects} onDone={back} onCancel={list} /> : null}
+    {view && mode.kind === 'rotate' ? <RotateSecretFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={list} /> : null}
+    {view && mode.kind === 'revoke' ? <RevokeSignInFlow bot={bot} view={view} connection={mode.connection} onDone={back} onCancel={list} /> : null}
+    {view && mode.kind === 'edit' ? <McpEditFlow connection={mode.connection} ceiling={view.ceiling ?? null} projects={projects} pending={pending} bot={bot.principalId} onCancel={list}
       onSave={(draft, stepUp) => {
+        const { connection } = mode;
         setPending(true);
         void stepUp.then((proof) => requestMcpAccess({ operation: 'regrant', bot: bot.principalId, expectedRevision: view.revision, connectionId: connection.connectionId, draft: { ...draft, stepUp: proof } }))
-          .then(back, (cause: unknown) => { setProblem(cause instanceof Error ? cause.message : 'GitSpace could not change its access'); setMode({ kind: 'list' }); })
+          .then(back, (cause: unknown) => { setProblem(cause instanceof Error ? cause.message : 'GitSpace could not change its access'); list(); })
           .finally(() => setPending(false));
-      }} />;
-  }
-  return <FlowDialog id="bot-signins" wide title={`${name}’s sign-ins`} onClose={onClose}
-    description={`To connect an app as ${name}, start its connection from the app, then pick ${name} under “Connect as” on GitSpace’s consent page. A headless client uses a client secret.`}
-    footer={<>
-      <Button variant="secondary" onClick={onClose}>Close</Button>
-      <Act reason={blocked ?? (view ? null : 'Loading its sign-ins')} variant="primary" leadingIcon={glyph(Plus)} onClick={() => setMode({ kind: 'create' })}>New client secret</Act>
-    </>}>
-    {blocked ? <FlowError>{blocked}</FlowError> : null}
-    {problem ? <FlowError>{problem}</FlowError> : null}
-    {view === null && !problem ? <Hint>Loading its sign-ins…</Hint> : null}
-    {view ? <Rows label="Sign-ins">{view.connections.length ? view.connections.map((connection, index) => <Row key={connection.connectionId} index={index}
-      title={<span data-bot-signin={connection.connectionId} className="flex flex-wrap items-center gap-2">{connection.label}<Pill tone={connection.kind === 'client-secret' ? 'amber' : 'blue'}>{connection.kind === 'client-secret' ? 'Client secret' : connection.kind === 'oauth' ? 'Connected app' : 'Token'}</Pill>{connection.active ? null : <Pill>Not active</Pill>}</span>}
-      description={[
-        connection.kind === 'client-secret' ? `Client id ${connection.clientId ?? ''}` : connection.oauth ? `Connected from ${connection.oauth.redirectHost}` : null,
-        reach(connection.scope, projects),
-        connection.expiresAt === null ? 'Until revoked' : `Expires ${new Date(connection.expiresAt).toLocaleDateString()}`,
-      ].filter((part) => part !== null).join(' · ')}>
-      <Act reason={blocked ?? (connection.active ? null : 'Its grant was revoked or expired')} variant="secondary" onClick={() => setMode({ kind: 'edit', connection })}>Edit access</Act>
-      {connection.kind === 'client-secret' ? <Act reason={blocked ?? (connection.active ? null : 'Its grant was revoked or expired')} variant="secondary" onClick={() => setMode({ kind: 'rotate', connection })}>Rotate secret</Act> : null}
-      <Button variant="secondary" onClick={() => setMode({ kind: 'revoke', connection })}>Revoke</Button>
-    </Row>) : <Row title="No sign-ins yet" description={`Nothing acts as ${name} until an app connects as it or a client secret is made.`} />}</Rows> : null}
-  </FlowDialog>;
+      }} /> : null}
+  </>;
 }
 
 const SECRET_STEPS = ['Name', 'Access', 'Confirm'] as const;

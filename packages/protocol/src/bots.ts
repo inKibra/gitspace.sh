@@ -132,6 +132,9 @@ export function botDeviceRefusal(device: 'browser' | 'client' | 'machine'): stri
   return device === 'client' ? null : 'A bot acts only over MCP: it has no passkey, so no browser, and no machine signs in as it';
 }
 
+/** Why a bot can't sign in to a provider subscription (Q-P9): a subscription is a person's, signed in as a human. */
+export const BOT_SUBSCRIPTION_REFUSAL = 'A bot can’t use a subscription: give it its own API key';
+
 /** A change to a bot's client secret. */
 export type ClientSecretChange = 'create' | 'widen' | 'rotate' | 'narrow' | 'revoke';
 /** Creating, widening or rotating a client secret takes the Admin's passkey; narrowing and revoking don't (Q-B8). */

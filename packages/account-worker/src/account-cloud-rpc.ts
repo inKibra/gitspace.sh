@@ -1,6 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
-import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
+import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
 import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import {
@@ -47,7 +47,8 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { PROCEDURE_POLICY, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
@@ -105,7 +106,7 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
  * `stepUp`: the request's passkey step-up (`x-gitspace-step-up`), spent by the one team change it names.
  * `confirmation`: the step-up `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call, and the client it came
  * through, for the audit rows its handler writes. */
-function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null) {
+function accountRouter(env: Env, userId: string, deviceId: string, principalId: string, accountRole: AccountRole, bot: boolean, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -505,7 +506,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } } }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
-    personal: { providers: personalProviderCloudProcedures(env, userId, principalId) },
+    personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation),
     ...needsYouCloudProcedures(env, userId, viewer),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
@@ -518,8 +519,28 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
   });
 }
 
-/** Who signed a batch, as `authorizeRequest` admitted it. */
-interface Caller { device: VerifiedDevice; principalId: string; accountRole: AccountRole }
+/** Who a batch runs as: the principal `authorizeRequest` admitted, or the bot a manager acts for (`actingCaller`).
+ * `bot`: that principal is a bot. `via`: "Theo for Release bot" when a manager acts for a bot, for its audit rows. */
+interface Caller { device: VerifiedDevice; principalId: string; accountRole: AccountRole; bot: boolean; via: string | null }
+
+/** The caller a batch signed by `admitted` runs as. With `actFor` (`?as=<bot>`, "Settings for"), every call must be one
+ * of `BOT_MANAGED_PROCEDURES` and the signer must manage that active bot (`whyManageBot`): the batch then runs as the
+ * bot, with account role Member. */
+function actingCaller(view: Pick<DeviceVerifier, 'registry'>, admitted: { device: VerifiedDevice; principalId: string; accountRole: AccountRole }, actFor: string | null, paths: readonly string[]): DeviceVerdict<Caller> {
+  const principals = view.registry?.principals ?? [];
+  const signer = principals.find((principal) => principal.principalId === admitted.principalId);
+  const caller: Caller = { ...admitted, bot: signer?.kind === 'bot', via: null };
+  if (actFor === null) return { status: 'ok', value: caller };
+  const refused = paths.find((path) => !isBotManagedProcedure(path));
+  if (refused !== undefined) return { status: 'error', error: { code: 'BOT_PROCEDURE_REFUSED', message: `${refused} is never done for a bot: only its own settings are` }, miss: false };
+  const bot = principals.find((principal) => principal.principalId === actFor && principal.kind === 'bot' && (principal.status ?? 'active') === 'active');
+  if (!bot) return { status: 'error', error: { code: 'PRINCIPAL_NOT_FOUND', message: 'No such bot is on this account' }, miss: true };
+  const name = bot.displayName ?? bot.principalId;
+  const sponsor = bot.sponsor ? principals.find((principal) => principal.principalId === bot.sponsor) : undefined;
+  const why = whyManageBot({ accountRole: admitted.accountRole }, { name, sponsor: sponsor ? { principalId: sponsor.principalId, name: sponsor.displayName ?? sponsor.principalId } : null });
+  if (why !== null) return { status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why }, miss: false };
+  return { status: 'ok', value: { device: admitted.device, principalId: bot.principalId, accountRole: 'member', bot: true, via: `${signer?.displayName ?? admitted.principalId} for ${name}` } };
+}
 interface Refusal { code: string; message: string }
 
 const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROCEDURE_POLICY;
@@ -609,7 +630,7 @@ async function answerInCloud(env: Env, userId: string, request: Request, items: 
   const client = device.kind === 'client';
   const confirmation = confirmedWith === null ? null : { confirmedWith, via: client ? device.label : null, viaDevice: client ? device.deviceId : null };
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, device.deviceId, caller.principalId, caller.accountRole, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, device.deviceId, caller.principalId, caller.accountRole, caller.bot, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
@@ -657,7 +678,7 @@ export async function answerConfirmedCall(env: Env, userId: string, call: Confir
       return procedure !== undefined && device.capabilities.includes(requiredCapability(item.path, procedure._def.kind));
     });
     if (!capable || (accountScope && device.scope.kind !== 'user')) return { status: 'error', error: { code: 'RPC_FORBIDDEN', message: 'The client that asked for this change no longer has the permission for it' }, miss: false };
-    return { status: 'ok', value: { device, ...acting } };
+    return actingCaller(view, { device, ...acting }, null, []);
   });
   if (admitted.status === 'error') return transportError(admitted.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 403, admitted.error.code, admitted.error.message);
   const refused = await procedurePolicyRefusal(env, userId, items, admitted.value);
@@ -712,7 +733,11 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   // A joined person's invitation projects that redeeming did not apply (the Worker stopped between the vault and the
   // project index) are applied before their first call is judged against their projects.
   if (authorized.value.joinPending) await applyTeamJoins(env, userId, { principalId: authorized.value.principalId });
-  const refused = await procedurePolicyRefusal(env, userId, items, authorized.value);
+  // "Settings for" a bot (`?as=`) runs the batch as the bot; any other batch as its signer.
+  const acting = await withDeviceAuthority(env, (view) => actingCaller(view, authorized.value, url.searchParams.get(BOT_ACT_PARAM), procedures));
+  if (acting.status === 'error') return reject(acting.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 403, acting.error.code, acting.error.message);
+  const caller = acting.value;
+  const refused = await procedurePolicyRefusal(env, userId, items, caller);
   if (refused) return reject(403, refused.code, refused.message);
   // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
   // proof names one change. Any other device's call waits for its person as a pending confirmation.
@@ -723,11 +748,11 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   let confirmedWith: string | null = null;
   if (stepped) {
     if (items.length > 1) return reject(400, 'STEP_UP_SEPARATE_BATCH', `${stepped.item.path} is confirmed with a passkey, so it is sent in a batch of its own`);
-    if (authorized.value.device.kind !== 'browser') {
-      return { kind: 'response', response: await pendingConfirmation(env, userId, { body, contentType: request.headers.get('content-type') ?? '', item: stepped.item, stepUp: stepped.stepUp }, authorized.value), procedures };
+    if (caller.device.kind !== 'browser') {
+      return { kind: 'response', response: await pendingConfirmation(env, userId, { body, contentType: request.headers.get('content-type') ?? '', item: stepped.item, stepUp: stepped.stepUp }, caller), procedures };
     }
     const proof = request.headers.get(STEP_UP_HEADER);
-    const spent = await accountObject(env.CREDENTIALS, userId).consumeStepUp({ deviceId: authorized.value.device.deviceId, action: stepped.stepUp.action, proof });
+    const spent = await accountObject(env.CREDENTIALS, userId).consumeStepUp({ deviceId: caller.device.deviceId, action: stepped.stepUp.action, proof });
     // An old page sends no proof and cannot ask for one: only a reload loads the page that asks.
     if (spent.status === 'error') return reject(403, spent.error.code, proof === null ? `${spent.error.message}. If GitSpace did not ask you to confirm, reload the page to load the version that does.` : spent.error.message);
     confirmedWith = stepUpConfirmation(spent.value);
@@ -735,10 +760,10 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   /** Answers the admitted batch, on `machine` or in the cloud, its audit rows written ahead (`audit-batch.ts`). */
   const answer = async (machine: FleetMachineDefinition | null): Promise<AccountRpcRoute> => {
     if (!machine) {
-      const response = await answerInCloud(env, userId, request, items, authorized.value, confirmedWith);
+      const response = await answerInCloud(env, userId, request, items, caller, confirmedWith);
       return response ? { kind: 'response', response, procedures, target: 'cloud' } : reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
     }
-    const audit = await openBatchAudit(env, userId, items, authorized.value, null);
+    const audit = await openBatchAudit(env, userId, items, caller, null);
     if (!audit) return reject(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
     return { kind: 'machine', procedures, machine, settle: (response) => audit.settle(response) };
   };
@@ -775,7 +800,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     return answer(machine);
   }
   // A browser decides as the person; any other device only when granted `operator.decide`.
-  if (items.some(item => requiresOperatorDecision(item.path, item.input)) && !deviceHasCapability(authorized.value.device, 'operator.decide')) {
+  if (items.some(item => requiresOperatorDecision(item.path, item.input)) && !deviceHasCapability(caller.device, 'operator.decide')) {
     return reject(403, 'RPC_FORBIDDEN', 'Deciding as the person requires the operator.decide permission');
   }
   return answer(null);

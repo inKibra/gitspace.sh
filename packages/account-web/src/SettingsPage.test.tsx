@@ -9,7 +9,7 @@ import { deploymentStatusFixture } from './App.js';
 import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './settings/pages.js';
 
-vi.mock('./rpc-client.js', () => ({ rpcClient: {} }));
+vi.mock('./rpc-client.js', () => ({ rpcClient: { people: { list: async () => ({ status: 'ok', value: [] }) } } }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'owner' };
@@ -34,7 +34,7 @@ describe('Settings as a full page', () => {
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
   const surfaces: SettingsFrameProps['surfaces'] = { inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
-  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <SettingsPage {...props} page={page} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} />;
+  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <SettingsPage {...props} page={page} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} />;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 
   it('lists your pages, then the account’s, beside the page the address names', () => {
@@ -79,7 +79,7 @@ describe('Settings as a full page', () => {
     const root = createRoot(container);
     await act(async () => root.render(frame('domains', { onOpenPage, onBack })));
     await act(async () => { container.querySelector<HTMLElement>('[data-settings-nav="machines"]')?.click(); });
-    expect(onOpenPage).toHaveBeenCalledWith('machines');
+    expect(onOpenPage).toHaveBeenCalledWith('machines', null);
     await act(async () => { container.querySelector<HTMLElement>('[data-back]')?.click(); });
     expect(onBack).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());

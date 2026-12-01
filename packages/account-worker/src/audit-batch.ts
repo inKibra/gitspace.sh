@@ -54,11 +54,13 @@ async function answerStatuses(response: Response): Promise<readonly string[]> {
   }
 }
 
-/** Who signed the batch, as the device authority admitted it. */
+/** Who signed the batch, as the device authority admitted it. `via`: set when a manager acts for a bot ("Theo for
+ * Release bot"); the row's `via` then, with the manager's device. */
 export interface AuditedCaller {
   device: Pick<VerifiedDevice, 'deviceId' | 'kind' | 'label'>;
   principalId: string;
   accountRole: AccountRole;
+  via?: string | null;
 }
 /** The step-up that confirmed a call (`stepUpConfirmation`), and the client it came through, as a handler writes them
  * into its own audit row. */
@@ -85,7 +87,7 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
   const located = new Map(await Promise.all(unplaced.map(async (id) => [id, await index.locateWorkspace(id, viewer) ?? id] as const)));
   const at = Date.now();
   const batch = crypto.randomUUID();
-  const via = caller.device.kind === 'client' ? { via: caller.device.label, viaDevice: caller.device.deviceId } : {};
+  const via = caller.via ? { via: caller.via, viaDevice: caller.device.deviceId } : caller.device.kind === 'client' ? { via: caller.device.label, viaDevice: caller.device.deviceId } : {};
   const rows = recorded.map((call) => {
     const workspaceId = call.workspaces[0] ?? null;
     const projectId = call.projects[0] ?? (workspaceId === null ? null : located.get(workspaceId) ?? workspaceId);

@@ -1,4 +1,5 @@
 import type { ProviderAccount, ProviderLoginEvent, ProviderUsage, ProviderUsageLimit, ProviderUsageReport, ProviderView } from '@gitspace/protocol';
+import { BOT_SUBSCRIPTION_REFUSAL } from '@gitspace/protocol/bots';
 import {
   Badge,
   Button,
@@ -62,8 +63,9 @@ export interface ProvidersSectionProps {
   /** What the profile's Services (ghosts, decisions) spent, shown under the providers. */
   serviceUsage?: ServiceUsageProps;
   login: ProviderLoginProps;
-  /** Whose accounts these are: an inference profile's (the default), or the viewer's own (`personal.providers.*`). */
-  owner?: 'profile' | 'you';
+  /** Whose accounts these are: an inference profile's (the default), the viewer's own (`personal.providers.*`), or a bot's
+   * they manage, which takes API keys only. */
+  owner?: 'profile' | 'you' | 'bot';
 }
 type UsageFailure = ProviderUsage['errors'][number];
 
@@ -86,7 +88,16 @@ const OWNER_COPY = {
     counted: 'on',
     add: 'Sign in with a subscription, or add an API key. A profile pays with your own accounts only while you hold a workspace or start its turn.',
   },
-} as const satisfies Readonly<Record<'profile' | 'you', { loading: string; empty: string; vault: string; note: string; active: string; counted: string; add: string }>>;
+  bot: {
+    loading: 'Loading its providers…',
+    empty: 'No providers to connect',
+    vault: 'Encrypted in the cloud credential vault as the bot’s own.',
+    note: 'The bot’s credentials are encrypted in the cloud credential vault, apart from every profile’s. Its sponsor, Owners and Admins manage them. A profile that allows their kind pays with them while the bot holds a workspace or starts its turn.',
+    active: 'On',
+    counted: 'on',
+    add: `${BOT_SUBSCRIPTION_REFUSAL}. A profile pays with the bot’s own accounts only while it holds a workspace or starts its turn.`,
+  },
+} as const satisfies Readonly<Record<'profile' | 'you' | 'bot', { loading: string; empty: string; vault: string; note: string; active: string; counted: string; add: string }>>;
 
 const COMPACT_NUMBER = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const UNIT_SUFFIX: Readonly<Record<string, string>> = { tokens: ' tokens', requests: ' requests', minutes: ' min', bytes: ' bytes' };
@@ -364,13 +375,15 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
     } else if (provider.id === provider.credentialProvider) {
       group.provider = provider;
     }
-    if (provider.supportsOAuth) group.signInMethods.push(provider);
+    // A bot signs in to no subscription: it takes API keys only.
+    if (provider.supportsOAuth && owner !== 'bot') group.signInMethods.push(provider);
   }
   // Codex device authorization completes in the cloud without a loopback callback.
   const codex = groups.get('openai-codex');
   const codexDevice = codex?.signInMethods.find((method) => method.id === 'openai-codex-device' && method.available);
   if (codex && codexDevice) codex.signInMethods = [codexDevice];
-  const visible = [...groups.values()].filter(({ provider, signInMethods }) => provider.loginable || signInMethods.length || provider.hasAuth || provider.available);
+  // A bot's list leaves out the providers it could only sign in to.
+  const visible = [...groups.values()].filter(({ provider, signInMethods }) => owner === 'bot' ? provider.hasAuth || provider.supportsApiKey : provider.loginable || signInMethods.length || provider.hasAuth || provider.available);
   const connected = visible.filter(({ provider }) => provider.hasAuth);
   // Providers you can sign in to before key-only ones.
   const others = visible.filter(({ provider }) => !provider.hasAuth)

@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext, ProviderView } from '@gitspace/protocol';
 import { personalCredentialsId, personalCredentialsOwner } from '@gitspace/protocol/inference';
+import { BOT_SUBSCRIPTION_REFUSAL } from '@gitspace/protocol/bots';
 import {
   listProvidersContract, setProviderApiKeyContract, logoutProviderContract,
   disableProviderAccountContract, enableProviderAccountContract, removeProviderAccountContract,
@@ -102,8 +103,8 @@ export function providerCloudProcedures(env: Env, userId: string) {
 
 /** The caller's own provider accounts, under `personal:<principalId>`: the profile procedures' vault methods, with the
  * credential store fixed to the caller's. A profile pays with them, of the kinds its `providers.personal` names, while
- * the caller holds the workspace or starts its turn (TEAMS-DESIGN §7). */
-export function personalProviderCloudProcedures(env: Env, userId: string, principalId: string) {
+ * the caller holds the workspace or starts its turn (TEAMS-DESIGN §7). A bot (`bot`) signs in to no subscription. */
+export function personalProviderCloudProcedures(env: Env, userId: string, principalId: string, bot: boolean) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   const profileId = personalCredentialsId(principalId);
@@ -140,6 +141,7 @@ export function personalProviderCloudProcedures(env: Env, userId: string, princi
     catch (error) { return err(errors.OperationFailed({ operation: 'remove your provider account', message: message(error) })); }
   });
   const start = server.implement(startPersonalProviderLoginContract).handler(async ({ input, errors }) => {
+    if (bot) return err(errors.OperationFailed({ operation: 'start your provider login', message: BOT_SUBSCRIPTION_REFUSAL }));
     try { return ok(await vault.cloudLoginStart({ profileId, providerId: input.providerId })); }
     catch (error) { return err(errors.OperationFailed({ operation: 'start your provider login', message: message(error) })); }
   });

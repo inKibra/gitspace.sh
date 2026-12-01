@@ -61,6 +61,8 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
 };
 /** The Settings page the URL shows. */
 export const SETTINGS_PAGE_PARAM = 'page';
+/** The bot whose own pages Settings shows ("Settings for"); absent, the viewer's own. */
+export const SETTINGS_BOT_PARAM = 'bot';
 /** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
  * `tab`. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub: `github` and `message`, its callbacks' outcome.
  * Git identity: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. */
@@ -129,7 +131,7 @@ export function setProductRoute(url: URL, route: ProductRoute): URL {
   url.searchParams.delete('view');
   url.searchParams.delete('gallery');
   if (route !== 'settings') {
-    for (const name of [SETTINGS_PAGE_PARAM, 'section', 'mode', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
+    for (const name of [SETTINGS_PAGE_PARAM, SETTINGS_BOT_PARAM, 'section', 'mode', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
   }
   if (route !== 'automations') { url.searchParams.delete(AUTOMATIONS_PROJECT_PARAM); url.searchParams.delete(AUTOMATIONS_RUN_PARAM); }
   if (route !== 'people') url.searchParams.delete(PEOPLE_PERSON_PARAM);
@@ -154,6 +156,14 @@ export function settingsUrl(page: SettingsPageId, url: URL = new URL(window.loca
   return url;
 }
 
+/** `page` in Settings for the bot `bot` ("Settings for"), or for the viewer (null), from the address `url` shows. */
+export function settingsForUrl(page: SettingsPageId, bot: string | null, url: URL = new URL(window.location.href)): URL {
+  const next = settingsUrl(page, url);
+  if (bot === null) next.searchParams.delete(SETTINGS_BOT_PARAM);
+  else next.searchParams.set(SETTINGS_BOT_PARAM, bot);
+  return next;
+}
+
 /** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`);
  * null when `url` is not Settings or already has that form. */
 export function canonicalSettingsUrl(url: URL): URL | null {
@@ -176,7 +186,7 @@ export function projectSettingsFromLocation(location: Pick<Location, 'pathname' 
 /** `page` of `projectId`'s settings, from the address `url` shows. */
 export function projectSettingsUrl(projectId: string, page: ProjectSettingsPageId, url: URL = new URL(window.location.href)): URL {
   setProductRoute(url, 'settings');
-  for (const name of ['section', ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
+  for (const name of ['section', SETTINGS_BOT_PARAM, ...SETTINGS_PAGE_STATE]) url.searchParams.delete(name);
   url.searchParams.set('project', projectId);
   url.searchParams.set(SETTINGS_PAGE_PARAM, page);
   return url;
