@@ -698,6 +698,10 @@ export const PROCEDURE_POLICY = {
   'people.connections': personal,
   'people.revoke': personal,
   'people.notices': personal,
+  // Owners and Admins create bots and manage every bot (`whyManageBot`, Q-B9).
+  'bots.create': { account: 'account.bots' },
+  'bots.update': { account: 'account.bots' },
+  'bots.reassign': { account: 'account.bots' },
   // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
   'needsYou.list': personal,
   'needsYou.clear': personal,
@@ -817,6 +821,7 @@ export const PROCEDURE_STEP_UP = {
   'project.delete': 'project.delete',
   'secrets.rule.set': 'secret.rule.set',
   'secrets.asks.rule.set': 'secret.rule.set',
+  'bots.create': 'bot.create',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -834,16 +839,24 @@ const StepUpSecretRuleInput = z.object({
   change: z.object({ kind: z.literal('rule') }).or(z.object({ kind: z.literal('shellForbidden'), forbidden: z.boolean() })),
 });
 const StepUpAskRuleInput = z.object({ projectId: z.string().min(1), name: z.string().min(1) });
+const StepUpBotInput = z.object({ handle: z.string().min(1), sponsorId: z.string().min(1) });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
 
 /** The step-up `path` needs for `input`, or null when it needs none. Targets: the project id (and, for a base branch,
  * the new branch); for a secret's rule `team` and its name, or `project`, the project id and its name; for the rule of
- * a project's ask `ask`, the project id and its name, so no proof for a project secret of the same name confirms it.
- * Input the procedure would refuse names no target, so no proof matches it. */
+ * a project's ask `ask`, the project id and its name, so no proof for a project secret of the same name confirms it;
+ * for a new bot its handle and its sponsor's principal id. Input the procedure would refuse names no target, so no
+ * proof matches it. */
 export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
   const refused: ProcedureStepUp = { action: { purpose, targets: [] }, projectId: null, change: () => path };
+  if (path === 'bots.create') {
+    const parsed = StepUpBotInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { handle, sponsorId } = parsed.data;
+    return { action: { purpose, targets: [handle, sponsorId] }, projectId: null, change: () => `Create the bot ${handle}` };
+  }
   if (path === 'secrets.asks.rule.set') {
     const parsed = StepUpAskRuleInput.safeParse(input);
     if (!parsed.success) return refused;

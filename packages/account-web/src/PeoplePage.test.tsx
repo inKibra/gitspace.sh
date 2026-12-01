@@ -27,7 +27,7 @@ afterEach(async () => {
 
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 const person = (principalId: string, displayName: string, accountRole: PersonView['accountRole']): PersonView => ({
-  principalId, displayName, email: `${displayName.toLowerCase()}@studio.crumbco.example`, accountRole, status: 'active', createdAt: '2026-11-01T00:00:00Z', passkeys: 1, lastPasskeyUse: '2026-11-30T10:00:00Z',
+  principalId, kind: 'person', displayName, email: `${displayName.toLowerCase()}@studio.crumbco.example`, accountRole, status: 'active', createdAt: '2026-11-01T00:00:00Z', passkeys: 1, lastPasskeyUse: '2026-11-30T10:00:00Z', bot: null,
 });
 const owner = person('p-owner', 'Odile', 'owner');
 const admin = person('p-admin', 'Ada', 'admin');
@@ -49,6 +49,14 @@ it('opens only the viewer\'s own page for a Member, and says when presence is li
   expect(container.textContent).toContain('2 of 3 online: Ada, Lin');
   await act(() => card(member.principalId).click());
   expect(onOpen).toHaveBeenCalledWith(member.principalId);
+});
+
+it('lists bots apart from people, with their handle and sponsor, never counting them online', async () => {
+  const bot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, lastPasskeyUse: null, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: admin.principalId, name: 'Ada' } } };
+  await act(() => root.render(<PeoplePage viewer={{ principalId: admin.principalId, accountRole: 'admin' }} people={[owner, admin, bot]} place={place} error={null} now={NOW} onOpen={() => {}} onConfigure={() => {}} presence={[seen(admin.principalId)]} />));
+  expect(container.querySelector('[data-people-card="b-release"]')).toBeNull();
+  expect(container.querySelector('[data-bot-card="b-release"]')?.textContent).toBe('RBRelease botrelease-botBotSponsored by youCuts releases');
+  expect(container.textContent).toContain('1 of 2 online: Ada');
 });
 
 const connections: PersonConnections = {

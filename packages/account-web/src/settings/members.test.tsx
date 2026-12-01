@@ -16,7 +16,7 @@ function member(principalId: string, displayName: string, accountRole: ProjectMe
   return { principalId, displayName, accountRole, roleId, role: roles.find((role) => role.roleId === roleId)!.name, joinedVia, addedBy: null, addedAt: joinedVia === 'owner' ? null : stamp };
 }
 function person(principalId: string, displayName: string, accountRole: PersonView['accountRole']): PersonView {
-  return { principalId, displayName, email: `${principalId}@example.test`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null };
+  return { principalId, kind: 'person', displayName, email: `${principalId}@example.test`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null };
 }
 const members: ProjectMember[] = [
   member('p-owner', 'Orla Owner', 'owner', 'lead', 'owner'),

@@ -504,7 +504,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, shipPlan, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId) },
-    ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }),
+    ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation),
     ...needsYouCloudProcedures(env, userId, viewer),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),

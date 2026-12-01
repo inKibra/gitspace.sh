@@ -1,8 +1,8 @@
-// Settings › People & roles: the account's people with their account role, passkeys and last passkey use; the email
-// domains invitations may go to and the open invitations; and the role editor (fixed account roles; Lead fixed, the
-// other project roles editable, custom roles added). Every role sees the page; Owners and Admins invite and change
-// people and domains, Owners change and invite Owners, and a Member reads, each refused action saying which role
-// refuses it.
+// Settings › People & roles: the account's people with their account role, passkeys and last passkey use, and its
+// bots (`bots.tsx`); the email domains invitations may go to and the open invitations; and the role editor (fixed
+// account roles; Lead fixed, the other project roles editable, custom roles added). Every role sees the page; Owners
+// and Admins invite and change people and domains and create bots, Owners change and invite Owners, and a Member
+// reads, each refused action saying which role refuses it.
 import { Badge, Button, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
 import { Check, Mail01, Plus, RefreshCw01, Trash01, UserPlus01, XClose } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -17,6 +17,7 @@ import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from '../SettingsPage.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AllowDomainDialog, DeleteRoleDialog, InviteActionDialog, InviteFlow, NewRoleFlow, RemoveDomainDialog, RemovePersonFlow, RoleChangeDialog, personName, type InviteProject } from './team-flows.js';
+import { BotsSection } from './bots.js';
 import { Act, FlowError, Note, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 const TABS = ['people', 'invites', 'roles'] as const;
@@ -70,15 +71,19 @@ export function PeopleAndRoles({ viewerId, role, projects, view }: { viewerId: s
     window.addEventListener(INVITES_CHANGED_EVENT, reload);
     return () => window.removeEventListener(INVITES_CHANGED_EVENT, reload);
   }, []);
-  const count: Partial<Record<Tab, number>> = { people: state?.people.length, invites: state?.invites?.filter((invite) => invite.status === 'pending' || invite.status === 'expired').length };
+  const persons = state?.people.filter((person) => person.kind === 'person') ?? [];
+  const count: Partial<Record<Tab, number>> = { people: state ? persons.length : undefined, invites: state?.invites?.filter((invite) => invite.status === 'pending' || invite.status === 'expired').length };
   return <>
     <TabsSubtle selectedIndex={TABS.indexOf(tab)} idPrefix="team-tab" onSelect={(next) => setTab(TABS[next] ?? 'people')}>
       {TABS.map((entry, position) => <TabsSubtleItem key={entry} index={position} label={count[entry] === undefined ? TAB_LABEL[entry] : `${TAB_LABEL[entry]} · ${count[entry]}`} />)}
     </TabsSubtle>
     {error ? <FlowError>{error}</FlowError> : state === null ? <Note>Loading people…</Note> : <>
-      {tab === 'people' ? <PeopleTab people={state.people} viewerId={viewerId} role={role} onChanged={reload} /> : null}
+      {tab === 'people' ? <div className="flex flex-col gap-8">
+        <PeopleTab people={persons} viewerId={viewerId} role={role} onChanged={reload} />
+        <BotsSection people={state.people} viewerId={viewerId} role={role} projects={projects} onChanged={reload} />
+      </div> : null}
       {tab === 'invites' ? <InvitesTab domains={state.domains} invites={state.invites} roles={state.roles} projects={projects} view={view} role={role} onChanged={reload} /> : null}
-      {tab === 'roles' ? <RolesTab people={state.people} roles={state.roles} role={role} onChanged={reload} /> : null}
+      {tab === 'roles' ? <RolesTab people={persons} roles={state.roles} role={role} onChanged={reload} /> : null}
     </>}
   </>;
 }

@@ -1,7 +1,8 @@
-// People: everyone on the account and whether they're online now, and one person's page with everything they've
-// connected (devices, passkeys, MCP clients, plugin sign-ins), each with Revoke. Presence follows TEAMS-DESIGN question
-// 22: someone is online while a tab of theirs is open; the caller sees since when and which workspace for themself and
-// people they share a project with, and only online or offline for anyone else. A Member opens only their own page.
+// People: everyone on the account and whether they're online now, its bots with their sponsors, and one person's page
+// with everything they've connected (devices, passkeys, MCP clients, plugin sign-ins), each with Revoke. Presence
+// follows TEAMS-DESIGN question 22: someone is online while a tab of theirs is open; the caller sees since when and
+// which workspace for themself and people they share a project with, and only online or offline for anyone else. A
+// Member opens only their own page.
 import { Button, Card, CardDescription, CardHeader, CardTitle } from '@gitspace/ui';
 import { Bell01, Key01, Link03, Monitor01, Settings01, Terminal, Users01 } from '@untitledui/icons';
 import type { ReactElement, ReactNode } from 'react';
@@ -56,10 +57,11 @@ export interface PeoplePageProps {
   onConfigure(): void;
 }
 
-/** The account's people, online first, each with their presence, account role and passkeys. */
+/** The account's people, online first, each with their presence, account role and passkeys; then its bots. */
 export function PeoplePage({ viewer, people, presence, place, error, now, onOpen, onConfigure }: PeoplePageProps): ReactElement {
   const byId = new Map(presence.map((entry) => [entry.principalId, entry]));
-  const shown = (people ?? []).filter((person) => person.status === 'active');
+  const shown = (people ?? []).filter((person) => person.kind === 'person' && person.status === 'active');
+  const bots = (people ?? []).filter((person) => person.kind === 'bot' && person.status === 'active');
   const online = shown.filter((person) => byId.get(person.principalId)?.online);
   const ordered = [...online, ...shown.filter((person) => !byId.get(person.principalId)?.online)];
   const invited = (people ?? []).filter((person) => person.status === 'invited').length;
@@ -93,6 +95,21 @@ export function PeoplePage({ viewer, people, presence, place, error, now, onOpen
               : <div key={person.principalId} data-people-card={person.principalId} title="Only Owners and Admins open someone else’s page" className={frame}>{body}</div>;
           })}
         </div>}
+      {bots.length ? <section aria-label="Bots" className="flex flex-col gap-3 pt-8">
+        <h2 className="text-subtitle font-semibold text-foreground">Bots</h2>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-3">
+          {bots.map((bot) => <div key={bot.principalId} data-bot-card={bot.principalId} className="flex min-w-0 flex-col gap-2 rounded-2xl p-3.5 shadow-[inset_0_0_0_1px_var(--border)]">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Initials name={personName(bot)} online={false} />
+              <span className="flex min-w-0 flex-col"><span className="truncate text-body font-semibold text-foreground">{personName(bot)}</span>
+                <span className="truncate text-caption text-muted-foreground">{bot.bot?.handle}</span></span>
+              <span className="ml-auto shrink-0"><Pill tone="violet">Bot</Pill></span>
+            </span>
+            <span className="text-caption text-foreground">{bot.bot?.sponsor ? `Sponsored by ${bot.bot.sponsor.principalId === viewer.principalId ? 'you' : bot.bot.sponsor.name}` : 'No sponsor'}</span>
+            {bot.bot?.description ? <span className="text-caption text-muted-foreground">{bot.bot.description}</span> : null}
+          </div>)}
+        </div>
+      </section> : null}
     </>}
   </PageCanvas>;
 }
@@ -127,6 +144,7 @@ export function noticeTitle(notice: PrincipalNotice): string {
     case 'handle.assigned': return `${notice.actor} gave you the handle of ${notice.workspace.name}`;
     case 'handle.released': return `${notice.actor} let go of your handle of ${notice.workspace.name}`;
     case 'note.dismissed': return `Dismissed by ${notice.actor}: your note in ${notice.workspace.name}, “${notice.excerpt}”`;
+    case 'bot.sponsored': return `${notice.actor} made you the sponsor of ${notice.bot.name} (${notice.bot.handle}): your name goes on what it does`;
   }
 }
 
@@ -187,7 +205,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
       {connections === undefined ? error ? null : <Note>Loading what {own ? 'you’ve' : `${name} has`} connected…</Note> : groups.map((group) => <Section key={group.key} title={<span className="inline-flex items-center gap-2">{group.icon}{group.title}</span>}>
         <Rows label={group.title}>{group.rows.length ? group.rows : <Row title={group.empty} />}</Rows>
       </Section>)}
-      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, your own provider accounts a provider refused, and handle requests: who asked you, and how yours were answered.">
+      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, your own provider accounts a provider refused, handle requests (who asked you, and how yours were answered), and bots you were made the sponsor of.">
         <Rows label="Notices">{notices.length ? notices.map((notice) => <Row key={notice.id} title={noticeTitle(notice)}
           description={formatRelativeTime(new Date(notice.at), now)} />) : <Row title="No notices" description="When someone revokes something of yours or asks you for a handle, it shows here." />}</Rows>
       </Section> : null}

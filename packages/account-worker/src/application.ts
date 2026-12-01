@@ -148,6 +148,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
+import { botAccountRoleRefusal, botHandleRefusal, sponsorRefusal } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -351,6 +352,7 @@ const AUDIT_CONTEXT = z.object({
   projectId: z.string().nullable().default(null),
   workspaceId: z.string().nullable().default(null),
   confirmedWith: z.string().nullable().default(null),
+  sponsor: z.string().nullable().default(null),
 });
 /** Outbox rows one forward sends at a time. */
 const AUDIT_FORWARD_BATCH = 200;
@@ -382,6 +384,8 @@ const CredentialSpendSchema = z.object({
 const CREDENTIAL_SPEND_ROWS = `SELECT day, owner_principal, profile_id, model, NULLIF(actor_principal, '') AS actor_principal, NULLIF(project_id, '') AS project_id, NULLIF(workspace_id, '') AS workspace_id, requests, input, output, cost_usd FROM credential_spend_v2
   UNION ALL SELECT day, owner_principal, profile_id, model, NULL, NULL, NULL, requests, input, output, cost_usd FROM credential_spend`;
 const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
+/** A `bot.sponsored` notice's detail: the bot its reader now sponsors. */
+const botNoticeDetailSchema = z.object({ bot: z.object({ principalId: z.string(), name: z.string(), handle: z.string() }) });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
@@ -873,6 +877,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!principalColumns.some(column => column.name === 'account_role')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN account_role TEXT CHECK (account_role IN ('owner','admin','member'))");
       if (!principalColumns.some(column => column.name === 'status')) this.ctx.storage.sql.exec("ALTER TABLE principals ADD COLUMN status TEXT CHECK (status IN ('invited','active','removed'))");
       if (!principalColumns.some(column => column.name === 'email')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN email TEXT');
+      // Bots (TEAMS-DESIGN §10) gained a handle, unique among principals, what they are for, and their sponsor.
+      if (!principalColumns.some(column => column.name === 'handle')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN handle TEXT');
+      if (!principalColumns.some(column => column.name === 'description')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN description TEXT');
+      if (!principalColumns.some(column => column.name === 'sponsor_principal')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN sponsor_principal TEXT');
+      this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS principals_handle ON principals(handle)');
       this.seedOwnerPrincipal();
       // Passkeys, browser invitations and secure-input audit rows name a principal; older rows hold none (owner, or the device's).
       for (const table of ['passkeys', 'browser_invitations', 'site_credential_audit']) {
@@ -1305,7 +1314,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return isAccountRole(row.account_role) ? row.account_role : 'owner';
   }
 
-  /** The people of the account, oldest first, with their active passkeys and last passkey use. */
+  /** The people and bots of the account, oldest first, with their active passkeys and last passkey use, and a bot's
+   * handle, description and sponsor. */
   teamPeople(): PersonView[] {
     return this.personRows(null);
   }
@@ -1313,18 +1323,125 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private personRows(principalId: string | null): PersonView[] {
     const config = this.config();
     if (!config) return [];
-    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null }>(`
-      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.email,
+    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null; handle: string | null; description: string | null; sponsor_principal: string | null; sponsor_name: string | null }>(`
+      SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.email, p.handle, p.description, p.sponsor_principal,
+        COALESCE(s.display_name, s.email, s.principal_id) AS sponsor_name,
         (SELECT COUNT(*) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id AND k.revoked_at IS NULL) AS passkeys,
         (SELECT MAX(k.last_used_at) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id) AS last_use
-      FROM principals p WHERE p.kind = 'person' AND (? IS NULL OR p.principal_id = ?) ORDER BY p.created_at, p.principal_id
+      FROM principals p LEFT JOIN principals s ON s.principal_id = p.sponsor_principal
+      WHERE p.kind IN ('person', 'bot') AND (? IS NULL OR p.principal_id = ?) ORDER BY p.created_at, p.principal_id
     `, config.user_id, config.user_id, principalId, principalId).toArray();
-    return rows.map((row) => ({
-      principalId: row.principal_id, displayName: row.display_name, email: row.email,
-      accountRole: isAccountRole(row.account_role) ? row.account_role : 'owner',
-      status: row.status === null ? 'active' : z.enum(['invited', 'active', 'removed']).parse(row.status),
-      createdAt: new Date(row.created_at).toISOString(), passkeys: row.passkeys, lastPasskeyUse: row.last_use === null ? null : new Date(row.last_use).toISOString(),
-    }));
+    return rows.map((row) => {
+      const kind = z.enum(['person', 'bot']).parse(row.kind);
+      return {
+        principalId: row.principal_id, kind, displayName: row.display_name, email: row.email,
+        accountRole: isAccountRole(row.account_role) ? row.account_role : 'owner',
+        status: row.status === null ? 'active' : z.enum(['invited', 'active', 'removed']).parse(row.status),
+        createdAt: new Date(row.created_at).toISOString(), passkeys: row.passkeys, lastPasskeyUse: row.last_use === null ? null : new Date(row.last_use).toISOString(),
+        bot: kind === 'person' ? null : {
+          handle: row.handle ?? '', description: row.description ?? '',
+          sponsor: row.sponsor_principal === null ? null : { principalId: row.sponsor_principal, name: row.sponsor_name ?? row.sponsor_principal },
+        },
+      };
+    });
+  }
+
+  /** The bot `principalId` as `personRows` reads it. */
+  private botView(principalId: string): CredentialVaultResult<PersonView> {
+    const [bot] = this.personRows(principalId);
+    return bot ? { status: 'ok', value: bot } : publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this account');
+  }
+
+  /** Why `sponsorId` can't sponsor a bot (`sponsorRefusal`), or null; someone removed or unknown is not on the account. */
+  private sponsorCandidateRefusal(sponsorId: string): string | null {
+    const row = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null }>('SELECT principal_id, kind, display_name, created_at, account_role, status, email FROM principals WHERE principal_id = ?', sponsorId).toArray()[0];
+    if (!row || row.status === 'removed') return 'The sponsor isn’t on this account';
+    return sponsorRefusal({
+      name: row.display_name ?? row.email ?? row.principal_id, kind: z.enum(['person', 'bot', 'system']).parse(row.kind),
+      accountRole: isAccountRole(row.account_role) ? row.account_role : 'owner', status: row.status === 'invited' ? 'invited' : 'active',
+    });
+  }
+
+  /** Tells `sponsorId` that `actor` made them the sponsor of `bot`, unless they did it themself. */
+  private noticeSponsor(sponsorId: string, actor: string, bot: { principalId: string; name: string; handle: string }): void {
+    if (sponsorId === actor) return;
+    this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'bot.sponsored', ?, ?)", sponsorId, Date.now(), actor, JSON.stringify({ bot }));
+  }
+
+  /**
+   * Creates a bot as `actor` (TEAMS-DESIGN §10), who manages bots (`account.bots`): a principal of kind `bot` with
+   * account role Member, active from the start, named `name`, with `handle` (`botHandleRefusal`, unique among every
+   * principal's) and `sponsorId`, an active Owner or Admin (`sponsorRefusal`). The row, its `bot.create` audit row
+   * (naming `projects`, which the caller adds next, and `confirmation`, the step-up the RPC layer spent and the client
+   * it came through) and a `bot.sponsored` notice for a sponsor other than the actor are written in one transaction.
+   * `principalId`: chosen by the caller, which seeded the bot's Git identity under it first.
+   */
+  createBot(input: { principalId: string; name: string; handle: string; description: string; sponsorId: string; projects: readonly InviteProject[]; actor: string; confirmation: Pick<AuditChange, 'confirmedWith' | 'via' | 'viaDevice'> | null }): CredentialVaultResult<PersonView> {
+    const { sql } = this.ctx.storage;
+    const name = input.name.trim();
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const forbidden = whyAccount(this.activeRole(input.actor), 'account.bots');
+      if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      if (!name) return publicError('BOT_REFUSED', 'Give it a name');
+      const taken = sql.exec<{ handle: string }>('SELECT handle FROM principals WHERE handle IS NOT NULL').toArray().map((row) => row.handle);
+      const refusal = botHandleRefusal(input.handle, taken) ?? this.sponsorCandidateRefusal(input.sponsorId);
+      if (refusal) return publicError('BOT_REFUSED', refusal);
+      sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, handle, description, sponsor_principal) VALUES (?, 'bot', ?, ?, 'member', 'active', ?, ?, ?)",
+        input.principalId, name, Date.now(), input.handle, input.description.trim(), input.sponsorId);
+      this.audit({ actor: input.actor, action: 'bot.create', subject: input.principalId, detail: { handle: input.handle, sponsor: input.sponsorId, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) }, ...input.confirmation });
+      this.noticeSponsor(input.sponsorId, input.actor, { principalId: input.principalId, name, handle: input.handle });
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'error') return result;
+    this.deviceCredentialsChanged();
+    this.needsYouChanged();
+    return this.botView(input.principalId);
+  }
+
+  /** The active bot `principalId`'s row, when `actor` may manage it (`account.bots`, as `whyManageBot` reads it). */
+  private managedBot(principalId: string, actor: string): CredentialVaultResult<{ name: string; handle: string; sponsor: string | null }> {
+    const forbidden = whyAccount(this.activeRole(actor), 'account.bots');
+    if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+    const row = this.ctx.storage.sql.exec<{ display_name: string | null; handle: string | null; sponsor_principal: string | null }>("SELECT display_name, handle, sponsor_principal FROM principals WHERE principal_id = ? AND kind = 'bot' AND status = 'active'", principalId).toArray()[0];
+    if (!row) return publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this account');
+    return { status: 'ok', value: { name: row.display_name ?? '', handle: row.handle ?? '', sponsor: row.sponsor_principal } };
+  }
+
+  /** Renames the bot `principalId` or changes what it is for, as `actor`, who manages it; audited `bot.update`. */
+  updateBot(input: { principalId: string; name: string; description: string; actor: string }): CredentialVaultResult<PersonView> {
+    const name = input.name.trim();
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const bot = this.managedBot(input.principalId, input.actor);
+      if (bot.status === 'error') return bot;
+      if (!name) return publicError('BOT_REFUSED', 'Give it a name');
+      this.ctx.storage.sql.exec('UPDATE principals SET display_name = ?, description = ? WHERE principal_id = ?', name, input.description.trim(), input.principalId);
+      this.audit({ actor: input.actor, action: 'bot.update', subject: input.principalId, detail: { from: bot.value.name, name } });
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'error') return result;
+    this.deviceCredentialsChanged();
+    return this.botView(input.principalId);
+  }
+
+  /** Makes `sponsorId`, an active Owner or Admin, the sponsor of the bot `principalId`, as `actor`, who manages it; audited
+   * `bot.reassign` (from the former sponsor, null when it had none), and the new sponsor gets a notice unless they did
+   * it. Naming its sponsor changes nothing. */
+  reassignBot(input: { principalId: string; sponsorId: string; actor: string }): CredentialVaultResult<PersonView> {
+    const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
+      const bot = this.managedBot(input.principalId, input.actor);
+      if (bot.status === 'error') return bot;
+      if (bot.value.sponsor === input.sponsorId) return { status: 'ok', value: null };
+      const refusal = this.sponsorCandidateRefusal(input.sponsorId);
+      if (refusal) return publicError('BOT_REFUSED', refusal);
+      this.ctx.storage.sql.exec('UPDATE principals SET sponsor_principal = ? WHERE principal_id = ?', input.sponsorId, input.principalId);
+      this.audit({ actor: input.actor, action: 'bot.reassign', subject: input.principalId, detail: { from: bot.value.sponsor, to: input.sponsorId } });
+      this.noticeSponsor(input.sponsorId, input.actor, { principalId: input.principalId, name: bot.value.name, handle: bot.value.handle });
+      return { status: 'ok', value: null };
+    });
+    if (result.status === 'error') return result;
+    this.deviceCredentialsChanged();
+    this.needsYouChanged();
+    return this.botView(input.principalId);
   }
 
   /** Changes a principal's account role as `actor`; see `changePrincipal`. */
@@ -1369,6 +1486,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
       const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
       if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      const botRole = row.kind === 'bot' && next !== 'removed' ? botAccountRoleRefusal(next) : null;
+      if (botRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', botRole);
       if (next === current) return { status: 'ok', value: { revokedPasskeys: 0 } };
       // Only an active principal counts toward the account's Owners, so only its change can remove the last one.
       if (row.status === null || row.status === 'active') {
@@ -1402,9 +1521,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Writes `change` to the outbox, in the caller's transaction when there is one, and forwards it to the audit log
-   * once that transaction has committed. */
+   * once that transaction has committed. A bot actor's row names its sponsor at the time. */
   private audit(change: AuditChange): void {
-    const context = { via: change.via ?? null, viaDevice: change.viaDevice ?? null, projectId: change.projectId ?? null, workspaceId: change.workspaceId ?? null, confirmedWith: change.confirmedWith ?? null };
+    const sponsor = change.sponsor ?? this.ctx.storage.sql.exec<{ sponsor_principal: string | null }>("SELECT sponsor_principal FROM principals WHERE principal_id = ? AND kind = 'bot'", change.actor).toArray()[0]?.sponsor_principal ?? null;
+    const context = { via: change.via ?? null, viaDevice: change.viaDevice ?? null, projectId: change.projectId ?? null, workspaceId: change.workspaceId ?? null, confirmedWith: change.confirmedWith ?? null, sponsor };
     this.ctx.storage.sql.exec('INSERT INTO account_audit(at, actor_principal, kind, subject_principal, detail_json, context_json) VALUES (?, ?, ?, ?, ?, ?)',
       Date.now(), change.actor, change.action, change.subject, JSON.stringify(change.detail), JSON.stringify(context));
     // A microtask runs after the synchronous transaction that wrote the row.
@@ -1575,6 +1695,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         return { ...base, kind: 'credential.revoked', credential: { kind: credential.kind, label: credential.label } };
       }
       if (row.kind === 'provider.signin-refused') return { ...base, kind: 'provider.signin-refused', account: signInNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'bot.sponsored') return { ...base, kind: 'bot.sponsored', ...botNoticeDetailSchema.parse(detail) };
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }

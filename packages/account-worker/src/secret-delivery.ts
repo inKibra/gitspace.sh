@@ -8,18 +8,19 @@ import { accountObject } from './account-objects.js';
 import type { DeliveredSecret, DeliveryUse, SecretUser } from './project-secrets.js';
 
 /** Who `principalId` is to the secrets of the account `accountId` in `projectId`'s `workspaceId` (null: its project
- * space): an active person's account role, their project role there and whether they hold it. Anyone else has
- * neither role, so every rule refuses them. The handle binds only while the account has `HANDLE_ENFORCED_PEOPLE`
- * active people, so a solo account's person counts as holding (TEAMS-DESIGN §6). */
+ * space): an active person's or bot's account role (a bot's is Member), their project role there and whether they hold
+ * it. Anyone else has neither role, so every rule refuses them. The handle binds only while the account has
+ * `HANDLE_ENFORCED_PEOPLE` active people (bots don't count), so a solo account's person counts as holding
+ * (TEAMS-DESIGN §6). */
 export async function secretUser(env: Env, accountId: string, input: { principalId: string; projectId: string; workspaceId: string | null }): Promise<SecretUser> {
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
-  const person = people.find((candidate) => candidate.principalId === input.principalId && candidate.status === 'active');
-  const accountRole = person?.accountRole ?? null;
+  const user = people.find((candidate) => candidate.principalId === input.principalId && candidate.status === 'active');
+  const accountRole = user?.accountRole ?? null;
   const reach = await accountObject(env.USER_PROJECTS, accountId).secretReach({ ...input, accountRole });
-  const holding = reach.holding || (person !== undefined && people.filter((candidate) => candidate.status === 'active').length < HANDLE_ENFORCED_PEOPLE);
+  const solo = user?.kind === 'person' && people.filter((candidate) => candidate.kind === 'person' && candidate.status === 'active').length < HANDLE_ENFORCED_PEOPLE;
   return {
-    actor: { principalId: input.principalId, kind: 'person', accountRole, projectRole: reach.projectRole, holding, device: 'machine' },
-    name: person?.displayName ?? person?.email ?? input.principalId,
+    actor: { principalId: input.principalId, kind: user?.kind ?? 'person', accountRole, projectRole: reach.projectRole, holding: reach.holding || solo, device: 'machine' },
+    name: user?.displayName ?? user?.email ?? input.principalId,
     roleIds: reach.roleIds, projectName: reach.projectName, roleNames: reach.roleNames,
   };
 }

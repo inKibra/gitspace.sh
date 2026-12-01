@@ -1973,10 +1973,19 @@ export const revokeDeviceContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** A person of the account (TEAMS-DESIGN §3). `email`: null for the owner, who has none until they add one.
- * `passkeys`: their active passkeys, and `lastPasskeyUse` when one last confirmed anything. */
+/** A bot's own facts (TEAMS-DESIGN §10): its handle (`release-bot`), what it is for, and its sponsor, null while its
+ * sign-ins are blocked. */
+export const PersonBotCodec = wire.object({
+  handle: wire.string,
+  description: wire.string,
+  sponsor: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
+});
+/** A person or a bot of the account (TEAMS-DESIGN §3, §10). `email`: null for the owner, who has none until they add
+ * one, and for a bot. `passkeys`: their active passkeys, and `lastPasskeyUse` when one last confirmed anything; a bot
+ * has none. `bot`: a bot's facts, null for a person. */
 export const PersonViewCodec = wire.object({
   principalId: wire.string,
+  kind: wire.enum(['person', 'bot']),
   displayName: wire.nullable(wire.string),
   email: wire.nullable(wire.string),
   accountRole: AccountRoleCodec,
@@ -1984,6 +1993,7 @@ export const PersonViewCodec = wire.object({
   createdAt: wire.string,
   passkeys: wire.integer({ min: 0 }),
   lastPasskeyUse: wire.nullable(wire.string),
+  bot: wire.nullable(PersonBotCodec),
 });
 export type PersonView = InputOf<typeof PersonViewCodec>;
 /** One project a person is in, with their project role there. */
@@ -2073,7 +2083,8 @@ export const revokePersonCredentialContract = gitspaceRpc
  * caller held. `handle.assigned`: the actor gave the caller a workspace's handle. `handle.released`: the actor let go of
  * the caller's handle of a workspace for them. `note.dismissed`: the actor, a holder, dismissed the caller's note
  * (`excerpt`: its start). `provider.signin-refused`: a provider refused the sign-in of their own account, which pays for
- * no request until they sign it in again. */
+ * no request until they sign it in again. `bot.sponsored`: the actor made the caller the sponsor of a bot, at its
+ * creation or by reassigning it. */
 const noticeBase = { id: wire.integer({ min: 1 }), at: wire.string, actor: wire.string };
 const noticeWorkspace = wire.object({ workspaceId: wire.string, name: wire.string, projectId: wire.string });
 export const PrincipalNoticeCodec = wire.union([
@@ -2086,6 +2097,7 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('handle.assigned'), workspace: noticeWorkspace }),
   wire.object({ ...noticeBase, kind: wire.literal('handle.released'), workspace: noticeWorkspace }),
   wire.object({ ...noticeBase, kind: wire.literal('note.dismissed'), workspace: noticeWorkspace, excerpt: wire.string }),
+  wire.object({ ...noticeBase, kind: wire.literal('bot.sponsored'), bot: wire.object({ principalId: wire.string, name: wire.string, handle: wire.string }) }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
 export const listPrincipalNoticesContract = gitspaceRpc
@@ -2271,6 +2283,31 @@ export const revokeTeamInviteContract = gitspaceRpc
   .procedure()
   .input(wire.object({ inviteId: wire.string }))
   .output(TeamInviteCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A project a new bot joins, as `roleId`. */
+const BotProjectCodec = wire.object({ projectId: wire.string, roleId: wire.string });
+/** Creates a bot (TEAMS-DESIGN §10): account role Member, `sponsorId` its sponsor (an active Owner or Admin), in
+ * `projects` with roles within the caller's own there. Its commit author is `<handle>@bots.<account host>`. Takes a
+ * `bot.create` step-up naming its handle and its sponsor. Returns the bot. */
+export const createBotContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ name: wire.string, handle: wire.string, description: wire.string, sponsorId: wire.string, projects: wire.array(BotProjectCodec) }))
+  .output(PersonViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Renames a bot or changes what it is for. Returns the bot. */
+export const updateBotContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, name: wire.string, description: wire.string }))
+  .output(PersonViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Makes `sponsorId` (an active Owner or Admin) a bot's sponsor. Returns the bot. */
+export const reassignBotContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, sponsorId: wire.string }))
+  .output(PersonViewCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** The audit log's filters. `actor`: a principal id, or `system`; `anyPerson`: every actor but `system`. `projectId`:
@@ -3635,6 +3672,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
+  bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract },
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },

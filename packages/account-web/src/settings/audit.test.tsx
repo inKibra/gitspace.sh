@@ -17,7 +17,7 @@ vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => session.viewe
 
 const stamp = '2026-11-01T00:00:00.000Z';
 const person = (principalId: string, displayName: string, accountRole: AccountRole, extra: Partial<PersonView> = {}): PersonView => ({
-  principalId, displayName, email: `${principalId}@studio.example.com`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, ...extra,
+  principalId, kind: 'person', displayName, email: `${principalId}@studio.example.com`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null, ...extra,
 });
 const people = [person('ada', 'Ada Vance', 'owner'), person('ben', 'Ben Ortiz', 'admin'), person('cleo', 'Cleo Park', 'member', { status: 'removed' })];
 const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'docs', name: 'Docs' }];

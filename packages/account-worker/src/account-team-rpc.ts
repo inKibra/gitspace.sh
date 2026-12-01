@@ -1,8 +1,8 @@
-// Team management (TEAMS-DESIGN §3–§4): people and their account roles, project members and project roles, the
-// email domains invitations may go to, and the invitations. People, roles, domains and invitations live in the
-// credential vault; memberships and project roles in the project index. The procedure policy has already checked each
-// call's account action; the handlers apply the rules that depend on the person changed. Every change appends to the
-// vault's `account_audit`.
+// Team management (TEAMS-DESIGN §3–§4, §10): people and their account roles, bots, project members and project roles,
+// the email domains invitations may go to, and the invitations. People, bots, roles, domains and invitations live in
+// the credential vault; memberships and project roles in the project index. The procedure policy has already checked
+// each call's account action; the handlers apply the rules that depend on the person or bot changed. Every change
+// appends to the vault's `account_audit`.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
@@ -13,14 +13,17 @@ import {
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
   listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
   listTeamInvitesContract, createTeamInviteContract, resendTeamInviteContract, revokeTeamInviteContract,
+  createBotContract, updateBotContract, reassignBotContract,
   type PersonView, type ProjectMember, type TeamInvite,
 } from '@gitspace/protocol/rpc-contract';
-import { DEFAULT_PROJECT_ROLES, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, isProjectAction, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
+import { botRoleRefusal, defaultBotEmail } from '@gitspace/protocol/bots';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { accountObject, principalObject } from './account-objects.js';
 import type { CredentialVaultResult, InviteProject, TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
 import { invalidateDeviceAuthority } from './device-authority.js';
+import type { AuditConfirmation } from './audit-batch.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -29,21 +32,33 @@ function unwrap<T>(result: CredentialVaultResult<T>): T {
   return result.value;
 }
 
-/** `actor`: the signed device, the principal it acts as and the step-up the request carried. */
-export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor & { accountRole: AccountRole }) {
+/** `actor`: the signed device, the principal it acts as and the step-up the request carried. `confirmation`: the step-up
+ * `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call (`bots.create`), and the client it came through. */
+export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor & { accountRole: AccountRole }, confirmation: AuditConfirmation | null) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   const viewer: ProjectViewer = { principalId: actor.principalId, accountRole: actor.accountRole };
   const vaultActor: TeamActor = { principalId: actor.principalId, deviceId: actor.deviceId, stepUp: actor.stepUp };
 
-  /** A person still on the account. */
-  const person = async (principalId: string): Promise<PersonView> => {
+  /** A person or bot still on the account. */
+  const principal = async (principalId: string): Promise<PersonView> => {
     const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status !== 'removed');
-    if (!found) throw new Error('No such person is on this account');
+    if (!found) throw new Error('No such person or bot is on this account');
     return found;
   };
   const nameOf = (target: PersonView) => target.displayName ?? target.email ?? target.principalId;
+  /** Refuses giving a bot `roleId` in the project unless it allows nothing the caller's own role there doesn't
+   * (`botRoleRefusal`); a Lead gives roles to a bot they don't sponsor (design question 14). */
+  const checkBotRole = async (projectId: string, roleId: string): Promise<void> => {
+    const [access, roles] = await Promise.all([index.projectAccess(viewer, projectId), index.projectRoles()]);
+    if (access.status === 'refused') throw new Error(access.reason);
+    const role = roles.find((entry) => entry.roleId === roleId);
+    if (!role) throw new Error(`Project role ${roleId} does not exist`);
+    const why = botRoleRefusal({ accountRole: actor.accountRole, projectRole: { ...access.role, allowed: new Set(access.role.allowed) } }, access.project,
+      { id: role.roleId, name: role.name, description: role.description, fixed: role.fixed, custom: role.custom, allowed: new Set(role.allowed.filter(isProjectAction)) });
+    if (why) throw new Error(why);
+  };
 
   /** The project's name when the caller may change `target`'s place in it: they manage its members (`whyMembers`) and
    * outrank the target (`whyChangeMemberRole`). Owners lead every project and hold no membership. */
@@ -58,7 +73,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   };
 
   const memberRow = async (projectId: string, principalId: string): Promise<ProjectMember> => {
-    const [row, target] = await Promise.all([index.projectMembers(projectId).then((rows) => rows.find((candidate) => candidate.principalId === principalId)), person(principalId)]);
+    const [row, target] = await Promise.all([index.projectMembers(projectId).then((rows) => rows.find((candidate) => candidate.principalId === principalId)), principal(principalId)]);
     if (!row) throw new Error(`${nameOf(target)} isn’t a member of this project`);
     return { ...row, displayName: target.displayName, accountRole: target.accountRole };
   };
@@ -143,7 +158,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const presence = server.implement(listPresenceContract).handler(async ({ errors }) => {
     try {
       const [people, lastSeen] = await Promise.all([vault.teamPeople(), vault.principalsLastSeen()]);
-      return ok(await index.presence(viewer, people.filter((entry) => entry.status === 'active'), lastSeen));
+      // A bot opens no tab, so it is never online.
+      return ok(await index.presence(viewer, people.filter((entry) => entry.kind === 'person' && entry.status === 'active'), lastSeen));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read presence', message: message(error) })); }
   });
   /** Anyone reads their own; another person's takes Manage the team. */
@@ -151,7 +167,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try {
       const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
       if (why) throw new Error(why);
-      await person(input.principalId);
+      await principal(input.principalId);
       const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId)]);
       const signedIn = new Set(await vault.mcpSignedIn(plugins.filter((plugin) => plugin.transport.type === 'http' || plugin.transport.type === 'sse').map((plugin) => plugin.id)));
       return ok({ ...held, pluginSignIns: plugins.flatMap((plugin) => {
@@ -192,6 +208,37 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
 
+  /** Creates a bot: its project roles are checked first, its Git identity (`<handle>@bots.<account host>`) is seeded
+   * under its new principal id so its first turn commits as it, then the vault creates it, then it joins its projects. */
+  const createBot = server.implement(createBotContract).handler(async ({ input, errors }) => {
+    try {
+      if (new Set(input.projects.map((project) => project.projectId)).size !== input.projects.length) throw new Error('A bot joins each project once');
+      for (const project of input.projects) await checkBotRole(project.projectId, project.roleId);
+      const principalId = `b-${crypto.randomUUID()}`;
+      const name = input.name.trim();
+      const settings = principalObject(env.USER_SETTINGS, principalId);
+      const current = await settings.get('bot-create');
+      const written = await settings.update('bot-create', {
+        expectedRevision: current.revision, onboardingComplete: true, profile: { ...current.profile, displayName: name },
+        git: { authorName: name, authorEmail: defaultBotEmail(input.handle, new URL(env.ACCOUNT_URL).host) }, defaults: current.defaults,
+      });
+      if (written.status !== 'ok') throw new Error('The bot’s settings changed while it was created');
+      const bot = unwrap(await vault.createBot({ principalId, name, handle: input.handle, description: input.description, sponsorId: input.sponsorId, projects: input.projects, actor: actor.principalId, confirmation }));
+      for (const project of input.projects) {
+        await index.putProjectMember({ projectId: project.projectId, principalId, roleId: project.roleId, joinedVia: 'direct', addedBy: actor.principalId });
+      }
+      return ok(bot);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'create bot', message: message(error) })); }
+  });
+  const updateBot = server.implement(updateBotContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.updateBot({ ...input, actor: actor.principalId }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'edit bot', message: message(error) })); }
+  });
+  const reassignBot = server.implement(reassignBotContract).handler(async ({ input, errors }) => {
+    try { return ok(unwrap(await vault.reassignBot({ ...input, actor: actor.principalId }))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'reassign bot', message: message(error) })); }
+  });
+
   /** The project's members, its Owners first as its implicit Leads; people removed from the account are left out. */
   const members = server.implement(listProjectMembersContract).handler(async ({ input, errors }) => {
     try {
@@ -211,8 +258,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   const add = server.implement(addProjectMemberContract).handler(async ({ input, errors }) => {
     try {
-      const target = await person(input.principalId);
+      const target = await principal(input.principalId);
       const project = await manageable(input.projectId, target);
+      if (target.kind === 'bot') await checkBotRole(input.projectId, input.roleId);
       if ((await index.projectMembers(input.projectId)).some((row) => row.principalId === input.principalId)) throw new Error(`${nameOf(target)} is already in ${project}: change their project role instead`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: 'direct', addedBy: actor.principalId });
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.add', subject: input.principalId, detail: { projectId: input.projectId, roleId: input.roleId } });
@@ -221,8 +269,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   const setRole = server.implement(setProjectMemberRoleContract).handler(async ({ input, errors }) => {
     try {
-      const target = await person(input.principalId);
+      const target = await principal(input.principalId);
       const project = await manageable(input.projectId, target);
+      if (target.kind === 'bot') await checkBotRole(input.projectId, input.roleId);
       const held = (await index.projectMembers(input.projectId)).find((row) => row.principalId === input.principalId);
       if (!held) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy });
@@ -232,7 +281,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   const removeMember = server.implement(removeProjectMemberContract).handler(async ({ input, errors }) => {
     try {
-      const target = await person(input.principalId);
+      const target = await principal(input.principalId);
       const project = await manageable(input.projectId, target);
       const released = await index.removeProjectMember(input.projectId, input.principalId);
       if (released === null) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
@@ -314,6 +363,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 
   return {
     people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices },
+    bots: { create: createBot, update: updateBot, reassign: reassignBot },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
     team: { domains: { list: domains, add: addDomain, remove: removeDomain } },

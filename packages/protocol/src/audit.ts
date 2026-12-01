@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { accountRoleName, isAccountRole } from './teams.js';
+import { botActorLabel } from './bots.js';
 
 /** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
  * changes and their sponsors' approvals (step 10). */
@@ -183,6 +184,9 @@ export const PROCEDURE_AUDIT = {
   'people.connections': null,
   'people.revoke': team,
   'people.notices': null,
+  'bots.create': handler('bot'),
+  'bots.update': handler('bot'),
+  'bots.reassign': handler('bot'),
   'needsYou.list': null,
   'needsYou.clear': own,
   'projects.members.list': null,
@@ -468,7 +472,8 @@ export const AuditDetailSchema = z.record(z.string(), z.union([z.string(), z.arr
 /** A change as its writer records it. `actor`: a principal id, or `system` for automations and the project agent.
  * `via`: the MCP client's label when a person acted through one; `viaDevice` its device. `subject`: the principal the
  * change concerns. `confirmedWith`: how the step-up the change took was satisfied: the passkey's credential id, `root`
- * (the recovery key) or `bootstrap` (no passkey yet, so none was due). */
+ * (the recovery key) or `bootstrap` (no passkey yet, so none was due). `sponsor`: when the actor is a bot, its sponsor
+ * at the time of the change. */
 export interface AuditChange {
   readonly actor: string;
   readonly action: AuditAction;
@@ -479,6 +484,7 @@ export interface AuditChange {
   readonly projectId?: string | null;
   readonly workspaceId?: string | null;
   readonly confirmedWith?: string | null;
+  readonly sponsor?: string | null;
 }
 /** One row of the log. `uid`: the writer's idempotency key; appending a `uid` twice keeps the first. `at`: epoch ms. */
 export interface AuditEntry {
@@ -493,6 +499,7 @@ export interface AuditEntry {
   readonly workspaceId: string | null;
   readonly subject: string | null;
   readonly confirmedWith: string | null;
+  readonly sponsor: string | null;
   readonly detail: AuditDetail;
 }
 /** The actor of system work: automations, the project agent and machine-initiated turns. */
@@ -503,7 +510,7 @@ export function auditEntry(uid: string, at: number, change: AuditChange): AuditE
   const projectId = change.projectId ?? (typeof change.detail.projectId === 'string' ? change.detail.projectId : null);
   return {
     uid, at, actor: change.actor, via: change.via ?? null, viaDevice: change.viaDevice ?? null, group: auditGroup(change.action), action: change.action,
-    projectId, workspaceId: change.workspaceId ?? null, subject: change.subject, confirmedWith: change.confirmedWith ?? null, detail: change.detail,
+    projectId, workspaceId: change.workspaceId ?? null, subject: change.subject, confirmedWith: change.confirmedWith ?? null, sponsor: change.sponsor ?? null, detail: change.detail,
   };
 }
 
@@ -540,7 +547,7 @@ function secretLabel(detail: AuditDetail): string {
 
 /** The sentence for one row, in the words of the teams mock's audit page. */
 export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSentence {
-  const actorName = entry.actor === SYSTEM_ACTOR ? 'GitSpace' : names.person(entry.actor);
+  const actorName = entry.actor === SYSTEM_ACTOR ? 'GitSpace' : botActorLabel(names.person(entry.actor), entry.sponsor === null ? null : names.person(entry.sponsor));
   const actor = entry.via ? `${actorName} via ${entry.via}` : actorName;
   const subject = entry.subject === null ? '' : names.person(entry.subject);
   const project = entry.projectId === null ? null : names.project(entry.projectId);

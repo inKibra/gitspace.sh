@@ -27,7 +27,7 @@ export interface AuditLogRow extends AuditEntry {
 
 interface Row extends Record<string, SqlStorageValue> {
   id: number; uid: string; at: number; actor: string; via: string | null; via_device: string | null; group_kind: string; action: string;
-  project_id: string | null; workspace_id: string | null; subject: string | null; confirmed_with: string | null; detail_json: string; outcome: string;
+  project_id: string | null; workspace_id: string | null; subject: string | null; confirmed_with: string | null; sponsor: string | null; detail_json: string; outcome: string;
 }
 
 export class AccountAuditDO extends BudgetedDurableObject {
@@ -57,6 +57,9 @@ export class AccountAuditDO extends BudgetedDurableObject {
         CREATE INDEX IF NOT EXISTS audit_group ON audit(group_kind, at);
         CREATE INDEX IF NOT EXISTS audit_subject ON audit(subject, at);
       `);
+      // A bot actor's sponsor at the time of the row; rows written before bots hold none.
+      const columns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(audit)').toArray();
+      if (!columns.some((column) => column.name === 'sponsor')) this.ctx.storage.sql.exec('ALTER TABLE audit ADD COLUMN sponsor TEXT');
       if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
     });
   }
@@ -67,8 +70,8 @@ export class AccountAuditDO extends BudgetedDurableObject {
     this.ctx.storage.transactionSync(() => {
       for (const entry of entries) {
         added += this.ctx.storage.sql.exec(
-          'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, detail_json, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-          entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, JSON.stringify(entry.detail), outcome,
+          'INSERT OR IGNORE INTO audit(uid, at, actor, via, via_device, group_kind, action, project_id, workspace_id, subject, confirmed_with, sponsor, detail_json, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+          entry.uid, entry.at, entry.actor, entry.via, entry.viaDevice, entry.group, entry.action, entry.projectId, entry.workspaceId, entry.subject, entry.confirmedWith, entry.sponsor, JSON.stringify(entry.detail), outcome,
         ).toArray().length;
       }
     });
@@ -113,8 +116,8 @@ export class AccountAuditDO extends BudgetedDurableObject {
         const redacted = seen !== null && row.project_id !== null && !seen.has(row.project_id);
         const outcome = row.outcome === 'done' ? 'done' : 'unknown';
         return [redacted
-          ? { id: row.id, uid: row.uid, at: row.at, actor: '', via: null, viaDevice: null, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: null, subject: null, confirmedWith: null, detail: {}, redacted, outcome }
-          : { id: row.id, uid: row.uid, at: row.at, actor: row.actor, via: row.via, viaDevice: row.via_device, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: row.workspace_id, subject: row.subject, confirmedWith: row.confirmed_with, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)), redacted, outcome }];
+          ? { id: row.id, uid: row.uid, at: row.at, actor: '', via: null, viaDevice: null, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: null, subject: null, confirmedWith: null, sponsor: null, detail: {}, redacted, outcome }
+          : { id: row.id, uid: row.uid, at: row.at, actor: row.actor, via: row.via, viaDevice: row.via_device, group: row.group_kind, action: row.action, projectId: row.project_id, workspaceId: row.workspace_id, subject: row.subject, confirmedWith: row.confirmed_with, sponsor: row.sponsor, detail: AuditDetailSchema.parse(JSON.parse(row.detail_json)), redacted, outcome }];
       }),
       cursor: rows.length === input.limit ? rows[rows.length - 1]?.id ?? null : null,
     };

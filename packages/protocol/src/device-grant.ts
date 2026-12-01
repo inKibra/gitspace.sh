@@ -458,7 +458,7 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'project.delete',
   /** Confirm a change an MCP or API client asked for (`pending_confirmations`); target: the confirmation id. */
   'confirm.action',
-  /** Create a bot, which the creating Admin or Owner sponsors; target: its handle. */
+  /** Create a bot; targets: its handle and its sponsor's principal id (an Owner or Admin, the creator or another). */
   'bot.create',
   /** Create, widen or rotate a bot's client secret (narrowing and revoking need none); targets: the bot's principal
    * id, the client secret's id. */
@@ -616,7 +616,8 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke'].includes(path)) return 'account.admin';
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke',
+    'bots.create', 'bots.update', 'bots.reassign'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
   return null;

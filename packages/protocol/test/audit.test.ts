@@ -76,6 +76,8 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Approved release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
     ['a sponsor denial', { actor: 'theo', action: 'secret.sponsor.deny', subject: 'release-bot', projectId: 'crumb', detail: { name: 'NPM_PUBLISH_TOKEN', workspace: 'release-2026-11' } },
       { actor: 'Theo Park', text: 'Denied release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
+    ['a bot’s change, naming its sponsor at the time', { actor: 'release-bot', action: 'machine.sleep', subject: null, via: 'Claude Code', sponsor: 'theo', detail: {} },
+      { actor: 'release-bot (sponsored by Theo Park) via Claude Code', text: 'machine.sleep' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);
