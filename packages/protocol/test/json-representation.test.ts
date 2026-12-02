@@ -42,6 +42,14 @@ describe('RPC JSON representations', () => {
     expect(restoredCycle.self).toBe(restoredCycle);
   });
 
+  it('writes a plain object or array referenced more than once as plain JSON, once per reference', () => {
+    const revision = { n: 1, tags: ['saved'], at: new Date('2026-12-02T00:00:00.000Z') };
+    const view = { current: revision, revisions: [revision], nested: { again: revision, tags: revision.tags } };
+    const copy = { n: 1, tags: ['saved'], at: { $gitspace: 'date', value: '2026-12-02T00:00:00.000Z' } };
+    expect(encodeJsonValue(view)).toEqual({ current: copy, revisions: [copy], nested: { again: copy, tags: ['saved'] } });
+    expect(decodeJsonValue(encodeJsonValue(view))).toEqual(view);
+  });
+
   it('rejects malformed tags instead of treating them as ordinary user objects', () => {
     expect(() => decodeJsonValue({ $gitspace: 'unknown', value: 'x' })).toThrow();
     expect(() => decodeJsonValue({ $gitspace: 'undefined', value: null })).toThrow();

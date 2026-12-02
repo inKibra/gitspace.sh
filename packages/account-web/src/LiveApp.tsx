@@ -76,7 +76,7 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { ProjectGraphsContext, useProjectGraphs } from './sidebar/project-graph.js';
 import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
-import { InboxProvider } from './inbox/index.js';
+import { InboxProvider, useRefreshProviderConnected } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import type { GitHubAppManifestForm, GitHubAppOwner } from '@gitspace/protocol/github';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
@@ -658,6 +658,7 @@ function GitSpaceProduct() {
   const productProjectsValue = useRetainedQueryValue(productProjectsQuery, 'projects');
   const selectedProjectId = location.searchParams.get('project') ?? '';
   const inference = useInference()!;
+  const refreshProviderConnected = useRefreshProviderConnected();
   const settingsPage = route === 'settings' ? settingsPageFromLocation(location) : null;
   const profileId = settingsPage === 'inference'
     ? location.searchParams.get('profile') ?? DEFAULT_INFERENCE_PROFILE_ID
@@ -966,6 +967,8 @@ function GitSpaceProduct() {
     await providersQuery.refetch();
     await modelsQuery.refetch();
     if (usageVisible) await usageQuery.refetch();
+    // The Inbox's "Connect a model provider" row reads the Default profile's providers.
+    void refreshProviderConnected();
   };
   const connectProviderLogin = (flow: RecoverableProviderLogin): void => {
     loginStream.current?.abort();
@@ -1131,7 +1134,7 @@ function GitSpaceProduct() {
     machines: machinesValue ?? [],
     runtimeSettings: settingsRuntimeValue.schema,
     inferenceSetup: inferencePage(true),
-    inferenceReady: onboardingInferenceGate({ profile: activeProfile, ...profileModels, providers: providersSection }) === 'ready',
+    inferenceGate: onboardingInferenceGate({ profile: activeProfile, ...profileModels, providers: providersSection }),
     runtimeGeneration: settingsRuntimeValue.document.generation,
     runtimeSync: settingsRuntimeValue.sync,
     gitIdentity: settingsGitIdentityValue,

@@ -27,7 +27,8 @@ export interface ApprovalEntry {
 /** The approvals declared in one place of a project: on its base branch, or in one workspace. */
 export interface ApprovalGroup { key: string; projectId: string; place: { kind: 'base' } | { kind: 'workspace'; workspaceId: string }; entries: readonly ApprovalEntry[] }
 
-/** A row no one workspace owns: a machine that should be online and is not, an object the storage watchdog stopped
+/** A row no one workspace owns: no model provider connected (`inference`, about no project), a machine that should be
+ * online and is not, an object the storage watchdog stopped
  * or flagged (one row per object, its newest incident with how many are open, about the workspace or project the
  * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
  * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; `api-clients`: the
@@ -39,6 +40,7 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * viewer sponsors asks to use its own secret once; the server has already chosen who sees each). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
+  | { key: string; kind: 'inference'; projectId: null; stale: false }
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
   | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
   | { key: string; kind: 'automation'; projectId: string; item: Extract<NeedsYouItem, { kind: 'automation' }>; stale: false }
@@ -80,6 +82,9 @@ export interface InboxSources {
   needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
   sponsors: ReadonlyMap<string, string | null>;
+  /** Whether the Default inference profile or the viewer's own accounts have a provider signed in; null until read, or
+   * when the read failed. */
+  providerConnected: boolean | null;
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -169,9 +174,9 @@ function incidentPlace(name: string | null, directory: InboxSources['directory']
   return directory.projects.some(project => project.id === id) ? { projectId: id, workspaceId: null } : none;
 }
 
-/** The account's rows in the scope, in order: paused objects, machines that should be online and are offline or failed
- * (with the workspaces held on them or whose setup failed there), failing automations, then the alerts, newest first,
- * stale ones last. */
+/** The account's rows in the scope, in order: paused objects, no model provider connected, machines that should be
+ * online and are offline or failed (with the workspaces held on them or whose setup failed there), failing automations,
+ * then the alerts, newest first, stale ones last. */
 export function accountItems(sources: InboxSources, scope: Scope, now: number): AccountItem[] {
   const machines: AccountItem[] = (sources.directory?.machines ?? []).flatMap(machine => {
     if (machine.desiredState !== 'online' || (machine.state !== 'offline' && machine.state !== 'error') || sources.dismissedMachines.has(machine.id)) return [];
@@ -205,7 +210,8 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
     : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
-  return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  const inference: AccountItem[] = sources.providerConnected === false ? [{ key: 'inference:provider', kind: 'inference', projectId: null, stale: false }] : [];
+  return [...incidents.filter(item => item.paused), ...inference, ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }
 
 /** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its

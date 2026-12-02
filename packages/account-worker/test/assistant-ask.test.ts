@@ -3,12 +3,14 @@
 // asker, and whose suggested changes come back as calls the client may make itself. A thread string continues that
 // person's thread only. The team's model is faked at OpenAI's Responses API.
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { STEP_UP_CONFIRM } from '@gitspace/protocol/confirmations';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
 import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, project, rpc, teamModel, toolResults, type TestClient } from './assistant-fixtures.js';
+import { client, project, rpc, teamModel, toolResults, vault, type TestClient } from './assistant-fixtures.js';
+import { network } from './network.js';
 
 const AnswerSchema = z.object({
   status: z.literal('ok'),
@@ -121,6 +123,38 @@ describe('assistant.ask (A11)', () => {
     await teamModel('other', [() => ({ fail: 500 })]);
     const answered = await ask(maya, 'what changed this week?');
     expect(answered.answer).toMatch(/^I could not finish: .+\. Here is what is waiting on you\.\nNothing is waiting on you in GitSpace\.$/u);
+  });
+
+  it('sends a question that asks why to the agent, even when it names a project, never a fixed status', async () => {
+    const maya = await client();
+    const { name } = await project(maya.principalId);
+    const model = await teamModel('explain', [() => ({ text: 'Nothing in it is running yet, so nothing can be slow.' })]);
+    const answered = await ask(maya, `Explain why my ${name} project might be slow`);
+    expect(answered.answer).toBe('Nothing in it is running yet, so nothing can be slow.');
+    expect(model.decisions).toBe(1);
+    expect(model.agent).toHaveLength(1);
+  });
+
+  it('says the assistant needs a model provider when the Default profile has none, instead of answering another question', async () => {
+    const maya = await client();
+    const { name } = await project(maya.principalId);
+    await vault().ensureInference();
+    network.use(http.get('https://pi.dev/*', () => new HttpResponse(null, { status: 404 })));
+    // With no provider the Decisions service runs on Workers AI (no binding in tests: this one answers); it reads the
+    // question as asking why.
+    const run = vi.fn(async (_model: string, input: unknown) => {
+      const { questions } = z.object({ questions: z.record(z.string(), z.object({ criteria: z.record(z.string(), z.unknown()) })) }).parse(input);
+      return { answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => {
+        const choice = id === 'intent' ? 'explain' : 'none';
+        return [id, { type: 'choice', choice, probabilities: Object.fromEntries(Object.keys(question.criteria).map((label) => [label, label === choice ? 1 : 0])), confidence: 0.9 }];
+      })) };
+    });
+    Object.assign(env, { AI: { run } });
+    try {
+      const answered = await ask(maya, `why might my ${name} project be slow?`);
+      expect(answered.answer).toBe('The assistant needs a model provider to answer this: the team\'s Default inference profile has no model available. An Owner or Admin connects a provider in [Settings › Inference](https://test.gitspace.sh/settings?page=inference&tab=providers).');
+      expect(run).toHaveBeenCalledOnce();
+    } finally { Reflect.deleteProperty(env, 'AI'); }
   });
 
   it('gives another person with the same thread string a thread of their own', async () => {

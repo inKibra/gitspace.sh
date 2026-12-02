@@ -2,10 +2,11 @@
 // (`account-assistant-rpc.ts`). The asker's thread gives the question its subject. A question that names a workspace or
 // project exactly picks it without a model (`assistant-subject.ts`); one that is only that name is answered with its
 // status and no model. Otherwise the team's Decisions service (the Default inference profile, paid by the team's
-// accounts) reads what is asked: what is waiting on the asker, one workspace, one project or an overview is answered in
-// sentences GitSpace writes from its records (`assistant-fixed.ts`); anything else goes to the agent in the thread's
-// object (`assistant-agent.ts`) with the subject's status already read, where the surface runs it. The thread keeps
-// its subject and the answers GitSpace wrote, never the question.
+// accounts) reads what is asked: what is waiting on the asker, how one workspace or one project is going, or an
+// overview is answered in sentences GitSpace writes from its records (`assistant-fixed.ts`); why something is so, an
+// explanation, advice and anything else go to the agent in the thread's object (`assistant-agent.ts`) with the
+// subject's status already read, where the surface runs it. With no model on the Default profile the agent cannot run,
+// and the answer says so. The thread keeps its subject and the answers GitSpace wrote, never the question.
 import { z } from 'zod';
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
@@ -27,15 +28,18 @@ const STATUS_ROW_CHARACTERS = 2_000;
 /** Projects the agent is told the asker sees, by name and id. */
 const BRIEF_PROJECTS = 20;
 
+// The fixed answers state a status; a question that asks why, or for an explanation or advice, is `explain` whatever it
+// is about (2026-12-02: "why might my project be slow" was read as `project` and answered "has no workspaces").
 const INTENTS = {
   waiting: 'What is waiting on the asker: questions, plans or approvals for them, failures, anything that needs them.',
-  workspace: 'How one particular workspace or piece of work is going.',
-  project: 'How one particular project is going, or its workspaces.',
-  overview: 'Which projects or workspaces the asker has, or how everything is going.',
+  workspace: 'Only the current status of one particular workspace or piece of work: how it is going. Not why.',
+  project: 'Only the current status of one particular project or its workspaces: how it is going. Not why.',
+  overview: 'Only which projects or workspaces the asker has, or the status of everything. Not why.',
+  explain: 'Why something is so, or an explanation, a diagnosis or advice, about anything (a project or workspace included).',
   other: 'Anything else, including asking GitSpace to do or change something.',
 } as const;
 const ChoiceSchema = z.object({ choice: z.string() });
-const AnswersSchema = z.object({ intent: z.object({ choice: z.enum(['waiting', 'workspace', 'project', 'overview', 'other']) }), workspace: ChoiceSchema.optional(), project: ChoiceSchema.optional() });
+const AnswersSchema = z.object({ intent: z.object({ choice: z.enum(['waiting', 'workspace', 'project', 'overview', 'explain', 'other']) }), workspace: ChoiceSchema.optional(), project: ChoiceSchema.optional() });
 
 /** One question: who asks (`actor`, the person `viewer` they are), their thread, the question, the one project the
  * channel posts (Slack, K1), the conversation it was asked in as the surface read it (Slack; untrusted, given to the
@@ -84,7 +88,9 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
     const brief = briefing(records, classified.subject, thread.lastAnswer);
     const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, question: asked.question, brief, context: asked.context }));
     reply = {
-      text: ran.status === 'answered' ? ran.text : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${records.answer(format).waiting()}`,
+      text: ran.status === 'answered' ? ran.text
+        : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the team's Default inference profile has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
+        : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${records.answer(format).waiting()}`,
       subject: classified.subject, suggestions: ran.suggestions,
     };
   }
@@ -97,6 +103,14 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   const subjectName = subject === null ? null
     : subject.kind === 'project' ? records.projectNames.get(subject.id) ?? null : records.workspaces.find((workspace) => workspace.id === subject.id)?.name ?? null;
   return { ...reply, subjectName, answerId };
+}
+
+/** Settings › Inference on its Providers tab, where an Owner or Admin connects the Default profile's providers. */
+function inferenceProvidersUrl(env: Env): string {
+  const url = new URL('/settings', env.ACCOUNT_URL);
+  url.searchParams.set('page', 'inference');
+  url.searchParams.set('tab', 'providers');
+  return url.href;
 }
 
 /** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */
@@ -169,7 +183,7 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
   const pickedProject: AssistantSubject | null = project === undefined ? null : { kind: 'project', id: project.id };
   const named = match.kind === 'one' ? match.subject : intent === 'project' ? pickedProject ?? pickedWorkspace : pickedWorkspace ?? pickedProject;
   if (intent === 'waiting') return { kind: 'fixed', text: answer.waiting(), subject: named };
-  if (intent === 'other') return { kind: 'agent', subject: named ?? context.thread };
+  if (intent === 'other' || intent === 'explain') return { kind: 'agent', subject: named ?? context.thread };
   if (intent === 'overview') return { kind: 'fixed', text: answer.overview(), subject: named };
   if (named !== null) return { kind: 'fixed', text: answer.subject(named), subject: named };
   // A question that names nothing is about the thread's subject, else the channel's project; asked about a project

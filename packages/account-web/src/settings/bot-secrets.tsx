@@ -2,7 +2,7 @@
 // `OwnSecretsSection` and `AddBotSecretFlow` show them: the bot's own secrets (`secrets.bot.*`, called as the bot),
 // each with what it unlocks and its rule. Only turns the bot starts get one; its rule says whether only while the bot
 // holds the workspace and whether it goes to approved scripts or waits for the sponsor's approval of each use, which
-// GitSpace refuses until it asks the sponsor. Never a cleared shell: a bot has no passkey.
+// asks the sponsor in Needs you (B4b). Never a cleared shell: a bot has no passkey.
 import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { FileCode01, Plus, UserCheck01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -67,7 +67,7 @@ export function BotSecretsPage({ api, bot, sponsor }: { api: BotSecretsApi; bot:
   return <>
     {error ? <FlowError>{error}</FlowError> : null}
     <Section title="Its own secrets"
-      description={`${bot}’s own, from its own accounts: used only by turns it starts, never by ${sponsor}’s. Values are write-only: nobody sees them again, not even whoever added them. Each one’s rule picks whether only while ${bot} holds the workspace, and how it’s delivered: only to approved scripts its turns run, or once ${sponsor} approves each use with a passkey (GitSpace doesn’t ask ${sponsor} yet, so until it does such a secret is refused). Never a cleared shell: a bot has no passkey. Its sponsor, Owners and Admins manage them.`}
+      description={`${bot}’s own, from its own accounts: used only by turns it starts, never by ${sponsor}’s. Values are write-only: nobody sees them again, not even whoever added them. Each one’s rule picks whether only while ${bot} holds the workspace, and how it’s delivered: only to approved scripts its turns run, or once ${sponsor} approves each use with a passkey (each use asks ${sponsor} in Needs you and waits; an approval covers that one use). Never a cleared shell: a bot has no passkey. Its sponsor, Owners and Admins manage them.`}
       actions={<Button variant="primary" leadingIcon={Plus} disabled={busy} onClick={() => setOpen({ kind: 'add' })}>Add secret</Button>}>
       {entries === null ? <Hint>Loading…</Hint> : entries.length ? <Rows label={`${bot}’s secrets`}>{entries.map((entry, index) => <Row key={entry.name} index={index}
         title={<code className="font-mono">{entry.name}</code>}
@@ -97,7 +97,7 @@ function RuleFields({ bot, sponsor, holding, setHolding, kind, setKind }: {
   return <>
     <ChoiceCards label="Delivery" value={kind} onChange={(id) => setKind(id === 'sponsor' ? 'sponsor' : 'scripts')} choices={[
       { id: 'scripts', title: 'Only to approved scripts', icon: FileCode01, detail: `Approved scripts ${bot}’s turns run get it.` },
-      { id: 'sponsor', title: `Once ${sponsor} approves each use`, icon: UserCheck01, detail: `${sponsor} approves each use with a passkey. GitSpace doesn’t ask yet: until it does, every use is refused.` },
+      { id: 'sponsor', title: `Once ${sponsor} approves each use`, icon: UserCheck01, detail: `Each use asks ${sponsor} in Needs you and waits until they approve it with a passkey; an approval covers that one use.` },
     ]} />
     <Switch label={`Only while ${bot} holds the workspace`} checked={holding} onToggle={() => setHolding(!holding)} />
   </>;

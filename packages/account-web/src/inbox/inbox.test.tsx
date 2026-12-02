@@ -39,7 +39,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, sponsors: new Map(), ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -337,6 +337,20 @@ it('shows the Slack app update an Owner or Admin is sent in every project’s sc
   expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
   act(() => button('Open Slack settings').click());
   expect(new URLSearchParams(window.location.search).get('page')).toBe('plugins');
+});
+
+it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Providers', () => {
+  const value = sources([], { providerConnected: false });
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  const card = container.querySelector('[data-account-row="inference"]')?.textContent;
+  expect(card).toContain('Connect a model provider');
+  expect(card).toContain('so agents on the Default profile can’t run until one is connected');
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+  act(() => button('Connect a provider').click());
+  const opened = new URLSearchParams(window.location.search);
+  expect([window.location.pathname, opened.get('page'), opened.get('tab')]).toEqual(['/settings', 'inference', 'providers']);
+  // Unknown (not read yet, or the read failed) and connected show nothing.
+  for (const providerConnected of [null, true]) expect(inboxCount(sources([], { providerConnected }), null, () => false, NOW)).toBe(0);
 });
 
 it('shows an Environment proposal in its project’s scope, naming the proposer, base and sections, and Review opens its diff', () => {

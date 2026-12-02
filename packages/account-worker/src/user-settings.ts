@@ -114,6 +114,7 @@ export class UserSettingsDO extends BudgetedDurableObject {
           id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, revision INTEGER NOT NULL,
           updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS directory_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
         const legacy = this.readOmp();
@@ -163,6 +164,17 @@ export class UserSettingsDO extends BudgetedDurableObject {
     const current = this.get(machineId);
     if (expectedRevision !== current.revision) return { status: 'conflict', resource: 'user-settings', expected: expectedRevision, actual: current.revision };
     return this.update(machineId, { expectedRevision, onboardingComplete: current.onboardingComplete, profile: { ...current.profile, handle }, git: current.git, defaults: current.defaults });
+  }
+  /** The profile name, trimmed, when the people directory (the vault's `principals.display_name`) doesn't have it yet:
+   * null once `nameSynced` recorded it. A store from before the copy existed has no record, so its name is unsynced. */
+  unsyncedName(machineId: string): string | null {
+    const name = this.get(machineId).profile.displayName.trim();
+    const synced = this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM directory_name WHERE id = 1').toArray()[0]?.name;
+    return synced === name ? null : name;
+  }
+  /** Records `name` as the one the people directory was given. */
+  nameSynced(name: string): void {
+    this.ctx.storage.sql.exec('INSERT INTO directory_name(id, name) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name', name);
   }
   private readOmp(): RuntimeConfigDocument {
     const row = this.ctx.storage.sql.exec<StoredOmpRow>('SELECT generation, content, checksum, updated_at, updated_by FROM omp_config WHERE id = 1').toArray()[0];

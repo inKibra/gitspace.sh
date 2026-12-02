@@ -23,7 +23,7 @@ const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: tr
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
 const props: SettingsPageProps = {
-  settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceReady: true, gitIdentity: null,
+  settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', gitIdentity: null,
   onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
   cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
   onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,

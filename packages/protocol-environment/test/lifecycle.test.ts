@@ -247,7 +247,7 @@ describe('machine profile claim gate', () => {
     const content = { checks: [{ label: 'bun', command: 'bun --version', install: '' }], setup, teardown: '' };
     return { id: 'web', name: 'Web', ...content, hash: await machineProfileHash(content) };
   };
-  const claimSetup = async (profile: ProjectMachineProfile, profileApprovals: Readonly<Record<string, true>> | undefined) => {
+  const claimSetup = async (profile: ProjectMachineProfile, profileApprovals: Readonly<Record<string, true>> | undefined, profileMachine?: { label: string; personal: boolean }) => {
     const executions = await deriveProfileExecutions(profile);
     const setup = executions.find((execution) => execution.phase === 'machine/prepare')!;
     let state = emptyLifecycleState('project', 'workspace');
@@ -255,7 +255,7 @@ describe('machine profile claim gate', () => {
     state = transitionLifecycle({ state, runs: [], actor: machine, now: '2026-09-01T00:00:00.000Z' }, { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions }).state;
     // A project hash approval of the very same setup content.
     state = transitionLifecycle({ state, runs: [], actor: browser, now: '2026-09-01T00:00:00.000Z' }, { op: 'approval', scope: 'project', executionHash: setup.hash, approved: true }).state;
-    return transitionLifecycle({ state, runs: [], actor: machine, now: '2026-09-01T00:00:00.000Z', ...(profileApprovals ? { profileApprovals } : {}) }, claim('setup', { executionHashes: [setup.hash] }));
+    return transitionLifecycle({ state, runs: [], actor: machine, now: '2026-09-01T00:00:00.000Z', ...(profileApprovals ? { profileApprovals } : {}), ...(profileMachine ? { profileMachine } : {}) }, claim('setup', { executionHashes: [setup.hash] }));
   };
   it('claims a profile setup on a team machine with the team approval and refuses it without, even with a project hash approval', async () => {
     const v1 = await web('echo one\n');
@@ -268,5 +268,12 @@ describe('machine profile claim gate', () => {
     await expect(claimSetup(v2, await profileApprovalsOn(teamMachine, [v2], [], [approval]))).rejects.toMatchObject({ code: 'ApprovalRequired' });
     // A personal machine is not approved by the team approval.
     await expect(claimSetup(v1, await profileApprovalsOn({ id: 'machine-a', owner: 'ada' }, [v1], [], [approval]))).rejects.toMatchObject({ code: 'ApprovalRequired' });
+  });
+  it('a refused claim says who approves the version where: on a personal machine its owner in Settings › Machines, on a team machine an Owner or Admin', async () => {
+    const v1 = await web('echo one\n');
+    const personal = claimSetup(v1, {}, { label: 'Darktop', personal: true });
+    await expect(personal).rejects.toMatchObject({ code: 'ApprovalRequired', message: 'Web setup: this machine profile version is not approved for Darktop. Darktop is a personal machine: its owner approves the version for it in Settings › Machines' });
+    const team = claimSetup(v1, {}, { label: 'Build box', personal: false });
+    await expect(team).rejects.toMatchObject({ code: 'ApprovalRequired', message: 'Web setup: this machine profile version is not approved for Build box. On team machines an Owner or Admin approves it in Settings › Machine profiles' });
   });
 });

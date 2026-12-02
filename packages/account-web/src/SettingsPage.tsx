@@ -57,6 +57,7 @@ import { Check, GitBranch01, GitPullRequest, Globe02, Key01, LinkExternal01, Mon
 import { glyph } from './glyph.js';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProvidersSection, type ProvidersSectionProps } from './ProvidersSection.js';
+import type { OnboardingInferenceGate } from './InferencePage.js';
 import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
@@ -94,8 +95,9 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   runtimeSettings: readonly RuntimeSettingView[];
   runtimeGeneration: number;
   inferenceSetup: ReactNode;
-  /** Onboarding cannot leave the Inference step until the Default profile has a runnable Default model. */
-  inferenceReady: boolean;
+  /** Onboarding cannot leave the Inference step by Continue until the Default profile has a runnable Default model;
+  * with no provider connected (`connect-provider`) it can skip the step. */
+  inferenceGate: OnboardingInferenceGate;
   gitIdentity: { generation: number; publicKey: string; fingerprint: string; updatedAt: string; updatedBy: string } | null;
   onChange: (settings: UserSettings) => void;
   onSave: (settings: UserSettings) => Promise<void>;
@@ -1691,7 +1693,9 @@ export function OnboardingPage(props: SettingsPageProps) {
   const info = onboardingInfo[current.section];
   const last = step === steps.length - 1;
   const profileIncomplete = step === 0 && (!props.settings.profile.displayName.trim() || !props.settings.profile.handle);
-  const inferenceIncomplete = current.section === 'runtime-providers' && !props.inferenceReady;
+  const inferenceIncomplete = current.section === 'runtime-providers' && props.inferenceGate !== 'ready';
+  // With no provider there is nothing else to do on this step; the Inbox lists the missing provider until one connects.
+  const inferenceSkippable = current.section === 'runtime-providers' && props.inferenceGate === 'connect-provider';
   const advance = async () => { if (last) await props.onComplete({ ...props.settings, onboardingComplete: true }); else { await props.onSave(props.settings); setStep((value) => value + 1); } };
   return <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground"><PageCanvas>
     <div className="flex items-center justify-between gap-4 pb-4">
@@ -1706,7 +1710,13 @@ export function OnboardingPage(props: SettingsPageProps) {
     {last ? <Group title="Your GitSpace source"><SettingRows><SettingRow title="GitSpace is included" description="Your account always includes the GitSpace source project. Open it on a machine when you are ready to make changes; setup does not need a running machine or GitHub authorization."><Badge color="green">Included</Badge></SettingRow></SettingRows></Group> : null}
     <footer className="mt-10 flex items-center justify-between gap-4 border-t border-border pt-6">
       <Button variant="secondary" disabled={step === 0 || props.saving} onClick={() => setStep((value) => value - 1)}>Back</Button>
-      <Button variant="primary" disabled={profileIncomplete || inferenceIncomplete || props.saving} onClick={() => settle(advance())}>{last ? props.saving ? 'Finishing setup…' : 'Open GitSpace' : 'Continue'}</Button>
+      <span className="flex items-center gap-3">
+        {inferenceSkippable ? <>
+          <span className="text-caption text-muted-foreground">Agents can’t run until a provider is connected.</span>
+          <Button variant="secondary" disabled={props.saving} onClick={() => settle(advance())}>Skip for now</Button>
+        </> : null}
+        <Button variant="primary" disabled={profileIncomplete || inferenceIncomplete || props.saving} onClick={() => settle(advance())}>{last ? props.saving ? 'Finishing setup…' : 'Open GitSpace' : 'Continue'}</Button>
+      </span>
     </footer>
   </PageCanvas></div>;
 }

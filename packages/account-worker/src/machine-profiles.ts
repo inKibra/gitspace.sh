@@ -9,7 +9,7 @@
 import {
   MachineProfileDecisionSchema, MachineProfileReadinessSchema, MachineProfileWriteSchema, ProfileCheckSchema, ProfileProposalInputSchema, ProfileProposalViewSchema, machineDecisionRefusal,
   machineProfileHash, profileApprovalsOn, profileMachineAsk, profileProposalDecisionRefusal, profileReadinessOfRun, profileStateOn, teamApprovalOfSave, workspaceLifecycleRetired,
-  type LifecycleRun, type LifecycleState, type MachineProfile, type MachineProfileDecision, type MachineProfileDecisionInput, type MachineProfileReadiness, type MachineProfilesView,
+  type LifecycleRun, type LifecycleState, type LifecycleTransitionFacts, type MachineProfile, type MachineProfileDecision, type MachineProfileDecisionInput, type MachineProfileReadiness, type MachineProfilesView,
   type MachineProfileVersion, type MachineProfileWrite, type ProfileApproverRole, type ProfileDecider, type ProfileMachine, type ProfileProposalView, type ProfileTeamApproval,
   type ProjectMachineProfile,
 } from '@gitspace/protocol-environment';
@@ -304,12 +304,15 @@ export async function recordRunReadiness(env: Env, projectId: string, runs: read
   }
 }
 
-/** The execution hashes of the project's current revision's machine profiles that `machineId` may claim
- * (`LifecycleTransitionFacts.profileApprovals`); none while the project has no revision. */
-export async function machineProfileApprovals(env: Env, projectId: string, machineId: string): Promise<Record<string, true>> {
+/** What a claim by `machineId` reads of the project's current revision's machine profiles: the execution hashes the
+ * machine may claim (`LifecycleTransitionFacts.profileApprovals`), none while the project has no revision, and the
+ * machine a refusal names (`profileMachine`), absent for a machine the fleet lacks. */
+export async function machineProfileClaimFacts(env: Env, projectId: string, machineId: string): Promise<Pick<LifecycleTransitionFacts, 'profileApprovals' | 'profileMachine'>> {
   const current = await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`).currentEnvironment());
-  if (!current) return {};
-  return accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineProfileApprovals(machineId, current.snapshot.profiles);
+  if (!current) return { profileApprovals: {} };
+  const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+  const [profileApprovals, profileMachine] = await Promise.all([catalog.machineProfileApprovals(machineId, current.snapshot.profiles), catalog.profileMachine(machineId)]);
+  return profileMachine === null ? { profileApprovals } : { profileApprovals, profileMachine };
 }
 
 /** Asks `machineId`'s owner to decide each profile of the project's current revision whose current version waits for

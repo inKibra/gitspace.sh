@@ -2414,6 +2414,49 @@ describe('team management', () => {
   };
   const PeopleSchema = z.array(z.object({ principalId: z.string(), accountRole: z.string(), status: z.string() }));
 
+  it('names the first Owner, and any person, in people.list and project members as their settings name them', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const member = await person('member');
+    const Settings = z.object({ revision: z.number(), onboardingComplete: z.boolean(), profile: z.object({ displayName: z.string(), handle: z.string().nullable() }), git: z.unknown(), defaults: z.unknown() });
+    const rename = async (caller: Caller, displayName: string) => {
+      const current = Settings.parse(await value(caller, 'settings.get'));
+      await value(caller, 'settings.update', { expectedRevision: current.revision, onboardingComplete: true, profile: { ...current.profile, displayName }, git: current.git, defaults: current.defaults });
+    };
+    const People = z.array(z.object({ principalId: z.string(), displayName: z.string().nullable() }));
+    const nameOf = async (path: string, principalId: string, input: unknown = {}) => People.parse(await value(owner, path, input)).find((entry) => entry.principalId === principalId)?.displayName;
+
+    await rename(owner, 'RC Tester');
+    await rename(member, 'Maya Chen');
+    expect(await nameOf('people.list', env.ACCOUNT_ID)).toBe('RC Tester');
+    expect(await nameOf('people.list', member.principalId)).toBe('Maya Chen');
+    expect(await nameOf('projects.members.list', env.ACCOUNT_ID, { projectId })).toBe('RC Tester');
+    await rename(owner, '  ');
+    expect(await nameOf('people.list', env.ACCOUNT_ID)).toBeNull();
+  });
+
+  it('names a person whose settings predate the copy on their first settings read, once, and retries a failed copy on the next read', async () => {
+    const owner = await account(capabilities);
+    const store = env.USER_SETTINGS.getByName(env.ACCOUNT_ID);
+    const before = await store.get('fixture');
+    expect((await store.update('fixture', { expectedRevision: before.revision, onboardingComplete: true, profile: { ...before.profile, displayName: 'RC Tester' }, git: before.git, defaults: before.defaults })).status).toBe('ok');
+    await runInDurableObject(store, (_instance, state) => { state.storage.sql.exec('DELETE FROM directory_name'); });
+    await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec('UPDATE principals SET display_name = NULL WHERE principal_id = ?', env.ACCOUNT_ID); });
+    const People = z.array(z.object({ principalId: z.string(), displayName: z.string().nullable() }));
+    const ownerName = async () => People.parse(await value(owner, 'people.list')).find((entry) => entry.principalId === env.ACCOUNT_ID)?.displayName;
+    const copied = vi.spyOn(CredentialVaultDO.prototype, 'setPersonName');
+    try {
+      copied.mockImplementationOnce(() => { throw new Error('vault unavailable'); });
+      expect(await value(owner, 'settings.get')).toMatchObject({ profile: { displayName: 'RC Tester' } });
+      expect(await ownerName()).toBeNull();
+
+      await value(owner, 'settings.get');
+      expect(await ownerName()).toBe('RC Tester');
+      await value(owner, 'settings.get');
+      expect(copied).toHaveBeenCalledTimes(2);
+    } finally { copied.mockRestore(); }
+  });
+
   it('changes account roles for Owners and Admins only, Owners alone touching Owners, with a passkey for promotions and Owner changes, never demoting the last Owner', async () => {
     const owner = await account(capabilities);
     const admin = await person('admin');

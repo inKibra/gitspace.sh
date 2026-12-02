@@ -16,6 +16,7 @@ import { DirectoryPublisher, type DirectoryPublication } from './account-directo
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
+import { acrossRelease } from './release-worker.js';
 import type { MachineProfile, MachineProfileDecisionInput, MachineProfileReadiness, MachineProfilesView, ProfileApproverRole, ProfileDecider, ProfileMachine, ProfileProposalView, ProjectMachineProfile } from '@gitspace/protocol-environment';
 export type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 
@@ -885,9 +886,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   /** A new profile, or a new version of one (`machine-profiles.ts`); `approvedBy`: the Owner or Admin whose save
-   * approves the version for team machines. */
-  saveMachineProfile(input: unknown, by: string, approvedBy: string | null = null): Promise<MachineProfile> {
-    return this.profiles.save(input, by, approvedBy);
+   * approves the version for team machines, where setup parked for it then runs (`runParkedSetup`). */
+  async saveMachineProfile(input: unknown, by: string, approvedBy: string | null = null): Promise<MachineProfile> {
+    const profile = await this.profiles.save(input, by, approvedBy);
+    if (approvedBy !== null) this.runParkedSetup(profile.id, this.teamMachineIds());
+    return profile;
   }
 
   /** The ids of the open proposals removed with the profile, or null when there was no such profile. */
@@ -895,8 +898,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return this.profiles.remove(id);
   }
 
+  /** Approves the version for team machines, where setup parked for it then runs (`runParkedSetup`). */
   approveMachineProfileForTeam(id: string, hash: string, by: string): MachineProfile {
-    return this.profiles.approveForTeam(id, hash, by);
+    const profile = this.profiles.approveForTeam(id, hash, by);
+    this.runParkedSetup(profile.id, this.teamMachineIds());
+    return profile;
   }
 
   proposeMachineProfile(input: unknown, by: string): Promise<ProfileProposalView> {
@@ -907,8 +913,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return this.profiles.proposal(id);
   }
 
+  /** Saves the proposal's version, approved for team machines, where setup parked for it then runs (`runParkedSetup`). */
   approveMachineProfileProposal(input: { proposalId: string; hash: string; against: number | null; decider: { principalId: string; accountRole: ProfileApproverRole } }): { proposal: ProfileProposalView; profile: MachineProfile } {
-    return this.profiles.approveProposal(input);
+    const approved = this.profiles.approveProposal(input);
+    this.runParkedSetup(approved.profile.id, this.teamMachineIds());
+    return approved;
   }
 
   declineMachineProfileProposal(input: { proposalId: string; reason: string; decider: { principalId: string; accountRole: ProfileApproverRole } }): ProfileProposalView {
@@ -921,6 +930,45 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     const machine = this.storedMachine(machineId);
     if (!machine) return {};
     return this.profiles.profileApprovals({ id: machineId, owner: machine.owner ?? null }, ids);
+  }
+
+  /** The machine a refused profile claim names (`LifecycleTransitionFacts.profileMachine`); null for a machine the
+   * fleet lacks. */
+  profileMachine(machineId: string): { label: string; personal: boolean } | null {
+    const machine = this.storedMachine(machineId);
+    return machine ? { label: machine.label, personal: (machine.owner ?? null) !== null } : null;
+  }
+
+  /** The enrolled team machines: a team approval approves a version on these. */
+  private teamMachineIds(): string[] {
+    return this.storedMachines().filter((machine) => (machine.owner ?? null) === null && machine.desiredState !== 'removed').map((machine) => machine.id);
+  }
+
+  /** In the background, once a decision or approval lets `machineIds` run `profileId`'s current version: each workspace
+   * attached there whose project's current revision names the profile runs again the setup steps it parked waiting for
+   * approval (`SpaceAuthority.runParkedSetup`). A workspace that fails is logged; the others still run. */
+  private runParkedSetup(profileId: string, machineIds: readonly string[]): void {
+    const names = new Map<string, Promise<boolean>>();
+    const namesProfile = (projectId: string) => {
+      let named = names.get(projectId);
+      if (!named) {
+        named = acrossRelease(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).currentEnvironment()).then((current) => current?.snapshot.profiles.includes(profileId) ?? false);
+        names.set(projectId, named);
+      }
+      return named;
+    };
+    const run = async (machineId: string, workspace: MachineWorkspace) => {
+      if (!await namesProfile(workspace.projectId)) return;
+      await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspace.workspaceId}`).runParkedSetup({ ...workspace, machineId });
+    };
+    this.ctx.waitUntil(Promise.all(machineIds.map(async (machineId) => {
+      const workspaces = await this.machineWorkspaces(machineId);
+      await Promise.all(workspaces.map((workspace) => run(machineId, workspace).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'parked_setup_failed', machineId, workspaceId: workspace.workspaceId, profileId, message: error instanceof Error ? error.message : String(error) }));
+      })));
+    })).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'parked_setup_failed', profileId, message: error instanceof Error ? error.message : String(error) }));
+    }));
   }
 
   /** The current versions of the library profiles among `ids` (a project's revision's). */
@@ -938,12 +986,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   /** Records `decider`'s decision on machine `input.machineId` (`machine-profiles.ts` `decide`); refused for a machine
-   * the fleet lacks. Answers the profile's name, the machine's label and owner, and the decision. */
+   * the fleet lacks. An approval lets setup parked for the profile there run (`runParkedSetup`). Answers the profile's
+   * name, the machine's label and owner, and the decision. */
   decideMachineProfile(input: MachineProfileDecisionInput, decider: ProfileDecider): { profile: string; profileId: string; n: number; machine: ProfileMachine; label: string } {
     const stored = this.storedMachine(input.machineId);
     if (!stored) throw new Error(`No machine is named ${input.machineId}`);
     const machine = { id: input.machineId, owner: stored.owner ?? null };
     const { profile } = this.profiles.decide(machine, input, decider);
+    if (input.decision === 'approved') this.runParkedSetup(profile.id, [input.machineId]);
     return { profile: profile.name, profileId: profile.id, n: profile.versions[0]?.n ?? 0, machine, label: stored.label };
   }
 

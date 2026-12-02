@@ -1,6 +1,6 @@
 import {
   EnvironmentError, emptyLifecycleState, transitionLifecycle, isLifecycleRunActive, LIFECYCLE_PREVIEW_LIMIT, LifecycleStateSchema, LifecycleRunSchema,
-  type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleRunRecord, type LifecycleState,
+  type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleRunRecord, type LifecycleState, type LifecycleTransitionFacts,
 } from '@gitspace/protocol-environment';
 import { z } from 'zod';
 import type { LiveChanges } from './live-changes.js';
@@ -163,8 +163,8 @@ export class SpaceEnvironmentStore {
 
   /** `ended`: the runs this mutation ended. `retiredBindings`: the bindings a successful cloud/destroy cleared. `pin`: the
    * workspace state a run this mutation claims is recorded at; null where the workspace has no cloud copy.
-   * `profileApprovals`: the machine profile executions the claiming machine may run. */
-  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment, pin: WorkspaceStatePin | null, profileApprovals: Readonly<Record<string, true>> = {}): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
+   * `profile`: the machine profile executions the claiming machine may run, and that machine (`machineProfileClaimFacts`). */
+  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment, pin: WorkspaceStatePin | null, profile: Pick<LifecycleTransitionFacts, 'profileApprovals' | 'profileMachine'> = {}): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
     const ended: LifecycleRun[] = [];
     let retiredBindings: Record<string, string> | undefined;
     const result = this.storage.transactionSync(() => {
@@ -172,7 +172,7 @@ export class SpaceEnvironmentStore {
         .toArray().map((row) => ({ run: LifecycleRunSchema.parse(JSON.parse(row.data)), scope: row.scope }));
       const stored = this.stored(projectId, spaceId, shared);
       const current = availableState(stored);
-      const transition = transitionLifecycle({ state: current, runs, actor, now: new Date().toISOString(), profileApprovals }, input);
+      const transition = transitionLifecycle({ state: current, runs, actor, now: new Date().toISOString(), ...profile }, input);
       if (!transition.changed) return { state: transition.state, shared: null };
       const { state, record, log } = transition;
       retiredBindings = transition.retiredBindings;

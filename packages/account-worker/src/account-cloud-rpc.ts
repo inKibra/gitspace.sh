@@ -147,16 +147,30 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     return { configured: metadata.configured || platform, source: metadata.configured ? 'account' as const : platform ? 'platform' as const : null, updatedAt: metadata.updatedAt ? new Date(metadata.updatedAt) : null };
   };
 
+  /** Gives the people directory the caller's settings name when it changed since the last copy, so a person from before
+   * the copy existed is named on their first settings read. A failure leaves the record as it was: the next read retries. */
+  const syncName = async (): Promise<void> => {
+    try {
+      const name = await settings.unsyncedName(deviceId);
+      if (name === null) return;
+      await vault.setPersonName(principalId, name);
+      await settings.nameSynced(name);
+    } catch (error) { console.error(JSON.stringify({ event: 'person_name_sync_failed', message: message(error) })); }
+  };
   const getSettings = server.implement(getUserSettingsContract).handler(async ({ errors }) => {
-    try { return ok(await settings.get(deviceId)); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'get user settings', message: message(error) })); }
+    try {
+      const [value] = await Promise.all([settings.get(deviceId), syncName()]);
+      return ok(value);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'get user settings', message: message(error) })); }
   });
   const updateSettings = server.implement(updateUserSettingsContract).handler(async ({ input, errors }) => {
     try {
       const current = await settings.get(deviceId);
       if (input.profile.handle !== current.profile.handle) throw new Error('Handle changes require settings.reserveHandle');
       const result = await settings.update(deviceId, input);
-      return result.status === 'conflict' ? err(errors.SettingsConflict(result)) : ok(result.value);
+      if (result.status === 'conflict') return err(errors.SettingsConflict(result));
+      await syncName();
+      return ok(result.value);
     } catch (error) { return err(errors.OperationFailed({ operation: 'update user settings', message: message(error) })); }
   });
   const reserveHandle = server.implement(reserveUserHandleContract).handler(async ({ input, errors }) => {

@@ -1,16 +1,18 @@
 // Where the Inbox's rows come from in the tab, and what its actions call. One `InboxProvider` reads the sources once for
 // every row, count and badge under it: the status rows the directory socket keeps, the directory, the storage
 // incidents, each live project's Chatter topics and the viewer's Needs-you rows and notices, each read again on its
-// own live notice, and the bots' sponsors the handle read.
+// own live notice, whether any model provider is connected (read again when Settings changes a provider), and the bots'
+// sponsors the handle read.
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
+import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import { rpcClient } from '../rpc-client.js';
 import { useHandle } from '../handle.js';
 import { liveState } from '../live-notices.js';
-import { useAccountDirectorySnapshot, useSynchronizedResource, useViewer } from '../SynchronizationProvider.js';
+import { useAccountDirectorySnapshot, useSynchronizationOwner, useSynchronizedResource, useViewer } from '../SynchronizationProvider.js';
 import { workspaceStatuses } from '../workspace-statuses.js';
 import type { InboxSources } from './model.js';
 
@@ -20,6 +22,21 @@ const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
 const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
+/** Whether the Default inference profile or the viewer's own accounts have a provider signed in. A provider change
+ * sends no live notice: the Settings pages that change one refresh this (`useRefreshProviderConnected`). */
+const PROVIDER_CONNECTED = 'inbox:provider-connected';
+const providerConnectedSource = liveState(PROVIDER_CONNECTED, [accountLiveKey('inference')], async signal => {
+  const [team, own] = await Promise.all([rpcClient.providers.list({ profileId: DEFAULT_INFERENCE_PROFILE_ID }, { signal }), rpcClient.personal.providers.list({}, { signal })]);
+  if (team.status === 'error') return team;
+  if (own.status === 'error') return own;
+  return { status: 'ok', value: [...team.value.providers, ...own.value.providers].some(provider => provider.hasAuth) };
+});
+
+/** Reads again whether a provider is connected, after Settings connected or removed one. */
+export function useRefreshProviderConnected(): () => Promise<void> {
+  const owner = useSynchronizationOwner();
+  return () => owner.channel(PROVIDER_CONNECTED, providerConnectedSource).refresh();
+}
 
 /** Machines whose offline row the person dismissed, kept in this browser until the machine is online again. */
 const DISMISSED_KEY = 'gitspace.inbox.dismissed-machines';
@@ -52,6 +69,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const directory = useAccountDirectorySnapshot().value ?? null;
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
   const needsYou = useSynchronizedResource('inbox:needs-you', needsYouSource).value;
+  const providerConnected = useSynchronizedResource(PROVIDER_CONNECTED, providerConnectedSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
   const topicsSource = useMemo(() => liveState(resource, projectIds.map(projectId => projectLiveKey(projectId, 'chatter')), async signal => {
@@ -68,7 +86,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
     rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
-  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou, sponsors]);
+    providerConnected: providerConnected ?? null,
+  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou, sponsors, providerConnected]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

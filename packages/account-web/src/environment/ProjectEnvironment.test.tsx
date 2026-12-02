@@ -255,6 +255,22 @@ it('shows a stale proposal re-applied to the current revision, and refuses one w
   expect(buttons('Approve against revision 2')).toHaveLength(0);
 });
 
+it('says an approved first revision is the first, and names the revision an approval keeps in the history', async () => {
+  await render('save', viewOf([revision(1, 'proposed', ONE, { source: 'member', by: 'theo' })]));
+  rpc.approve.mockResolvedValue(ok(viewOf([revision(1, 'saved', ONE)])));
+  await click('Approve');
+  await click('Approve', 1);
+  expect(document.querySelector('[data-flow-success]')?.textContent).toBe('Revision 1 is currentIt is the first saved revision.');
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await render('save', viewOf([revision(3, 'proposed', ONE, { baseN: 2, source: 'member', by: 'theo' }), ...history.revisions]));
+  rpc.approve.mockResolvedValue(ok(viewOf([revision(3, 'saved', ONE, { baseN: 2 }), ...history.revisions])));
+  await click('Approve');
+  await click('Approve', 1);
+  expect(document.querySelector('[data-flow-success]')?.textContent).toBe('Revision 3 is currentRevision 2 stays in the history, and Roll back can return to it.');
+});
+
 it('needs a reason to decline a proposal', async () => {
   await render('save', viewOf([revision(3, 'proposed', ONE, { baseN: 2, source: 'member', by: 'theo' }), ...history.revisions]));
   rpc.decline.mockResolvedValue(ok(viewOf([revision(3, 'declined', ONE, { baseN: 2, declineReason: 'Keep bun run test' }), ...history.revisions])));

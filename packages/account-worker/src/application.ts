@@ -1539,6 +1539,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.botView(input.principalId);
   }
 
+  /** Names the person `principalId` in the people directory as their settings profile names them, copied once per change
+   * by `settings.get` and `settings.update`; a blank name clears it. A bot's name is its own (`updateBot`), so a bot's
+   * row is left alone. */
+  setPersonName(principalId: string, name: string): void {
+    const named = name.trim() || null;
+    const written = this.ctx.storage.sql.exec("UPDATE principals SET display_name = ? WHERE principal_id = ? AND kind = 'person' AND display_name IS NOT ?", named, principalId, named).rowsWritten;
+    if (written) this.deviceCredentialsChanged();
+  }
+
   /** Makes `sponsorId`, an active Owner or Admin, the sponsor of the bot `principalId`, as `actor`, who manages it; audited
    * `bot.reassign` (from the former sponsor, null when it had none), and the new sponsor gets a notice unless they did
    * it. Naming its sponsor changes nothing. A blocked bot is taken over: it is unblocked, and its Needs-you row

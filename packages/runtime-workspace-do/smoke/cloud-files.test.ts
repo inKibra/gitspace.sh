@@ -30,3 +30,5 @@ test('snapshot history keeps what a sync can still read and drains the rest', ()
 test('cloud files resolve each workspace path to its repository checkout', () => runProof('./cloud-files-repositories-fixture.ts', 'CloudFilesRepositoriesProof'), 30_000);
 
 test('every change of the workspace checkpoint advances the state row by one version', () => runProof('./cloud-files-state-fixture.ts', 'CloudFilesStateProof'), 30_000);
+
+test('a workspace object whose attachments predate the setup-run table starts and records a setup run', () => runProof('./attachments-fixture.ts', 'AttachmentsProof'), 30_000);

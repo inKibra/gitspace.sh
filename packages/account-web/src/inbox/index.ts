@@ -6,7 +6,7 @@ import { useInboxSources } from './data.js';
 import { useHeldActions } from './held.js';
 import { inboxCount, needsYou, workspaceItems, type Scope } from './model.js';
 
-export { InboxProvider, InboxSourcesContext } from './data.js';
+export { InboxProvider, InboxSourcesContext, useRefreshProviderConnected } from './data.js';
 export { AccountRows, InboxRows, type OpenWorkspace } from './rows.js';
 export type { Scope } from './model.js';
 

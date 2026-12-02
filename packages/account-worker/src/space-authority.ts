@@ -17,11 +17,11 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
-import { askMachineProfileDecisions, lifecycleRetired, machineProfileApprovals, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
+import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
-import { questionState, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -56,7 +56,7 @@ import { z } from 'zod';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectLifecycle, type WorkspaceLifecycle } from '@gitspace/protocol';
 import { assertPhaseMove, PHASE_LABEL, type GitLfsConfirmedObject, type WorkspacePhase, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { RetainedLfsSnapshotSchema } from './git-lfs-retention.js';
-import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, lifecyclePhaseRetired, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
+import { LifecycleRunRequestSchema, LifecycleRunSchema, environmentFailure, isLifecycleRunActive, lifecyclePhaseRetired, lifecycleRunOutcome, recordedLifecycleBindings, retiredLifecyclePhaseError, type EnvironmentFailure, type LifecycleActor, type LifecycleMutation, type LifecycleRun, type LifecycleRunLog, type LifecycleState } from '@gitspace/protocol-environment';
 import { forwardPosition } from './cloud-stack-status.js';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
@@ -71,6 +71,15 @@ const OFFLINE_NOTICE_MS = 60_000;
 const OfflineMachinesSchema = z.record(z.string(), z.object({ since: z.number(), told: z.boolean() }));
 /** Each machine's newest connection state the relay reported, until this object's alarm applies it. */
 const PendingPresenceSchema = z.record(z.string(), z.boolean());
+/** The phases a machine runs when it sets up an attachment, in that order (`RuntimeCacheObservation.setup`). */
+const SETUP_PHASE = RuntimeCacheObservationSchema.shape.setup.element.shape.phase;
+/** Marks the run of a setup step the cloud runs again once approved (`runParkedSetup`) until the run ends. */
+const parkedSetupKey = (runId: string) => `parked-setup:${runId}`;
+/** The setup step of `phase` as its lifecycle run `run` stands. */
+function setupStepOf(run: LifecycleRun, phase: z.infer<typeof SETUP_PHASE>) {
+  const state = lifecycleRunOutcome(run);
+  return { phase, state, runId: run.id, error: state === 'failed' ? (run.failure?.message ?? `The ${phase} run ended ${run.status}`).slice(0, 2000) : null };
+}
 
 /** Whether a base checkout at `commit` already holds the project's `tip` (true) or fast-forwards to it (false). One with
  * commits the tip lacks is never moved there: those commits would leave its branch. */
@@ -976,12 +985,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (identity === undefined) return false;
     return (await this.getRuntime(identity)).attachments.list().some(item => item.machineId === machineId && isAttachmentReady(item));
   }
-  /** A human environment run, accepted here and dispatched to the cache machine the caller named exactly as an agent's
-   * lifecycle run is, its scripts using secrets as `principalId`, who asked for it. A machine that is not a ready or
-   * resumable cache of this workspace is refused before dispatch; the lifecycle ledger's run id, not this request,
-   * makes a retry return the run already accepted. */
+  /** An environment run asked for through the account, accepted here and dispatched to the cache machine the caller
+   * named exactly as an agent's lifecycle run is, its scripts using secrets as `principalId`, who asked for it (null: the
+   * system, as a machine's own setup runs). A machine that is not a ready or resumable cache of this workspace is
+   * refused before dispatch; the lifecycle ledger's run id, not this request, makes a retry return the run already
+   * accepted. */
   async runtimeEnvironmentRun(raw: unknown): Promise<{ status: 'ok'; run: LifecycleRun } | { status: 'error'; failure: EnvironmentFailure }> {
-    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1), request: LifecycleRunRequestSchema }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1).nullable(), request: LifecycleRunRequestSchema }).parse(raw);
     const context = { spaceId: input.workspaceId, machineId: input.machineId, runId: input.request.runId };
     // Once the project's Environment replaced the repository's lifecycle, only the profile phases run here.
     if (lifecyclePhaseRetired(input.request.phase, true) && await lifecycleRetired(this.env, input.projectId, await this.getLifecycleState(input))) {
@@ -1003,6 +1013,29 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { status: 'error', failure: result.status === 'failed'
       ? { code: 'ExecutionFailed', message: result.error.message, context }
       : { code: 'Interrupted', message: text || 'The environment run was interrupted before its machine accepted it', context } };
+  }
+  /** Runs again, as the system, the setup steps the attachment of `machineId` parked waiting for approval, once a
+   * decision or approval may let them run (`FleetCatalog.runParkedSetup`): each through the machine's lifecycle tool
+   * (`runtimeEnvironmentRun`) under its step's run id, which the lifecycle ledger runs at most once, and shown on its
+   * step (`AttachmentStore.recordSetupRun`). They run one at a time in setup order: a step whose run is under way leaves
+   * the next to its end (`mutateLifecycleState`), and a step still refused stays waiting while the next one runs. */
+  async runParkedSetup(raw: unknown): Promise<void> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1) }).parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    const runtime = await this.getRuntime(input);
+    const attachment = runtime.attachments.list().find(item => item.machineId === input.machineId && item.state !== 'detached');
+    if (!attachment) return;
+    for (const phase of SETUP_PHASE.options) {
+      const step = attachment.cache?.setup.find(item => item.phase === phase);
+      if (step?.state === 'running') return;
+      if (step?.state !== 'waiting-for-approval' || step.runId === null) continue;
+      await this.ctx.storage.put(parkedSetupKey(step.runId), true);
+      const result = await this.runtimeEnvironmentRun({ projectId: input.projectId, workspaceId: input.workspaceId, machineId: input.machineId, principalId: null, request: { runId: step.runId, phase, rerun: true } });
+      if (result.status === 'ok' && isLifecycleRunActive(result.run)) return;
+      await this.ctx.storage.delete(parkedSetupKey(step.runId));
+      // A run the ledger already ended (an earlier approval ran it) shows its outcome.
+      if (result.status === 'ok') runtime.attachments.recordSetupRun(attachment, setupStepOf(result.run, phase));
+    }
   }
   private environmentImport: Promise<void> | undefined;
   /** Checks access, then on the first access imports the rows the project object held for this workspace before
@@ -1081,22 +1114,35 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const pin = input.op === 'claim' ? (await this.runtimeWorkspaceStatePin(identity))?.pin ?? null : null;
       // A machine claims a machine profile's checks and setup only where the version is approved for it. A personal
       // machine's owner is asked to decide each version still undecided there (Q-F2).
-      const profileApprovals = input.op === 'claim' && actor.kind === 'machine' ? await machineProfileApprovals(this.env, identity.projectId, actor.machineId) : {};
+      const profile = input.op === 'claim' && actor.kind === 'machine' ? await machineProfileClaimFacts(this.env, identity.projectId, actor.machineId) : {};
       if (input.op === 'claim' && actor.kind === 'machine') this.ctx.waitUntil(askMachineProfileDecisions(this.env, identity.projectId, actor.machineId).catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'machine_profile_ask_failed', machineId: actor.machineId, message: error instanceof Error ? error.message : String(error) }));
       }));
-      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared(), pin, profileApprovals);
+      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared(), pin, profile);
       if (result.shared) await project.applyEnvironmentShared(result.shared);
       const state = result.state;
       // A claim ends a run only by skipping it: the workspace's resources were already destroyed.
       if (input.op !== 'claim') for (const run of result.ended) {
         if (run.phase === 'cloud/destroy') await this.journalDestroy(identity, run, run.status === 'succeeded' && result.retiredBindings ? result.retiredBindings : recordedLifecycleBindings(state));
       }
+      // The runs this mutation claimed or ended.
+      const moved = [...(input.op === 'claim' && state.claim?.status === 'claimed' ? state.runs.filter(run => run.id === input.runId) : []), ...(input.op === 'claim' ? [] : result.ended)];
       // A checks run tells which machine profiles its machine is ready for: running once claimed, then its outcome.
-      const checked = [...(input.op === 'claim' && state.claim?.status === 'claimed' ? state.runs.filter(run => run.id === input.runId) : []), ...(input.op === 'claim' ? [] : result.ended)].filter(run => run.phase === 'checks');
+      const checked = moved.filter(run => run.phase === 'checks');
       if (checked.length) this.ctx.waitUntil(recordRunReadiness(this.env, identity.projectId, checked).catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'machine_profile_readiness_failed', workspaceId: identity.workspaceId, message: error instanceof Error ? error.message : String(error) }));
       }));
+      // A setup step the cloud runs again once approved (`runParkedSetup`) shows its run; its end runs the next one.
+      for (const run of moved) {
+        const phase = SETUP_PHASE.safeParse(run.phase);
+        if (!run.attachment || !phase.success || await this.ctx.storage.get(parkedSetupKey(run.id)) === undefined) continue;
+        (await this.getRuntime(identity)).attachments.recordSetupRun(run.attachment, setupStepOf(run, phase.data));
+        if (isLifecycleRunActive(run)) continue;
+        await this.ctx.storage.delete(parkedSetupKey(run.id));
+        this.ctx.waitUntil(this.runParkedSetup({ ...identity, machineId: run.machineId }).catch((error: unknown) => {
+          console.error(JSON.stringify({ event: 'parked_setup_failed', workspaceId: identity.workspaceId, machineId: run.machineId, message: error instanceof Error ? error.message : String(error) }));
+        }));
+      }
       this.ctx.waitUntil(notifyLifecycleHolders(this.env, identity.workspaceId, state, actor.machineId));
       return { status: 'ok', state };
     } catch (error) {

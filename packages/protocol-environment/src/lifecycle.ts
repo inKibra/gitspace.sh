@@ -35,6 +35,17 @@ export interface LifecycleTransitionFacts {
   /** The execution hashes of machine profile checks and setup the claiming machine may run (`profileApprovalsOn`).
    * A claim of a profile's execution (id `profile:…`) reads only this, never `state.approvals`; absent, none. */
   profileApprovals?: Readonly<Record<string, true>>;
+  /** The claiming machine, which a refused profile claim names: its label, and whether a person owns it (`personal`)
+   * or it is the team's. Absent, the refusal says how each kind approves. */
+  profileMachine?: { label: string; personal: boolean };
+}
+
+/** Why a machine may not claim the checks and setup of profiles `names` yet, and who approves them where. */
+function profileApprovalRequired(names: readonly string[], machine: LifecycleTransitionFacts['profileMachine']): string {
+  const team = 'On team machines an Owner or Admin approves it in Settings › Machine profiles';
+  const refused = `${names.join(', ')}: this machine profile version is not approved for ${machine?.label ?? 'this machine'}.`;
+  if (machine === undefined) return `${refused} ${team}; on a personal machine its owner approves it in Settings › Machines`;
+  return machine.personal ? `${refused} ${machine.label} is a personal machine: its owner approves the version for it in Settings › Machines` : `${refused} ${team}`;
 }
 
 export function assertLifecycleCommandAuthorized(phase: LifecycleRunPhase, actor: { lifecycleControl: boolean }): void {
@@ -401,7 +412,7 @@ export function transitionLifecycle(facts: LifecycleTransitionFacts, candidate: 
       // A profile's checks and setup run where its version is approved for the machine; hash approvals do not count.
       const fromProfile = new Map(state.executions.filter((execution) => execution.id.startsWith(PROFILE_EXECUTION_PREFIX)).map((execution) => [execution.hash, execution.label]));
       const unapprovedProfile = executionHashes.filter((hash) => fromProfile.has(hash) && facts.profileApprovals?.[hash] !== true);
-      if (unapprovedProfile.length) throw new EnvironmentError('ApprovalRequired', `${[...new Set(unapprovedProfile.map((hash) => fromProfile.get(hash)))].join(', ')}: this machine profile version is not approved for this machine. On team machines an Owner or Admin approves it in Settings › Machine profiles`);
+      if (unapprovedProfile.length) throw new EnvironmentError('ApprovalRequired', profileApprovalRequired([...new Set(unapprovedProfile.flatMap((hash) => fromProfile.get(hash) ?? []))], facts.profileMachine));
       if (executionHashes.some((hash) => !fromProfile.has(hash) && !state.approvals.some((approval) => approval.executionHash === hash))) throw new EnvironmentError('ApprovalRequired', 'Awaiting human approval for execution content');
       if (input.phase === 'checks' && input.interactive) throw new EnvironmentError('InvalidConfiguration', 'Environment checks cannot run interactively');
       const deadlineAt = new Date(input.deadlineAt === undefined ? Date.parse(now) + DEFAULT_LIFECYCLE_TIMEOUT_MS : Date.parse(input.deadlineAt)).toISOString();

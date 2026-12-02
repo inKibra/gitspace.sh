@@ -14,8 +14,9 @@ import { rpcErrorMessage } from '../rpc-error-message.js';
 /** This browser's saved sign-in for the person's own accounts; never sent to the server, which fixes the store. */
 const OWN = 'personal';
 
-/** `client`: whose accounts, the viewer's or, with `bot`, a bot's they manage (`botRpcClient`). */
-export function MyInferenceSettings({ client = rpcClient, bot = false }: { client?: typeof rpcClient; bot?: boolean }) {
+/** `client`: whose accounts, the viewer's or, with `bot`, a bot's they manage (`botRpcClient`). `onRead`: called after
+ * each read of the accounts, which follows every change made here. */
+export function MyInferenceSettings({ client = rpcClient, bot = false, onRead }: { client?: typeof rpcClient; bot?: boolean; onRead?: () => void }) {
   const [providers, setProviders] = useState<readonly ProviderView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [usage, setUsage] = useState<ProviderUsage | null>(null);
@@ -28,6 +29,7 @@ export function MyInferenceSettings({ client = rpcClient, bot = false }: { clien
     if (listed.status === 'error') { setError(rpcErrorMessage(listed.error, 'personal.providers.list')); return; }
     setError(null);
     setProviders(listed.value.providers);
+    onRead?.();
   };
   const readUsage = async (fresh: boolean): Promise<void> => {
     setUsageState({ status: 'loading' });

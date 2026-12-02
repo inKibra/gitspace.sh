@@ -29,10 +29,12 @@ export interface AssistantModel { name: string; profileId: string; respond(conte
  * GitSpace's records already say (`brief`, written by `assistant.ts`), and the conversation it was asked in as the
  * surface read it (`context`, untrusted; null when the surface read none). */
 export interface AssistantAgentRequest { principalId: string; actor: AssistantActor; surface: 'slack' | 'mcp'; question: string; brief: string; context: string | null }
-/** How the answer ended: its text, or why it could not finish; the suggestions it recorded either way. */
+/** How the answer ended: its text, why it could not finish, or that the team's Default inference profile has no model
+ * available (no provider signed in to it); the suggestions it recorded either way. */
 export type AssistantAgentResult =
   | { status: 'answered'; text: string; rounds: number; suggestions: AssistantSuggested[] }
-  | { status: 'failed'; reason: string; suggestions: AssistantSuggested[] };
+  | { status: 'failed'; reason: string; suggestions: AssistantSuggested[] }
+  | { status: 'no-model'; suggestions: AssistantSuggested[] };
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -114,8 +116,9 @@ export async function runAssistantAgent(input: {
   return result;
 }
 
-/** The model on the team's Default inference profile: its `default` role, else `fast`. Credential pins live in memory. */
-export async function prepareAssistantModel(env: Env): Promise<AssistantModel> {
+/** The model on the team's Default inference profile: its `default` role, else `fast`; null when the profile has no
+ * model available. Credential pins live in memory. */
+export async function prepareAssistantModel(env: Env): Promise<AssistantModel | null> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const profile = (await vault.ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
   if (!profile) throw new Error('This account has no default inference profile');
@@ -133,6 +136,7 @@ export async function prepareAssistantModel(env: Env): Promise<AssistantModel> {
     },
   });
   await catalog.refresh({ allowNetwork: true });
+  if ((await catalog.getAvailable()).length === 0) return null;
   const selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
   const models = await catalog.scope({ pins, pinnedModels: [selected.model] });
   const reasoning = selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking };
@@ -143,7 +147,7 @@ export async function prepareAssistantModel(env: Env): Promise<AssistantModel> {
 }
 
 /** Answers `request` as its asker: their tools (their grant's read-only catalog), the model, and the loop. A run that
- * cannot start (the asker is refused, no model is available) fails with why. */
+ * cannot start (the asker is refused, no model is available) says why. */
 export async function runAssistant(env: Env, ledger: AssistantLedger, request: AssistantAgentRequest): Promise<AssistantAgentResult> {
   let model: AssistantModel;
   let tools: AssistantTools;
@@ -152,7 +156,9 @@ export async function runAssistant(env: Env, ledger: AssistantLedger, request: A
     if (admitted.status === 'refused') return { status: 'failed', reason: admitted.message, suggestions: [] };
     const { device } = admitted.caller;
     tools = createAssistantTools({ env, actor: request.actor, principalId: request.principalId, grant: { capabilities: device.capabilities, scope: device.scope }, ledger });
-    model = await prepareAssistantModel(env);
+    const prepared = await prepareAssistantModel(env);
+    if (prepared === null) return { status: 'no-model', suggestions: [] };
+    model = prepared;
   } catch (error) {
     return { status: 'failed', reason: message(error), suggestions: [] };
   }

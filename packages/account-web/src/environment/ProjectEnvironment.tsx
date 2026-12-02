@@ -372,7 +372,7 @@ function DecideDialog({ projectId, view, n, decision, nameOf, onSaved, onClose }
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<number | null>(null);
+  const [done, setDone] = useState<{ n: number; previous: number | null } | null>(null);
   if (!proposal) return null;
   const current = view.current;
   const base = proposal.baseN === null ? EMPTY_ENVIRONMENT_SNAPSHOT : view.revisions.find((entry) => entry.n === proposal.baseN)?.snapshot ?? null;
@@ -388,14 +388,14 @@ function DecideDialog({ projectId, view, n, decision, nameOf, onSaved, onClose }
     setBusy(false);
     if (sent.status === 'error') { setError(refusalOf(sent.error, approve ? 'Approve the proposal' : 'Decline the proposal')); return; }
     onSaved(sent.value);
-    setDone(approve ? sent.value.current?.n ?? n : n);
+    setDone({ n: approve ? sent.value.current?.n ?? n : n, previous: current?.n ?? null });
   };
   const blocked = approve && result === null;
   return <FlowDialog id={approve ? 'approve-proposal' : 'decline-proposal'} wide title={`${approve ? 'Approve' : 'Decline'} proposed revision ${n}?`}
     description={`${proposal.summary} · from ${nameOf(proposal.by)} · ${new Date(proposal.at).toLocaleString()}`} done={done !== null} onClose={onClose}
     footer={done !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
       {blocked ? null : <Button variant="primary" loading={busy} disabled={busy} onClick={() => void confirm()}>{approve ? stale && current ? `Approve against revision ${current.n}` : 'Approve' : 'Decline'}</Button>}</>}>
-    {done !== null ? <FlowSuccess title={approve ? `Revision ${done} is current` : `Declined revision ${n}`}>{approve ? 'The previous revision stays in the history.' : 'Your reason is recorded with it in the history. Nothing else changed.'}</FlowSuccess> : <>
+    {done !== null ? <FlowSuccess title={approve ? `Revision ${done.n} is current` : `Declined revision ${n}`}>{approve ? done.previous === null ? 'It is the first saved revision.' : `Revision ${done.previous} stays in the history, and Roll back can return to it.` : 'Your reason is recorded with it in the history. Nothing else changed.'}</FlowSuccess> : <>
       {stale && current ? <>
         <div data-stale-proposal="" className="rounded-xl bg-[color-mix(in_oklab,#f79009_10%,transparent)] px-3 py-2 text-caption text-foreground">Made against {proposal.baseN === null ? 'no saved revision' : `revision ${proposal.baseN}`}. Revision {current.n} was saved since, so {approve ? `approving re-applies its change to revision ${current.n} instead of replacing it.` : `its change is shown re-applied to revision ${current.n}.`}</div>
         <Labelled label={`Its change, against ${proposal.baseN === null ? 'nothing' : `revision ${proposal.baseN}`}`}><DiffBlock lines={revisionDiff(base ?? undefined, proposal.snapshot)} label={`Proposed revision ${n} against its base`} /></Labelled>

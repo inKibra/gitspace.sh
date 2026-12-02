@@ -31,7 +31,7 @@ function Onboarding({ providers, models, modelsReady, defaultModel }: Scenario) 
   return <Toasts><OnboardingPage
     settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
     inferenceSetup={<InferencePage onboarding initialTab="Providers" inference={inference} selectedProfileId={DEFAULT_INFERENCE_PROFILE_ID} onSelectProfile={() => undefined} projects={[]} schema={schema} schemaLoading={false} schemaError={null} onRefreshSchema={() => undefined} models={models} imageModels={[]} decisionModels={[]} modelsReady={modelsReady} modelsLoading={!modelsReady} modelsError={null} providers={section} />}
-    inferenceReady={gate === 'ready'}
+    inferenceGate={gate}
     gitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
     cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop}
     onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} machineViewer={null} machinePeople={[]} onSetMachineOwner={noop} devices={[]} onRevokeDevice={noop} onSignOut={noop}
@@ -76,6 +76,20 @@ it('blocks Continue until a provider is connected', async () => {
   await openInferenceStep({ providers: [], models: [], modelsReady: true, defaultModel: null });
   expect(button('Continue')?.disabled).toBe(true);
   expect(status()).toBe('Connect a provider to continue.');
+});
+
+it('skips Inference for now with no provider, saying agents can’t run until one is connected', async () => {
+  await openInferenceStep({ providers: [], models: [], modelsReady: true, defaultModel: null });
+  expect(container.textContent).toContain('Agents can’t run until a provider is connected.');
+  await act(async () => button('Skip for now')!.click());
+  expect(container.textContent).toContain('Pick a narration voice');
+});
+
+it('offers no skip once a provider is connected, whether Default is unset or its models are loading', async () => {
+  await openInferenceStep({ providers: [connected], models: [claude], modelsReady: true, defaultModel: null });
+  expect(button('Skip for now')).toBeUndefined();
+  await render({ providers: [connected], models: [], modelsReady: false, defaultModel: null });
+  expect(button('Skip for now')).toBeUndefined();
 });
 
 it('waits on the model catalog without flashing an error', async () => {

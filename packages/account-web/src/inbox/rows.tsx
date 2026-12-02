@@ -213,7 +213,8 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
   return <section data-column-card={id} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card px-3 py-2.5" style={tone ? { boxShadow: `inset 3px 0 0 color-mix(in oklab, ${tone} 70%, transparent)` } : undefined}>{children}</section>;
 }
 
-/** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
+/** The account's own rows: no model provider connected (Your own accounts, Connect a provider: Inference › Providers),
+ * a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
  * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
  * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), a bot's request to use its own
@@ -370,6 +371,23 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('plugins'))}>Open Slack settings</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'inference') {
+    const providers = settingsUrl('inference');
+    providers.searchParams.set('tab', 'providers');
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-account-row="inference">
+        <KindMark icon={Zap} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[13.5px] font-medium text-foreground">Connect a model provider</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · inference</span> · neither the Default inference profile nor your own accounts have a provider signed in, so agents on the Default profile can’t run until one is connected</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="ghost" size="compact" onClick={() => navigateProductUrl(settingsUrl('my-inference'))}>Your own accounts</Button>
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(providers)}>Connect a provider</Button>
       </div>
     </Held></ColumnCard>;
   }

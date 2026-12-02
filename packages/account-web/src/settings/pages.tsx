@@ -20,6 +20,7 @@ import { MachineProfilesPage } from './machine-profiles.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
+import { useRefreshProviderConnected } from '../inbox/data.js';
 import { MySecretsSettings } from './my-secrets.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { SlackLinkSettings } from './slack-link.js';
@@ -55,6 +56,11 @@ function NoActions() {
 function RuntimeAdvanced(props: SettingsPageProps) {
   return <RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" />;
 }
+/** The viewer's own provider accounts; each read refreshes the Inbox's "Connect a model provider" row, which reads them. */
+function OwnInference() {
+  const refreshProviderConnected = useRefreshProviderConnected();
+  return <MyInferenceSettings onRead={() => void refreshProviderConnected()} />;
+}
 
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Your name, GitSpace handle and appearance, shared by every machine, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
@@ -63,7 +69,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you like agents to work for you: tone, habits, what to ask first. An agent gets them as a message on the turns you start, not on automations’ turns; with several people, the latest message’s sender’s apply. Plain text, never a secret value.', Page: () => <MyAgentPreferences />, Actions: NoActions },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys and connected browsers; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
-  'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: () => <MyInferenceSettings />, Actions: NoActions },
+  'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: OwnInference, Actions: NoActions },
   'my-secrets': { group: 'you', icon: glyph(Lock01), description: 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.', Page: MySecretsSettings, Actions: NoActions },
   'my-scripts': { group: 'you', icon: glyph(Code02), description: 'Scripts approved “For me”, and the team and project scripts your agents may also run. Revoke or edit your own here.', Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },

@@ -1,5 +1,5 @@
 import { TaggedError } from 'better-result';
-import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema, type RuntimeAttachInput, type RuntimeAttachment, type RuntimeAttachmentReadyInput, type RuntimeHeartbeatInput, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeCacheObservationSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema, type RuntimeAttachInput, type RuntimeAttachment, type RuntimeAttachmentReadyInput, type RuntimeCacheObservation, type RuntimeHeartbeatInput, type RuntimeToolDispatch, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 
 /** Online = the machine holds a live relay connection; an offline machine is never dispatched to. */
@@ -70,6 +70,8 @@ export class AttachmentStore {
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attachments_revision(singleton INTEGER PRIMARY KEY CHECK(singleton=1), token INTEGER NOT NULL)');
     storage.sql.exec('INSERT OR IGNORE INTO runtime_attachments_revision(singleton,token) VALUES(1,random() >> 11)');
     for (const event of ['INSERT', 'UPDATE', 'DELETE']) storage.sql.exec(`CREATE TRIGGER IF NOT EXISTS runtime_attachments_revision_${event.toLowerCase()} AFTER ${event} ON runtime_attachments BEGIN UPDATE runtime_attachments_revision SET token=random() >> 11 WHERE singleton=1; END`);
+    // Setup steps the cloud ran again after their machine parked them waiting for approval (`recordSetupRun`).
+    storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_setup_runs(run_id TEXT PRIMARY KEY, attachment_id TEXT NOT NULL, step TEXT NOT NULL)');
   }
   /** Whether a dispatched machine command is awaiting its result now. */
   dispatching(): boolean {
@@ -148,7 +150,7 @@ export class AttachmentStore {
     const fresh = observedAt <= now + 5_000 && (!attachment.executionObservation || observedAt >= Date.parse(attachment.executionObservation.observedAt));
     const next: RuntimeAttachment = {
       ...attachment,
-      ...(input.cache ? { cache: input.cache, state: input.cache.state === 'live' ? 'ready' : 'attaching' } : {}),
+      ...(input.cache ? { cache: { ...input.cache, setup: this.withSetupRuns(attachment.attachmentId, input.cache.setup) }, state: input.cache.state === 'live' ? 'ready' : 'attaching' } : {}),
       ...(input.browserCapabilities ? { capabilities: [...attachment.capabilities.filter(capability => !isBrowserCapability(capability)), ...input.browserCapabilities] } : {}),
       executionObservation: fresh ? input.executionObservation : attachment.executionObservation,
       failure: input.failure === undefined ? attachment.failure : input.failure,
@@ -157,11 +159,29 @@ export class AttachmentStore {
     this.save(next);
     return next;
   }
+  /** The run of a setup step its machine parked waiting for approval, which the cloud started again on the attachment
+   * (`scope`) once approved: the step of the same run id takes the run's state now, and keeps it over the machine's
+   * later reports of the step waiting, which repeat what the machine saw before the run until it sets up again. An
+   * attachment that is gone or detached records nothing. */
+  recordSetupRun(scope: Pick<RuntimeAttachment, 'attachmentId' | 'generation'>, step: RuntimeCacheObservation['setup'][number] & { runId: string }): void {
+    const attachment = this.list().find(item => item.attachmentId === scope.attachmentId && item.generation === scope.generation && item.state !== 'detached');
+    if (!attachment) return;
+    this.storage.sql.exec('INSERT INTO runtime_setup_runs(run_id,attachment_id,step) VALUES(?,?,?) ON CONFLICT(run_id) DO UPDATE SET step=excluded.step', step.runId, attachment.attachmentId, JSON.stringify(step));
+    if (attachment.cache?.setup.some(item => item.runId === step.runId)) this.save({ ...attachment, cache: { ...attachment.cache, setup: attachment.cache.setup.map(item => item.runId === step.runId ? step : item) } });
+  }
+  /** `setup` as the machine reported it, where a step it reports waiting for approval whose run the cloud started
+   * again (`recordSetupRun`) is that run's step. */
+  private withSetupRuns(attachmentId: string, setup: RuntimeCacheObservation['setup']): RuntimeCacheObservation['setup'] {
+    const rerun = new Map(this.storage.sql.exec<{ run_id: string; step: string }>('SELECT run_id,step FROM runtime_setup_runs WHERE attachment_id=?', attachmentId).toArray()
+      .map((row): [string, RuntimeCacheObservation['setup'][number]] => [row.run_id, RuntimeCacheObservationSchema.shape.setup.element.parse(JSON.parse(row.step))]));
+    return setup.map(step => step.state === 'waiting-for-approval' && step.runId !== null ? rerun.get(step.runId) ?? step : step);
+  }
   detach(input: GrantScope & Pick<RuntimeAttachment, 'machineId'>): RuntimeAttachment {
     const attachment = this.find(input);
     if (attachment.state === 'detached') return attachment;
     const next: RuntimeAttachment = { ...attachment, state: 'detached', updatedAt: new Date().toISOString() };
     this.save(next);
+    this.storage.sql.exec('DELETE FROM runtime_setup_runs WHERE attachment_id=?', attachment.attachmentId);
     return next;
   }
   /** Relay presence of a machine changed; true when an attachment's `online` moved. */

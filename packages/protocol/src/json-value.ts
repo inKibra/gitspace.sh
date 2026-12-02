@@ -19,7 +19,7 @@ export const bigintJsonSchema = taggedSchema('bigint', { type: 'string', pattern
 export const specialNumberJsonSchema = taggedSchema('number', { enum: ['NaN', 'Infinity', '-Infinity', '-0'] });
 export const wireValueJsonSchema = {
   ...taggedSchema('wire', { type: 'string' }),
-  description: 'A result-rpc v1 serialized rich value. Used for binary, Map, Set, RegExp, URL, Temporal, shared/cyclic graphs, and escaping ordinary objects with a $gitspace key. Decoded values must still satisfy the procedure codec.',
+  description: 'A result-rpc v1 serialized rich value. Used for binary, Map, Set, RegExp, URL, Temporal, cyclic graphs, objects shared with another rich value, and escaping ordinary objects with a $gitspace key. Decoded values must still satisfy the procedure codec.',
 };
 export const richJsonSchema: JsonSchema = richRef;
 export const richObjectJsonSchema: JsonSchema = {
@@ -49,29 +49,38 @@ function wireEnvelope(value: unknown): unknown {
 /**
  * Collision-safe JSON projection. Ordinary JSON stays readable. Date/bigint/
  * undefined/nonfinite numbers have explicit tags; other serializer-supported
- * values and reserved-key objects use a result-rpc v1 string envelope. A shared
- * or cyclic graph uses one envelope, retaining graph identity and array holes.
+ * values and reserved-key objects use a result-rpc v1 string envelope. A plain
+ * object or array referenced more than once is written once per reference, so
+ * a result whose fields share an object stays readable JSON. A cycle, or an
+ * object both inside an envelope and referenced elsewhere, makes the whole value
+ * one envelope, retaining graph identity and array holes.
  * Unsupported values fail rather than being silently dropped by JSON.stringify.
  */
 export function encodeJsonValue(value: unknown): unknown {
-  const seen = new WeakSet<object>();
+  /** Objects written as plain JSON (and Dates); each may be written more than once. */
+  const plain = new WeakSet<object>();
+  /** Objects inside an envelope, whose identity only that envelope retains. */
+  const enveloped = new WeakSet<object>();
+  /** The plain objects and arrays being written: meeting one again is a cycle. */
+  const path = new WeakSet<object>();
   const graph = Symbol('shared graph');
-  function observeGraph(input: unknown): void {
-    if (input === null || typeof input !== 'object') return;
-    if (seen.has(input)) throw graph;
-    seen.add(input);
-    observeChildren(input);
+  function children(input: object): unknown[] {
+    if (input instanceof Map) return [...input].flat();
+    if (input instanceof Set) return [...input];
+    if (ArrayBuffer.isView(input)) return [input.buffer];
+    return Object.values(input);
   }
-  function observeChildren(input: object): void {
-    if (input instanceof Map) {
-      for (const [key, entry] of input) { observeGraph(key); observeGraph(entry); }
-    } else if (input instanceof Set) {
-      for (const entry of input) observeGraph(entry);
-    } else if (ArrayBuffer.isView(input)) {
-      observeGraph(input.buffer);
-    } else {
-      for (const entry of Object.values(input)) observeGraph(entry);
-    }
+  function envelope(input: object): unknown {
+    const inside = new Set<object>();
+    const observe = (entry: unknown): void => {
+      if (entry === null || typeof entry !== 'object' || inside.has(entry)) return;
+      if (plain.has(entry) || enveloped.has(entry)) throw graph;
+      inside.add(entry);
+      for (const child of children(entry)) observe(child);
+    };
+    observe(input);
+    for (const entry of inside) enveloped.add(entry);
+    return wireEnvelope(input);
   }
   function encode(input: unknown): unknown {
     if (input === undefined) return { [marker]: 'undefined' };
@@ -82,25 +91,22 @@ export function encodeJsonValue(value: unknown): unknown {
     }
     if (input === null || typeof input === 'string' || typeof input === 'boolean') return input;
     if (typeof input !== 'object') throw new TypeError(`Unsupported RPC JSON value: ${typeof input}`);
-    if (seen.has(input)) throw graph;
-    seen.add(input);
+    if (enveloped.has(input) || path.has(input)) throw graph;
     if (input instanceof Date) {
       if (Number.isNaN(input.getTime())) throw new TypeError('Cannot represent an invalid Date');
+      plain.add(input);
       return { [marker]: 'date', value: input.toISOString() };
     }
-    if (Array.isArray(input)) {
-      if (Object.keys(input).length !== input.length) {
-        observeChildren(input);
-        return wireEnvelope(input);
-      }
-      return input.map(encode);
-    }
     const prototype = Object.getPrototypeOf(input);
-    if ((prototype !== Object.prototype && prototype !== null) || Object.hasOwn(input, marker)) {
-      observeChildren(input);
-      return wireEnvelope(input);
-    }
-    return Object.fromEntries(Object.entries(input).map(([key, entry]) => [key, encode(entry)]));
+    const rich = Array.isArray(input)
+      ? Object.keys(input).length !== input.length
+      : (prototype !== Object.prototype && prototype !== null) || Object.hasOwn(input, marker);
+    if (rich) return envelope(input);
+    plain.add(input);
+    path.add(input);
+    try {
+      return Array.isArray(input) ? input.map(encode) : Object.fromEntries(Object.entries(input).map(([key, entry]) => [key, encode(entry)]));
+    } finally { path.delete(input); }
   }
   try { return encode(value); } catch (error) {
     if (error === graph) return wireEnvelope(value);
