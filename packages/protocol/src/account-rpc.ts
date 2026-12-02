@@ -216,6 +216,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'slack.link.preview': 'cloud',
   'slack.link.confirm': 'cloud',
   'slack.link.remove': 'cloud',
+  'assistant.ask': 'cloud',
   'mcp.grants.list': 'cloud',
   'mcp.grants.put': 'cloud',
   'mcp.grants.delete': 'cloud',

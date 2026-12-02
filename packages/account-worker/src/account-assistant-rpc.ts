@@ -1,0 +1,39 @@
+// `assistant.ask` (map §4i, A11): the GitSpace assistant for a client, usually an MCP connection's
+// `gitspace_assistant_ask`. The device that signed the call is the actor: the assistant's read-only tools run through
+// its grant, verified again on every call (`assistant-caller.ts`). The thread is the client's string (the MCP server
+// sends its session id when the client names none) hashed with the signed-in person, so each person's threads are
+// their own; a call without one starts a new thread, whose string the answer carries. Suggestions come back as tool
+// calls the client may make itself.
+import { err, ok } from 'result-rpc';
+import { serverRpc } from 'result-rpc/server';
+import { z } from 'zod';
+import type { GitSpaceRpcContext } from '@gitspace/protocol';
+import { assistantAskContract } from '@gitspace/protocol/rpc-contract';
+import { askAssistant } from './assistant.js';
+import type { ProjectViewer } from './project-authority.js';
+
+/** Characters of a question and of a thread string. */
+const QUESTION_CHARACTERS = 4_000;
+const THREAD_CHARACTERS = 256;
+const ArgumentsSchema = z.record(z.string(), z.unknown());
+
+export function assistantCloudProcedures(env: Env, deviceId: string, viewer: ProjectViewer) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const ask = server.implement(assistantAskContract).handler(async ({ input, errors }) => {
+    const refuse = (message: string) => err(errors.OperationFailed({ operation: 'ask the GitSpace assistant', message }));
+    const question = input.question.trim();
+    if (question.length > QUESTION_CHARACTERS) return refuse(`A question is at most ${QUESTION_CHARACTERS} characters`);
+    const thread = input.thread ?? crypto.randomUUID();
+    if (thread === '' || thread.length > THREAD_CHARACTERS) return refuse(`A thread is 1 to ${THREAD_CHARACTERS} characters`);
+    try {
+      const reply = await askAssistant(env, {
+        actor: { surface: 'mcp', deviceId }, viewer, key: { surface: 'mcp', principalId: viewer.principalId, client: thread }, question, channelProject: null, agent: true,
+      });
+      const suggestions = reply.suggestions.map((suggestion) => ({ tool: suggestion.tool, arguments: ArgumentsSchema.parse(JSON.parse(suggestion.argumentsJson)), why: suggestion.why }));
+      return ok({ answer: reply.text, thread, subject: reply.subject, suggestions });
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : String(error));
+    }
+  });
+  return { ask };
+}

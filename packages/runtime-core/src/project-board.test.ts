@@ -165,33 +165,35 @@ test('a call this project\'s object restart cut off reaches the model with the l
   } finally { await f.harness.close(context); }
 }, 20_000);
 
-test('a stack\'s head starts its turns with its stack board, its members with their stack state, then only what changed; one that stops heading a stack gets none, and a full board once it heads one again', async () => {
+test('a stack\'s head starts its turns with its stack board, its members with their stack state, then only what changed; one that stops heading a stack gets none, and a full board once it heads one again; what the board is arrives as a message, never in the system instructions', async () => {
   const f = await fixture({ stack: true });
-  const told = JSON.stringify(STACK_BOARD_INSTRUCTION).slice(1, -1);
+  const told = (request: Context | undefined) => request?.messages.filter(message => text(message) === STACK_BOARD_INSTRUCTION).length;
+  const GONE = 'This workspace no longer heads a stack: its turns carry no stack board.';
   try {
     f.board.rows = [row('ledger', 'Ledger', { stack: { on: 'Billing export', position: { behind: 3, baseRewritten: false, parentMerged: false } } }), row('invoices', 'Invoices', { stack: { on: 'Ledger', position: { behind: 0, baseRewritten: true, parentMerged: false } } })];
     const [first] = await f.turn('How is my stack?');
-    expect(text(first!.messages.at(-1))).toMatch(/^Stack board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Ledger \(ledger\) · on Billing export · 3 behind · code · idle · since 17:00\n- Invoices \(invoices\) · on Ledger · base rewritten · code · idle · since 17:00$/u);
+    // The board, then what it is: the instruction comes with the head's first board.
+    expect(text(first!.messages.at(-2))).toMatch(/^Stack board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Ledger \(ledger\) · on Billing export · 3 behind · code · idle · since 17:00\n- Invoices \(invoices\) · on Ledger · base rewritten · code · idle · since 17:00$/u);
+    expect(told(first)).toBe(1);
     expect(instructions(first)).not.toContain(JSON.stringify(PROJECT_BOARD_INSTRUCTION).slice(1, -1));
+    expect(instructions(first)).not.toContain(JSON.stringify(STACK_BOARD_INSTRUCTION).slice(1, -1));
 
     f.board.rows = [f.board.rows[0]!, row('invoices', 'Invoices', { stack: { on: 'Ledger', position: { behind: 2, baseRewritten: false, parentMerged: true } } })];
     const [second] = await f.turn('And now?');
     expect(text(second!.messages.at(-1))).toMatch(/^Stack board changes since \d\d:\d\d \(now .+ UTC\); each line replaces that workspace's line:\n- Invoices \(invoices\) · on Ledger · 2 behind · parent merged · code · idle · since 17:00$/u);
-    // The instructions in effect (the newest system message) say what the board is once the head has one.
-    expect(JSON.stringify(second!.messages.filter(message => String(message.role) === 'system').at(-1))).toContain(told);
+    expect(told(second)).toBe(1);
 
-    // Unstacked or merged: no board, and the instruction leaves with it.
+    // Unstacked or merged: no board, and the head is told once that it has none.
     f.board.heads = false;
     const [third] = await f.turn('Still there?');
-    expect(text(third!.messages.at(-1))).toBe('Still there?');
+    expect(text(third!.messages.at(-1))).toBe(GONE);
     const [fourth] = await f.turn('Anything?');
-    // Nothing follows the person's message but the system message that takes the instruction away.
-    expect(text(fourth!.messages.findLast(message => message.role === 'user'))).toBe('Anything?');
-    expect(String(fourth!.messages.at(-1)?.role)).toBe('system');
-    expect(JSON.stringify(fourth!.messages.filter(message => String(message.role) === 'system').at(-1))).not.toContain(told);
+    expect(text(fourth!.messages.at(-1))).toBe('Anything?');
+    expect(instructions(fourth)).toBe(instructions(first));
 
     f.board.heads = true;
     const [fifth] = await f.turn('Back?');
-    expect(text(fifth!.messages.at(-1))).toMatch(/^Stack board, .+ UTC \(2 workspaces\):\n- Ledger \(ledger\)/u);
+    expect(text(fifth!.messages.at(-2))).toMatch(/^Stack board, .+ UTC \(2 workspaces\):\n- Ledger \(ledger\)/u);
+    expect(told(fifth)).toBe(2);
   } finally { await f.harness.close(context); }
 }, 20_000);

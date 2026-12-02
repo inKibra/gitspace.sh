@@ -101,7 +101,7 @@ const agentMessagingOptions = [
 export const RuntimeChildAgentsArgumentsSchema = z.discriminatedUnion('op', agentMessagingOptions);
 export const RuntimeAgentsArgumentsSchema = z.union([
   /** `agent` names a definition (omitted: a worker); `role` overrides the definition's model roles. */
-  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste, or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.') }),
+  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste, or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.'), cwd: path.optional().describe('Directory the agent works in, as cd takes it: its instructions carry that directory\'s AGENTS.md files and its commands run there.') }),
   z.strictObject({ op: z.literal('stop').describe('Stop a child agent.'), id: path.describe('The child to stop.') }),
   RuntimeChildAgentsArgumentsSchema,
 ]);
@@ -253,7 +253,9 @@ export const RuntimeGhostAskArgumentsSchema = z.object({
   ghostId: z.uuid().optional().describe('Ask a live ghost this conversation started again, by the ghostId its last answer returned; leave workspaceId, conversationId and until out.'),
 }).strict().refine(args => args.ghostId === undefined || (args.workspaceId === undefined && args.conversationId === undefined && args.until === undefined), { message: 'A follow-up names only ghostId: the ghost already reads its session', path: ['ghostId'] });
 export type RuntimeGhostAskArguments = z.infer<typeof RuntimeGhostAskArgumentsSchema>;
-export const RuntimeCheckpointArgumentsSchema = z.object({ goal: z.string().describe('What the exploration is for.') });
+export const RuntimeCheckpointArgumentsSchema = z.object({ goal: z.string().describe('What the exploration is for.'), cwd: path.optional().describe('Directory the stretch works in, as cd takes it; rewind restores the directory before it.') });
+/** `path` is relative to the session working directory (`..` allowed), or absolute under /tmp; omitted, the workspace root. */
+export const RuntimeCdArgumentsSchema = z.strictObject({ path: path.optional().describe('Directory: relative to the current one (.. allowed), or absolute under /tmp; the workspace root when omitted.') });
 export const RuntimeRewindArgumentsSchema = z.object({ checkpoint: z.string().describe('The checkpoint id checkpoint returned.'), report: z.string().describe('What the exploration found; it replaces the exploration in context.') });
 /** The longest a `wait` call holds the conversation. */
 export const WAIT_MAX_MS = 30 * 60_000;

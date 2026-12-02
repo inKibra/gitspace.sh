@@ -3707,7 +3707,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
-  /** A Service's spending joins the account's usage by UTC day, profile, service (`ghost`, `decision`), model and the
+  /** A Service's spending joins the account's usage by UTC day, profile, service (`ghost`, `decision`, `assistant`), model and the
    * workspace whose agent spent it ('' for the account's own): tokens and cost, no text. */
   recordServiceUsage(raw: unknown): void {
     const usage = ServiceUsageSchema.parse(raw);

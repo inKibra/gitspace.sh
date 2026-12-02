@@ -97,7 +97,7 @@ function PaidTable({ label, head, rows, today, group }: { label: string; head: s
 
 /** How much of the account's plans is used, who paid for model requests and what GitSpace's own Services spent: every
  * profile's signed-in accounts with their usage windows, each payer's requests (a person's own accounts while they hold
- * a workspace, TEAMS-DESIGN §7, or the team's) and each turn starter's, and the ghosts' and decisions' spend today and
+ * a workspace, TEAMS-DESIGN §7, or the team's) and each turn starter's, and the ghosts', decisions' and assistant's spend today and
  * this week, by project, service and profile. Profiles and providers are configured in Settings → Inference. */
 export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
   const today = new Date(now).toISOString().slice(0, 10);
@@ -123,7 +123,7 @@ export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, 
     {(profiles ?? []).flatMap((profile) => profile.error === null ? [] : [<p key={profile.id} role="alert" className="pb-2 text-caption text-destructive">{profile.name}: {profile.error}</p>])}
     {profiles === undefined ? error ? null : <p className="text-body text-muted-foreground">Reading usage…</p> : <div className="flex flex-col gap-10">
       <p className="text-caption text-muted-foreground">
-        {high} of {limits.length} plan {limits.length === 1 ? 'window' : 'windows'} at {Math.round(USAGE_HIGH_SHARE * 100)}% or more · ghosts and decisions {usd(todaySpend)} today, {usd(weekSpend)} in the last {USAGE_PAGE_DAYS} days
+        {high} of {limits.length} plan {limits.length === 1 ? 'window' : 'windows'} at {Math.round(USAGE_HIGH_SHARE * 100)}% or more · ghosts, decisions and the assistant {usd(todaySpend)} today, {usd(weekSpend)} in the last {USAGE_PAGE_DAYS} days
       </p>
       <section className="flex flex-col gap-3" aria-label="Plan usage">
         <div className="flex flex-col gap-1">
@@ -169,10 +169,10 @@ export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, 
                 : row.actorId === SYSTEM_ACTOR ? { key: SYSTEM_ACTOR, name: 'GitSpace automation' } : { key: row.actorId, name: nameOf(row.actorId) }} />
           </div>}
       </section>
-      <section className="flex flex-col gap-3" aria-label="Ghosts and decisions">
+      <section className="flex flex-col gap-3" aria-label="Ghosts, decisions and the assistant">
         <div className="flex flex-col gap-1">
-          <h2 className="text-subtitle font-semibold text-foreground">Ghosts and decisions</h2>
-          <p className="text-caption text-muted-foreground">What GitSpace’s own services spent: ghosts’ answers and the Decisions service’s, priced from the model catalog (an estimate, not your bill).</p>
+          <h2 className="text-subtitle font-semibold text-foreground">Ghosts, decisions and the assistant</h2>
+          <p className="text-caption text-muted-foreground">What GitSpace’s own services spent: ghosts’ answers, the Decisions service’s and the GitSpace assistant’s, priced from the model catalog (an estimate, not your bill).</p>
         </div>
         {spent.length === 0 ? <p className="text-caption text-muted-foreground">Nothing spent in the last {USAGE_PAGE_DAYS} days.</p>
           : <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

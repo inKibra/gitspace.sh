@@ -52,6 +52,10 @@ Environment is a section of Project settings. It holds:
   (restarts and compactions included), so the prompt cache holds. A revision saved later reaches new conversations
   in full; a running conversation gets it once as a message, "Instructions changed", with the revision's diff
   against the one it started on (a pointer to the Environment page when the diff passes 8 KiB).
+  The system instructions hold Base, then the section for the agent's kind: the project agent's (its subagents'
+  too) or the workspace agents' (their subagents' too). A phase section comes as a message, "Phase: Review." with
+  that phase's section, when a workspace conversation starts and again whenever the workspace moves phase; a phase
+  with no section still gets the line. The project agent gets no phase message.
 
 ## 4. Machine profiles
 

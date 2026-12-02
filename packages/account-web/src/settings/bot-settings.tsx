@@ -27,7 +27,7 @@ export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   profile: (name) => ({ label: 'Profile', description: `${name}’s name, handle, sponsor and projects.` }),
   git: (name) => ({ label: 'Git identity', description: `The commit author of turns ${name} starts, and its own fine-grained GitHub token.` }),
   defaults: (name) => ({ label: 'Defaults', description: `What a new run ${name} starts begins with.` }),
-  agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. Plain text, never a secret value.` }),
+  agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. An agent gets them as a message on the turns ${name} starts. Plain text, never a secret value.` }),
   'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
   passkeys: (name) => ({ label: 'Sign-ins', description: `How ${name} signs in over MCP: connected apps and client secrets, each with its slice of ${name}’s projects and capabilities.` }),
 };

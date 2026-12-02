@@ -2,10 +2,12 @@
 // per MCP client thread string and person, so one asker's subject, tool results and suggestions never reach another
 // asker in the same Slack thread. It keeps the thread's subject, a bounded ledger of the agent's tool calls (tool,
 // arguments, outcome and result size, never a result body), the last answers GitSpace wrote, and suggestions with their
-// expiry. No Slack message text is stored: no method takes the question. Every row is dropped ASSISTANT_THREAD_TTL_MS
-// after the thread's last activity, by the one alarm set at that deadline.
+// expiry. The agent runs here (`answer`, `assistant-agent.ts`), one run at a time; the question it answers is never
+// stored. Every row is dropped ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that
+// deadline.
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
+import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
 import { base64url } from './github-api.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -18,7 +20,7 @@ export const ASSISTANT_CALLS_KEPT = 100;
 export const ASSISTANT_ANSWERS_KEPT = 10;
 export const ASSISTANT_SUGGESTIONS_KEPT = 20;
 /** Characters of a call's or suggestion's arguments (as JSON) and of an answer that are kept. */
-const ARGS_CHARACTERS = 2_000;
+export const ASSISTANT_ARGS_CHARACTERS = 2_000;
 const ANSWER_CHARACTERS = 4_000;
 
 export const ASSISTANT_THREAD_TABLES = `
@@ -85,12 +87,15 @@ interface ThreadRow extends Record<string, SqlStorageValue> {
 }
 const CallOutcomeSchema = z.enum(['ok', 'refused', 'failed']);
 
-/** JSON of `value`, cut at ARGS_CHARACTERS. */
+/** JSON of `value`, cut at ASSISTANT_ARGS_CHARACTERS. */
 function argsJson(value: unknown): string {
-  return (JSON.stringify(value) ?? 'null').slice(0, ARGS_CHARACTERS);
+  return (JSON.stringify(value) ?? 'null').slice(0, ASSISTANT_ARGS_CHARACTERS);
 }
 
 export class AssistantThreadDO extends BudgetedDurableObject {
+  /** The run in progress, which the next one waits for: one run per thread at a time. */
+  #running: Promise<unknown> = Promise.resolve();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(ASSISTANT_THREAD_TABLES);
@@ -180,6 +185,19 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     if (used === undefined) throw new Error('This suggestion expired or was already used');
     await this.touch(now);
     return { nonce, tool: used.tool, argsJson: used.args_json, title: used.title, expiresAt: used.expires_at };
+  }
+
+  /** Answers `request` with the assistant's agent, as the thread's asker, after any run already in progress. Its tool
+   * calls and suggestions are kept here; the question is not. */
+  async answer(request: AssistantAgentRequest): Promise<AssistantAgentResult> {
+    this.owned(request.principalId);
+    const run = this.#running.then(async () => {
+      // Loaded on the first run, not at startup: the account worker's startup is near Cloudflare's limit (`GhostDO`).
+      const { runAssistant } = await import('./assistant-agent.js');
+      return runAssistant(this.env, { recordCall: (principalId, call) => this.recordCall(principalId, call), suggest: (principalId, input) => this.suggest(principalId, input) }, request);
+    });
+    this.#running = run.catch(() => undefined);
+    return run;
   }
 
   /** The thread's deadline: past it, every row is deleted; before it (activity moved it), the alarm is set again. */

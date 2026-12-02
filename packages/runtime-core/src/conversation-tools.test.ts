@@ -1,13 +1,15 @@
 import { expect, test } from 'vitest';
 import { z } from 'zod';
 import { Type } from 'typebox';
-import { Harness, MemoryStorage, UserEntry, createRegistry, defineExtension, defineTask, defineTool, type ConversationId, type ModelRef } from '@earendil-works/pi-durable';
+import { Harness, MemoryStorage, UserEntry, createRegistry, defineExtension, defineTask, defineTool, type ConversationId, type ModelRef, type TaskId } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { holdPhase } from './task-hold.test-support.js';
 import { createModels, createAssistantMessageEventStream, type Models, type Model, type Api, type AssistantMessage } from '@earendil-works/pi-ai';
 import { AgentDefinitionSchema, type RuntimeSessionCommand } from '@gitspace/protocol-runtime';
 import { createConversationTools } from './conversation-tools.js';
+import { WorkingDirectoryDoc, type DirectoryChainService } from './working-directory.js';
+import type { ToolServices } from './tools.js';
 import { createConversationLifecycle, type ConversationLifecycle } from './conversation-lifecycle.js';
 import { createBackgroundAgentTask, createSubagentReplyExtension } from './background-agents.js';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
@@ -20,7 +22,7 @@ const context = BACKGROUND_CONTEXT;
 const model: Model<Api> = { id: 'child-fixture', name: 'Child fixture', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 };
 const definition = AgentDefinitionSchema.parse({ name: 'review', description: 'Review source', source: 'cloud', path: '.agents/agents/review.md', editable: true, content: '---\nmodel: test/file-model\nthinking: low\ntools: read\n---\nOnly the saved reviewer persona.', revision: 'exact-file-revision', modelSelectors: ['test/file-model'], role: null, provider: 'test', model: 'file-model', thinking: 'low', selection: 'definition', tools: ['read'], spawns: null });
 const Owner = defineTask<{ label: string }, { phase: 'hold' }, null>({ name: 'proof.SpawnOwner', version: 1, initial: () => ({ phase: 'hold' }), phases: { async hold(task, runtime, ctx) { if (task.input.label !== 'complete') await holdPhase(runtime, Date.now() + 300000, ctx); await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: null } }), ctx); } }, async abort(_task, runtime, ctx) { await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx); } });
-async function fixture(ownerLabel = 'spawns', files?: Array<{ path: string; content: string }>) {
+async function fixture(ownerLabel = 'spawns', files?: Array<{ path: string; content: string }>, directoryChain?: DirectoryChainService) {
   const storage = new MemoryStorage();
   const registry = createRegistry();
   const ready = Promise.withResolvers<ConversationLifecycle>();
@@ -54,7 +56,7 @@ async function fixture(ownerLabel = 'spawns', files?: Array<{ path: string; cont
   };
   const configureModel = async (id: ConversationId, selected: ModelRef) => { const child = await harness.conversation(id, context); if (!child) throw new Error('Missing child'); const metadata = (await harness.snapshot(AgentDefinitionContextDoc, id, context))?.child; await child.configure({ model: { provider: selected.provider, modelId: selected.modelId }, tools: metadata ? tools.filter(tool => metadata.tools.includes(tool.name)) : tools }, context); };
   const lifecycle = createConversationLifecycle({ report: error => { throw error; }, harness, storage, admitInference, configureModel }); ready.resolve(lifecycle);
-  const invoke = createConversationTools({ harness, storage, lifecycle, backgroundAgentTask, admitInference, configureModel, catalog, refreshDefinitions: target => controls.loadDefinitions(target) });
+  const invoke = createConversationTools({ harness, storage, lifecycle, backgroundAgentTask, admitInference, configureModel, catalog, refreshDefinitions: target => controls.loadDefinitions(target), ...(directoryChain ? { tools: { directoryChain } } : {}) });
   const browserTargets: string[] = [];
   const unexpectedHistory = async (): Promise<never> => { throw new Error('Unexpected history mutation'); };
   const controls = createSessionControls({
@@ -420,5 +422,109 @@ test('persisted conversation effort predating role effort remains an explicit ov
     await f.controls.execute(String(f.root.id), { type: 'prompt', text: 'Keep my saved thinking override.' });
     await f.root.waitForIdle(context);
     expect(f.requests).toEqual([{ model: 'default-model', reasoning: 'low' }]);
+  } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
+});
+
+/** Three repositories, app/, lib/ and web/, each in its folder; their nested AGENTS.md files by directory. */
+const AGENTS: Readonly<Record<string, string>> = { 'app/src': 'APP SRC RULES', 'app/src/ui': 'UI RULES', 'lib/core': 'LIB CORE RULES', 'web/pages': 'WEB PAGES RULES' };
+const chains: DirectoryChainService = async cwd => {
+  if (cwd === '.') return { folder: null, chain: [] };
+  const [folder, ...rest] = cwd.split('/');
+  if (!folder || !['app', 'lib', 'web'].includes(folder)) throw new Error(`${cwd} is in no repository of the workspace`);
+  const dirs = rest.map((_, index) => [folder, ...rest.slice(0, index + 1)].join('/'));
+  return { folder, chain: dirs.flatMap(dir => AGENTS[dir] ? [{ dir, text: AGENTS[dir] }] : []) };
+};
+/** A conversation tool's text result, called as the root conversation's owner task. */
+async function textOf(f: { invoke: ToolServices['invoke']; ownerId: TaskId; root: { id: ConversationId } }, tool: string, args: JsonValue, attemptId: string = crypto.randomUUID(), conversationId = String(f.root.id)) {
+  const result = await f.invoke({ tool, args, conversationId, taskId: String(f.ownerId), attemptId, requestId: crypto.randomUUID(), replay: 'safe' });
+  const text = result.content.find(part => part.type === 'text');
+  return text?.type === 'text' ? text.text : '';
+}
+
+test('cd tells a directory\'s AGENTS.md chain once, replays its output, resolves .. and refuses an escape', async () => {
+  const f = await fixture('spawns', undefined, chains);
+  try {
+    const entered = await textOf(f, 'cd', { path: 'app/src/ui' }, 'cd-ui');
+    expect(entered).toContain('Working directory: app/src/ui.');
+    expect(entered).toContain('APP SRC RULES');
+    expect(entered).toContain('UI RULES');
+    // A replay of the attempt returns its output, chain included.
+    expect(await textOf(f, 'cd', { path: 'app/src/ui' }, 'cd-ui')).toBe(entered);
+    const up = await textOf(f, 'cd', { path: '..' });
+    expect(up).toContain('Working directory: app/src.');
+    expect(up).not.toContain('RULES');
+    expect(await textOf(f, 'cd', { path: 'ui' })).not.toContain('UI RULES');
+    await expect(textOf(f, 'cd', { path: '../../../..' })).rejects.toThrow('leaves the workspace');
+    await expect(textOf(f, 'cd', { path: '../../../docs' })).rejects.toThrow('docs is in no repository');
+    const scratch = await textOf(f, 'cd', { path: '/tmp/scratch' });
+    expect(scratch).toBe('Working directory: /tmp/scratch. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.');
+    expect((await f.harness.snapshot(WorkingDirectoryDoc, f.root.id, context))?.cwd).toBe('/tmp/scratch');
+    // A subagent has its own working directory and its own record of what it was told.
+    const { output } = await f.spawned({ op: 'spawn', task: 'Look around', name: 'looker' });
+    expect(await textOf(f, 'cd', { path: 'app/src' }, undefined, output.conversationId)).toContain('APP SRC RULES');
+  } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
+});
+
+test('checkpoint {cwd} moves there and tells its chain; rewind drops it, restores the directory and what was told, nested ones each to their own', async () => {
+  const f = await fixture('spawns', undefined, chains);
+  try {
+    const cwd = async () => (await f.harness.snapshot(WorkingDirectoryDoc, f.root.id, context))?.cwd ?? null;
+    const opened = await textOf(f, 'checkpoint', { goal: 'Fix the UI', cwd: 'app/src/ui' });
+    const { checkpoint } = z.object({ checkpoint: z.string() }).parse(JSON.parse(opened.split('\n\n')[0]!));
+    expect(opened).toContain('Working directory: app/src/ui.');
+    expect(opened).toContain('UI RULES');
+    expect(await cwd()).toBe('app/src/ui');
+    expect(await textOf(f, 'rewind', { checkpoint, report: 'UI FIXED REPORT' })).toBe('Context rewound; immutable history retained.');
+    expect(await cwd()).toBeNull();
+    await f.root.submit({ type: 'input', content: 'continue', requestId: 'after-rewind' }, context);
+    await f.root.waitForIdle(context);
+    expect(f.seen.at(-1)).toContain('UI FIXED REPORT');
+    expect(f.seen.at(-1)).not.toContain('UI RULES');
+    // What the stretch told is untold again: entering the directory tells its chain once more.
+    expect(await textOf(f, 'cd', { path: 'app/src/ui' })).toContain('UI RULES');
+
+    await textOf(f, 'cd', { path: '..' });
+    const outer = z.object({ checkpoint: z.string() }).parse(JSON.parse((await textOf(f, 'checkpoint', { goal: 'Outer', cwd: '../../lib/core' })).split('\n\n')[0]!)).checkpoint;
+    expect(await cwd()).toBe('lib/core');
+    const inner = z.object({ checkpoint: z.string() }).parse(JSON.parse((await textOf(f, 'checkpoint', { goal: 'Inner', cwd: '/tmp/scratch' })).split('\n\n')[0]!)).checkpoint;
+    expect(await cwd()).toBe('/tmp/scratch');
+    await textOf(f, 'rewind', { checkpoint: inner, report: 'Inner done' });
+    expect(await cwd()).toBe('lib/core');
+    expect(await textOf(f, 'cd', { path: '.' })).not.toContain('LIB CORE RULES');
+    await textOf(f, 'rewind', { checkpoint: outer, report: 'Outer done' });
+    expect(await cwd()).toBe('app/src');
+    expect(await textOf(f, 'cd', { path: '../../lib/core' })).toContain('LIB CORE RULES');
+  } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
+});
+
+test('cd into another repository with no checkpoint open nudges once per repository, and not while one is open', async () => {
+  const f = await fixture('spawns', undefined, chains);
+  try {
+    expect(await textOf(f, 'cd', { path: 'app' })).toContain('You moved into app/ without a checkpoint');
+    expect(await textOf(f, 'cd', { path: '../lib' })).toContain('You moved into lib/ without a checkpoint');
+    expect(await textOf(f, 'cd', { path: '../app' })).not.toContain('without a checkpoint');
+    await textOf(f, 'checkpoint', { goal: 'Web work' });
+    expect(await textOf(f, 'cd', { path: '../web' })).not.toContain('without a checkpoint');
+  } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
+});
+
+test('a spawn with cwd starts the child there with that chain in its instructions; an invalid cwd fails before the child exists', async () => {
+  const f = await fixture('spawns', undefined, chains);
+  try {
+    const { child, output } = await f.spawned({ op: 'spawn', task: 'Fix the button', name: 'ui', cwd: 'app/src/ui' });
+    const instructions = (await child.agent(context)).instructions ?? '';
+    expect(instructions).toContain('Your working directory is app/src/ui');
+    expect(instructions.indexOf('UI RULES')).toBeGreaterThan(instructions.indexOf('APP SRC RULES'));
+    expect(instructions.indexOf('UI RULES')).toBeLessThan(instructions.indexOf('You are ui'));
+    expect((await f.harness.snapshot(WorkingDirectoryDoc, child.id, context))?.cwd).toBe('app/src/ui');
+    // Its chain is told already: cd within it adds none.
+    expect(await textOf(f, 'cd', { path: '.' }, undefined, output.conversationId)).not.toContain('RULES');
+    const count = async () => (await f.storage.scanConversations({}, 100, undefined, context)).items.length;
+    const before = await count();
+    await expect(f.call({ op: 'spawn', task: 'Escape', cwd: '../..' })).rejects.toThrow('leaves the workspace');
+    await expect(f.call({ op: 'spawn', task: 'Nowhere', cwd: 'docs' })).rejects.toThrow('docs is in no repository');
+    expect(await count()).toBe(before);
+    const plain = await f.spawned({ op: 'spawn', task: 'Summarize', name: 'plain' });
+    expect((await plain.child.agent(context)).instructions).not.toContain('working directory');
   } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
 });

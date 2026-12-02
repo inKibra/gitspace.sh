@@ -605,8 +605,8 @@ export function verifyRpcDigestSignature(header: SignedRpcHeader, input: Pick<Rp
 
 /** The capability a procedure needs, derived from its kind unless the path is special-cased. */
 export function requiredCapability(procedurePath: string, kind: 'query' | 'mutation' | 'subscription'): DeviceCapability {
-  // A Chatter post reaches agents' context, as a prompt does (docs/CHATTER-DESIGN.md §8).
-  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post') return 'session.prompt';
+  // A Chatter post reaches agents' context, as a prompt does (docs/CHATTER-DESIGN.md §8); the assistant spends inference.
+  if (procedurePath === 'runtime.submit' || procedurePath === 'runtime.cancel' || procedurePath === 'runtime.answer' || procedurePath === 'chatter.post' || procedurePath === 'assistant.ask') return 'session.prompt';
   // The command handler checks the stronger capability for each mutation.
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';

@@ -8,7 +8,7 @@ import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
-import { buildToolCatalog, toolAllowed, toolName, type CatalogEntry } from './catalog.js';
+import { buildToolCatalog, inputSecrets, toolAllowed, toolName, type CatalogEntry } from './catalog.js';
 import { OperationFailure, type RpcResult } from './rpc-result.js';
 import { TASKS_EXTENSION_ID_V2 } from '@modelcontextprotocol/ext-tasks/core/v2';
 import { createGitSpaceTasks, declaredCapabilities, elicitationModes } from './tasks.js';
@@ -61,19 +61,6 @@ export function redactCredentials(value: unknown, secrets: readonly string[] = [
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
     /^(?:apiKey|accessToken|refreshToken|privateKey|signingPrivateKey|password|clientSecret|authorization|bearerToken)$/i.test(key) && typeof item === 'string' ? '[REDACTED]' : redactCredentials(item, secrets)]));
   return value;
-}
-function inputSecrets(path: string, input: unknown): string[] {
-  const fields: Record<string, string> = {
-    'providers.apiKey.set': 'key',
-    'mcp.composio.setup.put': 'apiKey',
-    'secrets.put': 'value',
-    'secrets.account.put': 'value',
-    'secrets.personal.set': 'value',
-  };
-  const field = fields[path];
-  if (!field || !input || typeof input !== 'object' || !(field in input)) return [];
-  const credential = Reflect.get(input, field);
-  return typeof credential === 'string' && credential.length > 0 ? [credential] : [];
 }
 class PublicOperationFailure extends OperationFailure {
   constructor(detail: unknown, readonly retryable: boolean) { super(detail); }
@@ -178,8 +165,8 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
     return target as RpcCall;
   };
   const catalog = new Map<string, CatalogEntry>(buildToolCatalog(options).map((entry) => [entry.name, entry]));
-  // The assistant's playbooks are for a client that may prompt; `session.prompt` is what spending inference takes.
-  const assistantSkills = options.capabilities.includes('session.prompt') ? ASSISTANT_SKILL_INDEX : [];
+  // The assistant's playbooks are for a client that may ask the assistant (`session.prompt`: it spends inference).
+  const assistantSkills = allowed('assistant.ask') ? ASSISTANT_SKILL_INDEX : [];
   async function execute(path: string, raw: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
     const entry = catalog.get(toolName(path));
     if (!entry || !allowed(path)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown or unavailable tool');
@@ -248,7 +235,10 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
         if (era === 'modern' && declaredCapabilities(ctx)?.extensions?.[TASKS_EXTENSION_ID_V2] !== undefined && tasks.starts(entry.path, message.params.arguments)) {
           return await tasks.start(entry.path, message.params.arguments, signal);
         }
-        const value = await execute(entry.path, message.params.arguments, signal);
+        // An ask that names no thread continues this MCP session's, when the client sent a session id.
+        const session = request.headers.get('mcp-session-id');
+        const args = message.params.arguments;
+        const value = await execute(entry.path, entry.path === 'assistant.ask' && session !== null && args?.thread == null ? { ...args, thread: session } : args, signal);
         return { content: [{ type: 'text', text: JSON.stringify(value) }, ...fileLinks(entry.path, message.params.arguments, value.result)], structuredContent: value };
       } catch (error) {
         if (error instanceof ProtocolError) throw error;

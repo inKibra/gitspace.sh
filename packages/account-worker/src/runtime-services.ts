@@ -32,7 +32,7 @@ import { UI_BLOCK_BRIEF } from '@gitspace/protocol/gitspace-ui';
 import { parseResourceUri, resourceMediaType, selectResourceText } from '@gitspace/protocol/resource-uri';
 import { searchHistory, type RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { readRuntimeHistory } from './runtime-transcript-reader.js';
-import type { RuntimeInstructionLoader } from './runtime-instruction-loader.js';
+import { rootFileAddendum, type RuntimeInstructionLoader } from './runtime-instruction-loader.js';
 import { createDispatchSelector, placementOrder } from './runtime-dispatch-selection.js';
 import { invokeRuntimeSpaceTool, runtimeSpaceToolNames } from './runtime-space-tools.js';
 import { cloudBlock } from './runtime-block-builders.js';
@@ -47,7 +47,7 @@ import type { RuntimeModelHelper, RuntimeWebSearchInput, RuntimeWebSearchResult 
 import type { ProfileDecision } from '@gitspace/runtime-core/inference';
 import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
-import { mintServiceToken } from './service-tokens.js';
+import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
@@ -60,8 +60,8 @@ import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, postQuestion } from '@gitspace/runtime-core';
-import { revisionDiff } from '@gitspace/protocol/environment-revisions';
+import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion } from '@gitspace/runtime-core';
+import { INSTRUCTION_SLOT_LABEL, revisionDiff } from '@gitspace/protocol/environment-revisions';
 import { proposeProjectAnswers } from './project-answers.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
@@ -167,7 +167,7 @@ function workspaceLayout(project: CloudProjectSummary, workspace: CloudWorkspace
   const mounts = workspace ? workspaceRepositories(workspace) : repositories.map(repository => ({ repoId: repository.id, path: repository.path }));
   if (mounts.every(mount => mount.path === '.')) return null;
   const origins = new Map(repositories.map(repository => [repository.id, repository.url]));
-  return `Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n${mounts.map(mount => `- ${mount.path}/: ${origins.get(mount.repoId) ?? 'no origin'}`).join('\n')}\nThe project instructions come from the project's Environment, not from a repository: no repository's AGENTS.md, .agents/ or .omp/ is loaded. Read a repository's own AGENTS.md in its folder before working in it.`;
+  return `Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n${mounts.map(mount => `- ${mount.path}/: ${origins.get(mount.repoId) ?? 'no origin'}`).join('\n')}`;
 }
 
 /** The line that opens the Environment Instructions in a conversation's pinned instructions; `pinnedRevision` reads the
@@ -187,6 +187,11 @@ export function revisionAddendum(from: number | null, n: number, diff: readonly 
   const text = diff.join('\n');
   if (new TextEncoder().encode(text).length > REVISION_DIFF_BYTES) return `${head} The change is more than ${REVISION_DIFF_BYTES / 1024} KiB, so it is not shown here: read revision ${n} on the project's Environment page, or ask the person what changed.`;
   return `${head}\n${text || '(no change to the Instructions, machine profiles, browser origins, signed callers or command environment)'}`;
+}
+/** The addendum telling a workspace's agent its phase: a short line, the plan-mode note in Plan, then the phase's
+ * section of the project's Instructions when it has one. */
+export function phaseAddendum(phase: 'plan' | 'code' | 'review' | 'ship', section: string | undefined): string {
+  return [`${INSTRUCTION_SLOT_LABEL[phase]}. This workspace is in this phase now; it replaces any earlier phase line.`, phase === 'plan' ? 'This workspace is in plan mode: in general, use it for planning rather than coding.' : '', section].filter(Boolean).join('\n');
 }
 
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {
@@ -274,12 +279,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // Comments the agent or you make here: tabs showing the Browser tab, the main conversation (a person's comment) and
     // the relay (the thread's share viewers and the workspace's Chromes) hear of each.
     comments: {
-      // The owner's comments show the account's name; a teammate's their display name, else their email.
-      personName: async principalId => {
-        if (principalId === env.ACCOUNT_ID) return browserShareAccount(env).name();
-        const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(candidate => candidate.principalId === principalId);
-        return person?.displayName ?? person?.email ?? '';
-      },
+      personName,
       announce: written => announceComment({
         live: () => { ctx.waitUntil(notifyBrowsers(env, [{ ...workspaceLiveKey(identity.workspaceId, 'page-comments', identity.projectId), version: Date.now() }])); },
         event: event => options.runtime().browserEvent(event),
@@ -306,6 +306,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_events');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_fts');
   ctx.storage.sql.exec('DROP TABLE IF EXISTS gitspace_history_indexed');
+  /** The account's name for the owner; a teammate's or bot's display name, else their email; '' when unknown. */
+  async function personName(principalId: string): Promise<string> {
+    if (principalId === env.ACCOUNT_ID) return browserShareAccount(env).name();
+    const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(candidate => candidate.principalId === principalId);
+    return person?.displayName ?? person?.email ?? '';
+  }
   /** The skills on in this workspace for a conversation: its actor's own (TEAMS-DESIGN §7), then the team's (the account
    * id's); a skill on for both is the actor's. A system turn has the team's only. */
   async function enabledSkills(conversationId: string) {
@@ -1001,7 +1007,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         await confirmMachinePresence(env, options.runtime().attachments.list().filter(item => isAttachmentOnline(item)).map(item => item.machineId));
         return completed(input, await options.runtime().status());
       }
-      if (input.tool === 'agents' || input.tool === 'checkpoint' || input.tool === 'rewind' || input.tool === 'wait') return options.runtime().invokeConversationTool(input);
+      if (input.tool === 'agents' || input.tool === 'checkpoint' || input.tool === 'rewind' || input.tool === 'cd' || input.tool === 'wait') return options.runtime().invokeConversationTool(input);
       if (input.tool === 'environment') return environment(input);
       if (input.tool === 'sync') return sync(input);
       // commandRun and testReport are answered in runtime-core, from the conversation's job records.
@@ -1340,51 +1346,79 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         } finally { await reader.close(); }
       },
       // The conversation's pinned project instructions, built once on its first request: GitSpace's own text and the
-      // project's Environment Instructions as of then. They never read the repository, so an unreadable one costs only
-      // its own section.
+      // project's Environment Instructions as of then, Base and then the section for this agent's kind (the project
+      // agent's in the project's base workspace, subagents included; the workspace agents' elsewhere). They never read
+      // the repository, so an unreadable one costs only its own section.
       async instructions(conversationId) {
       const { project, workspace, environment } = await authority().instructionContext(identity.workspaceId);
       if (!project) throw new Error('Project is not configured');
       if (!workspace && identity.workspaceId !== baseWorkspaceId) throw new Error('Workspace does not belong to this project');
       const conversation = await options.runtime().browserConversation(conversationId);
-      const revision = environment ? `${environmentHeading(environment.n)}\n${environment.instructions}` : '';
+      const variant = environment?.variants?.[identity.workspaceId === baseWorkspaceId ? 'project' : 'workspace'];
+      const revision = environment ? [`${environmentHeading(environment.n)}\n${environment.instructions}`, variant].filter(Boolean).join('\n\n') : '';
       return (conversation.root ? [USER_PRECEDENCE, AUTOMATION_INPUT, SHOWING_FILES, revision] : [revision]).filter(Boolean).join('\n\n');
     },
-    // The conversation's pinned repository instructions: AGENTS.md, .agents/ and .omp/ at the branch's commit as of the
-    // first request that could read them, or the layout of a workspace of subfolder repositories, which has no
-    // repository at its root. A failed read throws, so the next request reads again instead of pinning the failure.
+    // The conversation's pinned repository instructions: each repository's AGENTS.md, .agents/ and .omp/ at its branch's
+    // commit as of the first request that could read them, after the layout of a workspace of subfolder repositories. A
+    // failed read of the first repository throws, so the next request reads again instead of pinning the failure.
     async repositoryInstructions() {
       const { project, workspace, environment } = await authority().instructionContext(identity.workspaceId);
       if (!project) throw new Error('Project is not configured');
       const layout = workspaceLayout(project, workspace);
-      if (layout !== null) return layout;
       const repository = await options.instructionLoader.loadInstructions().catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'instructions_unavailable', workspaceId: identity.workspaceId, reason: error instanceof Error ? error.message : String(error) }));
         throw error;
       });
-      return environment && repository ? `Repository instructions (AGENTS.md, .agents/ and .omp/ at the repository's root), after the project's:\n${repository}` : repository;
+      const loaded = environment && repository ? `Repository instructions (AGENTS.md, .agents/ and .omp/ at each repository's root), after the project's:\n${repository}` : repository;
+      return [layout, loaded].filter(Boolean).join('\n\n');
     },
-    // Read for every request: what may change during a conversation and has not moved to an addendum yet.
-    async liveInstructions(conversationId) {
+    // `cd`, `checkpoint {cwd}` and a spawn's `cwd`: the repository holding a workspace directory, and the AGENTS.md files
+    // from below its root down to it at the workspace branch.
+    directoryChain: cwd => options.instructionLoader.directory(cwd),
+    addenda: [{ name: 'workspace', read: async input => {
+      // The workspace line (a main conversation's) and the service URLs (every conversation's) change with renames and
+      // running services; each is said again when it changes.
       const { project, workspace, services } = await authority().instructionContext(identity.workspaceId);
       if (!project) throw new Error('Project is not configured');
-      const serviceSummary = servicesBlock(services);
-      const conversation = await options.runtime().browserConversation(conversationId);
-      const skills = await enabledSkills(conversationId);
-      const ui = skills.some(skill => skill.id === 'gitspace-ui');
-      const skillSummary = skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n');
-      if (!conversation.root) return [ui ? UI_BLOCK_BRIEF : '', serviceSummary, skillSummary].filter(Boolean).join('\n\n');
+      const listed = servicesBlock(services);
+      const added = listed ? [{ key: 'services', version: await sha256Hex(listed), text: listed }] : input.told.services !== undefined && input.told.services !== 'none' ? [{ key: 'services', version: 'none', text: 'This workspace has no service URLs now.' }] : [];
+      if (!(await options.runtime().browserConversation(input.conversationId)).root) return added;
+      const line = `Workspace ${workspace?.name ?? project.name}; project ${project.name}; branch ${workspace?.branch ?? project.baseBranch}. Cloud reads remain available without a machine. Only the user approves lifecycle scripts in Environment, enters secrets, answers protected interactive prompts and shares QA outside GitSpace; your tools cannot do these.`;
+      return [{ key: 'workspace', version: line, text: line }, ...added];
+    } }, { name: 'account skills', read: async input => {
+      // The skills on for the turn's actor and the team; the block brief comes with gitspace-ui.
+      const skills = await enabledSkills(input.conversationId);
+      if (!skills.length) return input.told.skills !== undefined && input.told.skills !== 'none' ? [{ key: 'skills', version: 'none', text: 'No account skills are enabled now.' }] : [];
+      const listed = `Enabled account skills:\n${skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')}`;
+      const text = skills.some(skill => skill.id === 'gitspace-ui') ? `${UI_BLOCK_BRIEF}\n\n${listed}` : listed;
+      return [{ key: 'skills', version: await sha256Hex(text), text }];
+    } }, { name: 'canonical', read: async input => {
+      // A main conversation's Goal, Workflow and Rubric, said again whenever one of them changes.
+      if (!(await options.runtime().browserConversation(input.conversationId)).root) return [];
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
       const [goal, workflow, rubric] = await Promise.all([context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned)]);
-      const canonical = `Current canonical workspace instructions. These replace prior Goal, Workflow, and Rubric instructions. Follow the latest requirements and gates unless the user tells you otherwise.\n${JSON.stringify({ goal, workflow, rubric })}`;
-      return [`Workspace ${workspace?.name ?? project.name}; project ${project.name}; branch ${workspace?.branch ?? project.baseBranch}. Cloud reads remain available without a machine. Only the user approves lifecycle scripts in Environment, enters secrets, answers protected interactive prompts and shares QA outside GitSpace; your tools cannot do these.`, ui ? UI_BLOCK_BRIEF : '', canonical, serviceSummary, skillSummary ? `Enabled account skills:\n${skillSummary}` : ''].filter(Boolean).join('\n\n');
-    },
-    addenda: [{ name: 'repository instructions unread', read: async input => {
+      const text = `Current canonical workspace instructions. These replace prior Goal, Workflow, and Rubric instructions. Follow the latest requirements and gates unless the user tells you otherwise.\n${JSON.stringify({ goal, workflow, rubric })}`;
+      return [{ key: 'canonical', version: await sha256Hex(text), text }];
+    } }, { name: 'preferences', read: async input => {
+      // One slot (Q-C9): the preferences of the person or bot whose message the turn runs for, in its own record; the
+      // latest sender's replace the earlier sender's. Automation turns have none.
+      const actor = await actingFor(ctx.storage, input.conversationId);
+      if (actor.system) return [];
+      const preferences = await principalObject(env.USER_SETTINGS, actor.principalId).getAgentPreferences();
+      if (!preferences.text.trim()) return [];
+      const name = await personName(actor.principalId) || actor.principalId;
+      return [{ key: 'preferences', version: `${actor.principalId}:${preferences.revision}`, text: `${name}'s preferences, which apply to the requests they send (the latest message's sender's preferences replace any earlier person's):\n${preferences.text}` }];
+    } }, { name: 'repository instructions unread', read: async input => {
       // The section is missing only when its read failed: the agent is told why, once per reason.
       if (input.shown[REPOSITORY_INSTRUCTIONS_SECTION] !== undefined) return [];
       const reason = await options.instructionLoader.loadInstructions().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error));
       return reason === null ? [] : [{ key: 'repository-unread', version: reason, text: `The repository's instructions (AGENTS.md, .agents/ and .omp/) could not be read: ${reason}; they will be added when readable.` }];
+    } }, { name: 'root instruction files', read: async input => {
+      // A commit that changes a root instruction file after the section was pinned: named once per file and blob.
+      const pinned = input.shown[REPOSITORY_INSTRUCTIONS_SECTION];
+      if (pinned === undefined) return [];
+      return (await options.instructionLoader.rootFileChanges(pinned)).map(rootFileAddendum);
     } }, { name: 'environment revision', read: async input => {
       const pinned = input.shown[PROJECT_INSTRUCTIONS_SECTION];
       if (pinned === undefined) return [];
@@ -1393,6 +1427,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (!current || current.n === from) return [];
       const before = from === null ? undefined : (await authority().environmentRevision(from))?.snapshot;
       return [{ key: 'instructions', version: String(current.n), text: revisionAddendum(from, current.n, revisionDiff(before, current.snapshot)) }];
+    } }, { name: 'phase', read: async (_input, context) => {
+      // A workspace's agents and their subagents are told its phase when a conversation starts and when it moves, by
+      // `space_phase` or by a person, with that phase's section of the current revision. The project agent has none.
+      if (identity.workspaceId === baseWorkspaceId) return [];
+      const phase = (await options.runtime().harness.snapshot(WorkspaceDoc, context))?.phase ?? 'code';
+      const current = await authority().currentEnvironment();
+      return [{ key: 'phase', version: `${phase}:${current?.n ?? 0}`, text: phaseAddendum(phase, current?.snapshot.variants?.phases?.[phase]) }];
     } }],
     },
     operations: {

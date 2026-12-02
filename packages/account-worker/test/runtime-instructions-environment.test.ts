@@ -6,7 +6,7 @@ import { Result } from 'better-result';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import type { ProjectRepository } from '@gitspace/protocol';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { EMPTY_ENVIRONMENT_SNAPSHOT } from '@gitspace/protocol/environment-revisions';
+import { EMPTY_ENVIRONMENT_SNAPSHOT, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { WorkspaceDoc } from '@gitspace/runtime-core';
 import { createRuntimeServices, revisionAddendum } from '../src/runtime-services.js';
@@ -25,8 +25,8 @@ async function project(options: { repositories?: ProjectRepository[]; workspaceR
   await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'menu', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, ...(options.workspaceRepositories ? { repositories: options.workspaceRepositories } : {}) });
   let current: number | null = null;
   // A stub per call: a save runs from inside a workspace object's turn too.
-  const save = async (instructions: string) => {
-    const change = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).saveEnvironmentRevision({ expected: current, snapshot: { ...EMPTY_ENVIRONMENT_SNAPSHOT, instructions }, summary: 'Instructions', by: 'lead', via: null });
+  const save = async (instructions: string, variants?: EnvironmentVariants) => {
+    const change = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).saveEnvironmentRevision({ expected: current, snapshot: { ...EMPTY_ENVIRONMENT_SNAPSHOT, instructions, ...(variants ? { variants } : {}) }, summary: 'Instructions', by: 'lead', via: null });
     if (!('revision' in change)) throw new Error(change.refused);
     current = change.revision.n;
   };
@@ -49,7 +49,7 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
   };
   let runtime: WorkspaceRuntime | undefined;
   const runtimeIdentity = RuntimeIdentitySchema.parse(identity);
-  const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions }, requestAttachment: unsupported, documentMarkdown: async () => null });
+  const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions, rootFileChanges: async () => [], directory: unsupported }, requestAttachment: unsupported, documentMarkdown: async () => null });
   const calls: ToolCall[] = [];
   /** Each model request's system prompt and messages, as sent. */
   const requests: string[] = [];
@@ -90,7 +90,7 @@ test('the project agent, a workspace agent and their subagents read the current 
         for (const conversation of [String(root.id), child]) {
           const carried = await instructions(conversation);
           const revision = carried.indexOf(`Project instructions (Environment revision 1):\n${FIRST}`);
-          const repository = carried.indexOf(`Repository instructions (AGENTS.md, .agents/ and .omp/ at the repository's root), after the project's:\n${REPOSITORY_TEXT}`);
+          const repository = carried.indexOf(`Repository instructions (AGENTS.md, .agents/ and .omp/ at each repository's root), after the project's:\n${REPOSITORY_TEXT}`);
           expect(revision).toBeGreaterThanOrEqual(0);
           expect(repository).toBeGreaterThan(revision);
           expect(carried).not.toContain('Workspace layout');
@@ -198,7 +198,7 @@ test('a revision diff past 8 KiB points to the Environment page instead', () => 
   expect(revisionAddendum(3, 4, diff.slice(0, 10))).toContain('+ Step 9:');
 });
 
-test('a workspace of subfolder repositories reads Instructions from the revision, not a repository, and is told its folders', async () => {
+test('a workspace of subfolder repositories is told its folders, then each repository\'s instructions', async () => {
   const repositories: ProjectRepository[] = [
     { id: 'origin', url: 'https://github.com/crumb-co/menu.git', path: 'menu', baseBranch: 'main' },
     { id: 'ledger', url: null, path: 'ledger', baseBranch: 'main' },
@@ -207,17 +207,93 @@ test('a workspace of subfolder repositories reads Instructions from the revision
   await save(FIRST);
   for (const id of [workspaceId, projectId]) {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-layout:${crypto.randomUUID()}`), async (instance, ctx) => {
-      // No repository is at the workspace's root: its instructions are never read.
-      const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId: id }, unsupported);
+      const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId: id });
       try {
         for (const conversation of [String(root.id), child]) {
           const carried = await instructions(conversation);
           expect(carried).toContain(`Project instructions (Environment revision 1):\n${FIRST}`);
-          expect(carried).toContain('Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n- menu/: https://github.com/crumb-co/menu.git\n- ledger/: no origin\n');
-          expect(carried).not.toContain('Repository instructions');
+          expect(carried).toContain('Workspace layout: the workspace folder holds no repository itself; each repository is checked out in its own folder:\n- menu/: https://github.com/crumb-co/menu.git\n- ledger/: no origin\n\nRepository instructions');
+          expect(carried).toContain(REPOSITORY_TEXT);
+          expect(carried).not.toContain('is loaded');
           expect(carried).not.toContain('could not be read');
         }
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }
+});
+
+const VARIANTS: EnvironmentVariants = { project: 'Project agent: keep the board tidy.', workspace: 'Workspace agents: run the tests before committing.', phases: { ship: 'Ship: check the release notes.', review: 'Review: read the whole diff.' } };
+const PHASE_LINE = 'This workspace is in this phase now';
+
+test('Base is followed by the section for the agent\'s kind: workspace agents and their subagents get the workspace one, the project agent and its subagents the project one', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST, VARIANTS);
+  for (const [id, own, other] of [[workspaceId, VARIANTS.workspace, VARIANTS.project], [projectId, VARIANTS.project, VARIANTS.workspace]] as const) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-kind:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId: id });
+      try {
+        for (const conversation of [String(root.id), child]) {
+          const carried = await instructions(conversation);
+          expect(carried).toContain(`Project instructions (Environment revision 1):\n${FIRST}\n\n${own}`);
+          expect(carried).not.toContain(other);
+        }
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
+
+test('with no variants a subagent\'s instructions are exactly the revision\'s heading and Base, then the repository\'s', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-plain:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId });
+    try {
+      // The project's section, up to the repository's: unchanged from before variants.
+      expect((await instructions(child)).split('\n\nRepository instructions')[0]).toBe(`Project instructions (Environment revision 1):\n${FIRST}`);
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
+test('a workspace agent is told its phase with that phase\'s section on its first request, and again on the next request after each move', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST, VARIANTS);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-phase:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, root, calls, requests, before, turn } = await fixture(instance, ctx, { projectId, workspaceId });
+    const told = (request: string, phase: string) => request.split(`Phase: ${phase}. ${PHASE_LINE}`).length - 1;
+    const move = (phase: 'plan' | 'review') => runtime.session(String(root.id), { type: 'setWorkspacePhase', phase });
+    try {
+      await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'ship'; }, BACKGROUND_CONTEXT);
+      // The workspace moves to Review while the turn's first request is answered; the turn's next tool round is told.
+      calls.push({ type: 'toolCall', id: 'read-hello', name: 'read', arguments: { path: 'hello.txt' } });
+      before.set(0, async () => { await move('review'); });
+      await turn('phase-1');
+      expect(told(requests[0]!, 'Ship')).toBe(1);
+      expect(requests[0]).toContain(VARIANTS.phases?.ship);
+      expect(told(requests[1]!, 'Review')).toBe(1);
+      expect(requests[1]).toContain(VARIANTS.phases?.review);
+      // A person moves it to Plan, which has no section: the short line and the plan-mode note still arrive.
+      await move('plan');
+      await turn('phase-2');
+      expect(told(requests[2]!, 'Plan')).toBe(1);
+      expect(requests[2]).toContain('This workspace is in plan mode');
+      // Moving back to Review tells it again.
+      await move('review');
+      await turn('phase-3');
+      expect(told(requests[3]!, 'Review')).toBe(2);
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 30_000);
+
+test('the project agent is told no phase', async () => {
+  const { projectId, save } = await project();
+  await save(FIRST, VARIANTS);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-phase-project:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, requests, turn } = await fixture(instance, ctx, { projectId, workspaceId: projectId });
+    try {
+      await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'ship'; }, BACKGROUND_CONTEXT);
+      await turn('project-1');
+      expect(requests[0]).not.toContain(PHASE_LINE);
+      expect(requests[0]).not.toContain(VARIANTS.phases?.ship);
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
 });

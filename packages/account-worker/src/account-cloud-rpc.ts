@@ -42,6 +42,7 @@ import { personalProviderCloudProcedures, providerCloudProcedures } from './acco
 import { githubCloudProcedures } from './account-github-rpc.js';
 import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
+import { assistantCloudProcedures } from './account-assistant-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
 import { createCloudProject, projectOperationView, readCloudSpaceView } from './cloud-project.js';
 import { readCloudStackStatus } from './cloud-stack-status.js';
@@ -533,6 +534,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env, principalId),
     slack: slackCloudProcedures(env, principalId, currentDevice),
+    assistant: assistantCloudProcedures(env, deviceId, viewer),
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },

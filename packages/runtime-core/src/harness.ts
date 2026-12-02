@@ -29,7 +29,8 @@ import { baseAfterCompaction, baseForTurn, WORKSPACE_BASE_INSTRUCTION } from './
 import { CHATTER_DIGEST_INSTRUCTION, chatterForTurn } from './chatter-digest.js';
 import { messageAttachments, withAttachmentRenditions, type AttachmentRendition } from './inference/attachments.js';
 import type { ChatAttachment } from '@gitspace/protocol-runtime/chat-attachments';
-import { addendaAfterCompaction, addendaForRequest, shownSections } from './addenda.js';
+import { addendaAfterCompaction, addendaForRequest, shownSections, type AddendumSource } from './addenda.js';
+import { contextSize, workingDirectorySources, type ContextSize } from './working-directory.js';
 /** The system section holding a conversation's pinned instructions (`ToolServices.instructions`). */
 export const PROJECT_INSTRUCTIONS_SECTION = 'project-instructions';
 /** The system section holding a conversation's pinned repository instructions (`ToolServices.repositoryInstructions`). */
@@ -180,7 +181,15 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
   // heads a stack.
   const { projectBoard, stackBoard } = options.tools;
   const board: TurnBoard | null = projectBoard ? { kind: 'project', read: projectBoard } : stackBoard ? { kind: 'stack', read: stackBoard } : null;
-  const addenda = options.tools.addenda ?? [];
+  // A stack head's instruction for its stack board comes and goes with the stack, so it is an addendum, not a section.
+  const stackSource = (conversationId: ConversationId): AddendumSource => ({ name: 'stack board', async read(input, context) {
+    if (input.child) return [];
+    const heads = ((await harness.snapshot(ProjectBoardDoc, conversationId, context))?.rows.length ?? 0) > 0;
+    if (heads) return [{ key: 'stack', version: 'heads', text: STACK_BOARD_INSTRUCTION }];
+    return input.told.stack === 'heads' ? [{ key: 'stack', version: 'none', text: 'This workspace no longer heads a stack: its turns carry no stack board.' }] : [];
+  } });
+  // A request passes its context size, for the size nudge; a compaction passes none.
+  const addendaFor = (conversationId: ConversationId, size?: ContextSize): readonly AddendumSource[] => [...stackBoard ? [stackSource(conversationId)] : [], ...options.tools.addenda ?? [], ...workingDirectorySources(harness, conversationId, options.tools.directoryChain, size)];
   const extension = defineExtension({ name: 'gitspace', tools, tasks: [...createOperationalTasks(options.operations), backgroundAgentTask, createJobTask(jobs), createProcessExitTask(jobs), mcpCallTask], sections: [{ key: PROJECT_INSTRUCTIONS_SECTION, tag: false, async render(input, context) {
     // Built once per conversation, then shown verbatim: the same bytes on every request keep the prompt cache, through
     // restarts, forks and compactions (pi restates shown sections). What changes later reaches it as an addendum.
@@ -196,11 +205,9 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     const text = await options.tools.repositoryInstructions(String(input.conversationId), context);
     return text && `<${REPOSITORY_INSTRUCTIONS_SECTION}>\n${text}\n</${REPOSITORY_INSTRUCTIONS_SECTION}>`;
   } }, { key: 'gitspace', async render(input, context) {
-    const workspace = await input.read.snapshot(WorkspaceDoc, context);
+    // Only what holds for the whole conversation: what changes during it is an addendum.
     const child = (await input.read.snapshot(AgentDefinitionContextDoc, input.conversationId, context))?.child;
-    const live = await options.tools.liveInstructions?.(String(input.conversationId), context);
-    const heads = !child && stackBoard !== undefined && ((await input.read.snapshot(ProjectBoardDoc, input.conversationId, context))?.rows.length ?? 0) > 0;
-    return [workspace?.instructions, !child ? workspace?.goal : '', !child && workspace?.phase === 'plan' ? 'This workspace is in plan mode: in general, use it for planning rather than coding.' : '', live, !child && projectBoard ? PROJECT_BOARD_INSTRUCTION : '', heads ? STACK_BOARD_INSTRUCTION : '', !child && options.tools.workspaceBase ? WORKSPACE_BASE_INSTRUCTION : '', !child && options.tools.chatterDigest ? CHATTER_DIGEST_INSTRUCTION : ''].filter(Boolean).join('\n\n');
+    return [!child && projectBoard ? PROJECT_BOARD_INSTRUCTION : '', !child && options.tools.workspaceBase ? WORKSPACE_BASE_INSTRUCTION : '', !child && options.tools.chatterDigest ? CHATTER_DIGEST_INSTRUCTION : ''].filter(Boolean).join('\n\n');
   } }], hooks: [hook(GenerationTask, { async beforeRequest(input, runtime, context) {
     const signal = context.abortSignal;
     if (!signal) throw new Error('Generation hook requires an invocation abort signal');
@@ -248,7 +255,8 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     const outgoing = described ?? lean ?? attached ?? repaired ?? input.messages;
     // Context addenda come last, for every conversation, subagents included (each has its own record of what it was told).
     const child = (await runtime.snapshot(AgentDefinitionContextDoc, runtime.conversationId, context))?.child;
-    const addendum = async () => addenda.length ? [await addendaForRequest(harness, runtime.conversationId, addenda, { conversationId: String(runtime.conversationId), child: Boolean(child), shown: shownSections(input.messages) }, context)].filter(line => line !== null) : [];
+    const sources = addendaFor(runtime.conversationId, contextSize(input.messages, bound?.contextWindow));
+    const addendum = async () => sources.length ? [await addendaForRequest(harness, runtime.conversationId, sources, { conversationId: String(runtime.conversationId), child: Boolean(child), shown: shownSections(input.messages) }, context)].filter(line => line !== null) : [];
     // A subagent does one task and rarely needs old screenshots: it sends fewer images than a main conversation.
     if (child) {
       const added = await addendum();
@@ -326,7 +334,8 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
       const bytes = utf8ByteLength(JSON.stringify(boarded));
       if (bytes > COMPACTION_SUMMARY_BYTES) throw new Error(`The compaction summary was ${(bytes / 1024 / 1024).toFixed(1)} MB, more than the ${COMPACTION_SUMMARY_BYTES / 1024 / 1024} MB a conversation entry holds, so GitSpace did not keep it. Send a message to try again.`);
       // The summary is the top of the new history: it ends with the current addenda that fit in the entry.
-      const summary = addenda.length ? await addendaAfterCompaction(harness, api.conversationId, boarded, addenda, { conversationId: String(api.conversationId), child: !main, shown: shownSections(input.messages) }, Number(input.firstKept), COMPACTION_SUMMARY_BYTES, context) : boarded;
+      const sources = addendaFor(api.conversationId);
+      const summary = sources.length ? await addendaAfterCompaction(harness, api.conversationId, boarded, sources, { conversationId: String(api.conversationId), child: !main, shown: shownSections(input.messages) }, Number(input.firstKept), COMPACTION_SUMMARY_BYTES, context) : boarded;
       if (options.tools.workspaceBase && main) await baseAfterCompaction(harness, api.conversationId, context);
       return { summary };
     } catch (error) {

@@ -1711,6 +1711,28 @@ export const slackLinkRemoveContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Arguments of a suggested MCP tool call, as that tool's input schema takes them. */
+const AssistantArgumentsSchema = z.record(z.string(), z.unknown());
+const AssistantArgumentsCodec = wire.serializable((value): value is z.infer<typeof AssistantArgumentsSchema> => AssistantArgumentsSchema.safeParse(value).success, { id: 'gitspace/assistant-arguments/v1', jsonSchema: AssistantArgumentsSchema });
+/** A change the assistant suggests and never makes: the MCP tool (`gitspace_…`) and arguments the asker may call
+ * themselves, through their own connection and its policy, and why. */
+export const AssistantSuggestionCodec = wire.object({ tool: wire.string, arguments: AssistantArgumentsCodec, why: wire.string });
+/** The GitSpace assistant's answer: its text, the thread to send again to continue, what the thread is about, and the
+ * changes it suggests. */
+export const AssistantAnswerCodec = wire.object({
+  answer: wire.string, thread: wire.string,
+  subject: wire.nullable(wire.object({ kind: wire.enum(['workspace', 'project']), id: wire.string })),
+  suggestions: wire.array(AssistantSuggestionCodec),
+});
+/** Asks the GitSpace assistant, as the caller, about what they see in GitSpace. `thread` continues an earlier answer's
+ * thread; each person's threads are their own. Its tools only read: a change comes back as a suggestion. */
+export const assistantAskContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ question: wire.string, thread: wire.optional(wire.nullable(wire.string)) }))
+  .output(AssistantAnswerCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 export const getComposioSetupContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -2072,10 +2094,11 @@ export const personalProviderUsageContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** One row of what the account's Services spent (`service_usage`, docs/GHOSTS-DESIGN.md §8): a UTC day, the service
- * (`ghost` a ghost's answers, `decision` the Decisions service's), the model, the workspace whose agent spent it ('' for
- * the account's own: a person's ghost, a decision outside a workspace) and what it spent. Counts only, never text. */
+ * (`ghost` a ghost's answers, `decision` the Decisions service's, `assistant` the GitSpace assistant's), the model, the
+ * workspace whose agent spent it ('' for the account's own: a person's ghost, a decision outside a workspace, the
+ * assistant) and what it spent. Counts only, never text. */
 export const ServiceUsageRowCodec = wire.object({
-  day: wire.string, service: wire.enum(['ghost', 'decision']), model: wire.string, workspaceId: wire.string,
+  day: wire.string, service: wire.enum(['ghost', 'decision', 'assistant']), model: wire.string, workspaceId: wire.string,
   requests: wire.integer({ min: 0 }), input: wire.integer({ min: 0 }), output: wire.integer({ min: 0 }), costUsd: wire.number,
 });
 export type ServiceUsageRow = InputOf<typeof ServiceUsageRowCodec>;
@@ -3922,6 +3945,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     links: { get: slackLinksGetContract },
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
+  assistant: { ask: assistantAskContract },
   mcp: {
     connections: {
       list: listMcpConnectionsContract,

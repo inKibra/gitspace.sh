@@ -11,9 +11,12 @@ import { boundedReplay } from './documents.js';
  * again only when it changes. A compaction summarizes them away: the summary ends with the current set.
  */
 export type Addendum = { key: string; version: string; text: string };
-/** What a source reads about the request: its conversation, whether it is a subagent's, and the system sections the
- * conversation currently shows (its pinned instructions among them). */
-export type AddendumInput = { conversationId: string; child: boolean; shown: Readonly<Record<string, string>> };
+/** What a source reads about the request: its conversation, whether it is a subagent's, the system sections the
+ * conversation currently shows (its pinned instructions among them), and the version of each key it was told and still
+ * has in its context (so a source can say once that something it told no longer holds). */
+export type AddendumInput = { conversationId: string; child: boolean; shown: Readonly<Record<string, string>>; told: Readonly<Record<string, string>> };
+/** The request facts the harness passes; `told` comes from the conversation's record. */
+export type AddendumRequest = Omit<AddendumInput, 'told'>;
 /** One kind of addendum: the addenda that are current for the conversation. A source that throws adds nothing to that
  * request and is asked again on the next. */
 export type AddendumSource = { name: string; read(input: AddendumInput, context: Context): Promise<readonly Addendum[]> };
@@ -50,9 +53,9 @@ async function current(sources: readonly AddendumSource[], input: AddendumInput,
  * the conversation as one `gitspace.addendum` entry, so every later request carries them at the same place, and the
  * returned message is appended to this request. Null when nothing is new.
  */
-export async function addendaForRequest(harness: Harness, conversationId: ConversationId, sources: readonly AddendumSource[], input: AddendumInput, context: Context): Promise<UserMessage | null> {
+export async function addendaForRequest(harness: Harness, conversationId: ConversationId, sources: readonly AddendumSource[], request: AddendumRequest, context: Context): Promise<UserMessage | null> {
   const told = (await harness.snapshot(ContextAddendaDoc, conversationId, context))?.told ?? {};
-  const added = (await current(sources, input, context)).filter(item => told[item.key] !== item.version);
+  const added = (await current(sources, { ...request, told }, context)).filter(item => told[item.key] !== item.version);
   if (!added.length) return null;
   const message: UserMessage = { role: 'user', content: added.map(item => item.text).join('\n\n'), timestamp: Date.now() };
   await harness.commit(async tx => {
@@ -71,7 +74,7 @@ export async function addendaForRequest(harness: Harness, conversationId: Conver
  * current ones the kept entries do not already hold, as many as keep its JSON within `limit` UTF-8 bytes, and the
  * conversation is told exactly those and the kept ones. The rest come with the next request.
  */
-export async function addendaAfterCompaction(harness: Harness, conversationId: ConversationId, summary: string, sources: readonly AddendumSource[], input: AddendumInput, firstKept: number, limit: number, context: Context): Promise<string> {
+export async function addendaAfterCompaction(harness: Harness, conversationId: ConversationId, summary: string, sources: readonly AddendumSource[], request: AddendumRequest, firstKept: number, limit: number, context: Context): Promise<string> {
   const previous = await harness.snapshot(ContextAddendaDoc, conversationId, context);
   const told: Record<string, string> = {};
   const at: Record<string, number> = {};
@@ -82,7 +85,7 @@ export async function addendaAfterCompaction(harness: Harness, conversationId: C
     at[key] = entry;
   }
   let text = summary;
-  for (const item of await current(sources, input, context)) {
+  for (const item of await current(sources, { ...request, told: { ...told } }, context)) {
     if (told[item.key] === item.version) continue;
     const next = `${text}\n\n${item.text}`;
     if (utf8ByteLength(JSON.stringify(next)) > limit) continue;

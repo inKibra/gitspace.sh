@@ -58,7 +58,7 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
 
 ## Diagrams
 
-Every section's \`diagram\` holds one block, in the short form of the drawing brief in your instructions (skill://gitspace-ui for every prop), chosen by what changed:
+Every section's \`diagram\` holds one block, in the short form of the drawing brief in your context (skill://gitspace-ui for every prop), chosen by what changed:
 
 - a call path: CallDiff, the calls one request makes before and after;
 - a request or data path across parts: StateFlow (the state each service holds as a call moves) or FlowMap (areas and the paths between them);

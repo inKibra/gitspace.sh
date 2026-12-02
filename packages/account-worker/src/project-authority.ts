@@ -51,7 +51,7 @@ import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspac
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
-import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
+import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
 import type { EnvironmentImportRead } from './environment-import.js';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
@@ -3009,10 +3009,10 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   }
 
   /** What a workspace's instructions read from the project each turn, in one call. `environment`: the current
-   * Environment revision's number and Instructions; null before one is saved. */
-  instructionContext(workspaceId: string): { project: CloudProjectSummary | null; workspace: CloudWorkspaceDefinition | null; services: WorkspaceServiceUrl[]; environment: { n: number; instructions: string } | null } {
+   * Environment revision's number, Instructions (Base) and variants; null before one is saved. */
+  instructionContext(workspaceId: string): { project: CloudProjectSummary | null; workspace: CloudWorkspaceDefinition | null; services: WorkspaceServiceUrl[]; environment: { n: number; instructions: string; variants: EnvironmentVariants | null } | null } {
     const environment = this.currentEnvironment();
-    return { project: this.getProject(), workspace: this.getWorkspace(workspaceId), services: this.workspaceServices(workspaceId), environment: environment && { n: environment.n, instructions: environment.snapshot.instructions } };
+    return { project: this.getProject(), workspace: this.getWorkspace(workspaceId), services: this.workspaceServices(workspaceId), environment: environment && { n: environment.n, instructions: environment.snapshot.instructions, variants: environment.snapshot.variants ?? null } };
   }
 
   /** The current Environment revision: the saved one with the highest number; null before one is saved. A proposal is

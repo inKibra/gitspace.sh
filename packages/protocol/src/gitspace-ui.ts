@@ -2030,7 +2030,7 @@ export function uiBlockPrompt(): string {
   const functionLines = Object.entries(functions).map(([name, fn]) => `- ${name}: ${fn.description}`);
   const examples = UI_BLOCK_EXAMPLES.map((example) => `### ${example.title}\n${example.when}\n${fence}${example.fence}\n${example.body}\n${fence}`).join('\n\n');
   const replies = UI_REPLY_EXAMPLES.map((example) => `### ${example.title}\n_${example.situation}_\n\n${example.reply}`).join('\n\n');
-  return `The reference for GitSpace blocks. The drawing brief in your instructions has when to draw, the short form, the props of the most used components, asks, fixes and comments; this has the rest.
+  return `The reference for GitSpace blocks. The drawing brief in your context has when to draw, the short form, the props of the most used components, asks, fixes and comments; this has the rest.
 
 ## Forms
 - Short form, for one component: ${fence}gitspace-ui <Component> [id=<id>] [ask|ask=required], holding the component's props as one JSON object. GitSpace reads it as the full form with one element, key "block": { "type": "<Component>", "props": <the JSON>, "children": [], "id"?, "ask"? } and empty state. A short-form AskCard gives question, options and optionally prompt and questionId (the id when omitted); GitSpace binds its pick, its staged, sent and answered state and its answer. An unknown component is refused with the closest names.

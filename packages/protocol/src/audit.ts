@@ -335,6 +335,7 @@ export const PROCEDURE_AUDIT = {
   'slack.link.preview': null,
   'slack.link.confirm': handler('resource'),
   'slack.link.remove': handler('resource'),
+  'assistant.ask': unrecorded('The asker’s own assistant thread; its tools only read'),
   'mcp.grants.list': null,
   'mcp.grants.put': setting,
   'mcp.grants.delete': setting,

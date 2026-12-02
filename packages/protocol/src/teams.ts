@@ -575,6 +575,8 @@ export const PROCEDURE_POLICY = {
   'slack.link.preview': personal,
   'slack.link.confirm': personal,
   'slack.link.remove': personal,
+  // The assistant answers as its asker: each tool it calls meets that call's own policy.
+  'assistant.ask': personal,
   'mcp.grants.list': visible,
   'mcp.grants.put': { project: 'connections.edit' },
   'mcp.grants.delete': { project: 'connections.edit' },

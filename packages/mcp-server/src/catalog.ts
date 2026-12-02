@@ -56,6 +56,22 @@ export function isReadOnly(path: string): boolean {
   return gitspaceContract.procedures.get(path)?._def.kind === 'query' && reviewedAnnotations[path]?.readOnlyHint === true;
 }
 
+/** The input field of each procedure that carries a credential value. */
+const SECRET_INPUT_FIELDS: Readonly<Record<string, string>> = {
+  'providers.apiKey.set': 'key',
+  'mcp.composio.setup.put': 'apiKey',
+  'secrets.put': 'value',
+  'secrets.account.put': 'value',
+  'secrets.personal.set': 'value',
+};
+/** The credential values a call's input carries (`SECRET_INPUT_FIELDS`). */
+export function inputSecrets(path: string, input: unknown): string[] {
+  const field = SECRET_INPUT_FIELDS[path];
+  if (!field || !input || typeof input !== 'object' || !(field in input)) return [];
+  const credential = Reflect.get(input, field);
+  return typeof credential === 'string' && credential.length > 0 ? [credential] : [];
+}
+
 /** Whether the grant may call `path` (with `input`, when the call's input decides). */
 export function toolAllowed(grant: CatalogGrant, path: string, input?: unknown): boolean {
   const procedure = gitspaceContract.procedures.get(path);

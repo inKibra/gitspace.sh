@@ -16,7 +16,7 @@ import { promptActor } from './acting-person.js';
 import { z } from 'zod';
 import { parseRuntimeSettings, projectRepositories, RUNTIME_SETTING_DEFAULTS, type CloudProjectSummary } from '@gitspace/protocol';
 import { createRuntimeRuleServices } from './runtime-instructions.js';
-import { createRuntimeInstructionLoader } from './runtime-instruction-loader.js';
+import { createRuntimeInstructionLoader, instructionRepositories } from './runtime-instruction-loader.js';
 import { createLatestSender } from './latest-sender.js';
 import type { WorkspaceStatusSend } from './project-authority.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
@@ -127,8 +127,26 @@ export async function createAccountWorkspaceRuntime(
   const code = new ArtifactsCodeStore(env.ARTIFACTS, ctx.storage);
   const repository = artifactsWorkspaceRepository(identity.workspaceId);
   const ref = runtimeWorkspaceCodeRef(env, identity, () => metadata().branch);
+  // A repository's base branch is fixed once the project is created, so it is read once.
+  const baseBranches = new Map<string, Promise<string>>();
+  const baseBranch = (repoId: string) => {
+    let branch = baseBranches.get(repoId);
+    if (!branch) {
+      branch = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getProject().then(project => {
+        const entry = project && projectRepositories(project).find(candidate => candidate.id === repoId);
+        if (!entry) throw new Error(`${repoId} is not a repository of project ${identity.projectId}`);
+        return entry.baseBranch;
+      });
+      baseBranches.set(repoId, branch);
+      void branch.catch(() => { if (baseBranches.get(repoId) === branch) baseBranches.delete(repoId); });
+    }
+    return branch;
+  };
   // Logged and told once per change of state: repeated failures while degraded only count up.
-  const instructionLoader = createRuntimeInstructionLoader({ code, repository, ref, onState(change) {
+  const instructionLoader = createRuntimeInstructionLoader({ code, repositories() {
+    const current = metadata();
+    return instructionRepositories({ list: workspaceRepositories(current), workspaceId: identity.workspaceId, base: current.kind === 'base', workspaceRef: ref, baseBranch });
+  }, onState(change) {
     console.warn(JSON.stringify({ event: change.state === 'degraded' ? 'instructions_degraded' : 'instructions_recovered', workspaceId: identity.workspaceId, ...change }));
     if (!change.notify || !runtime) return;
     const text = change.state === 'degraded'

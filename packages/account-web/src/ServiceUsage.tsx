@@ -1,5 +1,6 @@
-// What an inference profile's Services spent: ghosts' answers and the Decisions service's, by day, model and the
-// workspace whose agent spent it (`service_usage`), shown under the profile's providers beside their usage.
+// What an inference profile's Services spent: ghosts' answers, the Decisions service's and the GitSpace assistant's, by
+// day, model and the workspace whose agent spent it (`service_usage`), shown under the profile's providers beside their
+// usage.
 import type { ServiceUsageRow } from '@gitspace/protocol';
 import { Card, CardDescription, CardGroup, CardHeader, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, ThinkingIndicator } from '@gitspace/ui';
 import { useContext } from 'react';
@@ -8,16 +9,17 @@ import { AccountDirectoryContext } from './useAccountDirectory.js';
 
 /** Days of Service usage the view reads. */
 export const SERVICE_USAGE_DAYS = 30;
-export const SERVICE_LABEL: Record<ServiceUsageRow['service'], string> = { ghost: 'Ghosts', decision: 'Decisions' };
-const SERVICES: readonly ServiceUsageRow['service'][] = ['ghost', 'decision'];
+export const SERVICE_LABEL: Record<ServiceUsageRow['service'], string> = { ghost: 'Ghosts', decision: 'Decisions', assistant: 'Assistant' };
+const SERVICES: readonly ServiceUsageRow['service'][] = ['ghost', 'decision', 'assistant'];
 export interface ServiceUsageProps {
   rows: readonly ServiceUsageRow[] | null;
   status: 'idle' | 'loading' | 'ready' | 'error';
   error?: string;
 }
 
-/** Ghosts and decisions over the last `SERVICE_USAGE_DAYS` days: totals per service, then one row per day, service, model
- * and workspace. A row without a workspace is the account's own: a person's ghosts, or decisions made for no workspace. */
+/** Ghosts, decisions and the assistant over the last `SERVICE_USAGE_DAYS` days: totals per service, then one row per day,
+ * service, model and workspace. A row without a workspace is the account's own: a person's ghosts, decisions made for no
+ * workspace, or the assistant's answers. */
 export function ServiceUsageSection({ rows, status, error }: ServiceUsageProps) {
   const directory = useContext(AccountDirectoryContext);
   const names = new Map<string, string>();
@@ -27,16 +29,16 @@ export function ServiceUsageSection({ rows, status, error }: ServiceUsageProps) 
     const of = (rows ?? []).filter(row => row.service === service);
     return { service, requests: of.reduce((sum, row) => sum + row.requests, 0), tokens: of.reduce((sum, row) => sum + row.input + row.output, 0), costUsd: of.reduce((sum, row) => sum + row.costUsd, 0) };
   });
-  return <section className="flex flex-col gap-3" aria-label="Ghosts and decisions usage">
+  return <section className="flex flex-col gap-3" aria-label="Ghosts, decisions and assistant usage">
     <div className="flex items-center justify-between gap-3">
-      <h2 className="text-subtitle font-semibold text-foreground">Ghosts and decisions</h2>
+      <h2 className="text-subtitle font-semibold text-foreground">Ghosts, decisions and the assistant</h2>
       <span className="text-caption text-muted-foreground">Last {SERVICE_USAGE_DAYS} days · this profile</span>
     </div>
     {status === 'error' ? <p role="alert" className="text-caption text-destructive">Service usage is unavailable: {error ?? 'could not read it'}</p>
       : rows === null ? <p role="status" className="flex items-center gap-2 text-caption text-muted-foreground"><ThinkingIndicator aria-label="Reading service usage" />Reading service usage…</p>
-      : rows.length === 0 ? <p className="text-caption text-muted-foreground">No ghost or decision has spent anything on this profile in the last {SERVICE_USAGE_DAYS} days.</p>
+      : rows.length === 0 ? <p className="text-caption text-muted-foreground">No ghost, decision or assistant answer has spent anything on this profile in the last {SERVICE_USAGE_DAYS} days.</p>
       : <>
-        <CardGroup columns={2} separated border="outlined">
+        <CardGroup columns={3} separated border="outlined">
           {totals.map(total => <Card key={total.service} size="compact"><CardHeader><CardDescription>{SERVICE_LABEL[total.service]} · {total.requests}× · {tokens(total.tokens)} tokens</CardDescription><CardTitle className="tabular-nums">{usd(total.costUsd)}</CardTitle></CardHeader></Card>)}
         </CardGroup>
         <Table size="compact">
@@ -53,7 +55,7 @@ export function ServiceUsageSection({ rows, status, error }: ServiceUsageProps) 
             </TableRow>)}
           </TableBody>
         </Table>
-        <p className="text-caption text-muted-foreground">Ghosts are read-only chats about a session, a person’s or an agent’s (ghost_ask, counted under the asking workspace); decisions are the Decisions service’s answers (Chatter digests, history searches, decide). API cost is priced from the model catalog: an estimate, not your bill.</p>
+        <p className="text-caption text-muted-foreground">Ghosts are read-only chats about a session, a person’s or an agent’s (ghost_ask, counted under the asking workspace); decisions are the Decisions service’s answers (Chatter digests, history searches, decide, and what a question to the assistant asks); the assistant is its agent’s answers to questions over MCP (gitspace_assistant_ask). API cost is priced from the model catalog: an estimate, not your bill.</p>
       </>}
   </section>;
 }

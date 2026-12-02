@@ -16,6 +16,8 @@ import type { ToolResultKey } from './tool-results.js';
 import { RuntimeWorkspaceArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { DurableJobsDoc, createJobTask, createJobTool, type JobServices } from './jobs.js';
 import { RuntimeBashArgumentsSchema, RuntimeCodemodeDetailsSchema } from '@gitspace/protocol-runtime/tool-arguments';
+import { WorkingDirectoryDoc } from './working-directory.js';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
 
 const model: Model<Api> = { id: 'tool-contract', name: 'Tool contract', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 1000 };
@@ -51,7 +53,7 @@ const samples: Record<string, ToolCall['arguments']> = {
   ast_edit: { ops: [{ pat: 'foo($A)', out: 'bar($A)' }], paths: ['src/main.ts'], language: 'typescript' }, ast_resolve: { proposalId: 'proposal', action: 'reject' },
   history_search: { query: 'decision' }, history_read: { conversationId: 'conversation' }, chatter_post: { topic: 'bun test hang', kind: 'workaround', text: 'A longer timeout gets past it.' }, chatter_read: { topic: 'bun test hang' }, chatter_topic: { topic: 'bun test hang', action: 'resolve', fixedIn: '4f2a9c1' }, blocks: { op: 'changeSet' },
   ghost_ask: { question: 'Why did it choose the archive bucket?', workspaceId: 'billing' },
-  checkpoint: { goal: 'Inspect implementation' }, rewind: { checkpoint: 'checkpoint', report: 'Findings' }, wait: { timeoutMs: 1000 },
+  checkpoint: { goal: 'Inspect implementation' }, rewind: { checkpoint: 'checkpoint', report: 'Findings' }, cd: { path: 'src' }, wait: { timeoutMs: 1000 },
   mcp_discover: {}, mcp_invoke: { connectionId: 'connection', name: 'lookup', arguments: { query: 'hello' } }, web_browser: { action: 'tabs' },
   todo: { items: [{ id: 'proof', text: 'Exercise registrations', status: 'completed' }] }, propose_plan: { prompt: 'Implement the selected plan', choices: ['Approve', 'Reject'], steps: [{ id: 'implement', title: 'Implement the selected plan', detail: 'The selected path.' }] },
   ask_takeover: { source: 'headless', targetId: 'tab', reason: 'Solve the CAPTCHA' },
@@ -320,6 +322,35 @@ test('machine selectors survive real bash and proc registrations and invalid sel
     expect(routed.map(input => input.tool).sort()).toEqual(['bash', 'proc']);
     const results = (await root.context(BACKGROUND_CONTEXT)).messages.filter(message => message.role === 'toolResult');
     expect(results.filter(result => result.isError).map(result => result.toolCallId).sort()).toEqual(['invalid-bash', 'invalid-proc']);
+  } finally { await harness.close(BACKGROUND_CONTEXT); }
+});
+
+test('bash and proc start naming no cwd run in the session working directory, pinned for the call; a cwd the call names wins', async () => {
+  const routed: Array<Parameters<ToolServices['invoke']>[0]> = [];
+  const pinned: Array<JsonValue | undefined> = [];
+  const start = { op: 'start', spec: { name: 'dev', application: 'bun' } };
+  const { harness, root, storage } = await registered([[
+    call('bash', { command: 'pwd' }, 'session-bash'), call('bash', { command: 'pwd', cwd: 'lib' }, 'explicit-bash'), call('proc', start, 'session-proc'),
+  ], [call('proc', start, 'moved-proc')]], async input => {
+    routed.push(input);
+    if (input.requestId === 'session-proc') {
+      // The directory moves while the call runs; the call keeps the one it first found, as a replay of it would.
+      await harness.commit(async tx => { (await tx.doc(WorkingDirectoryDoc, root.id)).cwd = 'web'; }, BACKGROUND_CONTEXT);
+      const tasks = await storage.scanTasks({ conversationId: root.id }, 128, undefined, BACKGROUND_CONTEXT);
+      const task = tasks.items.find(item => String(item.id) === input.taskId);
+      pinned.push(task && 'memos' in task ? task.memos?.['gitspace.cwd'] : undefined);
+    }
+    return completed(input);
+  });
+  try {
+    await harness.commit(async tx => { (await tx.doc(WorkingDirectoryDoc, root.id)).cwd = 'app/src'; }, BACKGROUND_CONTEXT);
+    await root.submit({ type: 'input', content: 'Run where the session is.' }, BACKGROUND_CONTEXT);
+    await root.waitForIdle(BACKGROUND_CONTEXT);
+    const bash = routed.filter(input => input.tool === 'bash').map(input => input.args);
+    expect(bash).toEqual(expect.arrayContaining([{ command: 'pwd', cwd: 'app/src' }, { command: 'pwd', cwd: 'lib' }]));
+    expect(routed.find(input => input.requestId === 'session-proc')?.args).toMatchObject({ spec: { cwd: 'app/src' } });
+    expect(pinned).toEqual(['app/src']);
+    expect(routed.find(input => input.requestId === 'moved-proc')?.args).toMatchObject({ spec: { cwd: 'web' } });
   } finally { await harness.close(BACKGROUND_CONTEXT); }
 });
 

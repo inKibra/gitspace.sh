@@ -1,0 +1,193 @@
+// The GitSpace assistant's tools (map §4c, §4d, Q6). The model sees four: `find_tools` searches the asker's reviewed
+// read-only catalog (`buildReadOnlyCatalog`), `call_tool` calls one of those tools as the asker (`runAssistantCalls`:
+// their procedure policy, and an MCP client's grant), `read_skill` reads an assistant playbook, and `suggest_change`
+// records a change for the asker to make themselves. Nothing here makes a change: a tool outside the read-only catalog
+// is never called, and a suggestion is only kept in the thread. Each call is kept in the thread's ledger (tool,
+// arguments, outcome and result size); results reach the model cut at ASSISTANT_RESULT_BYTES.
+import { parse } from 'devalue';
+import { z } from 'zod';
+import type { Tool, ToolCall } from '@earendil-works/pi-ai';
+import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, toolAllowed, type CatalogEntry, type CatalogGrant } from '@gitspace/mcp-server/catalog';
+import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
+import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
+import { requiresOperatorDecision } from '@gitspace/protocol/device-grant';
+import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
+import { procedureStepUp } from '@gitspace/protocol/teams';
+import { runtimeToolParameters } from '@gitspace/runtime-core';
+import { accountObject } from './account-objects.js';
+import { runAssistantCalls, type AssistantActor } from './assistant-caller.js';
+import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall, type AssistantSuggestion } from './assistant-thread.js';
+
+/** Bytes of one tool result the model reads; past it the result is cut and says so. */
+export const ASSISTANT_RESULT_BYTES = 8_192;
+/** Tools one search returns. */
+const FOUND_TOOLS = 8;
+/** Characters of a suggestion's reason that are kept. */
+const WHY_CHARACTERS = 300;
+
+/** Where the assistant keeps what its tools did: the thread's ledger and suggestions (`AssistantThreadDO`). */
+export interface AssistantLedger {
+  recordCall(principalId: string, call: AssistantCall): Promise<void>;
+  suggest(principalId: string, input: { tool: string; args: unknown; title: string }): Promise<AssistantSuggestion>;
+}
+/** A change the agent suggested: the MCP tool and its arguments (as JSON text: they cross Durable Object RPC) the asker
+ * may call, why, the title GitSpace wrote for it (the procedure's step-up change, else the tool's title), and its nonce
+ * in the thread. */
+export interface AssistantSuggested { tool: string; argumentsJson: string; why: string; title: string; nonce: string }
+/** What one tool call gives the model. */
+export interface AssistantToolResult { text: string; isError: boolean }
+export interface AssistantTools {
+  definitions: Tool[];
+  /** The suggestions recorded so far, in order. */
+  suggestions: AssistantSuggested[];
+  run(call: ToolCall): Promise<AssistantToolResult>;
+}
+
+const ArgumentsSchema = z.record(z.string(), z.unknown());
+const FindToolsSchema = z.object({ query: z.string().min(1).describe('Words to search tool names and descriptions for, or a tool\'s exact name.') });
+const CallToolSchema = z.object({
+  name: z.string().min(1).describe('The tool\'s name, as find_tools gives it (gitspace_…).'),
+  arguments: ArgumentsSchema.optional().describe('The tool\'s input, as its inputSchema takes it.'),
+});
+const ReadSkillSchema = z.object({ name: z.string().min(1).describe('The playbook\'s name.') });
+const SuggestChangeSchema = z.object({
+  tool: z.string().min(1).describe('The GitSpace tool that makes the change (gitspace_…), as find_tools gives it.'),
+  arguments: ArgumentsSchema.optional().describe('Its input, as its inputSchema takes it.'),
+  why: z.string().min(1).describe('One sentence the asker reads: why this change.'),
+});
+
+/** A model's arguments: an object, or an object sent as JSON text. */
+function argumentsOf(value: unknown): unknown {
+  if (typeof value !== 'string') return value ?? {};
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+/** `text` cut at ASSISTANT_RESULT_BYTES of UTF-8, saying how much there was. */
+export function cutResult(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength <= ASSISTANT_RESULT_BYTES) return text;
+  return `${new TextDecoder().decode(bytes.slice(0, ASSISTANT_RESULT_BYTES))}\n[Cut at ${ASSISTANT_RESULT_BYTES} of ${bytes.byteLength} bytes: ask for less, with a narrower input or a page.]`;
+}
+
+const RefusedSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
+const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.literal('ok'), value: z.unknown() }), z.object({ status: z.literal('error'), error: z.unknown() })]);
+
+/** The assistant's tools for `actor`, the person `principalId`, whose device grants `grant`. */
+export function createAssistantTools(input: { env: Env; actor: AssistantActor; principalId: string; grant: CatalogGrant; ledger: AssistantLedger }): AssistantTools {
+  const { env, actor, principalId, grant, ledger } = input;
+  const readable = new Map(buildReadOnlyCatalog(grant).map((entry) => [entry.name, entry]));
+  let catalog: Map<string, CatalogEntry> | null = null;
+  /** Every tool the asker's grant may call, read on the first suggestion. */
+  const everything = () => catalog ??= new Map(buildToolCatalog(grant).map((entry) => [entry.name, entry]));
+  const suggestions: AssistantSuggested[] = [];
+  const record = async (tool: string, args: unknown, outcome: AssistantCall['outcome'], text: string): Promise<AssistantToolResult> => {
+    await ledger.recordCall(principalId, { tool, args, outcome, resultBytes: new TextEncoder().encode(text).byteLength, runId: null });
+    return { text: cutResult(text), isError: outcome !== 'ok' };
+  };
+  const skills = ASSISTANT_SKILL_INDEX.map((skill) => `${skill.id} (${skill.description})`).join('; ');
+  const definitions: Tool[] = [
+    { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
+    { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: suggest it with suggest_change.`, parameters: runtimeToolParameters(CallToolSchema) },
+    { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
+    { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool that changes something, and its arguments. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
+  ];
+
+  async function findTools(raw: unknown): Promise<AssistantToolResult> {
+    const { query } = FindToolsSchema.parse(raw);
+    const exact = readable.get(query.trim());
+    const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
+    const ranked = exact !== undefined ? [exact] : [...readable.values()]
+      .map((entry, index) => ({ entry, index, score: words.filter((word) => `${entry.name} ${entry.tool.title ?? ''} ${entry.tool.description ?? ''}`.toLowerCase().includes(word)).length }))
+      .filter((match) => match.score > 0).sort((left, right) => right.score - left.score || left.index - right.index).slice(0, FOUND_TOOLS).map((match) => match.entry);
+    if (ranked.length === 0) return record('find_tools', { query }, 'ok', `No GitSpace tool you may call matches "${query}". Try other words.`);
+    const found: unknown[] = [];
+    let bytes = 0;
+    for (const entry of ranked) {
+      const whole = JSON.stringify({ name: entry.name, description: entry.tool.description, inputSchema: entry.tool.inputSchema });
+      bytes += whole.length;
+      found.push(bytes <= ASSISTANT_RESULT_BYTES - 512 ? JSON.parse(whole) : { name: entry.name, description: entry.tool.description });
+    }
+    return record('find_tools', { query }, 'ok', JSON.stringify(found));
+  }
+
+  async function callTool(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = CallToolSchema.safeParse(raw);
+    if (!parsed.success) return { text: 'call_tool takes name and arguments.', isError: true };
+    const { name } = parsed.data;
+    const args = parsed.data.arguments ?? {};
+    const entry = readable.get(name);
+    if (entry === undefined) {
+      const known = everything().get(name);
+      const denied = known === undefined ? undefined : ASSISTANT_DENY[known.path];
+      const why = denied !== undefined ? `${name} is not available to the assistant: ${denied}.`
+        : known !== undefined ? `${name} changes something, so you cannot call it: suggest it with suggest_change.`
+          : `There is no GitSpace tool ${name} you may call. Find one with find_tools.`;
+      return record(name, args, 'refused', why);
+    }
+    const representation = procedureJsonRepresentation(entry.path);
+    let decoded: unknown;
+    try { decoded = representation.decodeInput(args); } catch { return record(name, args, 'refused', `These arguments do not match ${name}'s inputSchema.`); }
+    const outcome = await runAssistantCalls(env, actor, [{ path: entry.path, input: decoded }]);
+    if (outcome.status === 'refused') return record(name, args, 'refused', `${outcome.code}: ${outcome.message}`);
+    if (outcome.status === 'confirm') return record(name, args, 'refused', `${name} waits for a passkey confirmation, so the assistant does not call it.`);
+    const body = await outcome.response.text();
+    if (outcome.response.headers.get('content-type')?.startsWith('application/json')) {
+      const refused = RefusedSchema.safeParse(JSON.parse(body));
+      return record(name, args, 'refused', refused.success ? `${refused.data.error.code}: ${refused.data.error.message}` : body);
+    }
+    const answered = AnsweredSchema.parse(parse(body));
+    if (answered.status === 'error') {
+      let detail: unknown;
+      try { detail = representation.encodeError(answered.error); } catch { detail = String(answered.error); }
+      return record(name, args, 'failed', JSON.stringify(detail));
+    }
+    return record(name, args, 'ok', JSON.stringify(representation.encodeOutput(answered.value)));
+  }
+
+  async function readSkill(raw: unknown): Promise<AssistantToolResult> {
+    const name = ReadSkillSchema.safeParse(raw).data?.name ?? '';
+    const body = Object.hasOwn(ASSISTANT_SKILLS, name) ? ASSISTANT_SKILLS[name] : undefined;
+    if (body === undefined) return record('read_skill', raw, 'refused', `There is no playbook ${name}. Playbooks: ${Object.keys(ASSISTANT_SKILLS).join(', ')}.`);
+    return record('read_skill', { name }, 'ok', body);
+  }
+
+  async function suggestChange(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = SuggestChangeSchema.safeParse(raw);
+    if (!parsed.success) return { text: 'suggest_change takes tool, arguments and why.', isError: true };
+    const { tool } = parsed.data;
+    const args = parsed.data.arguments ?? {};
+    // The ledger keeps the suggested tool alone: refused arguments may hold a secret value, and kept ones are in the
+    // thread's suggestions.
+    const refuse = (why: string) => record('suggest_change', { tool }, 'refused', why);
+    const entry = everything().get(tool);
+    if (entry === undefined) return refuse(`There is no GitSpace tool ${tool} the asker may call.`);
+    if (entry.path === 'assistant.ask') return refuse('The assistant does not suggest asking itself.');
+    if (readable.has(tool) || entry.tool.annotations?.readOnlyHint === true) return refuse(`${tool} only reads: call it with call_tool.`);
+    if (accountRpcAuthority(entry.path) !== 'cloud') return refuse(`${tool} runs on a machine the asker chooses; they make it in GitSpace.`);
+    if (JSON.stringify(args).length > ASSISTANT_ARGS_CHARACTERS) return refuse(`These arguments are longer than ${ASSISTANT_ARGS_CHARACTERS} characters; the asker makes this change in GitSpace.`);
+    let decoded: unknown;
+    try { decoded = procedureJsonRepresentation(entry.path).decodeInput(args); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
+    if (requiresOperatorDecision(entry.path, decoded)) return refuse(`${tool} decides as the person: they do it in GitSpace.`);
+    if (!toolAllowed(grant, entry.path, decoded)) return refuse(`The asker's ${actor.surface === 'mcp' ? 'connection' : 'Slack account'} may not make this change.`);
+    if (inputSecrets(entry.path, decoded).length > 0) return refuse(`${tool} carries a secret value, which a suggestion never holds: the asker enters it in GitSpace themselves.`);
+    const stepUp = procedureStepUp(entry.path, decoded);
+    const project = stepUp?.projectId == null ? undefined : (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).list()).find((candidate) => candidate.id === stepUp.projectId);
+    const title = stepUp === null ? entry.tool.title ?? tool : stepUp.change(project?.name ?? stepUp.projectId ?? '');
+    const kept = await ledger.suggest(principalId, { tool: entry.path, args, title });
+    suggestions.push({ tool, argumentsJson: JSON.stringify(args), why: parsed.data.why.slice(0, WHY_CHARACTERS), title, nonce: kept.nonce });
+    return record('suggest_change', { tool }, 'ok', `Kept for the asker to make themselves: ${title}. Nothing was changed; say in your answer what you suggested.`);
+  }
+
+  return {
+    definitions,
+    suggestions,
+    async run(call) {
+      const args = argumentsOf(call.arguments);
+      if (call.name === 'find_tools') return findTools(args);
+      if (call.name === 'call_tool') return callTool(args);
+      if (call.name === 'read_skill') return readSkill(args);
+      if (call.name === 'suggest_change') return suggestChange(args);
+      return { text: `There is no tool ${call.name}: use find_tools, call_tool, read_skill or suggest_change.`, isError: true };
+    },
+  };
+}

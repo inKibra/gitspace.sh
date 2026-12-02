@@ -1,6 +1,6 @@
 import { AgentDoc, defineDoc, type Harness, type Storage, type Conversation, type ConversationId, type Cursor, type EntryId } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { RuntimeAgentsArgumentsSchema, RuntimeCheckpointArgumentsSchema, RuntimeRewindArgumentsSchema, RuntimeWaitArgumentsSchema, SUBAGENT_READONLY_TOOLS, WAIT_MAX_MS, type RuntimeToolResult, type ModelSelectionIntent } from '@gitspace/protocol-runtime';
+import { RuntimeAgentsArgumentsSchema, RuntimeCdArgumentsSchema, RuntimeCheckpointArgumentsSchema, RuntimeRewindArgumentsSchema, RuntimeWaitArgumentsSchema, SUBAGENT_READONLY_TOOLS, WAIT_MAX_MS, type RuntimeToolResult, type ModelSelectionIntent } from '@gitspace/protocol-runtime';
 import type { ToolServices } from './tools.js';
 import { boundedReplay } from './documents.js';
 import { SessionControlsDoc, definitionRoleChain, parseCloudAgentDefinition, resolveAgentDefinitions, type SessionControlServices } from './session-controls.js';
@@ -8,10 +8,25 @@ import { BackgroundAgentsDoc, type BackgroundAgentTask } from './background-agen
 import { AgentDefinitionContextDoc, SUBAGENT_QUEUED, SubagentRunQueueDoc, type SubagentMetadata } from './subagent-state.js';
 import { ConversationLifecycleDoc, type ConversationLifecycle } from './conversation-lifecycle.js';
 import { BUILT_IN_MODEL_ROLES, modelRoleThinkingSchema } from '@gitspace/protocol/inference';
-const Anchors = defineDoc<{ entries: Record<string, string>; children: Record<string, string> }>({ kind: 'gitspace.context-anchors', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ entries: {}, children: {} }), checkpointWhen: boundedReplay });
-export type ConversationToolOptions = { harness: Harness; storage: Storage; lifecycle: ConversationLifecycle; backgroundAgentTask: BackgroundAgentTask; refreshDefinitions?(target: Conversation): Promise<void> } & Pick<SessionControlServices, 'admitInference' | 'configureModel' | 'catalog'>;
+import { ContextAddendaDoc, type Addendum } from './addenda.js';
+import { WorkingDirectoryDoc, chainAddenda, cwdChain, entering, markTold, nextEntry, resolveCwd, type DirectoryChain, type DirectoryState } from './working-directory.js';
+/** `entries` and `children` by the attempt that made them. `states` holds, by checkpoint entry, the directory and told
+ * set before it (restored by `rewind`) and the checkpoint's output (returned again on a replay); `open` the checkpoints
+ * still in context, oldest first. Both are absent from anchors stored before checkpoints had a directory. */
+const Anchors = defineDoc<{ entries: Record<string, string>; children: Record<string, string>; states?: Record<string, DirectoryState & { output: string }>; open?: string[] }>({ kind: 'gitspace.context-anchors', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ entries: {}, children: {} }), checkpointWhen: boundedReplay });
+/** A `cd` or `checkpoint {cwd}` result: the directory, then what entering it told. */
+function described(cwd: string | null, told: readonly Addendum[]): string {
+  return [`Working directory: ${cwd ?? 'the workspace root'}. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.`, ...told.map(item => item.text)].join('\n\n');
+}
+export type ConversationToolOptions = { harness: Harness; storage: Storage; lifecycle: ConversationLifecycle; backgroundAgentTask: BackgroundAgentTask; refreshDefinitions?(target: Conversation): Promise<void>; tools?: Pick<ToolServices, 'directoryChain'> } & Pick<SessionControlServices, 'admitInference' | 'configureModel' | 'catalog'>;
 export function createConversationTools(options: ConversationToolOptions) {
   const { harness, storage } = options;
+  const directoryOf = (cwd: string | null) => cwdChain(options.tools?.directoryChain, cwd, context);
+  /** The repository folder a conversation's cwd is in: as recorded, or the root's before it ever moved. */
+  async function folderOf(id: ConversationId): Promise<string | null> {
+    const state = await harness.snapshot(WorkingDirectoryDoc, id, context);
+    return state ? state.folder : (await directoryOf(null)).folder;
+  }
   const context = BACKGROUND_CONTEXT;
   async function records() {
     const result = []; let cursor: Cursor | undefined;
@@ -58,6 +73,9 @@ export function createConversationTools(options: ConversationToolOptions) {
         if (group.self) throw new Error('Subagents cannot spawn nested agents');
         await options.refreshDefinitions?.(target);
         const previousId = (await harness.snapshot(Anchors, target.id, context))?.children[input.attemptId];
+        // Checked before the child exists: a cwd that leaves the workspace or lies in no repository fails the spawn.
+        const childCwd = previousId || args.cwd === undefined ? undefined : resolveCwd(args.cwd, (await harness.snapshot(WorkingDirectoryDoc, target.id, context))?.cwd ?? null);
+        const childDirectory: DirectoryChain | null = childCwd === undefined ? null : await directoryOf(childCwd);
         const previous = previousId ? (await harness.snapshot(AgentDefinitionContextDoc, (await resolve(previousId)).id, context))?.child : null;
         const definitions = await harness.snapshot(SessionControlsDoc, target.id, context);
         const definition = previous ? previous.definition : args.agent ? resolveAgentDefinitions(definitions?.definitions ?? []).agents.find(value => value.name === args.agent || value.path === args.agent) : undefined;
@@ -105,6 +123,11 @@ export function createConversationTools(options: ConversationToolOptions) {
           const definitionContext = await tx.doc(AgentDefinitionContextDoc, created.id);
           definitionContext.child = { parentId: input.conversationId, name, requestedName: args.name ?? null, attemptId: input.attemptId, definition: definition ?? null, selection, role: roleId, thinking, tools, model: null };
           anchors.children[input.attemptId] = String(created.id);
+          // The child starts in its directory, told its chain: its instructions carry it for the whole conversation.
+          if (childCwd !== undefined && childDirectory) {
+            Object.assign(await tx.doc(WorkingDirectoryDoc, created.id), { cwd: childCwd, folder: childDirectory.folder, lastCd: null });
+            markTold(await tx.doc(ContextAddendaDoc, created.id), chainAddenda(childDirectory.chain), Number.MAX_SAFE_INTEGER);
+          }
           return String(created.id);
         }, context);
         const child = await resolve(childId);
@@ -118,7 +141,9 @@ export function createConversationTools(options: ConversationToolOptions) {
           await child.commit(async tx => { const childState = await tx.doc(AgentDefinitionContextDoc, child.id); if (childState.child && !childState.child.model) { childState.child.model = { provider: model.provider, modelId: model.modelId }; childState.child.thinking = thinking; if (model.role) { childState.child.role = model.role; (await tx.doc(SessionControlsDoc, child.id)).role = model.role; } } }, context);
           await options.configureModel(child.id, model);
           const instructions = metadata.definition ? parseCloudAgentDefinition(metadata.definition.path, metadata.definition.content).instructions : '';
-          await child.configure({ thinkingLevel: thinking, instructions: `${instructions}\n\nYou are ${metadata.name} (${childId}), ${metadata.tools.every(tool => SUBAGENT_READONLY_TOOLS.some(readOnly => readOnly === tool)) ? 'a read-only' : 'a'} subagent. Your parent is available at parent (${metadata.parentId}). Use agents list to discover sibling names and ids, agents send to message parent or siblings, and agents wait for events. You cannot spawn or stop agents.` }, context);
+          const cwd = (await harness.snapshot(WorkingDirectoryDoc, child.id, context))?.cwd ?? null;
+          const directory = cwd === null ? [] : [`Your working directory is ${cwd}: bash and proc start run there when a call names no cwd.`, ...chainAddenda((await directoryOf(cwd)).chain).map(item => item.text)];
+          await child.configure({ thinkingLevel: thinking, instructions: `${[instructions, ...directory].join('\n\n')}\n\nYou are ${metadata.name} (${childId}), ${metadata.tools.every(tool => SUBAGENT_READONLY_TOOLS.some(readOnly => readOnly === tool)) ? 'a read-only' : 'a'} subagent. Your parent is available at parent (${metadata.parentId}). Use agents list to discover sibling names and ids, agents send to message parent or siblings, and agents wait for events. You cannot spawn or stop agents.` }, context);
           input.signal?.throwIfAborted();
         });
         output = JSON.stringify({ conversationId: childId, name: metadata.name, ...(started.kind === 'submitted' ? { submissionId: started.submissionId } : { queued: SUBAGENT_QUEUED }) });
@@ -141,15 +166,67 @@ export function createConversationTools(options: ConversationToolOptions) {
         const queue = (await harness.snapshot(SubagentRunQueueDoc, context))?.queue ?? [];
         output = JSON.stringify(group.members.map(member => ({ id: member.id, name: member.name, parentId: member.child?.parentId ?? null, ...(queue.some(item => item.conversationId === member.id) ? { queued: SUBAGENT_QUEUED } : {}), tasks: inspection.tasks.filter(task => String(task.record.conversationId) === member.id).map(task => ({ id: String(task.record.id), kind: task.record.kind, state: task.record.state.status })) })));
       }
+    } else if (input.tool === 'cd') {
+      const args = RuntimeCdArgumentsSchema.parse(input.args);
+      const state = await harness.snapshot(WorkingDirectoryDoc, target.id, context);
+      if (state?.lastCd?.attemptId === input.attemptId) output = state.lastCd.output;
+      else {
+        const cwd = args.path === undefined ? null : resolveCwd(args.path, state?.cwd ?? null);
+        const entered = await directoryOf(cwd);
+        const previous = await folderOf(target.id);
+        const entry = await nextEntry(storage, target.id, context);
+        output = await target.commit(async tx => {
+          const doc = await tx.doc(WorkingDirectoryDoc, target.id);
+          if (doc.lastCd?.attemptId === input.attemptId) return doc.lastCd.output;
+          const addenda = await tx.doc(ContextAddendaDoc, target.id);
+          const told = entering(entered, previous, ((await tx.doc(Anchors, target.id)).open ?? []).length > 0, addenda.told);
+          markTold(addenda, told, entry);
+          const text = described(cwd, told);
+          Object.assign(doc, { cwd, folder: entered.folder, lastCd: { attemptId: input.attemptId, output: text } });
+          return text;
+        }, context);
+      }
     } else if (input.tool === 'checkpoint') {
       const args = RuntimeCheckpointArgumentsSchema.parse(input.args);
-      const anchor = await target.commit(async tx => { const anchors = await tx.doc(Anchors, target.id); if (anchors.entries[input.attemptId]) return anchors.entries[input.attemptId]; const entry = await tx.appendEntry(target.id, { kind: 'gitspace.checkpoint', data: { goal: args.goal } }); anchors.entries[input.attemptId] = String(entry.id); return String(entry.id); }, context);
-      output = JSON.stringify({ checkpoint: anchor });
+      const cwd = args.cwd === undefined ? undefined : resolveCwd(args.cwd, (await harness.snapshot(WorkingDirectoryDoc, target.id, context))?.cwd ?? null);
+      const entered = cwd === undefined ? null : await directoryOf(cwd);
+      output = await target.commit(async tx => {
+        const anchors = await tx.doc(Anchors, target.id);
+        const existing = anchors.entries[input.attemptId];
+        if (existing) return anchors.states?.[existing]?.output ?? JSON.stringify({ checkpoint: existing });
+        const doc = await tx.doc(WorkingDirectoryDoc, target.id);
+        const addenda = await tx.doc(ContextAddendaDoc, target.id);
+        const saved: DirectoryState = { cwd: doc.cwd, folder: doc.folder, told: { ...addenda.told }, at: { ...addenda.at } };
+        const entry = await tx.appendEntry(target.id, { kind: 'gitspace.checkpoint', data: { goal: args.goal, ...(cwd === undefined ? {} : { cwd }) } });
+        const anchor = String(entry.id);
+        anchors.entries[input.attemptId] = anchor;
+        anchors.open = [...anchors.open ?? [], anchor];
+        // The chain goes in this call's result, after the anchor, so the rewind that ends the stretch drops it.
+        let text = JSON.stringify({ checkpoint: anchor });
+        if (cwd !== undefined && entered) {
+          const told = entering(entered, doc.folder, true, addenda.told);
+          markTold(addenda, told, Number(entry.id) + 1);
+          Object.assign(doc, { cwd, folder: entered.folder });
+          text = `${text}\n\n${described(cwd, told)}`;
+        }
+        anchors.states = { ...anchors.states, [anchor]: { ...saved, output: text } };
+        return text;
+      }, context);
     } else if (input.tool === 'rewind') {
       const args = RuntimeRewindArgumentsSchema.parse(input.args);
       const omitted = await since(target.id, args.checkpoint);
       if (!omitted) throw new Error('Context checkpoint not found');
-      await target.commit(tx => tx.appendEntry(target.id, { kind: 'gitspace.rewind', edits: omitted.map(entry => ({ target: entry, action: 'omit' as const })), model: [{ role: 'user', content: args.report, timestamp: Date.now() }] }), context);
+      await target.commit(async tx => {
+        await tx.appendEntry(target.id, { kind: 'gitspace.rewind', edits: omitted.map(entry => ({ target: entry, action: 'omit' as const })), model: [{ role: 'user', content: args.report, timestamp: Date.now() }] });
+        // The stretch's entries are gone from context, so the directory and what it was told are as they were before it.
+        const anchors = await tx.doc(Anchors, target.id);
+        const saved = anchors.states?.[args.checkpoint];
+        if (saved) {
+          Object.assign(await tx.doc(WorkingDirectoryDoc, target.id), { cwd: saved.cwd, folder: saved.folder });
+          Object.assign(await tx.doc(ContextAddendaDoc, target.id), { told: { ...saved.told }, at: { ...saved.at } });
+        }
+        anchors.open = (anchors.open ?? []).filter(open => Number(open) < Number(args.checkpoint));
+      }, context);
       output = 'Context rewound; immutable history retained.';
     } else if (input.tool === 'wait') {
       const args = RuntimeWaitArgumentsSchema.parse(input.args);

@@ -60,14 +60,15 @@ export function tagRpcProcedures(fetch: typeof globalThis.fetch): typeof globalT
 
 /**
  * The budget of a call that outlasts an ordinary one, in ms; null for an ordinary call. Repository provisioning, image
- * startup, waking a paused cache for an environment run and a machine's sync capture get 300 s; a narration clip 120 s.
+ * startup, waking a paused cache for an environment run and a machine's sync capture get 300 s; a narration clip and an
+ * assistant answer (several model requests and tool rounds) 120 s.
  * The web app and the MCP server both read it, so a call never has a shorter budget through one than the other.
  */
 export function longRpcTimeoutMs(path: string): number | null {
   if (path === 'project.create' || path === 'workspace.create' || path === 'workspace.retryCreate' || path === 'machine.createSandbox' ||
       path === 'machine.resume' || path === 'machine.sleep' || path === 'machine.destroy' || path === 'environment.runChecks' || path === 'environment.runPhase' || path === 'runtime.sync' ||
       (path.startsWith('machine.image.') && path !== 'machine.image.list')) return 300_000;
-  if (path === 'speech.clip') return 120_000;
+  if (path === 'speech.clip' || path === 'assistant.ask') return 120_000;
   return null;
 }
 
