@@ -1,3 +1,4 @@
+/// <reference path="./bun-fetch.d.ts" />
 import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';

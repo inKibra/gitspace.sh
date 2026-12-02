@@ -71,9 +71,12 @@ async function configRoot(): Promise<string> {
   roots.push(root);
   await mkdir(join(root, 'machine'), { recursive: true });
   await mkdir(join(root, 'tools'));
-  // requireSystemTools only checks that these commands resolve on PATH.
-  for (const tool of ['git', 'ssh', 'ssh-agent', 'ssh-add', 'ssh-keygen']) {
-    await writeFile(join(root, 'tools', tool), '#!/bin/sh\nexit 0\n');
+  // requireSystemTools only checks that these commands resolve on PATH. The Git LFS check needs `git-lfs` on PATH and
+  // `git config --get filter.lfs.process` to print the filter `git lfs install` writes; the fake git answers that, so the
+  // host's own git and git-lfs setup do not matter.
+  const gitLfsSetUp = 'if [ "$1 $2 $3" = "config --get filter.lfs.process" ]; then echo "git-lfs filter-process"; fi\n';
+  for (const tool of ['git', 'git-lfs', 'ssh', 'ssh-agent', 'ssh-add', 'ssh-keygen']) {
+    await writeFile(join(root, 'tools', tool), `#!/bin/sh\n${tool === 'git' ? gitLfsSetUp : ''}exit 0\n`);
     await chmod(join(root, 'tools', tool), 0o755);
   }
   const origin = `http://127.0.0.1:${server.port}`;
