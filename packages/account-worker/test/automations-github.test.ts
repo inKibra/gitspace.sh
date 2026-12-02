@@ -869,6 +869,16 @@ describe('watch automations', () => {
     published_at: '2026-10-29T00:00:00Z', prerelease, draft: false, author: { login: 'bradleat' },
   });
   /**
+   * `installed`, once the App's default automations reached the project. Installing adds them in the background: added
+   * while the platform's alarm checks a watch, they set the alarm again for the watch still due, and `work` runs a
+   * second check beside the first.
+   */
+  const watching = async (writers: readonly string[]) => {
+    const installation = await installed(writers);
+    await vi.waitFor(async () => expect(await defaultsOf(installation.projectId)).toEqual(DEFAULT_NAMES));
+    return installation;
+  };
+  /**
    * Makes every watch of `automations` due, wakes it, and waits until each was checked: the check moves its watch's
    * next check an interval on after recording its runs. It runs in whichever alarm comes first, the platform's or
    * `work`'s, and asks GitHub before evaluating anything, so a count of GitHub requests is reached before its runs exist.
@@ -886,7 +896,7 @@ describe('watch automations', () => {
   };
 
   it('runs once on each release published after it was set up, whether a check or the webhook sees it first, and never on what came before', async () => {
-    const { projectId, searchId, automations, send, work, runs, submitted } = await installed(['bradleat']);
+    const { projectId, searchId, automations, send, work, runs, submitted } = await watching(['bradleat']);
     let published = [release('inKibra/pantry', 'v1.0.0')];
     let checks = 0;
     network.use(http.get(`${API}/repos/inKibra/pantry/releases`, () => { checks += 1; return HttpResponse.json(published); }));
@@ -921,7 +931,7 @@ describe('watch automations', () => {
   });
 
   it('lets a release of another repository reach only the watch naming it, never the project\'s GitHub automations', async () => {
-    const { projectId, automations, work, runs } = await installed(['bradleat']);
+    const { projectId, automations, work, runs } = await watching(['bradleat']);
     let checks = 0;
     network.use(http.get(`${API}/repos/earendil-works/pi/releases`, () => { checks += 1; return HttpResponse.json([]); }));
     automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
@@ -944,7 +954,7 @@ describe('watch automations', () => {
   });
 
   it('follows the upstream parent\'s releases when the project\'s repository is a fork', async () => {
-    const { projectId, automations, work, runs } = await installed(['bradleat']);
+    const { projectId, automations, work, runs } = await watching(['bradleat']);
     let upstreamChecks = 0;
     network.use(
       http.get(`${API}/repos/inKibra/pantry`, () => HttpResponse.json({ fork: true, parent: { full_name: 'upstream-org/pantry' } })),
