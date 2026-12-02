@@ -22,8 +22,10 @@ import {
   whyAccount,
   whyChangeMemberRole,
   whyHandle,
+  whyInstructions,
   whyMembers,
   whyProject,
+  teamReaches,
   type HandleAttempt,
   type HandleChange,
   type HandleHolder,
@@ -158,6 +160,27 @@ describe('members', () => {
   });
   it('says why a Lead cannot change an Admin', () => {
     expect(whyChangeMemberRole({ actor: 'member', target: 'admin', targetName: 'Sam' })).toBe("Sam is an Admin: a Lead can't change an Admin’s project role");
+  });
+});
+
+describe('a project’s Instructions', () => {
+  it('lets Owners and Admins edit them in every project, member or not, and Members by their project role', () => {
+    expect(whyInstructions({ accountRole: 'admin', projectRole: null }, 'Crumb')).toBeNull();
+    expect(whyInstructions({ accountRole: 'owner', projectRole: null }, 'Crumb')).toBeNull();
+    expect(whyInstructions({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.lead }, 'Crumb')).toBeNull();
+    expect(whyInstructions({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb')).toBe("Your project role in Crumb (Engineer) can't edit project settings");
+    expect(whyInstructions({ accountRole: 'member', projectRole: null }, 'Crumb')).toBe('You’re not a member of Crumb');
+  });
+  it('passes an Admin’s Environment revision writes and reads in every project, and nothing else', () => {
+    const project = { projectId: 'crumb' };
+    const instructions = ['environment.revisions.list', 'environment.revisions.get', 'environment.revisions.save', 'environment.revisions.rollBack', 'environment.revisions.approve', 'environment.revisions.decline', 'environment.revisions.import', 'environment.revisions.reimport'];
+    const reached = (role: AccountRole) => Object.keys(PROCEDURE_POLICY).filter((path) => isGitSpaceProcedurePath(path) && teamReaches(path, project, role));
+    expect(reached('admin')).toEqual(instructions);
+    expect(reached('owner')).toEqual(instructions);
+    expect(reached('member')).toEqual([]);
+    expect(projectActionsFor('environment.revisions.save', project)).toEqual(['project.settings']);
+    expect(teamReaches('workspace.handle.claim', { workspaceId: 'w' }, 'admin')).toBe(false);
+    expect(teamReaches('project.remote.setCheckInterval', project, 'admin')).toBe(false);
   });
 });
 

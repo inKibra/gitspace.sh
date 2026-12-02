@@ -24,7 +24,7 @@ import { SettingsPage } from './settings/pages.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
-import { ProjectEnvironment } from './environment/ProjectEnvironment.js';
+import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
@@ -1513,7 +1513,8 @@ function AccountWork() {
 }
 
 /** A project's settings: Repositories and Inference from the account directory, the rest the app's own pages scoped to
- * the project. */
+ * the project. An Admin outside the project reaches its Environment, whose Instructions Owners and Admins edit in every
+ * project (`account.instructions`). */
 function AccountProjectSettings({ projectId, page }: { projectId: string; page: ProjectSettingsPageId }) {
   const account = useContext(AccountDirectoryContext);
   const actions = useContext(AccountWorkActionsContext);
@@ -1526,14 +1527,16 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const secretAccess = useSecretRuleAccess();
   if (!account || !actions) throw new Error('Project settings require the account directory and actions');
   const project = account.projects.find((candidate) => candidate.id === projectId);
-  const name = project?.name ?? projectId;
+  const outside = project ? undefined : joinable.find((candidate) => candidate.projectId === projectId);
+  const name = project?.name ?? outside?.name ?? projectId;
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
   const surfaces = {
     plugins: <AccountPlugins projects={scoped} providers={null} />,
     secrets: <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={scoped} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
-      access={viewer?.accountRole === 'owner' || viewerRole?.allowed.includes('project.settings') ? 'save' : viewerRole ? 'propose' : 'read'}
-      setup={<LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
+      access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
+      setup={outside ? <p className="text-caption text-muted-foreground">Join {name} to see its Workspace setup.</p>
+        : <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
     automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
       onOpenWorkspace={(owner, workspaceId) => selectInspection(owner, workspaceId === owner ? null : workspaceId)} />,

@@ -21,7 +21,7 @@ export function isAccountRole(value: unknown): value is AccountRole {
 export type AccountAction =
   | 'account.view' | 'account.team' | 'account.bots' | 'account.owners' | 'account.roles' | 'account.inference'
   | 'account.connections' | 'account.credentials' | 'account.resources' | 'account.source' | 'account.audit'
-  | 'account.billing';
+  | 'account.instructions' | 'account.billing';
 
 export type ProjectAction =
   | 'members.manage' | 'project.settings'
@@ -87,8 +87,8 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
   ] },
 ];
 
-/** The account matrix's rows: account pages only, nothing inside a project. */
-export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Account', description: 'Account pages only. What someone may do inside a project comes from their project role there.', rows: [
+/** The account matrix's rows: account pages, and the one thing an account role does in every project, its Instructions. */
+export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Account', description: 'Account pages, and every project’s Instructions. Anything else someone may do inside a project comes from their project role there.', rows: [
   { action: 'account.view', label: 'See account pages (read only) and their own sections', phrase: 'see account pages' },
   { action: 'account.team', label: 'Invite and remove users, set account roles, allowed email domains, create projects', phrase: 'manage the team' },
   { action: 'account.bots', label: 'Create bots, reassign and suspend bots', phrase: 'manage bots' },
@@ -99,12 +99,13 @@ export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Acc
   { action: 'account.resources', label: 'Manage team machines and browsers', phrase: 'manage team machines and browsers' },
   { action: 'account.source', label: 'Manage source, releases and the GitHub App', phrase: 'manage source, releases and the GitHub App' },
   { action: 'account.audit', label: 'Read the audit log', phrase: 'read the audit log' },
+  { action: 'account.instructions', label: 'Edit any project’s Instructions (its Environment revisions), a member of it or not', phrase: 'edit any project’s Instructions' },
   { action: 'account.owners', label: 'Make, change or remove Owners', phrase: 'change Owners' },
   { action: 'account.billing', label: 'Billing', phrase: 'see billing' },
 ] };
 
 const ROLE_NAMES: Readonly<Record<AccountRole, string>> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
-const ADMIN_ACTIONS: readonly AccountAction[] = ['account.view', 'account.team', 'account.bots', 'account.roles', 'account.inference', 'account.connections', 'account.credentials', 'account.resources', 'account.audit'];
+const ADMIN_ACTIONS: readonly AccountAction[] = ['account.view', 'account.team', 'account.bots', 'account.roles', 'account.inference', 'account.connections', 'account.credentials', 'account.resources', 'account.audit', 'account.instructions'];
 /** Fixed; not editable. */
 export const ACCOUNT_ROLE_ACTIONS: Readonly<Record<AccountRole, ReadonlySet<AccountAction>>> = {
   owner: new Set(ACCOUNT_PERMISSIONS.rows.map((row) => row.action)),
@@ -174,6 +175,13 @@ export function whyMembers(actor: { accountRole: AccountRole; projectRole: Proje
   if (team && actor.projectRole !== null) return null;
   if (team) return `You’re not a member of ${project}: join it first`;
   return whyProject(actor.projectRole, project, 'members.manage');
+}
+
+/** Who may save a project's Instructions (its Environment revisions), roll them back and decide proposals: its Leads
+ * (Edit project settings), and Owners and Admins in every project of the team, members of it or not. */
+export function whyInstructions(actor: { accountRole: AccountRole; projectRole: ProjectRole | null }, project: string): string | null {
+  if (whyAccount(actor.accountRole, 'account.instructions') === null) return null;
+  return whyProject(actor.projectRole, project, 'project.settings');
 }
 
 /** Someone holding a workspace's handle, named as refusals name them. */
@@ -353,13 +361,15 @@ export function inviteEmailRefusal(email: string, allowed: readonly string[]): s
 }
 
 /** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
- * in the procedure's project, or `'visible'` (membership only). `drive`: the call drives a workspace's agent, so the
- * caller also holds the workspace's handle while the handle is enforced (`driveRefusal`; an Owner too). An empty
+ * in the procedure's project, or `'visible'` (membership only). `team`: an account action whose holders pass `project`
+ * in every project of the team, members of it or not (`teamReaches`). `drive`: the call drives a workspace's agent, so
+ * the caller also holds the workspace's handle while the handle is enforced (`driveRefusal`; an Owner too). An empty
  * policy is personal or self-scoped: any principal, with the handler scoping data to the caller (devices, settings,
  * personal connections). */
 export interface ProcedurePolicy {
   readonly account?: AccountAction;
   readonly project?: ProjectAction | 'visible';
+  readonly team?: AccountAction;
   readonly drive?: true;
 }
 
@@ -378,6 +388,10 @@ const settings = { project: 'project.settings' } as const satisfies ProcedurePol
 const environment = { project: 'environment.approve' } as const satisfies ProcedurePolicy;
 const propose = { project: 'automations.propose' } as const satisfies ProcedurePolicy;
 const enable = { project: 'automations.enable' } as const satisfies ProcedurePolicy;
+/** A project's Instructions: its Leads' (`project.settings`), and Owners' and Admins' in every project (`whyInstructions`). */
+const instructions = { project: 'project.settings', team: 'account.instructions' } as const satisfies ProcedurePolicy;
+/** Reading a project's Instructions: its members', and Owners' and Admins' in every project, who edit them. */
+const instructionsRead = { project: 'visible', team: 'account.instructions' } as const satisfies ProcedurePolicy;
 
 /** Who reads and sets a secret's rule, by the secret's scope: a team secret's are Owners' and Admins' (`account.credentials`);
  * a project secret's (and the rule for a value it asks each holder for) need `secrets.view` to read and `secrets.rules`
@@ -511,17 +525,18 @@ export const PROCEDURE_POLICY = {
   'environment.mintServiceToken': environment,
   'environment.rotateServiceTokenKey': environment,
   'environment.revokeServiceToken': environment,
-  // A Lead saves, rolls back and decides proposals (`project.settings`); anyone with a role in the project reads and
-  // proposes, which the handler checks (Q-E8).
-  'environment.revisions.list': visible,
-  'environment.revisions.get': visible,
-  'environment.revisions.save': settings,
-  'environment.revisions.rollBack': settings,
+  // A Lead saves, rolls back and decides proposals (`project.settings`), and so do Owners and Admins in every project,
+  // members of it or not (`whyInstructions`); anyone with a role in the project reads and proposes, which the handler
+  // checks (Q-E8).
+  'environment.revisions.list': instructionsRead,
+  'environment.revisions.get': instructionsRead,
+  'environment.revisions.save': instructions,
+  'environment.revisions.rollBack': instructions,
   'environment.revisions.propose': visible,
-  'environment.revisions.approve': settings,
-  'environment.revisions.decline': settings,
-  'environment.revisions.import': visible,
-  'environment.revisions.reimport': settings,
+  'environment.revisions.approve': instructions,
+  'environment.revisions.decline': instructions,
+  'environment.revisions.import': instructionsRead,
+  'environment.revisions.reimport': instructions,
   // The caller's own connections, or the team's by the input's `scope` (`procedurePolicyFor`, `TEAM_CONNECTION_PROCEDURES`).
   'mcp.connections.list': personal,
   'mcp.connections.create': personal,
@@ -861,6 +876,13 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
   if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
   if (ownMachine && ownedMachineOf(path, input) !== null) return personal;
   return PROCEDURE_POLICY[path];
+}
+
+/** Whether `accountRole` passes one call's project policy in every project of the team, a member of it or not
+ * (`ProcedurePolicy.team`): Owners and Admins with a project's Instructions. */
+export function teamReaches(path: GitSpaceProcedurePath, input: unknown, accountRole: AccountRole): boolean {
+  const team = procedurePolicyFor(path, input).team;
+  return team !== undefined && whyAccount(accountRole, team) === null;
 }
 
 /** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's

@@ -31,7 +31,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { sliceCeiling, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
-import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, whyMembers, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
+import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, whyAccount, whyMembers, type AccountAction, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
 import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
@@ -624,6 +624,15 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (roleId === undefined) return { status: 'refused', reason: (viewer.accountRole === 'admin' ? whyMembers({ accountRole: 'admin', projectRole: null }, project.name) : null) ?? PROJECT_NOT_IN_ACCOUNT };
     const { allowed, ...role } = this.projectRole(roleId);
     return { status: 'member', project: project.name, role: { ...role, allowed: [...allowed] } };
+  }
+
+  /** Why `viewer` may not reach `projectId` for a call whose policy's `team` action (`ProcedurePolicy.team`) is
+   * `team`, or null when they may: a role there, or an account role with `team` in a project of the account. */
+  projectReach(viewer: ProjectViewer, projectId: string, team: AccountAction | undefined): string | null {
+    const access = this.projectAccess(viewer, projectId);
+    if (access.status === 'member') return null;
+    const inAccount = this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', projectId).toArray().length > 0;
+    return inAccount && team !== undefined && whyAccount(viewer.accountRole, team) === null ? null : access.reason;
   }
 
   /** The projects `viewer` sees, as `list` reads them. */

@@ -45,7 +45,7 @@ export function ProjectProfiles({ projectId, projectName, current, access, onSav
     void load();
   };
   const named = current.snapshot.profiles;
-  return <Section title="Machine profiles" readOnly={access === 'read' ? `Only members of ${projectName} propose changes; its Leads save them.` : null}
+  return <Section title="Machine profiles" readOnly={access === 'read' ? `Only members of ${projectName} propose changes; its Leads and the team’s Owners and Admins save them.` : null}
     description="What a machine needs for this project's work, from the team's library. Their checks and setup scripts replace the repository's: a workspace runs each profile's checks when a machine attaches, and placement prefers machines whose checks of the current version passed. Setup runs only once its content is approved, as today."
     actions={access === 'read' ? undefined : <Button variant="secondary" size="compact" disabled={library === null} onClick={() => setPicking(true)}>{access === 'save' ? 'Edit profiles' : 'Propose profiles'}</Button>}>
     {error ? <FlowError>{error}</FlowError> : null}
@@ -102,12 +102,12 @@ function PickProfilesDialog({ projectId, projectName, current, library, propose,
   };
   const options = [...library.map((profile) => ({ id: profile.id, label: profile.name })), ...current.snapshot.profiles.filter((id) => !library.some((profile) => profile.id === id)).map((id) => ({ id, label: `${id} (not in the library)` }))];
   return <FlowDialog id="pick-machine-profiles" title={`Machine profiles for ${projectName}`} done={made !== null} onClose={onClose}
-    description={made !== null ? undefined : propose ? `A proposal: a Lead approves it in Environment. Revision ${current.n} stays current until then.` : `Saving makes the next revision current; revision ${current.n} stays in the history.`}
+    description={made !== null ? undefined : propose ? `A proposal: a Lead, Owner or Admin approves it in Environment. Revision ${current.n} stays current until then.` : `Saving makes the next revision current; revision ${current.n} stays in the history.`}
     footer={made !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <>
       <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{verb}</Button>
     </>}>
-    {made !== null ? <FlowSuccess title={propose ? `Proposed as revision ${made}` : `Revision ${made} is current`}>{propose ? 'It’s listed under Proposals until a Lead approves or declines it.' : 'Workspaces run these profiles’ checks and setup from now on.'}</FlowSuccess> : <>
+    {made !== null ? <FlowSuccess title={propose ? `Proposed as revision ${made}` : `Revision ${made} is current`}>{propose ? 'It’s listed under Proposals until a Lead, Owner or Admin approves or declines it.' : 'Workspaces run these profiles’ checks and setup from now on.'}</FlowSuccess> : <>
       {options.length ? <ChipPicker label="Profiles this project's work needs" options={options} picked={picked} onChange={(next) => { setPicked(next); setError(null); }} />
         : <Hint>The team's library has no machine profile yet. An Owner or Admin adds them in Settings › Machine profiles.</Hint>}
       <Field label="What changed" value={summary} onChange={(value) => { setSummary(value); setError(null); }} placeholder="Needs the iOS profile" />

@@ -49,7 +49,7 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, teamReaches, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
@@ -632,9 +632,10 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
 /** The project half of the policy: each call's project actions (`projectActionsFor`) in every project its input names,
  * by `projectId` or by a workspace id (`workspaceId`, `spaceId`) the index places; a base workspace's id is its
  * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
- * every project and is not role-checked. A project the caller is not in passes here: each handler refuses a project
- * its caller does not see, in its own words. Then a call that drives a workspace's agent (`drive`) needs its handle,
- * an Owner's included (`handleRefusal`). */
+ * every project and is not role-checked, nor is a call whose policy the caller's account role passes in every project
+ * (`teamReaches`: an Admin with a project's Instructions). A project the caller is not in passes here: each handler
+ * refuses a project its caller does not see, in its own words. Then a call that drives a workspace's agent (`drive`)
+ * needs its handle, an Owner's included (`handleRefusal`). */
 async function projectPolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
   if (caller.accountRole !== 'owner') {
@@ -651,7 +652,8 @@ async function projectPolicyRefusal(env: Env, userId: string, items: readonly { 
 
 async function projectRoleRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], viewer: ProjectViewer): Promise<Refusal | null> {
   const calls = items.flatMap((item) => {
-    const actions = isGitSpaceProcedurePath(item.path) ? projectActionsFor(item.path, item.input) : [];
+    if (!isGitSpaceProcedurePath(item.path) || teamReaches(item.path, item.input, viewer.accountRole)) return [];
+    const actions = projectActionsFor(item.path, item.input);
     if (actions.length === 0) return [];
     return [{ actions, ...namedTargets(item.input) }];
   });

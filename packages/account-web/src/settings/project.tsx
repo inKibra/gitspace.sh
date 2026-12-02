@@ -44,7 +44,8 @@ export interface ProjectSettingsPageProps {
   surfaces: Readonly<Record<ProjectSurfaceId, ReactNode>>;
   /** Who is looking, and the team RPCs Members calls; null until settings name the viewer. */
   members: { viewer: MembersViewer; api: ProjectMembersApi } | null;
-  /** The projects an Admin is not in (name and member count only); their Members page offers Join project. */
+  /** The projects an Admin is not in (name and member count only); their Members page offers Join project, and their
+   * Environment page is `surfaces.environment`, whose Instructions Owners and Admins edit in every project. */
   joinable: readonly JoinableProject[];
   /** Opens `page` of `projectId`'s settings: the nav keeps the project, the picker keeps the page. */
   onOpen(projectId: string, page: ProjectSettingsPageId): void;
@@ -52,14 +53,21 @@ export interface ProjectSettingsPageProps {
   onBack(): void;
 }
 
+/** The pages an Admin opens in a project they are not in: Members, to join it, and Environment, to edit its Instructions. */
+const OUTSIDE_PAGES: readonly ProjectSettingsPageId[] = ['members', 'environment'];
+
 /** Project settings: the picker and nav beside the page the URL names. */
 export function ProjectSettingsPage({ projects, loading, projectId, page, operations, machines, onSetBaseBranch, surfaces, members, joinable, onOpen, onBack }: ProjectSettingsPageProps) {
   const inference = useInference();
   const choices = projects.filter((candidate) => candidate.lifecycle !== 'deleting');
   const project = choices.find((candidate) => candidate.id === projectId);
   const outside = joinable.find((candidate) => candidate.projectId === projectId);
-  if (!project && outside && members) return <FullPage back="Back to work" onBack={onBack} nav={null}>
-    <JoinProjectPanel project={{ id: outside.projectId, name: outside.name }} memberCount={outside.memberCount} onJoin={() => members.api.join(outside.projectId)} onJoined={() => onOpen(outside.projectId, 'members')} />
+  if (!project && outside && members) return <FullPage back="Back to work" onBack={onBack} nav={<NavGroup id="project" title={`${outside.name} settings`}>
+    {OUTSIDE_PAGES.map((candidate) => <NavItem key={candidate} id={candidate} label={PROJECT_SETTINGS_PAGE_LABELS[candidate]} icon={PROJECT_SETTINGS_PAGES[candidate].icon}
+      href={`/settings?project=${encodeURIComponent(outside.projectId)}&${SETTINGS_PAGE_PARAM}=${candidate}`} active={candidate === page || (candidate === 'members' && page !== 'environment')} onOpen={() => onOpen(outside.projectId, candidate)} />)}
+  </NavGroup>}>
+    {page === 'environment' ? <div data-settings-page="environment" className="flex min-h-0 flex-1 flex-col">{surfaces.environment}</div>
+      : <JoinProjectPanel project={{ id: outside.projectId, name: outside.name }} memberCount={outside.memberCount} onJoin={() => members.api.join(outside.projectId)} onJoined={() => onOpen(outside.projectId, 'members')} />}
   </FullPage>;
   if (!project) return <FullPage back="Back to work" onBack={onBack} nav={null}><PageCanvas>
     {loading ? <p className="py-10 text-body text-muted-foreground">Loading projects…</p> : <EmptyState title="Project not found" description="It may have been deleted. Choose another project from your account sidebar." />}

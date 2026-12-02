@@ -149,13 +149,14 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
   </div>;
 }
 
-/** For an Admin, the projects they aren't in: a name-only card each, with Join project. */
+/** For an Admin, the projects they aren't in: a name-only card each, with Join project and the project's Environment,
+ * whose Instructions Owners and Admins edit in every project. */
 function JoinableProjects({ projects, onJoin }: { projects: readonly JoinableProject[]; onJoin(projectId: string): Promise<unknown> }) {
   const [joining, setJoining] = useState<JoinableProject | null>(null);
   return <section aria-label="Projects you’re not in" className="flex flex-col gap-3">
     <div className="flex flex-col gap-1">
       <h2 className="text-title font-semibold text-foreground">Projects you’re not in</h2>
-      <p className="max-w-3xl text-caption text-muted-foreground">As an Admin you see only the projects you’re a member of: not their workspaces, conversations or members. Join project adds you as Lead; its member list marks that you joined, and the audit log records it.</p>
+      <p className="max-w-3xl text-caption text-muted-foreground">As an Admin you see only the projects you’re a member of: not their workspaces, conversations or members. Join project adds you as Lead; its member list marks that you joined, and the audit log records it. Environment edits a project’s Instructions without joining it.</p>
     </div>
     <CardGroup orientation="inline" border="outlined" separated>
       {projects.map((project, index) => <Card key={project.projectId} index={index} size="compact" data-joinable={project.projectId}>
@@ -163,7 +164,10 @@ function JoinableProjects({ projects, onJoin }: { projects: readonly JoinablePro
           <CardTitle><span className="flex items-center gap-2">{project.name}<Badge size="compact" color="gray">Not a member</Badge></span></CardTitle>
           <CardDescription>{project.memberCount} {project.memberCount === 1 ? 'member' : 'members'}</CardDescription>
         </CardHeader>
-        <CardFooter><Button variant="secondary" size="compact" leadingIcon={glyph(FolderPlus)} onClick={() => setJoining(project)}>Join project</Button></CardFooter>
+        <CardFooter>
+          <Button variant="secondary" size="compact" leadingIcon={glyph(FolderPlus)} onClick={() => setJoining(project)}>Join project</Button>
+          <Button variant="ghost" size="compact" aria-label={`Environment of ${project.name}`} onClick={() => navigateProductUrl(projectSettingsUrl(project.projectId, 'environment'))}>Environment</Button>
+        </CardFooter>
       </Card>)}
     </CardGroup>
     {joining ? <JoinProjectDialog project={{ id: joining.projectId, name: joining.name }} onJoin={() => onJoin(joining.projectId)} onJoined={() => navigateProductUrl(projectSettingsUrl(joining.projectId, 'members'))} onClose={() => setJoining(null)} /> : null}

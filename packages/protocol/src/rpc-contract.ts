@@ -1338,7 +1338,7 @@ export const saveEnvironmentRevisionContract = gitspaceRpc.procedure()
 export const rollBackEnvironmentRevisionContract = gitspaceRpc.procedure()
   .input(wire.object({ projectId: wire.string, n: wire.number, expected: wire.nullable(wire.number) }))
   .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
-/** Proposes `snapshot` against the current revision; a Lead approves or declines it. */
+/** Proposes `snapshot` against the current revision; a Lead, Owner or Admin approves or declines it. */
 export const proposeEnvironmentRevisionContract = gitspaceRpc.procedure()
   .input(wire.object({ projectId: wire.string, snapshot: EnvironmentSnapshotCodec, summary: wire.string }))
   .output(EnvironmentRevisionsViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();

@@ -4,7 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { EnvironmentRevision, EnvironmentRevisionsView, EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
-import { ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
+import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
+import type { ProjectMembersApi } from '../settings/members.js';
+import { ProjectSettingsPage } from '../settings/project.js';
+import { environmentAccess, ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
 const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), machines: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
@@ -390,4 +393,32 @@ it('has a member propose profiles instead of saving them', async () => {
   await click('Propose');
   expect(rpc.propose).toHaveBeenCalledWith({ projectId: 'crumb', snapshot: { ...TWO, profiles: [] }, summary: 'No machine profile' });
   expect(rpc.save).not.toHaveBeenCalled();
+});
+
+it('opens Environment with Edit for an Admin who isn’t a member of the project, and saves as them', async () => {
+  rpc.list.mockResolvedValue(ok(history));
+  rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', snapshot('# Crumb, by an Admin')), ...history.revisions])));
+  const api: ProjectMembersApi = { members: vi.fn(), people: vi.fn(), roles: vi.fn(), add: vi.fn(), setRole: vi.fn(), remove: vi.fn(), join: vi.fn() };
+  const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
+  await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" operations={[]} machines={[]}
+    surfaces={{ plugins: null, secrets: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
+    joinable={[{ projectId: 'crumb', name: 'Crumb', memberCount: 3 }]} onOpen={vi.fn()} onBack={vi.fn()} />));
+  await settle();
+  expect(document.querySelector('[data-settings-page="environment"] [data-current-revision]')?.getAttribute('data-current-revision')).toBe('2');
+  expect(buttons('Edit')).toHaveLength(1);
+  expect(buttons('Roll back')).toHaveLength(1);
+  expect(buttons('Join project')).toHaveLength(0);
+  await click('Edit');
+  await type('How to work on this project', '# Crumb, by an Admin');
+  await click('Next');
+  await type('What changed', 'Admin edit');
+  await click('Save');
+  expect(rpc.save).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'crumb', expected: 2, summary: 'Admin edit' }));
+  expect(rpc.propose).not.toHaveBeenCalled();
+
+  // A Member keeps the project role's rule: a Lead saves, another role proposes, and someone outside reads.
+  expect(environmentAccess('member', { allowed: [...DEFAULT_PROJECT_ROLES.lead.allowed] })).toBe('save');
+  expect(environmentAccess('member', { allowed: [...DEFAULT_PROJECT_ROLES.engineer.allowed] })).toBe('propose');
+  expect(environmentAccess('member', undefined)).toBe('read');
+  expect(environmentAccess('owner', undefined)).toBe('save');
 });

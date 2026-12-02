@@ -110,7 +110,7 @@ export function JoinProjectDialog({ project, onJoin, onJoined, onClose }: { proj
 export function JoinProjectPanel({ project, memberCount, onJoin, onJoined }: { project: ProjectRef; memberCount: number; onJoin(): Promise<unknown>; onJoined(): void }) {
   const [joining, setJoining] = useState(false);
   return <PageCanvas>
-    <PageHeader kicker={`${project.name} · Project settings`} title="Members" description={`As an Admin you see only the projects you’re a member of: not ${project.name}’s workspaces, conversations or members. Join project adds you as Lead; its member list marks that you joined, and the audit log records it.`}
+    <PageHeader kicker={`${project.name} · Project settings`} title="Members" description={`As an Admin you see only the projects you’re a member of: not ${project.name}’s workspaces, conversations or members. Join project adds you as Lead; its member list marks that you joined, and the audit log records it. Environment edits its Instructions without joining.`}
       actions={<Button variant="primary" leadingIcon={glyph(FolderPlus)} onClick={() => setJoining(true)}>Join project</Button>} />
     <Rows label={`Members of ${project.name}`}><Row title={<span className="flex items-center gap-2">{project.name}<Pill>Not a member</Pill></span>} description={`${memberCount} ${memberCount === 1 ? 'member' : 'members'}`} /></Rows>
     {joining ? <JoinProjectDialog project={project} onJoin={onJoin} onJoined={onJoined} onClose={() => setJoining(false)} /> : null}

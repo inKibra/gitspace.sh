@@ -8,6 +8,9 @@ import { BLOCK_FIXTURES, SVG_DRAWING, type BlockFixture } from './fixtures.js';
 import { MessageBlockDocument } from './BlockDocument.js';
 import { UI_BLOCK_EXAMPLES, fenceSpec } from '@gitspace/protocol/gitspace-ui';
 import { blockMarkdown } from '@gitspace/protocol/block-markdown';
+// The block code loads lazily on the first fence (MarkdownBlocks.tsx); on a loaded machine that cold load alone can
+// outlast waitFor. Loading it here keeps it out of every test's wait, so the waits measure drawing only.
+import './UiBlock.js';
 
 let container: HTMLDivElement;
 let root: Root;

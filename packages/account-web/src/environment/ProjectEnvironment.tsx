@@ -1,10 +1,10 @@
 // Project settings › Environment (docs/ENVIRONMENT-DESIGN.md): the project's environment as numbered revisions, each a
 // whole snapshot of the Instructions ("How to work on this project"), the browser origins it declares, the command
-// environment and its Signed callers. A viewer whose role has Project settings (a Lead; an Owner leads every project)
-// saves a revision, rolls back to an earlier one, and approves or declines proposals; any other member of the project
-// proposes. Roll back saves a new revision with the old snapshot, so history is never rewritten. Workspace setup,
-// today's lifecycle view of the project's base space, stays beneath while workspaces still read their setup from the
-// repository.
+// environment and its Signed callers. A viewer whose role has Project settings (a Lead), and the team's Owners and
+// Admins in every project, members of it or not, save a revision, roll back to an earlier one, and approve or decline
+// proposals; any other member of the project proposes. Roll back saves a new revision with the old snapshot, so history
+// is never rewritten. Workspace setup, today's lifecycle view of the project's base space, stays beneath while
+// workspaces still read their setup from the repository.
 import { Button } from '@gitspace/ui';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import {
@@ -15,9 +15,19 @@ import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
+import { whyAccount, type AccountRole, type ProjectAction } from '@gitspace/protocol/teams';
 
-/** What the viewer may do: `save` (Project settings), `propose` (another role in the project), or read only. */
+/** What the viewer may do: `save` (a Lead's Project settings, or an Owner or Admin), `propose` (another role in the
+ * project), or read only. */
 export type EnvironmentAccess = 'save' | 'propose' | 'read';
+
+/** The viewer's access to a project's Environment: `save` for an account role that edits every project's Instructions
+ * (`account.instructions`: Owners and Admins, members or not) or a project role with Project settings, `propose` for
+ * another role in the project, else read only. */
+export function environmentAccess(accountRole: AccountRole | null, projectRole: { allowed: readonly ProjectAction[] } | undefined): EnvironmentAccess {
+  if (whyAccount(accountRole, 'account.instructions') === null || projectRole?.allowed.includes('project.settings')) return 'save';
+  return projectRole ? 'propose' : 'read';
+}
 
 type Dialog =
   | { kind: 'edit' }
@@ -169,7 +179,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
   const proposals = (view?.revisions ?? []).filter((revision) => revision.state === 'proposed').sort((a, b) => a.n - b.n);
   const history = (view?.revisions ?? []).filter((revision) => revision.state !== 'proposed');
   const changeLabel = access === 'save' ? current ? 'Edit' : 'Write the first revision' : 'Propose a change';
-  const readOnly = access === 'read' ? `Only members of ${projectName} propose changes; its Leads save them.` : null;
+  const readOnly = access === 'read' ? `Only members of ${projectName} propose changes; its Leads and the team’s Owners and Admins save them.` : null;
   const change = access === 'read' ? null : <>
     {access === 'save' ? <Button variant="secondary" onClick={() => setDialog({ kind: 'import' })}>Import from AGENTS.md or CLAUDE.md</Button> : null}
     <Button variant="primary" onClick={() => setDialog({ kind: 'edit' })}>{changeLabel}</Button>
@@ -183,7 +193,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>
         <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment, machine profiles and signed callers; until then they read those from the repository, as Workspace setup below shows.</Note>
         {importError ? <FlowError>The import from the repository did not run: {importError}</FlowError> : null}
-        {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : `A Lead approves it in Environment.`}`}>
+        {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : `A Lead, Owner or Admin approves it in Environment.`}`}>
           <Rows label="Proposals">{proposals.map((proposal, index) => <Row key={proposal.n} index={index} title={<span data-proposal={proposal.n}>Revision {proposal.n}: {proposal.summary}</span>}
             description={`Proposed by ${nameOf(proposal.by)} · ${new Date(proposal.at).toLocaleString()} · against ${proposal.baseN === null ? 'no saved revision' : `revision ${proposal.baseN}`}${proposalStale(proposal, current?.n ?? null) ? ` · revision ${current?.n} was saved since` : ''}`}>
             <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'revision', n: proposal.n })}>View diff</Button>
@@ -197,7 +207,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
           {current ? <div data-current-revision={current.n} className="flex flex-col gap-2 rounded-xl px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
             <span className="text-caption text-muted-foreground">Revision {current.n} · {current.summary} · {nameOf(current.by)} · {new Date(current.at).toLocaleString()}</span>
             <Instructions snapshot={current.snapshot} />
-          </div> : <Hint>No revision is saved yet. {access === 'save' ? 'Write the first revision to start the history.' : access === 'propose' ? 'Propose the first one; a Lead approves it.' : ''}</Hint>}
+          </div> : <Hint>No revision is saved yet. {access === 'save' ? 'Write the first revision to start the history.' : access === 'propose' ? 'Propose the first one; a Lead, Owner or Admin approves it.' : ''}</Hint>}
         </Section>
         {current ? <>
           <Section title="Browser origins" description="The sites this revision declares, one host pattern each.">
@@ -276,12 +286,12 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   };
   const title = propose ? `Propose a change to ${projectName}’s environment` : current ? `Edit ${projectName}’s environment` : `${projectName}’s first environment revision`;
   return <FlowDialog id="edit-environment" wide title={title} steps={['Write', propose ? 'Propose' : 'Save']} step={step} done={made !== null} onClose={onClose}
-    description={made !== null ? undefined : propose ? `Your role here doesn’t change Project settings, so this is a proposal: a Lead approves it in Environment. ${current ? `Revision ${current.n} stays current until then.` : ''}` : current ? `Saving makes the next revision current; revision ${current.n} stays in the history and Roll back can return to it.` : 'Saving starts the history at revision 1.'}
+    description={made !== null ? undefined : propose ? `Your role here doesn’t change Project settings, so this is a proposal: a Lead, Owner or Admin approves it in Environment. ${current ? `Revision ${current.n} stays current until then.` : ''}` : current ? `Saving makes the next revision current; revision ${current.n} stays in the history and Roll back can return to it.` : 'Saving starts the history at revision 1.'}
     footer={made !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <>
       {step > 0 ? <Button variant="ghost" disabled={busy} onClick={() => { setError(null); setStep(0); }}>Back</Button> : <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>}
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void advance()}>{step === 0 ? 'Next' : verb}</Button>
     </>}>
-    {made !== null ? <FlowSuccess title={propose ? `Proposed as revision ${made}` : `Revision ${made} is current`}>{propose ? 'It’s listed under Proposals until a Lead approves or declines it.' : 'It heads the history; the previous revision stays there.'}</FlowSuccess>
+    {made !== null ? <FlowSuccess title={propose ? `Proposed as revision ${made}` : `Revision ${made} is current`}>{propose ? 'It’s listed under Proposals until a Lead, Owner or Admin approves or declines it.' : 'It heads the history; the previous revision stays there.'}</FlowSuccess>
       : step === 0 ? <>
         <TextArea label="How to work on this project (markdown)" value={form.instructions} onChange={edit('instructions')} rows={14} mono />
         <details data-variants="" open={variantsOpen} onToggle={(event) => setVariantsOpen(event.currentTarget.open)} className="rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
@@ -396,7 +406,7 @@ function DecideDialog({ projectId, view, n, decision, nameOf, onSaved, onClose }
   </FlowDialog>;
 }
 
-/** "Import from AGENTS.md or CLAUDE.md": the import again, as a proposal a Lead then approves or declines. */
+/** "Import from AGENTS.md or CLAUDE.md": the import again, as a proposal a Lead, Owner or Admin then approves or declines. */
 function ImportDialog({ projectId, view, onSaved, onClose }: { projectId: string; view: EnvironmentRevisionsView; onSaved(view: EnvironmentRevisionsView): void; onClose(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

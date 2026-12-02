@@ -32,7 +32,8 @@ Environment is a section of Project settings. It holds:
 ### Revisions and proposals
 
 - Every change makes a **revision**. The section keeps **revision history with a diff and roll back**.
-- **Leads** edit directly. **Any project member can propose a change.** Proposals go to the project's Leads in Needs you.
+- **Leads** edit directly, and so do the team's **Owners and Admins** in every project, members of it or not.
+  **Any project member can propose a change.** Proposals go to the project's Leads in Needs you.
 - A proposal made against an older revision is **re-applied and re-diffed against the current revision** before
   approval. It never silently replaces the current revision.
 
@@ -41,7 +42,7 @@ Environment is a section of Project settings. It holds:
 - **"How to work on this project"**: the text agents read before working in the project.
 - **Written by "Set up with an agent"**: an agent inspects the repositories and writes the first Instructions, listing
   the approved scripts to use and, before pushing, the tests CI runs.
-- **Edited by Leads**, proposed by any member (section 2).
+- **Edited by Leads, Owners and Admins**, proposed by any member (section 2). There are no team-wide Instructions.
 - **Variants**: besides Base (at most 256 KiB), a revision holds optional sections of at most 32 KiB each: one for
   the project agent, one for workspace agents and their subagents, and one per phase (Plan, Code, Review, Ship).
   Base applies everywhere; a section applies to that kind of agent, or while the workspace is in that phase. A

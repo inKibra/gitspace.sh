@@ -1,9 +1,10 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability } from '@gitspace/protocol';
+import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability, type ProjectRepository } from '@gitspace/protocol';
 import { EnvironmentRevisionsViewSchema, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 import { parse, stringify } from 'devalue';
-import { describe, expect, it } from 'vitest';
+import { artifactsProjectRepository, ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
@@ -32,19 +33,20 @@ async function browser(): Promise<Omit<Caller, 'principalId'>> {
   return { deviceId: binding.deviceId, request };
 }
 
-async function project() {
+/** A project; `repositories`, its list, the first being its repository reference. */
+async function project(repositories?: readonly ProjectRepository[]) {
   const projectId = `project-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-  const created = await authority.bootstrap({ id: projectId, name: `Crumb ${projectId}`, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  const created = await authority.bootstrap({ id: projectId, name: `Crumb ${projectId}`, repositoryReference: repositories?.[0]?.url ?? null, baseBranch: 'main', ...repositories ? { repositories } : {}, createdBy: 'human' });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(created.revision, 'active'));
   return { projectId, name: `Crumb ${projectId}`, authority };
 }
 
-/** A Member of the account holding `roleId` in `projectId`, or no role when null. */
-async function person(projectId: string, roleId: string | null): Promise<Caller> {
+/** A person of the account (a Member unless `accountRole` says) holding `roleId` in `projectId`, or no role when null. */
+async function person(projectId: string, roleId: string | null, accountRole: 'admin' | 'member' = 'member'): Promise<Caller> {
   const fixture = await browser();
   const principalId = `p-${crypto.randomUUID()}`;
-  await actAs(fixture.deviceId, principalId, 'member');
+  await actAs(fixture.deviceId, principalId, accountRole);
   if (roleId !== null) await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   return { ...fixture, principalId };
 }
@@ -197,5 +199,135 @@ describe('environment revisions', () => {
       ['environment.revision.approve', lead.principalId, { n: '4' }],
       ['environment.revision.decline', lead.principalId, { n: '5', reason: 'No' }],
     ]);
+  });
+
+  it('lets an Admin outside the project read, save, roll back and decide its Instructions, audited as them, and nothing else there', async () => {
+    const { projectId, name, authority } = await project();
+    const [admin, viewerAdmin, engineer, viewer] = await Promise.all([person(projectId, null, 'admin'), person(projectId, 'viewer', 'admin'), person(projectId, 'engineer'), person(projectId, 'viewer')]);
+    const from = new Date().toISOString();
+    expect(await view(admin, 'environment.revisions.list', { projectId })).toMatchObject({ current: null, revisions: [] });
+    expect((await view(admin, 'environment.revisions.save', { projectId, expected: null, snapshot: snapshot('# A'), summary: 'A' })).current).toMatchObject({ n: 1, by: admin.principalId });
+    await view(admin, 'environment.revisions.save', { projectId, expected: 1, snapshot: snapshot('# B'), summary: 'B' });
+    expect((await view(admin, 'environment.revisions.rollBack', { projectId, n: 1, expected: 2 })).current).toMatchObject({ n: 3, snapshot: snapshot('# A') });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# C'), summary: 'C' });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# D'), summary: 'D' });
+    expect((await view(admin, 'environment.revisions.approve', { projectId, n: 4 })).current).toMatchObject({ n: 4, decidedBy: admin.principalId });
+    await view(admin, 'environment.revisions.decline', { projectId, n: 5, reason: 'No' });
+
+    // An Admin in the project passes whatever their project role there.
+    expect((await view(viewerAdmin, 'environment.revisions.save', { projectId, expected: 4, snapshot: snapshot('# G'), summary: 'G' })).current).toMatchObject({ n: 6, by: viewerAdmin.principalId });
+    // A Member who isn't a Lead keeps today's rule: refused, and proposes instead.
+    expect(await call(engineer, 'environment.revisions.save', { projectId, expected: 6, snapshot: snapshot('# E'), summary: 'E' }))
+      .toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in ${name} (Engineer) can't edit project settings` } }) });
+
+    // Nothing else in the project opens to the Admin: not proposing, and not claiming a workspace.
+    expect((await call(admin, 'environment.revisions.propose', { projectId, snapshot: snapshot('# F'), summary: 'F' })).text).toContain(`You’re not a member of ${name}: join it first`);
+    const workspaceId = `space-${crypto.randomUUID()}`;
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Review', branch: 'review', phase: 'review', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(workspaceId, projectId);
+    expect((await call(admin, 'workspace.handle.claim', { workspaceId })).text).toContain('workspace-not-found');
+
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+    const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+    expect(page.rows.filter((row) => row.projectId === projectId && row.actor === admin.principalId).toReversed().map((row) => [row.action, row.detail])).toEqual([
+      ['environment.revision.save', { n: '1', summary: 'A' }],
+      ['environment.revision.save', { n: '2', summary: 'B' }],
+      ['environment.revision.rollback', { n: '3', from: '1' }],
+      ['environment.revision.approve', { n: '4' }],
+      ['environment.revision.decline', { n: '5', reason: 'No' }],
+    ]);
+  });
+});
+
+const COMMIT = 'c'.repeat(40);
+
+/** GitSpace's cloud copy of the project's repository (`artifactsProjectRepository`): `files` at `COMMIT`, the head of
+ * `main`; a tree's id is `tree:<prefix>`, a blob's `blob:<path>`. `opened` lists every repository a reader was opened on. */
+function cloudCopy(projectId: string, files: Readonly<Record<string, string>>) {
+  const repository = artifactsProjectRepository(projectId);
+  const identity = { name: 'Fixture', email: 'fixture@example.invalid' };
+  const opened: string[] = [];
+  vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (name, ref) => name === repository && ref === 'refs/heads/main' ? COMMIT : null);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation((name) => {
+    opened.push(name);
+    return {
+      readCommit: async (hash) => name === repository && hash === COMMIT ? { hash, treeHash: 'tree:', message: 'main', author: identity, committer: identity, parents: [], authoredAt: 1, committedAt: 1 } : null,
+      readTree: async (oid) => {
+        if (name !== repository || !oid.startsWith('tree:')) return null;
+        const prefix = oid.slice('tree:'.length);
+        const entries = new Map<string, ArtifactsTreeEntry>();
+        for (const path of Object.keys(files)) {
+          if (!path.startsWith(prefix)) continue;
+          const [entry = '', ...nested] = path.slice(prefix.length).split('/');
+          entries.set(entry, nested.length ? { name: entry, hash: `tree:${prefix}${entry}/`, mode: '40000', type: 'tree' } : { name: entry, hash: `blob:${path}`, mode: '100644', type: 'blob' });
+        }
+        return [...entries.values()];
+      },
+      readBlob: async (oid) => {
+        const text = name === repository && oid.startsWith('blob:') ? files[oid.slice('blob:'.length)] : undefined;
+        return text === undefined ? null : new Blob([text]);
+      },
+      log: async () => [],
+      close: async () => {},
+    };
+  });
+  return { repository, opened };
+}
+
+const riverbend: ProjectRepository = { id: 'origin', url: 'https://github.com/acme/riverbend', path: 'riverbend', baseBranch: 'main' };
+const northwind: ProjectRepository = { id: 'lib', url: 'https://github.com/acme/northwind', path: 'northwind', baseBranch: 'main' };
+
+describe('the Environment import through the RPC', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('lets a role holder import once, from the first repository’s files, and refuses a caller without the role', async () => {
+    const { projectId, name } = await project([riverbend, northwind]);
+    const { repository, opened } = cloudCopy(projectId, { 'AGENTS.md': 'Run `bun test`.\n', 'README.md': 'Riverbend' });
+    const [engineer, viewer, outsider] = await Promise.all([person(projectId, 'engineer'), person(projectId, 'viewer'), person(projectId, null)]);
+
+    // No role in the project: refused before anything is read.
+    expect((await call(outsider, 'environment.revisions.import', { projectId })).text).toContain('Project does not belong to this account');
+    expect(opened).toEqual([]);
+
+    const imported = await view(engineer, 'environment.revisions.import', { projectId });
+    expect(opened).toEqual([repository]);
+    expect(imported.importState).toBe('proposed');
+    expect(imported.current).toBeNull();
+    expect(imported.revisions).toMatchObject([{
+      n: 1, state: 'proposed', source: 'import', by: engineer.principalId, summary: 'Imported from https://github.com/acme/riverbend, the first of its 2 repositories',
+      imported: { repository: 'https://github.com/acme/riverbend', branch: 'main', commit: COMMIT, files: ['AGENTS.md'], skipped: [{ what: 'https://github.com/acme/northwind', why: 'Only the first repository is imported' }] },
+    }]);
+    expect(imported.revisions[0]?.snapshot.instructions).toContain('## From AGENTS.md in https://github.com/acme/riverbend\n\nRun `bun test`.');
+
+    // The automatic import runs once: a second reads nothing and proposes nothing.
+    const again = await view(engineer, 'environment.revisions.import', { projectId });
+    expect(opened).toEqual([repository]);
+    expect(again.revisions.map((revision) => revision.n)).toEqual([1]);
+
+    // Importing again on demand is a Lead's.
+    expect(await call(viewer, 'environment.revisions.reimport', { projectId }))
+      .toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in ${name} (Viewer) can't edit project settings` } }) });
+    expect(opened).toEqual([repository]);
+  });
+
+  it('refuses a Lead’s re-import while the import’s proposal is open, and re-imports once it is declined', async () => {
+    const { projectId } = await project([riverbend]);
+    cloudCopy(projectId, { 'AGENTS.md': 'Run `bun test`.' });
+    const lead = await person(projectId, 'lead');
+    expect((await view(lead, 'environment.revisions.import', { projectId })).revisions).toMatchObject([{ n: 1, state: 'proposed', source: 'import' }]);
+    expect((await call(lead, 'environment.revisions.reimport', { projectId })).text).toContain('Approve or decline the import’s proposal, revision 1, first');
+    expect((await view(lead, 'environment.revisions.list', { projectId })).revisions.map((revision) => revision.n)).toEqual([1]);
+    await view(lead, 'environment.revisions.decline', { projectId, n: 1, reason: 'Not yet' });
+    expect((await view(lead, 'environment.revisions.reimport', { projectId })).revisions).toMatchObject([{ n: 2, state: 'proposed', source: 'import' }, { n: 1, state: 'declined' }]);
+  });
+
+  it('refuses an import whose text holds a secret value, naming its line, and leaves the import pending', async () => {
+    const { projectId } = await project([riverbend]);
+    // Built at runtime so secret scanners don't read the fixture as a real key.
+    cloudCopy(projectId, { 'AGENTS.md': `Deploy with the key below.\nKEY=AKIA${'Q'.repeat(16)}` });
+    const lead = await person(projectId, 'lead');
+    // Line 8 of the proposal: its title, the import note and the AGENTS.md heading come first.
+    expect((await call(lead, 'environment.revisions.import', { projectId })).text).toContain('Line 8 looks like a secret value');
+    expect(await view(lead, 'environment.revisions.list', { projectId })).toMatchObject({ revisions: [], importState: 'pending' });
   });
 });
