@@ -337,6 +337,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": false
   },
+  "providers.credits.enable": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  },
   "providers.usage": {
     "readOnlyHint": true,
     "openWorldHint": true
@@ -348,6 +354,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "providers.models": {
     "readOnlyHint": true,
     "openWorldHint": false
+  },
+  "credits.view": {
+    "readOnlyHint": true,
+    "openWorldHint": true
   },
   "personal.providers.list": {
     "readOnlyHint": true,

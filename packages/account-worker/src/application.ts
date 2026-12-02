@@ -144,6 +144,7 @@ import { accountDistributionResponse } from './distribution.js';
 import { admitPortableRelease } from './portable-release.js';
 import { CHANNEL_PREFIX, publishedFrontendTreeHash, publishedRelease, publishedStageInput, releaseFile } from './channel.js';
 import { acrossRelease, deployReleaseWorker, ReleaseUpdatingError, restartObjectsForRelease } from './release-worker.js';
+import { creditRefusalSentence, GITSPACE_PROVIDER, type CreditsOffer } from '@gitspace/protocol/credits';
 import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
@@ -3846,6 +3847,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (!current || current.state !== 'active' || current.revision !== row.revision) throw new Error('Credential changed during resolution');
     // Pi's providers derive request auth themselves (e.g. GitHub Copilot's per-account endpoint, Kimi's headers).
     const auth = credential.type !== 'api_key' && isUpstreamOAuthProvider(credential.provider) ? await upstreamRequestAuth(credential.provider, credential) : null;
+    // A GitSpace credits row holds a marker, not a key: it resolves to the platform's current gateway while offered.
+    if (credential.provider === GITSPACE_PROVIDER) {
+      const offer = await this.creditsOffer();
+      if (!offer) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
+      return { id: input.credentialId, provider: credential.provider, revision: row.revision, credential: { type: 'api_key', key: JSON.stringify(offer) } };
+    }
     const headers = auth?.headers ? Object.fromEntries(Object.entries(auth.headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : null;
     return { id: input.credentialId, provider: credential.provider, revision: row.revision, credential: credential.type === 'api_key'
       ? { type: 'api_key', key: credential.key }
@@ -3870,18 +3877,21 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       return { id: String(row.row_id), provider: row.provider, ...account, disabled: row.state !== 'active' };
     }));
+    // GitSpace credits are listed in a team profile while the platform offers them or the profile has their account.
+    const offer = personalCredentialsOwner(profileId) === null ? await this.creditsOffer() : null;
     this.assertProfileAccess(profileId);
     const descriptors = describeCloudProviders(this.credentialProfile(profileId).settings);
-    const providers = new Set<string>([...descriptors.map(provider => provider.id), ...accounts.map(account => account.provider)]);
+    const providers = new Set<string>([...descriptors.map(provider => provider.id), ...(offer ? [GITSPACE_PROVIDER] : []), ...accounts.map(account => account.provider)]);
     return [...providers].map(provider => {
       const owned = accounts.filter(account => account.provider === provider);
       const active = owned.filter(account => !account.disabled);
       const descriptor = descriptors.find(item => item.id === provider);
       const oauth = descriptor?.supportsOAuth ?? false;
-      return { id: provider, credentialProvider: descriptor?.credentialProvider ?? provider, name: descriptor?.name ?? provider, available: descriptor !== undefined, loginable: oauth || descriptor?.supportsApiKey === true,
+      return { id: provider, credentialProvider: descriptor?.credentialProvider ?? provider, name: descriptor?.name ?? (provider === GITSPACE_PROVIDER ? 'GitSpace' : provider), available: descriptor !== undefined || (provider === GITSPACE_PROVIDER && offer !== null), loginable: oauth || descriptor?.supportsApiKey === true,
         supportsOAuth: oauth, supportsApiKey: descriptor?.supportsApiKey ?? false,
         authKind: active.some(account => account.type === 'oauth') ? 'oauth' : active.length ? 'api_key' : 'none',
         hasAuth: active.length > 0, source: active.length ? 'Inference profile' : null, hasUsage: provider === 'anthropic' || provider === 'openai-codex',
+        ...(provider === GITSPACE_PROVIDER ? { credits: { offered: offer !== null, reason: offer ? null : creditRefusalSentence({ kind: 'not-offered' }) } } : {}),
         accounts: owned.map(account => {
           const { out, signIn } = accountHealth(health.get(account.id), now);
           // A refused sign-in has no end time: the account is out until it is signed in again.
@@ -3889,6 +3899,25 @@ export class CredentialVaultDO extends BudgetedDurableObject {
             outUntil: !signIn && out ? new Date(out.until).toISOString() : null, outReason: signIn ? `The provider refused its sign-in (${signIn})` : out?.reason ?? null };
         }) };
     });
+  }
+
+  /** The platform's GitSpace credits offer, as the account state last read it from `/state`. */
+  private creditsOffer(): Promise<CreditsOffer | null> {
+    return acrossRelease(() => accountObject(this.env.ACCOUNT_STATE, 'account').creditsOffer());
+  }
+
+  /** Adds the GitSpace credits account to a team profile, or re-enables its disabled one; an active one is kept. Its
+   * sealed credential is a marker: the gateway is read from the offer each time it resolves. */
+  async cloudEnableCredits(profileId: string): Promise<void> {
+    await this.ensureInference();
+    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not under My inference.');
+    this.credentialProfile(profileId);
+    if (!await this.creditsOffer()) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
+    const rows = this.ctx.storage.sql.exec<{ row_id: number; state: string }>('SELECT rowid AS row_id, state FROM inference_credentials WHERE profile_id = ? AND provider = ? ORDER BY rowid', profileId, GITSPACE_PROVIDER).toArray();
+    if (rows.some(row => row.state === 'active')) return;
+    const disabled = rows[0];
+    if (disabled) await this.enableProviderAccount(profileId, GITSPACE_PROVIDER, String(disabled.row_id));
+    else await this.putBrowserApiKey(profileId, GITSPACE_PROVIDER, 'gitspace-credits');
   }
 
   /** The `service_usage` table, after the moves older layouts need: the rows of the `ghost_usage` table it replaces

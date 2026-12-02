@@ -186,6 +186,16 @@ Use existing change subscriptions to invalidate local views. Recheck canonical a
 
 Credential removal, provider-side revocation, and profile deletion can cause active work to fail. They never trigger cross-profile fallback. Neither deletion nor logout can unsend an existing provider request or instantly revoke an API key already issued by the provider. The UI must not imply that guarantee.
 
+### 5.6 GitSpace credits
+
+GitSpace credits are a provider account the platform pays for (provider `gitspace`), metered per account on the platform ledger (issue #222). The account side is built; nothing is offered until the platform's `/state` carries `credits: {gateway}`, which no platform sends yet.
+
+- **The offer.** `AccountStateDO` caches `/state` under `platform-authority`, refreshed every 15 seconds on use; it records `credits` as the offer, or null when `/state` has none or a malformed one (an install platform, an older release). A record stored before the field reads as no offer. `creditsOffer()` answers it while the account is active.
+- **The account.** `providers.credits.enable({profileId})` (Owners and Admins, `account.inference`) adds an `inference_credentials` row whose sealed key is the marker `gitspace-credits`, or re-enables a disabled one; an active one is kept. A personal store (`personal:<principalId>`) refuses it, because the account pays; with no offer it is refused with the not-offered sentence. Disable and remove are the ordinary account procedures.
+- **Resolving.** The row resolves to `{"gateway":"<id>"}` from the current offer, so a changed gateway is used at once; with no offer it throws the not-offered sentence.
+- **Listing.** A team profile's `providers.list` shows a GitSpace view (`credits: {offered, reason}`) while offered or while the profile has the row; otherwise there is none.
+- **The view.** `credits.view` reads the platform's `GET /credits` while offered; a platform without the route (404) counts as not offering.
+
 ## 6. Migration, compatibility, and rollout
 
 ### Migration contract

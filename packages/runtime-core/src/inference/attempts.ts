@@ -6,6 +6,7 @@
  */
 import { createModels, InMemoryModelsStore, type Api, type AssistantMessage, type AssistantMessageEvent, type AuthResult, type Context, type ImageContent, type Message, type Model, type Provider, type TextContent } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+import { resolveCloudflareModel } from '@earendil-works/pi-ai/providers/cloudflare-stream';
 import { z } from 'zod';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { admitProfileProviders } from './admission.js';
@@ -14,7 +15,9 @@ import { claudeCode, type ClaudeCodeTransport } from './claude-code-request.js';
 import { fastServingProvider } from './fast.js';
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 import { expandedLength, requestImages, type ImageRequestTransport } from './image-requests.js';
+import { GATEWAY_METADATA_HEADER, GITSPACE_GATEWAY_HOST, gatewayMetadata, gitspaceAuth, gitspaceProvider, type GatewayTags } from './gitspace.js';
 import { withPublishedCatalog } from './published-catalog.js';
+import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import type { ResolvedCredential } from './selection.js';
 import { searchWithModel, type WebSearchEvent, type WebSearchRequest } from './web-search.js';
 
@@ -32,6 +35,8 @@ export interface ModelAttempt {
   settings: InferenceProfile['settings'];
   fastMode: boolean;
   claude: ClaudeIdentity;
+  /** A GitSpace attempt's gateway tags; absent for every other provider's. */
+  gateway?: GatewayTags;
 }
 /** A web search with the model's built-in search tool: one non-streaming request (`searchWithModel`). */
 export interface WebSearchAttempt {
@@ -41,6 +46,8 @@ export interface WebSearchAttempt {
   credential: ResolvedCredential;
   settings: InferenceProfile['settings'];
   claude: ClaudeIdentity;
+  /** A GitSpace attempt's gateway tags; absent for every other provider's. */
+  gateway?: GatewayTags;
 }
 export type InferenceAttempt = ModelAttempt | WebSearchAttempt;
 /** What an attempt streams back: pi's events, and the provider's status and headers once they arrive (a failure's
@@ -58,14 +65,17 @@ export function attemptOptions(options: object | undefined): Record<string, unkn
   return Object.fromEntries(Object.entries(options ?? {}).filter(([key, value]) => key !== 'telemetry' && value !== undefined && typeof value !== 'function' && !(value instanceof AbortSignal)));
 }
 
-/** pi-ai's providers, before a profile admits them. Their models are pi-ai's pinned rows; a workspace's catalog
+/** pi-ai's providers and GitSpace's, before a profile admits them. Their models are pinned rows; a workspace's catalog
  * replaces them with the vault's (`withCatalogRows`). */
 export function inferenceProviderSource(): readonly Provider[] {
-  return builtinProviders();
+  const builtin = builtinProviders();
+  return [...builtin, gitspaceProvider(builtin)];
 }
-/** The source the vault builds profile catalogs from: pi-ai's providers with pi.dev's published rows over their own. */
+/** The source the vault builds profile catalogs from: pi-ai's providers with pi.dev's published rows over their own, and
+ * GitSpace's, whose rows stay this release's. */
 export function publishedProviderSource(): readonly Provider[] {
-  return builtinProviders().map(provider => withPublishedCatalog(provider));
+  const builtin = builtinProviders();
+  return [...builtin.map(provider => withPublishedCatalog(provider)), gitspaceProvider(builtin)];
 }
 /** The providers a profile admits, with GitSpace's catalog patches. */
 export function profileProviders(settings: InferenceProfile['settings'], source: readonly Provider[] = inferenceProviderSource()): readonly Provider[] {
@@ -76,6 +86,7 @@ const cloudflareKeySchema = z.object({ token: z.string().min(1), accountId: z.st
 /** The auth a resolved account sends with. */
 export function requestAuth(resolved: ResolvedCredential): AuthResult {
   const credential = resolved.credential;
+  if (resolved.provider === GITSPACE_PROVIDER) return gitspaceAuth(credential);
   if (credential.type === 'api_key') {
     // Workers AI needs the account id in its URL; the key is stored as {"token","accountId"}.
     if (resolved.provider !== 'cloudflare-workers-ai') return { auth: { apiKey: credential.key } };
@@ -135,6 +146,10 @@ export interface AttemptRunnerOptions {
   /** Sends a request carrying the workspace's stored images, writing each in as the request streams out. Without it an
    * attempt with stored images is refused. */
   imageTransport?: ImageRequestTransport;
+  /** Sends a GitSpace request (`workers-binding.ai`) through the account's AI binding: the gateway fetch. A request
+   * carrying stored images still goes through `imageTransport`, which sends it on the same way. Without it a GitSpace
+   * attempt is refused. */
+  gatewayFetch?: typeof fetch;
 }
 
 /** Claude on Bedrock holds a tool call's input until it is complete, so a large call (a whole file) is a stream silent
@@ -173,17 +188,26 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     let observed = false;
     const messages = attempt.method === 'webSearch' ? 1 : attempt.context.messages.length;
     const fetch: typeof globalThis.fetch = async (input, init) => {
-      if (typeof init?.body === 'string') {
-        const images = requestImages(init.body);
-        reports.push({ type: 'request', bytes: expandedLength(init.body, images), images: images.length, imageBytes: images.reduce((sum, image) => sum + image.size, 0), messages });
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const gateway = url.hostname === GITSPACE_GATEWAY_HOST;
+      if (gateway) {
+        if (!attempt.gateway) throw new Error(`Only a GitSpace attempt sends to ${GITSPACE_GATEWAY_HOST}`);
+        if (!runner.gatewayFetch) throw new Error('GitSpace models have no gateway here: this runner was made without one');
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        headers.set(GATEWAY_METADATA_HEADER, gatewayMetadata(attempt.gateway));
+        init = { ...init, headers };
       }
-      const response = await shape.fetch(input, init);
+      const images = typeof init?.body === 'string' ? requestImages(init.body) : [];
+      if (typeof init?.body === 'string') reports.push({ type: 'request', bytes: expandedLength(init.body, images), images: images.length, imageBytes: images.reduce((sum, image) => sum + image.size, 0), messages });
+      const response = gateway && images.length === 0 && runner.gatewayFetch ? await runner.gatewayFetch(input, { ...init, redirect: 'manual' }) : await shape.fetch(input, init);
       observed = true;
       reports.push({ type: 'response', status: response.status, headers: Object.fromEntries(response.headers.entries()) });
       return response;
     };
     if (attempt.method === 'webSearch') {
-      const outcome = await searchWithModel(attempt.model, requestAuth(attempt.credential).auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
+      // A GitSpace row's endpoint names `{CLOUDFLARE_GATEWAY_ID}`, which the auth's env fills in.
+      const auth = requestAuth(attempt.credential);
+      const outcome = await searchWithModel(resolveCloudflareModel(attempt.model, auth.env), auth.auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
       yield* reports.splice(0);
       yield outcome;
       return;

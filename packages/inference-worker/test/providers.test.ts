@@ -32,7 +32,7 @@ beforeAll(async () => {
       {
         name: 'inference', modules: [{ type: 'ESModule', path: 'inference.js', contents: source }, { type: 'CompiledWasm', path: 'xxhash.wasm', contents: wasm }],
         compatibilityDate: '2026-02-01', compatibilityFlags: ['nodejs_compat'],
-        serviceBindings: { READER: { name: 'reader', entrypoint: 'Reader' } },
+        serviceBindings: { READER: { name: 'reader', entrypoint: 'Reader' }, GATEWAY: { name: 'gateway', entrypoint: 'Gateway' } },
         outboundService: async request => {
           sent.push({ url: request.url, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'test upstream' }, message: 'test upstream' }), { status: 400, headers: { 'content-type': 'application/json', 'x-amzn-errortype': 'ValidationException' } });
@@ -55,6 +55,19 @@ beforeAll(async () => {
           }
           export default { fetch: () => Response.json(Object.fromEntries(reads)) };`,
       },
+      {
+        name: 'gateway', modules: true, compatibilityDate: '2026-02-01',
+        // The workspace's gateway fetch: records each request it is handed and refuses it; its own fetch answers them.
+        script: `import { WorkerEntrypoint } from 'cloudflare:workers';
+          const handed = [];
+          export class Gateway extends WorkerEntrypoint {
+            async fetch(request) {
+              handed.push({ url: request.url, headers: Object.fromEntries(request.headers), body: await request.text() });
+              return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'test gateway' } }, { status: 400 });
+            }
+          }
+          export default { fetch: () => Response.json(handed.splice(0)) };`,
+      },
     ],
   });
 });
@@ -65,12 +78,12 @@ function model(provider: string, id: string): Model<Api> {
   if (!found) throw new Error(`No ${provider}/${id} in the catalog`);
   return found;
 }
-async function events(target: Model<Api>, credential: InferenceAttempt['credential']['credential'], references = images.map(image => image.reference)): Promise<AttemptEvent[]> {
+async function events(target: Model<Api>, credential: InferenceAttempt['credential']['credential'], references = images.map(image => image.reference), gateway?: InferenceAttempt['gateway']): Promise<AttemptEvent[]> {
   sent.length = 0;
   const attempt: InferenceAttempt = {
     method: 'streamSimple', model: target, settings: {}, fastMode: false, options: { maxTokens: 64 },
     credential: { id: 'account', provider: target.provider, revision: 1, credential },
-    claude: { profileId: 'profile', sessionId: crypto.randomUUID() },
+    claude: { profileId: 'profile', sessionId: crypto.randomUUID() }, ...(gateway ? { gateway } : {}),
     context: { systemPrompt: 'Answer briefly.', messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe these images.' }, ...references.map(data => ({ type: 'image' as const, mimeType: 'image/png', data }))], timestamp: 1 }] },
   };
   const response = await mf.dispatchFetch('http://host/', { method: 'POST', body: JSON.stringify(attempt) });
@@ -85,6 +98,20 @@ async function run(target: Model<Api>, credential: InferenceAttempt['credential'
 const text = (request: Sent) => new TextDecoder().decode(request.body);
 const oauth = { type: 'oauth' as const, access: 'sk-ant-oat01-test', expires: 4_102_444_800_000 };
 const key = (value: string) => ({ type: 'api_key' as const, key: value });
+
+it('sends a GitSpace request with images to the GATEWAY binding, the images written in, tagged and keyless; nothing to the network', async () => {
+  const received = await events(model('gitspace', 'claude-haiku-5-5'), key(JSON.stringify({ gateway: 'test-gateway' })), undefined, { reservation: 'gitspace:ws-test:hold' });
+  expect(sent).toEqual([]);
+  const handed: Array<{ url: string; headers: Record<string, string>; body: string }> = await (await (await mf.getWorker('gateway')).fetch('http://gateway/')).json();
+  expect(handed.map(request => request.url)).toEqual(['https://workers-binding.ai/ai-gateway/gateways/test-gateway/anthropic/v1/messages?beta=true']);
+  const [request] = handed;
+  for (const image of images) expect(request!.body).toContain(`"data":"${base64(image.size)}"`);
+  expect(request!.body).not.toContain('gs-image:');
+  expect(request!.headers).toMatchObject({ 'cf-aig-authorization': 'Bearer cloudflare-gateway-binding', 'cf-aig-metadata': JSON.stringify({ reservation: 'gitspace:ws-test:hold', service: 'chat' }) });
+  expect(request!.headers).not.toHaveProperty('x-api-key');
+  expect(request!.headers).not.toHaveProperty('authorization');
+  expect(received).toContainEqual(expect.objectContaining({ type: 'response', status: 400 }));
+});
 
 it('streams a Claude subscription request with the images written in and the attestation over the expanded body', async () => {
   const { request, events } = await run(model('anthropic', 'claude-opus-5-5'), oauth);

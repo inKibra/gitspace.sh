@@ -8,6 +8,7 @@ import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, r
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
 import { contextWindowLimits } from './admission.js';
 import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, requestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
+import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import type { WebSearchAnswer, WebSearchRequest } from './web-search.js';
 import { fitRequestImages, imageLimits } from './image-limits.js';
 import { personalCredentialsId, type InferenceProfile } from '@gitspace/protocol/inference';
@@ -25,6 +26,7 @@ export * from './vision.js';
 export * from './request-gate.js';
 export * from './image-requests.js';
 export * from './attempts.js';
+export * from './gitspace.js';
 export * from './web-search.js';
 export * from './account-models.js';
 export { claudeCode, XxHash64, type ClaudeCodeTransport } from './claude-code-request.js';
@@ -46,6 +48,8 @@ export type VaultModelsOptions = {
   /** Where each request attempt is built and sent: in a workspace, the inference worker, so the object holds neither
    * request bodies nor images; in this isolate by default (`createAttemptRunner`). */
   run?: AttemptRunner;
+  /** The default runner's gateway fetch, for GitSpace models (`AttemptRunnerOptions.gatewayFetch`). */
+  gatewayFetch?: typeof fetch;
 };
 /** Who may pay a request's model calls with their own accounts, read at each call (TEAMS-DESIGN §7: a holder who let go
  * stops paying at the next call), and what each call that succeeded was paid with. */
@@ -110,7 +114,9 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
   // The vault's catalog for this profile, by provider; until the first refresh, pi-ai's pinned rows.
   let catalogRows: ProfileCatalog = {};
   const listed = profileProviders(settings, (options.providers ?? inferenceProviderSource()).map(provider => withCatalogRows(provider, () => catalogRows[provider.id])));
-  const run = options.run ?? createAttemptRunner({ providers: () => listed });
+  const run = options.run ?? createAttemptRunner({ providers: () => listed, ...(options.gatewayFetch ? { gatewayFetch: options.gatewayFetch } : {}) });
+  /** A GitSpace attempt's gateway tags: its ledger id, `gitspace:<workspace or account>:<uuid>`. */
+  const gatewayTags = (model: AnyModel) => model.provider === GITSPACE_PROVIDER ? { gateway: { reservation: `gitspace:${options.workspaceId}:${crypto.randomUUID()}` } } : {};
   const catalog = (list: readonly Provider[]) => {
     const models = createModels({ authContext: noAmbientAuth, modelsStore: options.modelsStore });
     for (const provider of list) models.setProvider({ ...provider, auth: { apiKey: { name: 'Public catalog', resolve: async () => ({ auth: { apiKey: 'catalog-only' }, source: 'Public catalog' }) } } });
@@ -357,7 +363,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     }
     /** One web search attempt on the account `resultAttempts` chose, sent by the runner. */
     async function searched(model: Model<Api>, search: WebSearchRequest, credential: ResolvedCredential, attempt: Attempt, signal?: AbortSignal): Promise<{ stopReason: 'stop'; found: WebSearchAnswer } | { stopReason: 'error'; errorMessage: string }> {
-      const sent: WebSearchAttempt = { method: 'webSearch', model, search, credential, settings, claude: session };
+      const sent: WebSearchAttempt = { method: 'webSearch', model, search, credential, settings, claude: session, ...gatewayTags(model) };
       try {
         for await (const event of run(sent, signal)) {
           attempt.release();
@@ -398,7 +404,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     function attempted(method: ModelAttempt['method'], model: Model<Api>, context: Context, request?: { signal?: AbortSignal; onResponse?: (response: ProviderResponse, model: Model<Api>) => unknown }) {
       const fitted = fitRequestImages(context, imageLimits(model));
       return async function* (credential: ResolvedCredential, attempt: Attempt, subscription: boolean): AsyncGenerator<AssistantMessageEvent> {
-        const sent: ModelAttempt = { method, model: subscription ? subscriptionModel(model) : model, context: fitted, options: attemptOptions(request), credential, settings, fastMode, claude: session };
+        const sent: ModelAttempt = { method, model: subscription ? subscriptionModel(model) : model, context: fitted, options: attemptOptions(request), credential, settings, fastMode, claude: session, ...gatewayTags(model) };
         const startedAt = Date.now();
         let events = 0;
         let characters = 0;

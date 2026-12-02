@@ -261,14 +261,14 @@ export async function projectDecider(env: Env, projectId: string): Promise<Diges
 }
 /** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate. */
 export async function profileDecider(env: Env, profile: InferenceProfile, workspaceId: string): Promise<DigestDecide> {
-  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }] = await Promise.all([
-    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'),
+  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }, { gatewayFetch }] = await Promise.all([
+    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'),
   ]);
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const held = new Map<string, { credentialId: string }>();
   const pins = { read: async (provider: string) => held.get(provider) ?? null, write: async (provider: string, pin: { credentialId: string }) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
-    profileId: profile.id, workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins,
+    profileId: profile.id, workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins, gatewayFetch: gatewayFetch(env, workspaceId),
     vault: {
       list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
       resolve: request => vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }),

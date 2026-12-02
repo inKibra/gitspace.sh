@@ -87,6 +87,7 @@ import {
 } from './inspector-contract.js';
 import { SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
+import { CreditsViewSchema } from './credits.js';
 import {
   ComposioPluginAuthorizationViewCodec,
   ComposioPluginCatalogViewCodec,
@@ -2003,6 +2004,8 @@ export const ProviderViewCodec = wire.object({
   source: wire.nullable(wire.string),
   accounts: wire.array(ProviderAccountCodec),
   hasUsage: wire.boolean,
+  /** GitSpace credits only (`gitspace`): whether this account's platform offers them, and if not, the sentence saying so. */
+  credits: wire.optional(wire.object({ offered: wire.boolean, reason: wire.nullable(wire.string) })),
 });
 export type ProviderView = InputOf<typeof ProviderViewCodec>;
 export const ProviderLoginEventCodec = wire.union([
@@ -2105,6 +2108,22 @@ export const removeProviderAccountContract = gitspaceRpc
   .output(wire.object({ provider: ProviderViewCodec }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Adds the GitSpace credits account (provider `gitspace`) to a team profile: the account pays, so a person's own
+ * credential store (`personal:<principalId>`) refuses it, as does an account whose platform offers no credits. */
+export const enableProviderCreditsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ profileId: wire.string }))
+  .output(wire.object({ provider: ProviderViewCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** The account's GitSpace credits as its platform keeps them: balance, allowance, caps and recent spend. `view` is null
+ * and `reason` says why when the platform offers no credits. */
+export const creditsViewContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ offered: wire.boolean, reason: wire.nullable(wire.string), view: wire.nullable(runtimeWire(CreditsViewSchema, 'gitspace/credits-view/v1')) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
 export const setProviderApiKeyContract = gitspaceRpc
   .procedure()
   .input(wire.object({ profileId: wire.string, providerId: wire.string, key: wire.string }))
@@ -4035,9 +4054,13 @@ export const gitspaceContract = gitspaceRpc.contract({
     logout: logoutProviderContract,
     account: { disable: disableProviderAccountContract, enable: enableProviderAccountContract, remove: removeProviderAccountContract },
     apiKey: { set: setProviderApiKeyContract },
+    credits: { enable: enableProviderCreditsContract },
     usage: providerUsageContract,
     serviceUsage: serviceUsageContract,
     models: listAvailableModelsContract,
+  },
+  credits: {
+    view: creditsViewContract,
   },
   personal: {
     providers: {

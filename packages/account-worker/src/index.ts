@@ -81,6 +81,7 @@ export {
 } from './application.js';
 export { BrowserSessionCdp, BrowserSessionDO, BrowserSessionFiles } from './browser-session.js';
 export { ImageReader } from './image-reader.js';
+export { GatewayFetch } from './gateway-fetch.js';
 export { StorageMigrationDO } from './storage-migration.js';
 export { GhostDO } from './ghost.js';
 export { ProjectChatterDO } from './project-chatter.js';

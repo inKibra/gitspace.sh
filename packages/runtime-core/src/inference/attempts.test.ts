@@ -11,6 +11,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { MemoryStorage } from '@earendil-works/pi-durable';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { createRuntimeHarness } from '../harness';
+import { creditRefusalSentence } from '@gitspace/protocol/credits';
 
 const providerId = 'attempt-provider';
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -263,4 +264,58 @@ it('answers a turn of the workspace harness through profile inference and the in
     expect(replies.map(reply => reply.role === 'assistant' ? [reply.stopReason, reply.content] : null)).toEqual([['stop', [{ type: 'text', text: 'sent' }]]]);
     expect(sent).toHaveLength(1);
   } finally { await harness.close(BACKGROUND_CONTEXT); }
+});
+
+/** A profile whose one account is GitSpace credits, resolving to `key`: the offered gateway's JSON, or anything else
+ * when nothing is offered. Requests run across the worker boundary with `gatewayFetch`, or without one. */
+async function creditsModels(key: string, gatewayFetch?: typeof fetch) {
+  const account = { id: 'credits', provider: 'gitspace', type: 'api_key' as const, revision: 1, expiresAt: null, identity: null };
+  return createVaultModels({
+    profileId: 'profile', workspaceId: 'workspace', modelsStore: new InMemoryModelsStore(), gate: createRequestGate(),
+    run: remote(createAttemptRunner(gatewayFetch ? { gatewayFetch } : {})),
+    pins: { async read() { return null; }, async write() {} },
+    vault: { async list() { return [account]; }, async resolve() { return { id: 'credits', provider: 'gitspace', revision: 1, credential: { type: 'api_key', key } }; }, async recordFailure() { return { label: 'credits', until: 0 }; }, async recordSpend() {}, async catalog() { return {}; } },
+  });
+}
+
+it('sends a GitSpace request through the gateway fetch to the offered gateway, with the binding\'s sentinel, no key and the attempt\'s tags', async () => {
+  const sent: Array<{ url: string; headers: Headers }> = [];
+  globalThis.fetch = async () => { throw new Error('A GitSpace request went to the global fetch'); };
+  const catalog = await creditsModels(JSON.stringify({ gateway: 'test-gateway' }), async (input, init) => {
+    sent.push({ url: String(input), headers: new Headers(init?.headers) });
+    return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'test gateway' } }, { status: 400 });
+  });
+  for (const id of ['claude-haiku-5-5', 'gpt-6-luna', 'workers-ai/@cf/zai-org/glm-5.3-flash']) await catalog.completeSimple(catalog.getModel('gitspace', id)!, { messages: [{ role: 'user', content: 'Hi', timestamp: 1 }] });
+  expect(sent.map(request => request.url)).toEqual([
+    'https://workers-binding.ai/ai-gateway/gateways/test-gateway/anthropic/v1/messages?beta=true',
+    'https://workers-binding.ai/ai-gateway/gateways/test-gateway/openai/responses',
+    'https://workers-binding.ai/ai-gateway/gateways/test-gateway/compat/chat/completions',
+  ]);
+  const reservations = new Set<string>();
+  for (const { headers } of sent) {
+    expect(headers.get('cf-aig-authorization')).toBe('Bearer cloudflare-gateway-binding');
+    expect(headers.has('x-api-key')).toBe(false);
+    expect(headers.has('authorization')).toBe(false);
+    const tags = JSON.parse(headers.get('cf-aig-metadata')!);
+    expect(tags).toEqual({ reservation: expect.stringMatching(/^gitspace:workspace:[0-9a-f-]{36}$/u), service: 'chat' });
+    reservations.add(tags.reservation);
+  }
+  // Each attempt is its own hold.
+  expect(reservations.size).toBe(3);
+});
+
+it('refuses a GitSpace request when nothing is offered, or when its runner has no gateway, and sends nothing', async () => {
+  const sent: string[] = [];
+  globalThis.fetch = async input => { sent.push(String(input)); return new Response(null, { status: 500 }); };
+  const gatewayFetch: typeof fetch = async input => { sent.push(String(input)); return new Response(null, { status: 500 }); };
+  const context: Context = { messages: [{ role: 'user', content: 'Hi', timestamp: 1 }] };
+  const unoffered = await creditsModels('gitspace-credits', gatewayFetch);
+  const refused = await unoffered.completeSimple(unoffered.getModel('gitspace', 'claude-haiku-5-5')!, context);
+  expect(refused.stopReason).toBe('error');
+  expect(refused.errorMessage).toContain(creditRefusalSentence({ kind: 'not-offered' }));
+  const gatewayless = await creditsModels(JSON.stringify({ gateway: 'test-gateway' }));
+  const stranded = await gatewayless.completeSimple(gatewayless.getModel('gitspace', 'claude-haiku-5-5')!, context);
+  expect(stranded.stopReason).toBe('error');
+  expect(stranded.errorMessage).toContain('GitSpace models have no gateway here');
+  expect(sent).toEqual([]);
 });

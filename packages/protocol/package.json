@@ -62,7 +62,8 @@
     "./slack": "./src/slack.ts",
     "./confirmations": "./src/confirmations.ts",
     "./audit": "./src/audit.ts",
-    "./environment-revisions": "./src/environment-revisions.ts"
+    "./environment-revisions": "./src/environment-revisions.ts",
+    "./credits": "./src/credits.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",

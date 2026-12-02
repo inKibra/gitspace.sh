@@ -9,6 +9,7 @@ import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import type { ServiceUsage } from '@gitspace/protocol-runtime';
 import { ProfileCatalogSchema, createRequestGate, createVaultModels, resolveModelSelection, type CredentialPin, type CredentialPins } from '@gitspace/runtime-core/inference';
 import { accountObject } from './account-objects.js';
+import { gatewayFetch } from './gateway-fetch.js';
 import { assistantCaller, type AssistantActor } from './assistant-caller.js';
 import { createAssistantTools, type AssistantLedger, type AssistantSuggested, type AssistantTools } from './assistant-tools.js';
 import { acrossRelease } from './release-worker.js';
@@ -126,7 +127,7 @@ export async function prepareAssistantModel(env: Env): Promise<AssistantModel | 
   const pins: CredentialPins = { read: async (provider) => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
     // No workspace starts these requests: the account's id stands for it, as the Decisions service's does.
-    profileId: profile.id, workspaceId: env.ACCOUNT_ID, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins,
+    profileId: profile.id, workspaceId: env.ACCOUNT_ID, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins, gatewayFetch: gatewayFetch(env, env.ACCOUNT_ID),
     vault: {
       list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
       resolve: (request) => { request.signal?.throwIfAborted(); return vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }); },

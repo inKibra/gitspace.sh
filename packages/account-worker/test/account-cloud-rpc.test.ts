@@ -1,4 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
+import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
@@ -2128,6 +2129,42 @@ describe('the account policy by account role', () => {
 
     expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A subscription is personal once two or more people are active: connect it under Settings › My inference.' } } });
     expect(parse((await call(member, 'personal.providers.login.start', { providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
+  });
+
+  it('turns on GitSpace credits for an Owner or Admin only while the platform offers them, never under My inference, and reads the credits view through the platform', async () => {
+    const owner = await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const notOffered = creditRefusalSentence({ kind: 'not-offered' });
+    const failure = (text: string) => z.object({ status: z.literal('error'), error: z.object({ data: z.object({ message: z.string() }) }) }).parse(parse(text)).error.data.message;
+    const statePath = `${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`;
+    const creditsPath = `${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/credits`;
+
+    // The platform offers nothing and has no /credits route.
+    network.use(http.get(creditsPath, () => new HttpResponse(null, { status: 404 })));
+    expect(await call(member, 'providers.credits.enable', { profileId: 'default' })).toEqual(refusal('Your account role (Member) can\'t edit inference profiles'));
+    expect(failure((await call(admin, 'providers.credits.enable', { profileId: 'default' })).text)).toBe(notOffered);
+    expect(parse((await call(member, 'credits.view')).text)).toMatchObject({ status: 'ok', value: { offered: false, reason: notOffered, view: null } });
+
+    // The platform offers credits.
+    network.use(http.get(statePath, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: 'test-inference-worker' }, credits: { gateway: 'test-gateway' } })));
+    await runInDurableObject(env.ACCOUNT_STATE.get(env.ACCOUNT_STATE.idFromName('account')), async (_instance, state) => { await state.storage.delete('platform-authority'); });
+    // A platform that offers credits but predates the /credits route offers no view.
+    expect(parse((await call(member, 'credits.view')).text)).toMatchObject({ status: 'ok', value: { offered: false, reason: notOffered, view: null } });
+    expect(failure((await call(owner, 'providers.credits.enable', { profileId: personalCredentialsId(owner.userId) })).text)).toBe('GitSpace credits pay for the team, so they go in a team profile, not under My inference.');
+    expect(failure((await call(member, 'personal.providers.apiKey.set', { providerId: 'gitspace', key: 'gitspace-credits' })).text)).toBe('This provider does not accept API-key credentials');
+    expect(parse((await call(admin, 'providers.credits.enable', { profileId: 'default' })).text))
+      .toMatchObject({ status: 'ok', value: { provider: { id: 'gitspace', name: 'GitSpace', hasAuth: true, credits: { offered: true, reason: null }, accounts: [{ type: 'api_key', disabled: false }] } } });
+
+    const view = {
+      account: { status: 'active', balanceMicros: 4_200_000, reservedMicros: 0, quarantineReason: null },
+      allowance: { amountMicros: 5_000_000, period: 'month', leftMicros: 3_000_000, endsAt: '2027-01-01T00:00:00.000Z' },
+      caps: [{ window: 'chat-day', capMicros: 20_000_000, usedMicros: 1_000_000, resetsAt: '2026-12-03T00:00:00.000Z' }],
+      spend: [{ service: 'chat', model: 'claude-haiku-5-5', micros: 2_000_000 }],
+      since: '2026-11-02T00:00:00.000Z',
+    };
+    network.use(http.get(creditsPath, ({ request }) => request.headers.get('authorization') === `Bearer ${env.PLATFORM_TOKEN}` ? HttpResponse.json(view) : new HttpResponse(null, { status: 401 })));
+    expect(parse((await call(member, 'credits.view')).text)).toMatchObject({ status: 'ok', value: { offered: true, reason: null, view } });
   });
 
   it('refuses a Member\'s API client as it refuses the Member, and an account client without account.admin by its device', async () => {

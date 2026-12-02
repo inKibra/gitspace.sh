@@ -10,16 +10,22 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import xxhash, { type XXHashAPI } from 'xxhash-wasm';
 import { setBedrockProviderModule } from '@earendil-works/pi-ai/api/bedrock-converse-stream.lazy';
 import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
-import { attemptEventStream, claudeCode, createAttemptRunner, expandedRequest, requestImages, restoreStandIns, type AttemptRunner, type ClaudeCodeTransport, type ImageReader, type ImageRequestTransport, type InferenceAttempt } from '@gitspace/runtime-core/inference';
+import { GITSPACE_GATEWAY_HOST, attemptEventStream, claudeCode, createAttemptRunner, expandedRequest, requestImages, restoreStandIns, type AttemptRunner, type ClaudeCodeTransport, type ImageReader, type ImageRequestTransport, type InferenceAttempt } from '@gitspace/runtime-core/inference';
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 
 export interface InferenceWorkerEnv {
   /** The workspace's image reader: serves only the references of the workspace it was made for. */
   READER: { read: ImageReader };
+  /** The workspace's gateway fetch: sends GitSpace models' requests through the account's AI binding. */
+  GATEWAY: Fetcher;
 }
 
 setBedrockProviderModule(bedrockProviderModule);
 const upstream = globalThis.fetch.bind(globalThis);
+/** Sends a request out of this worker: one to `workers-binding.ai` through `env.GATEWAY`, any other to the network. */
+function sender(env: InferenceWorkerEnv): typeof fetch {
+  return (input, init) => new URL(input instanceof Request ? input.url : input).hostname === GITSPACE_GATEWAY_HOST ? env.GATEWAY.fetch(input, init) : upstream(input, init);
+}
 /** The WASM XXH64, instantiated on first use: about 7.5 GB/s, where a BigInt version hashed 64 MB/s. Module state holds
  * finished values only: a promise made by one request never settles in another once its request ends, so a request
  * stopped while one was pending broke every later request this isolate served. */
@@ -80,7 +86,7 @@ function transport(env: InferenceWorkerEnv): ImageRequestTransport {
       const { length, body } = await expandedRequest(request, read, seed => wasm.create64(seed));
       const headers = new Headers(request.headers);
       headers.set('content-length', String(length));
-      return await upstream(request.url, { method: request.method, headers, body: body.pipeThrough(new FixedLengthStream(length)), redirect: 'manual' });
+      return await sender(env)(request.url, { method: request.method, headers, body: body.pipeThrough(new FixedLengthStream(length)), redirect: 'manual' });
     } catch (error) {
       // Answered as the provider's own error would be: the SDK reports a thrown error as a retried "Connection error."
       // and drops the reason. A refusal is the provider's 400; a storage or network failure (R2's "get: … (10001)",
@@ -102,7 +108,7 @@ function interceptStandIns(env: InferenceWorkerEnv): void {
   globalThis.fetch = async (input, init) => {
     const body = typeof init?.body === 'string' ? init.body : input instanceof Request && init === undefined && input.method === 'POST' ? await input.clone().text() : null;
     const restored = body === null ? null : restoreStandIns(body);
-    if (restored === null || (restored === body && requestImages(restored).length === 0)) return upstream(input, init);
+    if (restored === null || (restored === body && requestImages(restored).length === 0)) return sender(env)(input, init);
     const request = input instanceof Request ? input : new Request(input, init);
     const headers = new Headers(init?.headers ?? request.headers);
     headers.delete('content-length');
@@ -117,7 +123,7 @@ export class Inference extends WorkerEntrypoint<InferenceWorkerEnv> {
     if (!runner) {
       // One loaded worker serves one workspace, so its reader is the same for every attempt.
       interceptStandIns(this.env);
-      runner = createAttemptRunner({ imageTransport: transport(this.env) });
+      runner = createAttemptRunner({ imageTransport: transport(this.env), gatewayFetch: sender(this.env) });
     }
     const run = runner;
     return attemptEventStream(signal => run(attempt, signal));

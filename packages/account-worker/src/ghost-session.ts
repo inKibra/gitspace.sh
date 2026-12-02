@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { gatewayFetch } from './gateway-fetch.js';
 import type { AssistantMessage, Context, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
@@ -362,7 +363,7 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async provider => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
-    profileId: profile.id, workspaceId: opening.workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(),
+    profileId: profile.id, workspaceId: opening.workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), gatewayFetch: gatewayFetch(env, opening.workspaceId),
     pins,
     vault: {
       list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),

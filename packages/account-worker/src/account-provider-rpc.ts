@@ -10,9 +10,11 @@ import {
   listPersonalProvidersContract, setPersonalProviderApiKeyContract, disablePersonalProviderAccountContract,
   enablePersonalProviderAccountContract, removePersonalProviderAccountContract, startPersonalProviderLoginContract,
   personalProviderLoginEventsContract, respondPersonalProviderLoginContract, cancelPersonalProviderLoginContract,
-  personalProviderUsageContract,
+  personalProviderUsageContract, enableProviderCreditsContract, creditsViewContract,
 } from '@gitspace/protocol/rpc-contract';
 import { acrossRelease } from './release-worker.js';
+import { creditRefusalSentence, CreditsViewSchema, GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
+import { tenantPlatformFetch } from './tenant-platform.js';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 
@@ -54,6 +56,15 @@ export function providerCloudProcedures(env: Env, userId: string) {
   const logout = server.implement(logoutProviderContract).handler(async ({ input, errors }) => {
     try { return ok({ provider: await changed(input, provider => vault.logoutBrowserCredentials(input.profileId, provider)) }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'sign out provider', message: message(error) })); }
+  });
+  // The vault method is new in this release.
+  const creditsEnable = server.implement(enableProviderCreditsContract).handler(async ({ input, errors }) => {
+    try {
+      await acrossRelease(() => vault.cloudEnableCredits(input.profileId));
+      const provider = (await vault.cloudProviders(input.profileId)).find(entry => entry.id === GITSPACE_PROVIDER);
+      if (!provider) throw new Error('Provider is unavailable');
+      return ok({ provider });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'turn on GitSpace credits', message: message(error) })); }
   });
   const disable = server.implement(disableProviderAccountContract).handler(async ({ input, errors }) => {
     try { return ok({ provider: await changed(input, provider => vault.disableProviderAccount(input.profileId, provider, input.credentialId)) }); }
@@ -98,7 +109,24 @@ export function providerCloudProcedures(env: Env, userId: string) {
     try { assertTeamProfile(input.profileId); return ok(await vault.cloudModels(input.profileId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list available models', message: message(error) })); }
   });
-  return { list, apiKey: { set }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
+  return { list, apiKey: { set }, credits: { enable: creditsEnable }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
+}
+
+/** The account's GitSpace credits, read from the platform's `GET /credits` while it offers them. A platform without
+ * the route (404) offers none. */
+export function creditsCloudProcedures(env: Env) {
+  const server = serverRpc.context<GitSpaceRpcContext>();
+  const notOffered = { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null };
+  const view = server.implement(creditsViewContract).handler(async ({ errors }) => {
+    try {
+      if (!await acrossRelease(() => accountObject(env.ACCOUNT_STATE, 'account').creditsOffer())) return ok(notOffered);
+      const response = await tenantPlatformFetch(env, '/credits', { signal: AbortSignal.timeout(5_000) });
+      if (response.status === 404) return ok(notOffered);
+      if (!response.ok) throw new Error(creditRefusalSentence({ kind: 'unreachable' }));
+      return ok({ offered: true, reason: null, view: CreditsViewSchema.parse(await response.json()) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read GitSpace credits', message: message(error) })); }
+  });
+  return { view };
 }
 
 /** The caller's own provider accounts, under `personal:<principalId>`: the profile procedures' vault methods, with the

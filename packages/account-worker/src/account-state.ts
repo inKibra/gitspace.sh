@@ -3,6 +3,7 @@ import { runtimeBrowserKey, runtimeBrowserPublicKey } from './runtime-browser.js
 import { ServiceAssertionBodySchema, signServiceAssertion, type ServiceAssertionBody } from '@gitspace/protocol/service-access';
 import { z } from 'zod';
 import { tenantPlatformJson } from './tenant-platform.js';
+import { CreditsOfferSchema, type CreditsOffer } from '@gitspace/protocol/credits';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, StorageIncidentReportSchema, StorageIncidentSchema, type StorageIncident, type StorageIncidentReport } from './storage-quarantine.js';
@@ -30,8 +31,12 @@ const authoritySchema = z.object({
   accountId: z.string(), tenantId: z.string(), platformUrl: z.string(),
   checkedAt: z.number().finite(), retryAt: z.number().finite(),
   status: z.string().min(1).nullable(),
+  /** The platform's GitSpace credits offer; null when it made none. Records stored before it read as null. */
+  credits: CreditsOfferSchema.nullable().catch(null),
 });
-const platformControlSchema = z.object({ control: z.object({ status: z.string().min(1) }) });
+/** `credits` is absent from a platform that offers no GitSpace credits (an install platform, an older release); a
+ * malformed offer is no offer. */
+const platformControlSchema = z.object({ control: z.object({ status: z.string().min(1) }), credits: CreditsOfferSchema.nullable().catch(null) });
 export type AccountAuthorization =
   | { status: 'active'; checkedAt: number; refreshAt: number; expiresAt: number }
   | { status: 'blocked' }
@@ -60,6 +65,14 @@ export class AccountStateDO extends BudgetedDurableObject {
    finally { this.authorityCheck = null; }
  }
 
+ /** The platform's GitSpace credits offer from the cached `/state`, refreshed as authorization is; null when the platform
+  * made none or the account is not active. */
+ async creditsOffer(): Promise<CreditsOffer | null> {
+   if ((await this.authorization(this.env.ACCOUNT_ID)).status !== 'active') return null;
+   const parsed = authoritySchema.safeParse(await this.ctx.storage.get('platform-authority'));
+   return parsed.success ? parsed.data.credits : null;
+ }
+
  private async readAuthority(): Promise<AccountAuthorization> {
    const now = Date.now();
    const parsed = authoritySchema.safeParse(await this.ctx.storage.get('platform-authority'));
@@ -70,13 +83,13 @@ export class AccountStateDO extends BudgetedDurableObject {
    if (!cached || now >= cached.retryAt) {
      try {
        const state = platformControlSchema.parse(await tenantPlatformJson<unknown>(this.env, '/state', { signal: AbortSignal.timeout(2_000) }));
-       cached = { accountId: this.env.ACCOUNT_ID, tenantId: this.env.TENANT_ID, platformUrl: this.env.PLATFORM_URL, checkedAt: now, retryAt: now + AUTHORITY_REFRESH_MS, status: state.control.status };
+       cached = { accountId: this.env.ACCOUNT_ID, tenantId: this.env.TENANT_ID, platformUrl: this.env.PLATFORM_URL, checkedAt: now, retryAt: now + AUTHORITY_REFRESH_MS, status: state.control.status, credits: state.credits };
      } catch (error) {
        // The platform's own logs do not record calls through the binding: this is where a failing check shows.
        console.warn(JSON.stringify({ event: 'platform_authority_check_failed', ms: Date.now() - now, lastSuccessAt: cached?.checkedAt ?? null, message: error instanceof Error ? error.message : String(error) }));
        cached = {
          accountId: this.env.ACCOUNT_ID, tenantId: this.env.TENANT_ID, platformUrl: this.env.PLATFORM_URL,
-         checkedAt: cached?.checkedAt ?? now, retryAt: Date.now() + AUTHORITY_RETRY_MS, status: cached?.status ?? null,
+         checkedAt: cached?.checkedAt ?? now, retryAt: Date.now() + AUTHORITY_RETRY_MS, status: cached?.status ?? null, credits: cached?.credits ?? null,
        };
      }
      await this.ctx.storage.put('platform-authority', cached);
