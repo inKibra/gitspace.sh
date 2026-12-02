@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -176,5 +176,16 @@ describe('Project settings', () => {
     window.history.replaceState(null, '', '/settings?project=project-c&page=plugins');
     leaveProjectSettings('project-c');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-c');
+  });
+});
+
+describe('the approval page', () => {
+  it('is /approve/<scriptId>/<n> and reads back the version it shows', () => {
+    const url = scriptApprovalUrl('2f1c-9a', 3, new URL('https://crumbco.gitspace.sh/board?project=crumb'));
+    expect(url.href).toBe('https://crumbco.gitspace.sh/approve/2f1c-9a/3');
+    expect(scriptApprovalFromPath(url.pathname)).toEqual({ scriptId: '2f1c-9a', n: 3 });
+    expect(scriptApprovalFromPath('/approve/2f1c-9a/0')).toBeNull();
+    expect(scriptApprovalFromPath('/approve/2f1c-9a')).toBeNull();
+    expect(scriptApprovalFromPath('/confirm/abc')).toBeNull();
   });
 });

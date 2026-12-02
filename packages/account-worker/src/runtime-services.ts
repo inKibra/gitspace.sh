@@ -49,7 +49,10 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { scriptDeciderIn, syncScriptAttention } from './account-scripts-rpc.js';
+import { scopeOfView, scopePhrase } from '@gitspace/protocol/approved-scripts';
+import { RuntimeScriptArgumentsSchema } from '@gitspace/protocol-runtime/tool-arguments';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -60,7 +63,7 @@ import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion } from '@gitspace/runtime-core';
+import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion, type Addendum } from '@gitspace/runtime-core';
 import { INSTRUCTION_SLOT_LABEL, revisionDiff } from '@gitspace/protocol/environment-revisions';
 import { proposeProjectAnswers } from './project-answers.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -896,6 +899,61 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       tokens: Math.ceil((text?.length ?? 0) / 4), fullTokens: Math.ceil(hearing.fullCharacters / 4),
     };
   }
+  /** The storage key marking that `conversationId` submitted an approved script, so only such conversations read
+   * decisions before each request. */
+  const scriptSubmitterKey = (conversationId: string) => `script-submitter:${conversationId}`;
+  /**
+   * `script` (TEAMS-DESIGN §14, approvals map §4b): submit, as the person the turn acts as, who must be able to claim
+   * workspaces in the project, through `ProjectSecretsDO.submitScript` (which refuses an invalid declaration with the
+   * script model's sentence); the version's Needs-you row is raised for whoever could approve it, and the call answers
+   * at once with who can. list and get read the scripts this workspace may use: the person's own while they hold it,
+   * the project's and the team's.
+   */
+  async function scriptTool(input: Invocation): Promise<unknown> {
+    const args = RuntimeScriptArgumentsSchema.parse(input.args);
+    const actor = await actingFor(ctx.storage, input.conversationId);
+    const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+    if (args.method !== 'submit') {
+      const own = !actor.system && (await workspaceHolders(env, identity.workspaceId)).includes(actor.principalId) ? [actor.principalId] : [];
+      const scripts = await acrossRelease(() => library.scriptList({ projects: [identity.projectId], principals: own }));
+      const order = ['personal', 'project', 'team'];
+      const winner = (name: string) => scripts.filter(script => script.name === name && script.revokedAt === null && script.versions.some(version => version.state === 'approved'))
+        .sort((left, right) => order.indexOf(left.scope) - order.indexOf(right.scope))[0]?.id ?? null;
+      if (args.method === 'get') return scripts.filter(script => script.name === args.name).map(script => ({ ...script, wins: winner(script.name) === script.id }));
+      return scripts.map(script => ({
+        scriptId: script.id, name: script.name, description: script.description, scope: script.scope, revoked: script.revokedAt !== null, wins: winner(script.name) === script.id,
+        versions: script.versions.map(version => ({ n: version.n, state: version.state, note: version.note })),
+      }));
+    }
+    if (actor.system) throw new Error('A script is submitted as the person who started this turn, and no person started it (an automation or a delivered event)');
+    const refused = await principalRefusal(env, actor.principalId, identity.projectId, 'workspace.claim');
+    if (refused !== null) throw new Error(`This turn submits as the person who started it. ${refused}`);
+    const [project, workspace, people] = await Promise.all([
+      acrossRelease(() => authority().getProject()), acrossRelease(() => authority().getWorkspace(identity.workspaceId)), accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople(),
+    ]);
+    const projectName = project?.name ?? identity.projectId;
+    const via = `agent in ${workspace?.name ?? projectName}`;
+    const workspaceId = identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId;
+    const submitted = await acrossRelease(() => library.submitScript({
+      name: args.name, description: args.description, scope: args.scope, submittedBy: actor.principalId, submittedVia: via, projectId: identity.projectId, projectName, workspaceId,
+      conversationId: input.conversationId,
+      declaration: { body: args.body, manifest: { secrets: args.secrets, inputs: args.inputs, prompts: args.prompts, network: args.network, profile: args.profile } },
+    }));
+    if (submitted.state === 'approved') return { ...submitted, message: `${args.name} is already approved as v${submitted.n}` };
+    await ctx.storage.put(scriptSubmitterKey(input.conversationId), true);
+    const script = await acrossRelease(() => library.script(submitted.scriptId));
+    if (script === null) throw new Error('The submitted script is gone');
+    await syncScriptAttention(env, env.ACCOUNT_ID, script, actor.principalId, 'replaced');
+    await appendAuditBestEffort(env, {
+      actor: actor.principalId, action: 'script.submit', subject: null, projectId: identity.projectId, workspaceId, via: actor.via ?? via, viaDevice: actor.deviceId,
+      detail: { script: script.name, scriptId: script.id, n: String(submitted.n), scope: args.scope, ...(args.scope === 'personal' ? { for: actor.principalId } : {}) },
+    });
+    const names = Object.fromEntries(people.map(person => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const place = { projectId: identity.projectId, workspaceId };
+    const candidates = await Promise.all(people.filter(person => person.kind === 'person' && person.status === 'active').map(person => scriptDeciderIn(env, env.ACCOUNT_ID, people, person.principalId, place)));
+    const approvers = await acrossRelease(() => library.scriptApprovers({ scriptId: script.id, n: submitted.n, scope: args.scope, projectName, candidates, people: names }));
+    return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId) };
+  }
   /** The live ghosts each conversation of this workspace started, by ghost id, with when each fades (`ghost_ask`). Memory
    * only: a reset forgets them, and a follow-up then still reaches its ghost's object, which knows who started it. */
   const ghosts = new Map<string, Map<string, number>>();
@@ -1022,6 +1080,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'chatter_read') return await chatterRead(input);
       if (input.tool === 'chatter_topic') return await chatterTopic(input);
       if (input.tool === 'ghost_ask') return await ghostAsk(input);
+      if (input.tool === 'script') return completed(input, await scriptTool(input));
       if (runtimeSpaceToolNames.includes(input.tool)) return completed(input, await invokeRuntimeSpaceTool(env, identity, input));
       if (input.tool === 'space_workspace') {
         const args = RuntimeWorkspaceArgumentsSchema.parse(input.args);
@@ -1434,6 +1493,28 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const phase = (await options.runtime().harness.snapshot(WorkspaceDoc, context))?.phase ?? 'code';
       const current = await authority().currentEnvironment();
       return [{ key: 'phase', version: `${phase}:${current?.n ?? 0}`, text: phaseAddendum(phase, current?.snapshot.variants?.phases?.[phase]) }];
+    } }, { name: 'approved scripts', read: async input => {
+      // Each decision on a version this conversation submitted (approved, declined, changes asked, revoked), said once
+      // per version and state, so it reaches the agent with its next request.
+      if (await ctx.storage.get(scriptSubmitterKey(input.conversationId)) === undefined) return [];
+      const scripts = await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).scriptsSubmittedFrom(input.conversationId));
+      const projectName = scripts.length === 0 ? identity.projectId : (await acrossRelease(() => authority().getProject()))?.name ?? identity.projectId;
+      const said: Addendum[] = [];
+      for (const script of scripts) {
+        for (const version of script.versions) {
+          if (version.conversationId !== input.conversationId || version.state === 'pending' || version.decidedBy === null) continue;
+          const who = await personName(version.decidedBy) || version.decidedBy;
+          const named = `${script.name} v${version.n}`;
+          const owner = script.scope === 'personal' ? await personName(script.scopeId) || script.scopeId : '';
+          const phrase = scopePhrase(scopeOfView(script), { person: () => owner, project: () => projectName });
+          const text = version.state === 'approved' ? `${named} was approved ${phrase} by ${who}.`
+            : version.state === 'declined' ? `${named} was declined by ${who}: ${version.note ?? 'no reason given'}.`
+              : version.state === 'changes' ? `${who} asked for changes to ${named}: ${version.note ?? ''}. Submit the changed script with script submit.`
+                : `${named} was revoked by ${who}${version.note ? `: ${version.note}` : ''}.`;
+          said.push({ key: `script:${script.id}@${version.n}`, version: `${version.state}:${version.decidedAt ?? ''}`, text });
+        }
+      }
+      return said;
     } }],
     },
     operations: {

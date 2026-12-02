@@ -4,13 +4,13 @@
 // high with Undo for six seconds; its call goes when that ends (held.ts).
 import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { AskUserQuestions, Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Flag01, GitBranch01, Hourglass03, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Flag01, GitBranch01, Hourglass03, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
 import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, settingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
@@ -208,7 +208,8 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 
 /** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
- * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an object the
+ * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
+ * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), an object the
  * storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
@@ -278,6 +279,25 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="primary" size="compact" onClick={() => navigateProductUrl(environmentRevisionUrl(item.projectId, environment.n))}>Review</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'script') {
+    const { script, since } = item.item;
+    const workspaceId = script.workspaceId;
+    const scope = script.scope === 'team' ? 'for the team' : script.scope === 'project' ? `for ${name.project(item.projectId)}` : 'for the holder';
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Code02} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Approve script <span className="font-mono">{script.name}</span>{script.n > 1 ? ` v${script.n}` : ''}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {scope}</span> · {script.description} · submitted by {script.by.name}{workspaceId ? ` in ${name.workspace(workspaceId)}` : ''}{script.forwarded ? ' · forwarded to you' : ''}</span>
+          {script.refusal ? <span className="text-[12px] leading-snug text-destructive">{script.refusal}</span> : null}
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        {workspaceId ? <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button> : null}
+        <Button variant="primary" size="compact" onClick={() => window.location.assign(scriptApprovalUrl(script.scriptId, script.n))}>Review</Button>
       </div>
     </Held></ColumnCard>;
   }

@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice } from './device.js';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useStepUp } from './StepUpPrompt.js';
 import { STANDALONE_PAGE } from './standalonePage.js';
+import { SCRIPT_SCOPES } from '@gitspace/protocol/approved-scripts';
+import { liveScriptActions, ScriptApprovalCard, useScriptReview, type ScriptCardActions } from './scripts/ScriptApprovalCard.js';
 
 const signedFetch = createDeviceSignedFetch(loadDevice, code => { throw new DeviceRejectedError(code); });
 const ErrorSchema = z.object({ status: z.literal('error'), error: z.object({ code: z.string().optional(), message: z.string() }) });
@@ -57,15 +59,40 @@ function Ended({ confirmation, expired }: { confirmation: ConfirmationView; expi
   </div>;
 }
 
+/** The call of an approve or revoke of an approved script, as far as the card needs it. */
+const ScriptCallSchema = z.looseObject({ scriptId: z.string().min(1), n: z.number().int().positive().optional(), scope: z.enum(SCRIPT_SCOPES).optional(), revokeOld: z.boolean().optional() });
+
+/** For `scripts.approve` and `scripts.revoke`, the version's whole approval card (approvals map Q-V9), read-only: this
+ * page's Confirm makes the decision. Nothing for any other procedure. */
+function ScriptConfirmation({ procedure, input, actions }: { procedure: string; input: string; actions: ScriptCardActions }) {
+  let call: z.infer<typeof ScriptCallSchema> | null = null;
+  if (procedure === 'scripts.approve' || procedure === 'scripts.revoke') {
+    try { call = ScriptCallSchema.safeParse(JSON.parse(input)).data ?? null; } catch { call = null; }
+  }
+  const { review, error } = useScriptReview(call?.scriptId ?? null, call?.n ?? null, actions);
+  if (call === null) return null;
+  const scope = call.scope === 'team' ? 'for the team' : call.scope === 'project' ? `for ${review?.projectName ?? 'the project'}` : call.scope === 'personal' ? 'for the holder only' : null;
+  const what = procedure === 'scripts.approve'
+    ? `Approves ${call.n === undefined ? 'it' : `version ${call.n}`}${scope ? ` ${scope}` : ''}${call.revokeOld && review?.previous ? `, revoking version ${review.previous.n}` : ''}.`
+    : call.n === undefined ? 'Revokes the whole script: its approved versions are revoked and pending ones declined.' : `Revokes version ${call.n}.`;
+  return <div className="flex flex-col gap-2" data-confirmation-script={call.scriptId}>
+    <p className="text-body text-foreground">{what}</p>
+    {error !== null ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p>
+      : review === null ? <p role="status" className="text-caption text-muted-foreground">Loading the script…</p>
+        : <ScriptApprovalCard review={review} actions={actions} decide={false} />}
+  </div>;
+}
+
 /**
  * The confirmation page (TEAMS-DESIGN §8), `/confirm/<id>` on a signed-in GitSpace browser: a change an MCP or API
  * client asked for that needs its person's passkey. It shows the change, the client that asked, the procedure and the
- * call's input in full, and the time left. While it is open, Confirm with passkey spends a `confirm.action` step-up
+ * call's input in full, and the time left; an approved script's approve or revoke also shows the version's whole
+ * approval card (`scripts`: the calls it reads with). While it is open, Confirm with passkey spends a `confirm.action` step-up
  * naming it (prefetched, so the click runs the passkey straight away; the recovery key works instead) and the account
  * runs the call once, as the person, through that client; Cancel drops it. Then the page shows how the change ended.
  * Only the person it belongs to sees it.
  */
-export function ConfirmPage({ id }: { id: string }) {
+export function ConfirmPage({ id, scripts = liveScriptActions }: { id: string; scripts?: ScriptCardActions }) {
   const [view, setView] = useState<{ confirmation: ConfirmationView } | { error: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,6 +145,7 @@ export function ConfirmPage({ id }: { id: string }) {
                 <dt className="text-muted-foreground">Asked</dt><dd className="text-foreground">{ASKED_AT.format(new Date(confirmation.createdAt))}</dd>
                 <dt className="text-muted-foreground">Expires</dt><dd className="tabular-nums text-foreground">{open ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} left` : ASKED_AT.format(new Date(confirmation.expiresAt))}</dd>
               </dl>
+              <ScriptConfirmation procedure={confirmation.procedure} input={confirmation.input} actions={scripts} />
               <div className="flex flex-col gap-1">
                 <span className="text-caption text-muted-foreground">The call, in full</span>
                 <pre className="max-h-64 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-caption text-foreground [overflow-wrap:anywhere] whitespace-pre-wrap" data-confirmation-input>{indented(confirmation.input)}</pre>

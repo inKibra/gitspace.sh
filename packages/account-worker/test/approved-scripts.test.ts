@@ -155,6 +155,47 @@ it('refuses a decider a needed secret’s rule refuses, naming the secret; they 
   expect((await auditOutbox()).filter((row) => row.detail.scriptId === shared.scriptId).map((row) => row.action)).toEqual(['script.forward', 'script.approve']);
 });
 
+it('reviews a version as its card shows it to each viewer: a Designer holding the workspace sees the secret refusing them by name and may forward, a Lead may decide only the project', async () => {
+  const [designer, lead] = await Promise.all([caller(), caller()]);
+  const place = await project([[designer, 'designer'], [lead, 'lead']]);
+  await secret(place.projectId, 'DATABASE_URL', ['lead', 'engineer']);
+  await index().claimHandle({ workspaceId: place.workspaceId, principalId: designer.principalId, via: 'claim' });
+  const name = `seed-${crypto.randomUUID().slice(0, 8)}`;
+  const first = await submit(place, { name, scope: 'project', secrets: ['DATABASE_URL'], body: 'psql "$DATABASE_URL" -f seed.sql' });
+  expect(await approve(lead, await approval(first.scriptId, 1, 'project', place.projectId))).toContain('"approved"');
+  await submit(place, { name, scope: 'project', secrets: ['DATABASE_URL'], body: 'psql "$DATABASE_URL" -f seed.sql -v ON_ERROR_STOP=1' });
+  const target = { scriptId: first.scriptId, n: 2 };
+  const refusal = `DATABASE_URL is for Leads and Engineers in ${place.name}; ${designer.principalId} is Designer in ${place.name}, so can’t approve a script that uses it`;
+
+  expect(await value(designer, 'scripts.review', target)).toMatchObject({
+    n: 2, projectName: place.name, workspaceName: place.workspaceId, previous: { n: 1, body: 'psql "$DATABASE_URL" -f seed.sql' }, canForward: true,
+    scopes: [
+      { scope: 'personal', refusal: `${name}’s scope is fixed once a version is approved: approve it for a wider scope, or revoke and resubmit for a narrower one`, secretBlock: false },
+      { scope: 'project', refusal: `Only ${place.name}’s Leads, and Owners and Admins, approve for the project`, secretBlock: false },
+      { scope: 'team', refusal: 'Only Owners and Admins approve for the team', secretBlock: false },
+    ],
+    secrets: [{ name: 'DATABASE_URL', refusal, rule: `Leads and Engineers in ${place.name} · whoever holds · only to approved scripts` }],
+  });
+  expect(await value(lead, 'scripts.review', target)).toMatchObject({
+    canForward: false,
+    scopes: [{ scope: 'personal', secretBlock: false }, { scope: 'project', refusal: null, secretBlock: false }, { scope: 'team', refusal: 'Only Owners and Admins approve for the team' }],
+    secrets: [{ name: 'DATABASE_URL', refusal: null }],
+  });
+});
+
+it('marks a scope refused only by a secret as secretBlock, naming the secret, while no version was ever approved', async () => {
+  const designer = await caller();
+  const place = await project([[designer, 'designer']]);
+  await secret(place.projectId, 'DATABASE_URL', ['lead', 'engineer']);
+  await index().claimHandle({ workspaceId: place.workspaceId, principalId: designer.principalId, via: 'claim' });
+  const fresh = await submit(place, { scope: 'personal', submittedBy: designer.principalId, secrets: ['DATABASE_URL'], body: 'psql "$DATABASE_URL" -f seed.sql' });
+  const refusal = `DATABASE_URL is for Leads and Engineers in ${place.name}; ${designer.principalId} is Designer in ${place.name}, so can’t approve a script that uses it`;
+  expect(await value(designer, 'scripts.review', { scriptId: fresh.scriptId, n: 1 })).toMatchObject({
+    previous: null, canForward: true, personalFor: { principalId: designer.principalId },
+    scopes: [{ scope: 'personal', refusal, secretBlock: true }, { scope: 'project', secretBlock: false }, { scope: 'team', secretBlock: false }],
+  });
+});
+
 it('keeps an old version approved while a new one waits, revokes it only when asked, and refuses a version changed since review', async () => {
   const lead = await caller();
   const place = await project([[lead, 'lead']]);

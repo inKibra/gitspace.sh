@@ -1,13 +1,15 @@
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
-  approverSecretRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables,
-  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptRunContext, type ScriptScopeKind,
+  approverSecretRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES, scriptVersionHash,
+  SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
+  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptScope, type ScriptScopeKind,
+  type ScriptSecretView,
 } from '@gitspace/protocol/approved-scripts';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
 import {
-  legacyRule, narrowRule, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
+  legacyRule, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
@@ -821,6 +823,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.scripts.resolve(context, request);
   }
 
+  /** The scripts holding a version submitted from conversation `conversationId` (`ScriptLibrary.submittedFrom`). */
+  scriptsSubmittedFrom(conversationId: string): ApprovedScriptView[] {
+    return this.scripts.submittedFrom(conversationId);
+  }
+
   /** Approves a version (`ScriptLibrary.approve`), each secret it needs checked against `by` under its rule as it reads
    * now in the version's project (`approverSecretRefusal`). */
   approveScript(input: ScriptDecisionInput & { versionHash: string; revokeOld: boolean; confirmedWith: string | null }): { script: ApprovedScriptView; n: number; revokedOld: readonly number[] } {
@@ -838,6 +845,20 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.scripts.approvers({
       scriptId: input.scriptId, n: input.n, scope: input.scope, projectName: input.projectName,
       candidates: input.candidates.map((candidate) => ({ decider: candidate.decider, secretRefusal: this.approverRefusal(candidate.user, input.people) })),
+    });
+  }
+
+  /** For each pending version in `entries`, why its decider (`by`, resolved in the version's project as `projectName`)
+   * can't approve it for the scope it is requested for, or null: their role (`scopeRoleRefusal`), then the first secret
+   * they couldn't use. A version no longer pending, or gone, is refused with its state. One call per Needs-you list. */
+  scriptDecisionRefusals(input: { entries: readonly { scriptId: string; n: number; by: ScriptDeciderContext; projectName: string }[]; people: Readonly<Record<string, string>> }): (string | null)[] {
+    return input.entries.map(({ scriptId, n, by, projectName }) => {
+      const script = this.scripts.get(scriptId);
+      const version = script?.versions.find((entry) => entry.n === n);
+      if (script === null || version === undefined) return 'That script version no longer exists';
+      if (version.state !== 'pending') return `${script.name} v${n} is ${version.state}, not waiting for a decision`;
+      return scopeRoleRefusal(by.decider, version.requestedScope, projectName)
+        ?? this.approverRefusal(by.user, input.people)(version.manifest.secrets, version.projectId, version.workspaceId);
     });
   }
 
@@ -876,6 +897,32 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
+  /** Version `n` as the approval card shows it to `by`: each scope with the refusal approving it there would meet (their
+   * role's, a scope fixed by an earlier approval, or the first secret they couldn't use, `secretBlock`), and each secret
+   * with their own refusal and its rule in one line, as the rules read now in the version's project. */
+  scriptReview(input: { scriptId: string; n: number; by: ScriptDeciderContext; people: Readonly<Record<string, string>> }): Pick<ScriptReview, 'scopes' | 'secrets'> {
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    if (version === undefined) throw new Error(`${script.name} has no version ${input.n}`);
+    const { user, decider } = input.by;
+    const { projectId, workspaceId } = version;
+    const refusal = this.approverRefusal(user, input.people);
+    const names = this.scriptSecretNames(user, input.people, projectId);
+    const secrets = version.manifest.secrets.map((name) => {
+      const view = this.scriptSecretView(user, projectId, workspaceId, name);
+      return { name, refusal: refusal([name], projectId, workspaceId), rule: view === null ? null : ruleLine(view.secret, view.rule, names) };
+    });
+    const secretBlock = refusal(version.manifest.secrets, projectId, workspaceId);
+    const model = scriptOfView(script);
+    const scopes = SCRIPT_SCOPES.map((scope) => {
+      const next: ScriptScope = scope === 'team' ? { kind: 'team' } : scope === 'project' ? { kind: 'project', projectId } : { kind: 'personal', principalId: decider.personalFor ?? '' };
+      const fixed = scope === script.scope || widerScope(scope, script.scope) ? null : scopeChangeRefusal(model, next);
+      const role = scopeRoleRefusal(decider, scope, user.projectName) ?? fixed;
+      return { scope, refusal: role ?? secretBlock, secretBlock: role === null && secretBlock !== null };
+    });
+    return { scopes, secrets };
+  }
+
   private requireScript(scriptId: string): ApprovedScriptView {
     const script = this.scripts.get(scriptId);
     if (script === null) throw new Error('No approved script has that id');
@@ -899,22 +946,29 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     };
   }
 
+  /** Names for refusals and rule lines in `projectId`, as `user` reads them. */
+  private scriptSecretNames(user: SecretUser, people: Readonly<Record<string, string>>, projectId: string): SecretNames {
+    return { person: (principalId) => people[principalId] ?? principalId, project: (id) => id === projectId ? user.projectName : id, projectRole: (roleId) => user.roleNames[roleId] ?? roleId };
+  }
+
+  /** Secret `name` as a version submitted in `projectId`'s `workspaceId` resolves it for `user`: a team or project
+   * secret's own rule, or the project's ask's rule, whoever's value a run would use; null when nothing has that name. */
+  private scriptSecretView(user: SecretUser, projectId: string, workspaceId: string | null, name: string): ScriptSecretView | null {
+    const entry = this.effectiveRows(projectId, workspaceId, [name], user.actor.principalId)[0];
+    if (entry !== undefined && entry.scope !== 'personal') {
+      const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
+      return { secret: secretRuleSubject(target), rule: this.ruleView(target, user.roleIds).rule };
+    }
+    const ask = this.askRule(projectId, name);
+    return ask === null ? null : { secret: secretRuleSubject({ scope: 'project', projectId, name }), rule: ask };
+  }
+
   /** Why the secrets a version needs refuse `user`, as its rules read now in the version's project: the first one they
    * couldn't use themselves, named (`approverSecretRefusal`). */
   private approverRefusal(user: SecretUser, people: Readonly<Record<string, string>>): ScriptSecretRefusal {
     return (secrets, projectId, workspaceId) => approverSecretRefusal({
-      secrets, decider: user.actor, projectId,
-      names: { person: (principalId) => people[principalId] ?? principalId, project: (id) => id === projectId ? user.projectName : id, projectRole: (roleId) => user.roleNames[roleId] ?? roleId },
-      view: (name) => {
-        const entry = this.effectiveRows(projectId, workspaceId, [name], user.actor.principalId)[0];
-        if (entry !== undefined && entry.scope !== 'personal') {
-          const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
-          return { secret: secretRuleSubject(target), rule: this.ruleView(target, user.roleIds).rule };
-        }
-        // A value the project asks each holder for answers to the ask's rule, whoever's value a run would use.
-        const ask = this.askRule(projectId, name);
-        return ask === null ? null : { secret: secretRuleSubject({ scope: 'project', projectId, name }), rule: ask };
-      },
+      secrets, decider: user.actor, projectId, names: this.scriptSecretNames(user, people, projectId),
+      view: (name) => this.scriptSecretView(user, projectId, workspaceId, name),
     });
   }
 

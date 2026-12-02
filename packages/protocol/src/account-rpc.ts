@@ -46,6 +46,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'scripts.list': 'cloud',
   'scripts.get': 'cloud',
   'scripts.approvers': 'cloud',
+  'scripts.review': 'cloud',
   'scripts.approve': 'cloud',
   'scripts.decline': 'cloud',
   'scripts.requestChanges': 'cloud',

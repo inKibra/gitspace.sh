@@ -32,7 +32,8 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
  * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; `api-clients`: the
  * legacy API clients revoked soon, about no project; `slack-update`: the team's Slack app to update and reinstall,
- * about no project; `environment`: an Environment proposal to decide; the server has already chosen who sees it). An alert whose newest
+ * about no project; `environment`: an Environment proposal to decide; `script`: an approved-script version to decide or
+ * forwarded to the viewer; the server has already chosen who sees it). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
@@ -41,7 +42,8 @@ export type AccountItem =
   | { key: string; kind: 'bot'; projectId: null; item: Extract<NeedsYouItem, { kind: 'bot' }>; stale: false }
   | { key: string; kind: 'api-clients'; projectId: null; item: Extract<NeedsYouItem, { kind: 'api-clients' }>; stale: false }
   | { key: string; kind: 'slack-update'; projectId: null; item: Extract<NeedsYouItem, { kind: 'slack-update' }>; stale: false }
-  | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false };
+  | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
+  | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -190,6 +192,7 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'slack-update' ? [{ key: `needs-you:${item.id}`, kind: 'slack-update', projectId: null, item, stale: false }]
     : !inScope(scope, item.projectId) ? []
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
+    : item.kind === 'script' ? [{ key: `needs-you:${item.id}`, kind: 'script', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }

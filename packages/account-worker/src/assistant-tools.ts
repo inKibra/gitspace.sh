@@ -69,6 +69,29 @@ export function cutResult(text: string): string {
   return `${new TextDecoder().decode(bytes.slice(0, ASSISTANT_RESULT_BYTES))}\n[Cut at ${ASSISTANT_RESULT_BYTES} of ${bytes.byteLength} bytes: ask for less, with a narrower input or a page.]`;
 }
 
+/** What a query word matching a tool's name counts for, against one matching its description. */
+const NAME_WEIGHT = 3;
+/** Whether query word `word` names name part `part`: the same word, or, when both have at least 4 letters, one a
+ * prefix of the other ("projects" names `project`). */
+function names(word: string, part: string): boolean {
+  return word === part || (Math.min(word.length, part.length) >= 4 && (word.startsWith(part) || part.startsWith(word)));
+}
+
+/** The at most `limit` entries that match `query` best: a word naming a part of a tool's name (`gitspace_project_list`
+ * has `project` and `list`) counts NAME_WEIGHT, a word only in its description 1; ties go to the shorter name, the more
+ * specific tool, then catalog order. Entries matching no word are left out. */
+export function rankTools(entries: readonly CatalogEntry[], query: string, limit: number): CatalogEntry[] {
+  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
+  return entries.map((entry, index) => {
+    const parts = entry.name.split('_').slice(1);
+    const description = (entry.tool.description ?? '').toLowerCase();
+    const score = words.reduce((sum, word) => sum + (parts.some((part) => names(word, part)) ? NAME_WEIGHT : description.includes(word) ? 1 : 0), 0);
+    return { entry, index, score, parts: parts.length };
+  }).filter((match) => match.score > 0)
+    .sort((left, right) => right.score - left.score || left.parts - right.parts || left.index - right.index)
+    .slice(0, limit).map((match) => match.entry);
+}
+
 const RefusedSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.literal('ok'), value: z.unknown() }), z.object({ status: z.literal('error'), error: z.unknown() })]);
 /** A prompt that names a conversation: its workspace reports only the main conversation's turns (`automation-turns.ts`),
@@ -98,10 +121,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   async function findTools(raw: unknown): Promise<AssistantToolResult> {
     const { query } = FindToolsSchema.parse(raw);
     const exact = readable.get(query.trim());
-    const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
-    const ranked = exact !== undefined ? [exact] : [...readable.values()]
-      .map((entry, index) => ({ entry, index, score: words.filter((word) => `${entry.name} ${entry.tool.title ?? ''} ${entry.tool.description ?? ''}`.toLowerCase().includes(word)).length }))
-      .filter((match) => match.score > 0).sort((left, right) => right.score - left.score || left.index - right.index).slice(0, FOUND_TOOLS).map((match) => match.entry);
+    const ranked = exact !== undefined ? [exact] : rankTools([...readable.values()], query, FOUND_TOOLS);
     if (ranked.length === 0) return record('find_tools', { query }, 'ok', `No GitSpace tool you may call matches "${query}". Try other words.`);
     const found: unknown[] = [];
     let bytes = 0;

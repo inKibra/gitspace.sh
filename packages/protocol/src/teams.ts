@@ -456,6 +456,7 @@ export const PROCEDURE_POLICY = {
   'scripts.list': personal,
   'scripts.get': personal,
   'scripts.approvers': personal,
+  'scripts.review': personal,
   'scripts.forward': personal,
   'scripts.approve': SCRIPT_SCOPE_POLICY.team,
   'scripts.decline': SCRIPT_SCOPE_POLICY.team,

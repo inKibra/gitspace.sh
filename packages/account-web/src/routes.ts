@@ -217,6 +217,20 @@ export function environmentRevisionFromUrl(url: URL): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+const SCRIPT_APPROVAL_PATH = /^\/approve\/([A-Za-z0-9_-]{1,64})\/([1-9]\d{0,8})\/?$/u;
+
+/** The approval page of version `n` of an approved script, `/approve/<scriptId>/<n>`: its card, standalone, for links
+ * and MCP elicitation (approvals map §4c). */
+export function scriptApprovalUrl(scriptId: string, n: number, url: URL = new URL(window.location.href)): URL {
+  return new URL(`/approve/${encodeURIComponent(scriptId)}/${n}`, url.origin);
+}
+
+/** The script version the approval page at `pathname` shows; null when it isn't one. */
+export function scriptApprovalFromPath(pathname: string): { scriptId: string; n: number } | null {
+  const match = SCRIPT_APPROVAL_PATH.exec(pathname);
+  return match?.[1] === undefined || match[2] === undefined ? null : { scriptId: match[1], n: Number(match[2]) };
+}
+
 /** Plugins → Browsers, where Chromes are paired and approved per project; `pairFor` opens the pairing dialog with
  * that project chosen. */
 export function browserPluginsUrl(pairFor?: string): URL {

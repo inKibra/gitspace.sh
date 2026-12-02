@@ -9,7 +9,7 @@ import type { ApprovedScriptView, ScriptScopeKind } from '@gitspace/protocol/app
 import type { AuditDetail, DirectAuditAction } from '@gitspace/protocol/audit';
 import {
   approveScriptContract, declineScriptContract, editScriptContract, forwardScriptContract, getApprovedScriptContract, listApprovedScriptsContract,
-  requestScriptChangesContract, revokeScriptContract, scriptApproversContract, type PersonView,
+  requestScriptChangesContract, revokeScriptContract, scriptApproversContract, scriptReviewContract, type PersonView,
 } from '@gitspace/protocol/rpc-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
@@ -21,6 +21,37 @@ import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
+/** `principalId` as a decider of a version submitted in `place`: their roles there, and whose library "For me" puts it
+ * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it). Read now, so a new holder
+ * decides a For-me request and one who let go no longer does. */
+export async function scriptDeciderIn(env: Env, userId: string, people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }): Promise<ScriptDeciderContext> {
+  const index = accountObject(env.USER_PROJECTS, userId);
+  const user = await secretUserAmong(env, userId, people, { principalId, ...place });
+  const access = user.actor.accountRole === null ? null : await index.projectAccess({ principalId, accountRole: user.actor.accountRole }, place.projectId);
+  let personalFor = user.actor.holding ? principalId : null;
+  for (const bot of people) {
+    if (personalFor !== null) break;
+    if (bot.bot?.sponsor?.principalId !== principalId || bot.status !== 'active') continue;
+    if ((await index.secretReach({ principalId: bot.principalId, accountRole: bot.accountRole, ...place })).holding) personalFor = bot.principalId;
+  }
+  return { user, decider: { principalId, kind: user.actor.kind, accountRole: user.actor.accountRole, projectActions: access?.status === 'member' ? access.role.allowed : null, personalFor } };
+}
+
+/** Brings `script`'s Needs-you rows in line with its versions, as `by`: each pending version's row is raised (again,
+ * with whom it was forwarded to), and the rows of every other version resolve with `resolution`. */
+export async function syncScriptAttention(env: Env, userId: string, script: ApprovedScriptView, by: string, resolution: string): Promise<void> {
+  const vault = accountObject(env.CREDENTIALS, userId);
+  const pending = script.versions.filter((version) => version.state === 'pending');
+  await vault.resolveScriptApprovals({ scriptId: script.id, pending: pending.map((version) => version.n), by, resolution });
+  for (const version of pending) {
+    await vault.raiseScriptApproval({
+      projectId: version.projectId,
+      script: { scriptId: script.id, n: version.n, name: script.name, description: script.description, scope: version.requestedScope, workspaceId: version.workspaceId, by: version.submittedBy },
+      forwardedTo: [...new Set(version.forwardedTo.map((forward) => forward.to))],
+    });
+  }
+}
+
 export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, through: { via: string | null; viaDevice: string | null }, confirmation: AuditConfirmation | null) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const library = accountObject(env.PROJECT_SECRETS, userId);
@@ -28,19 +59,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
   const vault = accountObject(env.CREDENTIALS, userId);
   const namesOf = (people: readonly PersonView[]): Record<string, string> => Object.fromEntries(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
 
-  /** `principalId` as a decider of a version submitted in `place`: their roles there, and whose library "For me" puts it
-   * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it). */
-  const deciderIn = async (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }): Promise<ScriptDeciderContext> => {
-    const user = await secretUserAmong(env, userId, people, { principalId, ...place });
-    const access = user.actor.accountRole === null ? null : await index.projectAccess({ principalId, accountRole: user.actor.accountRole }, place.projectId);
-    let personalFor = user.actor.holding ? principalId : null;
-    for (const bot of people) {
-      if (personalFor !== null) break;
-      if (bot.bot?.sponsor?.principalId !== principalId || bot.status !== 'active') continue;
-      if ((await index.secretReach({ principalId: bot.principalId, accountRole: bot.accountRole, ...place })).holding) personalFor = bot.principalId;
-    }
-    return { user, decider: { principalId, kind: user.actor.kind, accountRole: user.actor.accountRole, projectActions: access?.status === 'member' ? access.role.allowed : null, personalFor } };
-  };
+  const deciderIn = (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }) => scriptDeciderIn(env, userId, people, principalId, place);
   /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), their own and
    * their bots' (every bot's for Owners and Admins). */
   const visibility = async (people: readonly PersonView[]) => {
@@ -80,6 +99,31 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     try { return ok(await visibleScript(input.scriptId, await vault.teamPeople())); }
     catch (error) { return err(errors.OperationFailed({ operation: 'get approved script', message: message(error) })); }
   });
+  /** The card's view of a version the caller may see: their refusals for each scope and secret (`scriptReview`), the
+   * names it shows, and the newest earlier approved version to diff against. */
+  const review = server.implement(scriptReviewContract).handler(async ({ input, errors }) => {
+    try {
+      const people = await vault.teamPeople();
+      const script = await visibleScript(input.scriptId, people);
+      const version = script.versions.find((entry) => entry.n === input.n);
+      if (version === undefined) throw new Error(`${script.name} has no version ${input.n}`);
+      const names = namesOf(people);
+      const by = await deciderIn(people, viewer.principalId, version);
+      const { scopes, secrets } = await library.scriptReview({ scriptId: input.scriptId, n: input.n, by, people: names });
+      const workspace = version.workspaceId === null ? null : await accountObject(env.PROJECT_AUTHORITY, `${userId}:${version.projectId}`).getWorkspace(version.workspaceId);
+      const previous = script.versions.find((entry) => entry.state === 'approved' && entry.n < input.n);
+      const personalFor = by.decider.personalFor;
+      return ok({
+        script, n: input.n, viewer: names[viewer.principalId] ?? viewer.principalId, projectName: by.user.projectName,
+        workspaceName: version.workspaceId === null ? null : workspace?.name ?? version.workspaceId,
+        submittedBy: names[version.submittedBy] ?? version.submittedBy,
+        personalFor: personalFor === null ? null : { principalId: personalFor, name: names[personalFor] ?? personalFor },
+        scopes, secrets,
+        previous: previous === undefined ? null : { n: previous.n, body: previous.body },
+        canForward: by.user.actor.holding || scopes.some((scope) => scope.secretBlock),
+      });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'review approved script', message: message(error) })); }
+  });
   const approvers = server.implement(scriptApproversContract).handler(async ({ input, errors }) => {
     try {
       const { people, version, by, names } = await decision(input);
@@ -98,6 +142,11 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
         script: decided.script.name, scriptId: decided.script.id, n: String(decided.n), scope: input.scope, revokedOld: decided.revokedOld.map(String),
         ...(input.scope === 'personal' ? { for: decided.script.scopeId } : {}),
       });
+      await syncScriptAttention(env, userId, decided.script, viewer.principalId, 'approved');
+      if (decided.script.id !== input.scriptId) {
+        const original = await library.script(input.scriptId);
+        if (original !== null) await syncScriptAttention(env, userId, original, viewer.principalId, 'approved');
+      }
       return ok(decided.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'approve script', message: message(error) })); }
   });
@@ -105,6 +154,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     const { version, by, names } = await decision(input);
     const script = await library.closeScript({ ...target(input), n: input.n, projectName: by.user.projectName, by, people: names, state, note });
     await audit(state === 'declined' ? 'script.decline' : 'script.changes', version.projectId, { script: script.name, scriptId: script.id, n: String(input.n), [state === 'declined' ? 'reason' : 'note']: note });
+    await syncScriptAttention(env, userId, script, viewer.principalId, state === 'declined' ? 'declined' : 'changes asked');
     return script;
   };
   const decline = server.implement(declineScriptContract).handler(async ({ input, errors }) => {
@@ -122,6 +172,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
         ...target(input), n: input.n, projectName: by.user.projectName, by, people: names, holds: by.user.actor.holding, to: input.to, candidates: await candidates(people, version),
       });
       await audit('script.forward', version.projectId, { script: script.name, scriptId: script.id, n: String(input.n), scope: input.scope, to: input.to, ...(input.scope === 'personal' ? { for: input.to[0] ?? '' } : {}) });
+      await syncScriptAttention(env, userId, script, viewer.principalId, 'forwarded');
       return ok(script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'forward script', message: message(error) })); }
   });
@@ -147,6 +198,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
         script: revoked.script.name, scriptId: revoked.script.id, revoked: revoked.revoked.map(String),
         ...(input.n === undefined ? {} : { n: String(input.n) }), ...(input.reason === undefined ? {} : { reason: input.reason }),
       });
+      await syncScriptAttention(env, userId, revoked.script, viewer.principalId, 'revoked');
       return ok(revoked.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke script', message: message(error) })); }
   });
@@ -155,8 +207,9 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const { by, sponsor, names, auditProject } = await keeper(input.scriptId);
       const edited = await library.editScript({ ...target(input), projectName: by.user.projectName, by, people: names, sponsor, body: input.body });
       await audit('script.edit', auditProject, { script: edited.script.name, scriptId: edited.script.id, n: String(edited.n) });
+      await syncScriptAttention(env, userId, edited.script, viewer.principalId, 'replaced by an edit');
       return ok(edited.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'edit script', message: message(error) })); }
   });
-  return { list, get, approvers, approve, decline, requestChanges, forward, revoke, edit };
+  return { list, get, approvers, review, approve, decline, requestChanges, forward, revoke, edit };
 }

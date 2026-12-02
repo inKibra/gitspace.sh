@@ -10,6 +10,8 @@ import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
+import type { ScriptDeciderContext } from './project-secrets.js';
+import { scriptDeciderIn } from './account-scripts-rpc.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -29,8 +31,25 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
   };
   const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
   const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
-  const shown = await Promise.all(rows.map(async (row) => (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
-    || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : []));
+  // A script row is for whoever could approve its version for the requested scope now (their role there, then every
+  // secret it uses), read in one call for the list; and for those it was forwarded to, with their refusal if any.
+  const scriptRows = rows.flatMap((row) => row.kind === 'script' ? [row] : []);
+  const deciders = new Map<string, Promise<ScriptDeciderContext>>();
+  const entries = await Promise.all(scriptRows.map(async (row) => {
+    const place = { projectId: row.projectId, workspaceId: row.script.workspaceId };
+    const key = JSON.stringify(place);
+    const by = deciders.get(key) ?? scriptDeciderIn(env, userId, people, viewer.principalId, place);
+    deciders.set(key, by);
+    const resolved = await by;
+    return { scriptId: row.script.scriptId, n: row.script.n, by: resolved, projectName: resolved.user.projectName };
+  }));
+  const refusals = entries.length === 0 ? [] : await accountObject(env.PROJECT_SECRETS, userId).scriptDecisionRefusals({ entries, people: Object.fromEntries(names) });
+  const scriptRefusal = new Map(scriptRows.map((row, index) => [row.id, refusals[index] ?? null]));
+  const shown = await Promise.all(rows.map(async (row) => {
+    if (row.kind === 'script') return scriptRefusal.get(row.id) === null || row.audience.principals.includes(viewer.principalId) ? [row] : [];
+    return (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
+      || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : [];
+  }));
   const items = shown.flat().map((row): NeedsYouItem => {
     const { id, since, updatedAt, count } = row;
     if (row.kind === 'bot') {
@@ -45,6 +64,10 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     if (row.kind === 'environment') {
       const { by, ...environment } = row.environment;
       return { id, kind: 'environment', projectId: row.projectId, since, updatedAt, count, environment: { ...environment, by: { principalId: by, name: names.get(by) ?? by } } };
+    }
+    if (row.kind === 'script') {
+      const { by, ...script } = row.script;
+      return { id, kind: 'script', projectId: row.projectId, since, updatedAt, count, script: { ...script, by: { principalId: by, name: names.get(by) ?? by }, forwarded: row.audience.principals.includes(viewer.principalId), refusal: scriptRefusal.get(row.id) ?? null } };
     }
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };

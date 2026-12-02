@@ -182,6 +182,7 @@ export const PROCEDURE_AUDIT = {
   'scripts.list': null,
   'scripts.get': null,
   'scripts.approvers': null,
+  'scripts.review': null,
   'scripts.approve': handler('approval'),
   'scripts.decline': handler('approval'),
   'scripts.requestChanges': handler('approval'),

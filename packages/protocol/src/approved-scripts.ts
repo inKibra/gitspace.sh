@@ -420,3 +420,30 @@ export const RevokeScriptInputSchema = z.object({ ...scriptTarget, n: z.number()
 export const EditScriptInputSchema = z.object({ ...scriptTarget, body: ScriptDeclarationSchema.shape.body }).strict();
 /** Someone who could approve a version for a scope. */
 export const ScriptApproverSchema = z.object({ principalId: z.string(), name: z.string() }).strict();
+
+/** The version a card shows, by its script id and number. */
+export const ScriptReviewInputSchema = z.object({ scriptId: z.string().min(1).max(64), n: z.number().int().positive() }).strict();
+/** One scope as the viewer may decide it: `refusal` is why they can't (their role's sentence, or the first secret they
+ * couldn't use), null when they can; `secretBlock`: the refusal is a secret's, so they may forward it. */
+export const ScriptScopeReviewSchema = z.object({ scope: z.enum(SCRIPT_SCOPES), refusal: z.string().nullable(), secretBlock: z.boolean() }).strict();
+/** One secret the version needs, as its rule reads in the submitting project: `refusal` is why the viewer couldn't use
+ * it themselves (null: they may), `rule` its rule in one line (null: nothing by that name is set). */
+export const ScriptSecretReviewSchema = z.object({ name: z.string(), refusal: z.string().nullable(), rule: z.string().nullable() }).strict();
+/** What the approval card shows the viewer for version `n`: the script, the names it needs (the viewer's own, project,
+ * workspace, submitter, whose library "For me" puts it in), each scope and secret as the viewer may decide or use it, and the
+ * newest other approved version to diff against. `canForward`: they may forward it (a secret refused them, or they hold
+ * the submitting workspace). */
+export const ScriptReviewSchema = z.object({
+  script: ApprovedScriptViewSchema,
+  n: z.number().int().positive(),
+  viewer: z.string(),
+  projectName: z.string(),
+  workspaceName: z.string().nullable(),
+  submittedBy: z.string(),
+  personalFor: ScriptApproverSchema.nullable(),
+  scopes: z.array(ScriptScopeReviewSchema),
+  secrets: z.array(ScriptSecretReviewSchema),
+  previous: z.object({ n: z.number().int().positive(), body: z.string() }).nullable(),
+  canForward: z.boolean(),
+}).strict();
+export type ScriptReview = z.infer<typeof ScriptReviewSchema>;

@@ -27,7 +27,7 @@ import { AUDIT_GROUPS } from './audit.js';
 import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
 import {
   ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
-  RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema,
+  RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
 } from './approved-scripts.js';
 import {
   AUTOMATION_AUTHOR_EVENTS,
@@ -1140,6 +1140,9 @@ export const getApprovedScriptContract = gitspaceRpc.procedure().input(wire.obje
 /** Who could approve a version for a scope: their role decides it and they may use every secret it needs. */
 export const scriptApproversContract = gitspaceRpc.procedure().input(runtimeWire(ScriptApproversInputSchema, 'gitspace/script-approvers-input/v1'))
   .output(runtimeWire(z.array(ScriptApproverSchema), 'gitspace/script-approvers/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Version `n` of a script the caller may see, as the approval card shows it to them (`ScriptReviewSchema`). */
+export const scriptReviewContract = gitspaceRpc.procedure().input(runtimeWire(ScriptReviewInputSchema, 'gitspace/script-review-input/v1'))
+  .output(runtimeWire(ScriptReviewSchema, 'gitspace/script-review/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const approveScriptContract = gitspaceRpc.procedure().input(runtimeWire(ApproveScriptInputSchema, 'gitspace/script-approve/v1'))
   .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const declineScriptContract = gitspaceRpc.procedure().input(runtimeWire(DeclineScriptInputSchema, 'gitspace/script-decline/v1'))
@@ -2377,6 +2380,15 @@ export const NeedsYouItemCodec = wire.union([
   wire.object({
     id: wire.string, kind: wire.literal('environment'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
     environment: wire.object({ n: wire.integer({ min: 1 }), baseN: wire.nullable(wire.integer({ min: 1 })), summary: wire.string, by: wire.object({ principalId: wire.string, name: wire.string }), sections: wire.array(wire.string) }),
+  }),
+  /** A script version waiting for approval, shown to whoever could approve it for its requested `scope` now, and to
+   * those it was forwarded to (`forwarded`), with `refusal` when they no longer could. */
+  wire.object({
+    id: wire.string, kind: wire.literal('script'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    script: wire.object({
+      scriptId: wire.string, n: wire.integer({ min: 1 }), name: wire.string, description: wire.string, scope: wire.enum(['personal', 'project', 'team']),
+      workspaceId: wire.nullable(wire.string), by: wire.object({ principalId: wire.string, name: wire.string }), forwarded: wire.boolean, refusal: wire.nullable(wire.string),
+    }),
   }),
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
@@ -3901,6 +3913,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     list: listApprovedScriptsContract,
     get: getApprovedScriptContract,
     approvers: scriptApproversContract,
+    review: scriptReviewContract,
     approve: approveScriptContract,
     decline: declineScriptContract,
     requestChanges: requestScriptChangesContract,

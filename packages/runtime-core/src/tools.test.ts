@@ -53,6 +53,7 @@ const samples: Record<string, ToolCall['arguments']> = {
   ast_edit: { ops: [{ pat: 'foo($A)', out: 'bar($A)' }], paths: ['src/main.ts'], language: 'typescript' }, ast_resolve: { proposalId: 'proposal', action: 'reject' },
   history_search: { query: 'decision' }, history_read: { conversationId: 'conversation' }, chatter_post: { topic: 'bun test hang', kind: 'workaround', text: 'A longer timeout gets past it.' }, chatter_read: { topic: 'bun test hang' }, chatter_topic: { topic: 'bun test hang', action: 'resolve', fixedIn: '4f2a9c1' }, blocks: { op: 'changeSet' },
   ghost_ask: { question: 'Why did it choose the archive bucket?', workspaceId: 'billing' },
+  script: { method: 'list' },
   checkpoint: { goal: 'Inspect implementation' }, rewind: { checkpoint: 'checkpoint', report: 'Findings' }, cd: { path: 'src' }, wait: { timeoutMs: 1000 },
   mcp_discover: {}, mcp_invoke: { connectionId: 'connection', name: 'lookup', arguments: { query: 'hello' } }, web_browser: { action: 'tabs' },
   todo: { items: [{ id: 'proof', text: 'Exercise registrations', status: 'completed' }] }, propose_plan: { prompt: 'Implement the selected plan', choices: ['Approve', 'Reject'], steps: [{ id: 'implement', title: 'Implement the selected plan', detail: 'The selected path.' }] },

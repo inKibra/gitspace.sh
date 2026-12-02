@@ -129,7 +129,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
 };
 /** Read-only tools reviewed for the assistant. A new read-only tool must be added here or to `ASSISTANT_DENY`. */
 export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntries([
-  'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers',
+  'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review',
   'settings.get', 'settings.git.get', 'settings.runtime.get', 'settings.state', 'settings.agent.get',
   'inference.list', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models',
   'personal.providers.list', 'personal.providers.usage', 'devices.list',

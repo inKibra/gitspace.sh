@@ -424,6 +424,15 @@ const SLACK_UPDATE_ATTENTION = 'slack-update';
  * its summary and the sections it changes. For the project's Leads and the Owners and Admins (`account.instructions`). */
 const environmentAttentionSchema = z.object({ n: z.number().int().positive(), baseN: z.number().int().positive().nullable(), summary: z.string(), by: z.string(), sections: z.array(z.string()) });
 export type EnvironmentAttention = z.infer<typeof environmentAttentionSchema>;
+/** A script version waiting for approval (approvals map §3c), keyed `script:<id>@<n>`: its name, description, the scope
+ * it is requested for, the workspace and person that submitted it. Shown to whoever could approve it now
+ * (`ProjectSecretsDO.scriptDecisionRefusals`, read when listed), and to the audience's `principals`, those it was
+ * forwarded to. */
+const scriptAttentionSchema = z.object({
+  scriptId: z.string(), n: z.number().int().positive(), name: z.string(), description: z.string(), scope: z.enum(['personal', 'project', 'team']),
+  workspaceId: z.string().nullable(), by: z.string(),
+});
+export type ScriptAttention = z.infer<typeof scriptAttentionSchema>;
 /** A legacy API client (TEAMS-DESIGN §10): a client grant, not revoked, that no MCP connection or bot sign-in holds;
  * `principalId` is the person it acts as. */
 export interface LegacyApiClient { deviceId: string; label: string; principalId: string }
@@ -432,7 +441,8 @@ export type AttentionRecord = { id: string; subjectKey: string; since: string; u
   & ({ kind: 'automation'; projectId: string; automation: AutomationAttention } | { kind: 'bot'; bot: BotAttention }
     | { kind: 'api-clients'; apiClients: { revokesAt: number; clients: LegacyApiClient[] } }
     | { kind: 'slack-update'; slackUpdate: z.infer<typeof slackUpdateAttentionSchema> }
-    | { kind: 'environment'; projectId: string; environment: EnvironmentAttention });
+    | { kind: 'environment'; projectId: string; environment: EnvironmentAttention }
+    | { kind: 'script'; projectId: string; script: ScriptAttention });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -1966,8 +1976,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return resolved;
   }
 
+  /** Opens or updates the row of script version `script.n` in project `projectId` (`script:<id>@<n>`); `forwardedTo`:
+   * those it was forwarded to, who see it whatever they could decide. */
+  raiseScriptApproval(input: { projectId: string; script: ScriptAttention; forwardedTo: readonly string[] }): void {
+    this.upsertAttention({
+      kind: 'script', projectId: input.projectId, subjectKey: `script:${input.script.scriptId}@${input.script.n}`,
+      detail: scriptAttentionSchema.parse(input.script), audience: { staff: false, leadsOf: null, principals: [...input.forwardedTo] },
+    });
+  }
+
+  /** Resolves the open rows of script `scriptId`'s versions not in `pending`, as `by`; how many closed. */
+  resolveScriptApprovals(input: { scriptId: string; pending: readonly number[]; by: string; resolution: string }): number {
+    const open = this.ctx.storage.sql.exec<{ subject_key: string }>("SELECT subject_key FROM attention WHERE kind = 'script' AND resolved_at IS NULL AND substr(subject_key, 1, ?) = ?", `script:${input.scriptId}@`.length, `script:${input.scriptId}@`).toArray()
+      .filter((row) => !input.pending.some((n) => row.subject_key === `script:${input.scriptId}@${n}`));
+    let resolved = 0;
+    for (const row of open) resolved += this.ctx.storage.sql.exec('UPDATE attention SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE subject_key = ? AND resolved_at IS NULL', Date.now(), input.by, input.resolution, row.subject_key).rowsWritten;
+    if (resolved > 0) this.needsYouChanged();
+    return resolved;
+  }
+
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -1993,13 +2022,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'api-clients') return { ...base, kind: 'api-clients', apiClients: { ...apiClientsAttentionSchema.parse(detail), clients: this.legacyApiClients() } };
       if (row.kind === 'slack-update') return { ...base, kind: 'slack-update', slackUpdate: slackUpdateAttentionSchema.parse(detail) };
       if (row.kind === 'environment') return { ...base, kind: 'environment', projectId: row.project_id ?? '', environment: environmentAttentionSchema.parse(detail) };
+      if (row.kind === 'script') return { ...base, kind: 'script', projectId: row.project_id ?? '', script: scriptAttentionSchema.parse(detail) };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }

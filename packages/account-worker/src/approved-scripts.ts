@@ -101,6 +101,12 @@ export class ScriptLibrary {
     return resolveByName(rows.map((row) => scriptOfView(this.viewOf(row))), context, request);
   }
 
+  /** The scripts holding a version submitted from conversation `conversationId`, with all their versions. */
+  submittedFrom(conversationId: string): ApprovedScriptView[] {
+    return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE id IN (SELECT script_id FROM approved_script_versions WHERE conversation_id = ?) ORDER BY name', conversationId)
+      .toArray().map((row) => this.viewOf(row));
+  }
+
   /** Saves a submitted version as pending in its requested scope's script (a personal one is the submitter's own):
    * a version still pending is replaced in place, otherwise it is the next. A version equal to an approved one is not
    * saved: the answer names it. A revoked script of that name takes it as a new version. */

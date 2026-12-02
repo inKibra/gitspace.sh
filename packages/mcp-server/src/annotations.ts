@@ -135,6 +135,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "scripts.list": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.get": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.approvers": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.review": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.approve": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "scripts.decline": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "scripts.requestChanges": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },

@@ -6,6 +6,8 @@ import { CONFIRM_API_PATH, ConfirmationPageRequestSchema, type ConfirmationPageR
 import { STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import type { StepUp } from './passkeys.js';
 import { ConfirmPage } from './ConfirmPage.js';
+import type { ScriptReview } from '@gitspace/protocol/approved-scripts';
+import type { ScriptCardActions } from './scripts/ScriptApprovalCard.js';
 
 // The page's signed fetch, answered by each test through `answer`.
 const api = vi.hoisted(() => ({ handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); } }));
@@ -117,4 +119,34 @@ it('shows another person’s link as not found, with nothing to confirm', async 
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('No confirmation with this link is waiting for you');
   expect(container.textContent).not.toContain('Confirm with passkey');
   expect(stepUps.requested).toEqual([]);
+});
+
+it('shows an MCP client’s script approval with the version’s whole card, read-only, the passkey confirming it here', async () => {
+  const body = 'psql "$DATABASE_URL" -f seed.sql';
+  const manifest = { secrets: ['DATABASE_URL'], inputs: [], prompts: [], network: ['db.example.com'], profile: null };
+  const pending = { n: 2, state: 'pending' as const, contentHash: `sha256:${'2'.repeat(64)}`, versionHash: 'sha256:v2', body, manifest, requestedScope: 'project' as const, submittedBy: 'sam', submittedVia: null,
+    projectId: 'crumb', workspaceId: 'seed-db', conversationId: null, submittedAt: '2026-12-01T10:00:00.000Z', forwardedTo: [], decidedBy: null, decidedAt: null, note: null };
+  const read: [string, number | null][] = [];
+  const review: ScriptReview = {
+    script: { id: 'script-1', name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project', scopeId: 'crumb', createdBy: 'sam', createdAt: '2026-11-01T10:00:00.000Z', revokedAt: null, revokedBy: null, revokeReason: null,
+      versions: [pending, { ...pending, n: 1, state: 'approved', versionHash: 'sha256:v1', body: 'psql -f seed.sql' }] },
+    n: 2, viewer: 'Theo', projectName: 'Crumb', workspaceName: 'seed-db', submittedBy: 'Sam', personalFor: null,
+    scopes: [{ scope: 'personal', refusal: 'Only a holder', secretBlock: false }, { scope: 'project', refusal: null, secretBlock: false }, { scope: 'team', refusal: null, secretBlock: false }],
+    secrets: [{ name: 'DATABASE_URL', refusal: null, rule: 'Leads and Engineers in Crumb · only while holding · only to approved scripts' }],
+    previous: { n: 1, body: 'psql -f seed.sql' }, canForward: false,
+  };
+  const unused = async (): Promise<string> => 'unused';
+  const scripts: ScriptCardActions = { review: async (scriptId, n) => { read.push([scriptId, n]); return review; }, approvers: unused, approve: unused, decline: unused, requestChanges: unused, forward: unused };
+  view = { ...view, procedure: 'scripts.approve', change: 'Approve version 2 of approved script script-1 for Crumb',
+    input: JSON.stringify({ scriptId: 'script-1', n: 2, scope: 'project', projectId: 'crumb', versionHash: 'sha256:v2', revokeOld: true }) };
+  await act(async () => root.render(<ConfirmPage id={id} scripts={scripts} />));
+  await settle();
+  expect(read).toEqual([['script-1', 2]]);
+  expect(container.querySelector('[data-confirmation-script="script-1"]')?.textContent).toContain('Approves version 2 for Crumb, revoking version 1.');
+  expect(container.querySelector('[data-script-card="script-1"]')).not.toBeNull();
+  expect(container.querySelector('[data-script-secret="DATABASE_URL"]')?.textContent).toContain('Theo may use it');
+  expect(container.textContent).toContain('Changes since v1');
+  expect(container.textContent).not.toContain('Approve with passkey');
+  await press('Confirm with passkey');
+  expect(requests.at(-1)).toEqual({ op: 'confirm', id });
 });

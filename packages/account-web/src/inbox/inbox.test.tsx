@@ -329,6 +329,22 @@ it('shows an Environment proposal in its project’s scope, naming the proposer,
   expect([opened.get('project'), opened.get('page'), opened.get('revision')]).toEqual(['crumb', 'environment', '4']);
 });
 
+it('shows an approved-script request in its project’s scope, naming the scope and submitter, and Review opens its /approve page', () => {
+  const row = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
+    script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: true, refusal: null } };
+  const value = sources([], { needsYou: { items: [row], notices: [] } });
+  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-9"]')?.textContent;
+  expect(card).toContain('Approve script seed-staging-db v2');
+  expect(card).toContain('Crumb · for Crumb · Seeds the staging database · submitted by Theo in slot-holds · forwarded to you');
+  expect(inboxCount(value, new Set(['crumb']), () => false, NOW)).toBe(1);
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
+  act(() => button('Review').click());
+  expect(String(assign.mock.calls[0]?.[0])).toBe(`${window.location.origin}/approve/script-1/2`);
+  assign.mockRestore();
+});
+
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
   const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
   const value = sources([], { needsYou: { items: [], notices: [notice] } });

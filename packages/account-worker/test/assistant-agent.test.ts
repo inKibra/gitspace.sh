@@ -6,7 +6,8 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { AssistantMessage, Context, ToolCall } from '@earendil-works/pi-ai';
 import { ASSISTANT_MAX_ROUNDS, assistantInstructions, runAssistantAgent, type AssistantModel } from '../src/assistant-agent.js';
-import { ASSISTANT_RESULT_BYTES, createAssistantTools } from '../src/assistant-tools.js';
+import { ASSISTANT_RESULT_BYTES, createAssistantTools, rankTools } from '../src/assistant-tools.js';
+import { buildReadOnlyCatalog, type CatalogEntry } from '@gitspace/mcp-server/catalog';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { client, project, PROMPTING, teamModel, vault, type TestClient } from './assistant-fixtures.js';
 
@@ -142,5 +143,21 @@ describe('the assistant\'s agent (A4)', () => {
     const answers = await Promise.all([thread.answer(request), thread.answer(request)]);
     expect(answers.map((answered) => answered.status)).toEqual(['answered', 'answered']);
     expect(most).toBe(1);
+  });
+
+  it('finds the tool named for a word before tools that only mention it, in the real catalog too', () => {
+    const entry = (name: string, description: string): CatalogEntry => ({ name, path: name, tool: { name, description, inputSchema: { type: 'object' } } });
+    const entries = [
+      entry('gitspace_scripts_list', 'List the scripts of your projects waiting for approval.'),
+      entry('gitspace_people_list', 'List the people of the team and the projects each is in.'),
+      entry('gitspace_audit_list', 'Read the audit log of your projects.'),
+      entry('gitspace_project_list', 'Read what you can see.'),
+      entry('gitspace_needs_you_list', 'List what needs you.'),
+    ];
+    expect(rankTools(entries, 'list projects', 8).map((found) => found.name)).toEqual(['gitspace_project_list', 'gitspace_scripts_list', 'gitspace_people_list', 'gitspace_audit_list', 'gitspace_needs_you_list']);
+    expect(rankTools(entries, 'projects', 2).map((found) => found.name)).toEqual(['gitspace_project_list', 'gitspace_scripts_list']);
+    expect(rankTools(entries, 'deploy', 8)).toEqual([]);
+    // The catalog the agent searches: its project list first for the same question.
+    expect(rankTools(buildReadOnlyCatalog({ capabilities: PROMPTING, scope: { kind: 'user' } }), 'list projects', 8)[0]?.name).toBe('gitspace_project_list');
   });
 });

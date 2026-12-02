@@ -112,6 +112,7 @@ export function runtimeOperationIsReadOnly(name: string, args: z.infer<typeof Ru
   if (name === 'sync') return ['status', 'diff', 'backups'].includes(String(args.method));
   if (name === 'service') return args.op === 'list' || args.op === 'logs';
   if (name === 'browser') return args.action === 'chromes';
+  if (name === 'script') return args.method === 'list' || args.method === 'get';
   if (name.startsWith('space_') || name === 'environment') return ['get', 'current', 'list', 'board', 'operations', 'status', 'progress', 'describe', 'read', 'readCode', 'listScopes', 'listPromotions', 'runLog', 'log'].includes(String(args.method));
   return false;
 }
@@ -343,6 +344,26 @@ export const RuntimeEnvironmentArgumentsSchema = z.discriminatedUnion('method', 
     refresh: ServiceTokenRequestSchema.shape.refresh.describe('Also return a refresh token (7 days, replaced on every use).'),
   }),
 ]);
+/** `script` (TEAMS-DESIGN §14, Q-V10): an agent submits a script for a person's approval, as the person its turn acts
+ * as, and reads the approved scripts it may use. The account checks a submission against the script model
+ * (`@gitspace/protocol` `approved-scripts.ts`) and refuses it with that model's sentence; this schema only shapes it. */
+export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
+  z.object({
+    method: z.literal('submit').describe('Submit a script for approval. A pending version of the same name and scope is replaced; otherwise it is the next version.'),
+    name: z.string().describe('Up to 64 lowercase letters, digits and hyphens, like seed-staging-db.'),
+    description: z.string().describe('What it does, for the person who approves it, in up to 500 characters.'),
+    body: z.string().describe('The bash script, at most 64 KiB. It may read only the secrets, inputs and prompts it declares, as $NAME.'),
+    secrets: z.array(z.string()).default([]).describe('Secret names it reads, as set for this project or the team (UPPER_SNAKE_CASE).'),
+    inputs: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('Typed inputs: {name, kind:"enum", values:[…]} or {name, kind:"pattern", pattern, example}; never free text.'),
+    prompts: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('What it asks a person while running: {name, label, kind: "code"|"password"|"choice"|"link", answeredBy: "holder"|"scope"}, with choices for a choice and an optional pattern for code or password.'),
+    network: z.array(z.string()).default([]).describe('Hosts it reaches, like api.example.com or *.example.com:443; declared, not enforced.'),
+    profile: z.string().nullable().default(null).describe('The machine profile id it runs on; null for any.'),
+    scope: z.enum(['personal', 'project', 'team']).describe('Whose library to ask for: personal (the person this turn acts as), project or team. The approver may choose another scope their role allows.'),
+  }).strict(),
+  z.object({ method: z.literal('list').describe('The scripts this workspace may use: the person\'s own, the project\'s and the team\'s, with each version\'s state.') }).strict(),
+  z.object({ method: z.literal('get').describe('Each script of this name you may use, with every version\'s body, declarations, state and decision note.'), name: z.string().min(1).describe('The script\'s name.') }).strict(),
+]);
+export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git
  * credentials and publishes it to the project's cloud repository, for origins the cloud cannot read. `repo` names the
  * base workspace's repository whose origin and project repository are meant; absent, the first. */
