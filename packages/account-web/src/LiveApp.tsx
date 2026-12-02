@@ -1156,6 +1156,7 @@ function GitSpaceProduct() {
     onDestroyMachine: destroyCloudMachine,
     onRemoveMachine: removeMachine,
     machineViewer,
+    machineProfileDecisions: <MachineProfileDecisions />,
     machinePeople,
     onSetMachineOwner: setMachineOwner,
     deployment: settingsDeploymentValue ?? null,

@@ -61,7 +61,6 @@ import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
-import { MachineProfileDecisions } from './settings/machine-profile-decisions.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useViewer } from './SynchronizationProvider.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
@@ -116,6 +115,9 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onRemoveMachine: (machineId: string) => Promise<void>;
   /** Who looks at Machines; null while loading, which reads as an Owner's. */
   machineViewer: { principalId: string; accountRole: AccountRole } | null;
+  /** The machine profiles waiting for the viewer's decision on their machines, rendered inside LiveApp's sync
+   * provider; absent outside it. */
+  machineProfileDecisions?: ReactNode;
   /** The active people and bots a machine can be given to. */
   machinePeople: readonly { principalId: string; name: string }[];
   /** Gives a machine to a person or bot, or to the team (null). */
@@ -967,7 +969,7 @@ function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onC
   </div>;
 }
 
-export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner'>) {
+export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions'>) {
   const shape = useShape();
   const [setup, setSetup] = useState(false);
   const [sandboxSetup, setSandboxSetup] = useState(false);
@@ -1134,7 +1136,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
         {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving account image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
       </Panel>
       : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
-    <MachineProfileDecisions />
+    {machineProfileDecisions ?? null}
   </>;
 }
 export function HostnameSettings({ settings }: Pick<SettingsPageProps, 'settings'>) {
