@@ -71,7 +71,7 @@ export function ScriptFacts({ script, version, viewer }: { script: ApprovedScrip
       return <span key={name} data-script-secret={name} className="flex flex-wrap items-center gap-1.5"><span className="font-mono">{name}</span><Pill tone={refused ? 'red' : 'green'}>{refused ? `${principalOf(viewer).first} can’t use it` : `${principalOf(viewer).first} may use it`}</Pill><span className="text-[11.5px] text-muted-foreground">{deliveryLabel(name, projectId)}</span></span>;
     }) : <span className="text-muted-foreground">None</span>}</Block>
     <Block label="Inputs">{version.inputs.length ? version.inputs.map((input) => <span key={input.name}><span className="font-mono">{input.name}</span> <span className="text-muted-foreground">{inputLabel(input)}</span></span>) : <span className="text-muted-foreground">None</span>}</Block>
-    <Block label="Network">{version.network.length ? <span className="font-mono">{version.network.join(' · ')}</span> : <span className="text-muted-foreground">None</span>}</Block>
+    <Block label="Network">{version.network.length ? <span><span className="font-mono">{version.network.join(' · ')}</span> <span className="text-muted-foreground">Declared, not enforced.</span></span> : <span className="text-muted-foreground">None</span>}</Block>
     <Block label="Machine profile"><span>{profileLabel(version.profile)}</span></Block>
     <Block label="Asks while running">{version.prompts.length ? version.prompts.map((prompt) => <span key={prompt.name} data-script-prompt={prompt.name}><span className="font-mono">{prompt.name}</span> <Pill>{prompt.kind}</Pill> <span className="text-muted-foreground">{prompt.label}{prompt.choices ? ` · ${prompt.choices.join(' / ')}` : ''}{prompt.pattern ? ` · ${prompt.pattern}` : ''} · answered by {prompt.answeredBy === 'holder' ? 'the holder (a bot’s sponsor)' : 'anyone who can see the workspace, in their Needs you'}</span></span>) : <span className="text-muted-foreground">Nothing</span>}
       {version.prompts.length ? <span className="text-[11.5px] text-muted-foreground">Answers go straight into the process’s input, never into the transcript or the model.</span> : null}</Block>
@@ -148,7 +148,7 @@ export function ScriptApprovalCard({ scriptId, surface, onDecided }: { scriptId:
 
   let body: ReactNode;
   if (decision?.outcome === 'approved' || version.state === 'approved') {
-    body = <FlowSuccess title={`Approved ${scopePhrase(script.scope)} by ${principalOf(version.approvedBy ?? viewer.id).first}`}>Agents run it by name (<span className="font-mono">gitspace script run {script.name}</span>). {version.secrets.length ? `${version.secrets.join(', ')} goes only into that process; ` : ''}output is redacted. Revoke it in Settings › Approved scripts.</FlowSuccess>;
+    body = <FlowSuccess title={`Approved ${scopePhrase(script.scope)} by ${principalOf(version.approvedBy ?? viewer.id).first}`}>Agents run it by name with their <span className="font-mono">script</span> tool. {version.secrets.length ? `${version.secrets.join(', ')} goes only into that process; ` : ''}output is redacted. Revoke it in Settings › Approved scripts.</FlowSuccess>;
   } else if (decision?.outcome === 'declined' || version.state === 'declined') {
     body = <p data-script-outcome="declined" className="text-caption text-muted-foreground">Declined by {principalOf(decision?.by ?? viewer.id).first}{decision ? `: “${decision.note}”` : ''}. The agent is told and works without it.</p>;
   } else if (decision?.outcome === 'changes') {
@@ -204,9 +204,9 @@ export function ScriptTranscript({ workspaceId }: { workspaceId: string }) {
     const projectId = scriptProject(script);
     const waitingOn = approversFor(script.scope.kind, version, projectId, holdersOf(state, workspaceId));
     const said: TranscriptItem = { id: `${script.id}-${version.n}-said`, type: 'message', role: 'assistant', at: at(4),
-      text: `${script.description}. I wrote \`${script.name}\` and submitted it for approval instead of running it in my shell: ${version.secrets.length ? `${version.secrets.join(', ')} would go only into its process` : 'it needs no secrets'}, with typed inputs and only ${version.network.join(', ') || 'no network'}. I’ll run it by name once it’s approved.` };
-    const ran: TranscriptItem | null = decision?.outcome === 'approved' && !version.prompts.length ? { id: `${script.id}-${version.n}-run`, type: 'tool-call', toolCallId: `${script.id}-${version.n}-call`, tool: 'bash', status: 'done',
-      target: `gitspace script run ${script.name} ${exampleInputs(version)}`.trim(), args: { command: `gitspace script run ${script.name} ${exampleInputs(version)}`.trim() }, startedAt: at(1), endedAt: at(0),
+      text: `${script.description}. I wrote \`${script.name}\` and submitted it for approval instead of running it in my shell: ${version.secrets.length ? `${version.secrets.join(', ')} would go only into its process` : 'it needs no secrets'}, with typed inputs and ${version.network.length ? `${version.network.join(', ')} declared as its network (declared, not enforced)` : 'no network declared'}. I’ll run it by name once it’s approved.` };
+    const ran: TranscriptItem | null = decision?.outcome === 'approved' && !version.prompts.length ? { id: `${script.id}-${version.n}-run`, type: 'tool-call', toolCallId: `${script.id}-${version.n}-call`, tool: 'script', status: 'done',
+      target: `run ${script.name} ${exampleInputs(version)}`.trim(), args: { method: 'run', name: script.name, inputs: Object.fromEntries(version.inputs.map((input) => [input.name, input.kind === 'enum' ? input.values[0] ?? '' : input.example])) }, startedAt: at(1), endedAt: at(0),
       result: [{ id: `${script.id}-${version.n}-out`, type: 'code', language: 'text', text: runOutput(script, version, exampleInputs(version), decision.note) }] } : null;
     const after: TranscriptItem | null = decision && decision.outcome !== 'sent' ? { id: `${script.id}-${version.n}-after`, type: 'message', role: 'assistant', at: at(0),
       text: decision.outcome === 'approved' ? (version.prompts.length ? `Approved. Running \`${script.name}\` by name; it asks ${version.prompts.map((prompt) => prompt.name).join(' and ')} as it goes.` : `It ran: exit 0. Secret values show as *** in the output.`) : decision.outcome === 'declined' ? `Understood, I won’t run it. ${principalOf(decision.by).first} said: “${decision.note}”.` : `Revising \`${script.name}\` as ${principalOf(decision.by).first} asked; the new version needs approval again.` } : null;
@@ -242,7 +242,7 @@ function PromptRunView({ runId }: { runId: string }) {
       'exit 0',
     ]),
   ];
-  const call: TranscriptItem = { id: `${run.id}-call`, type: 'tool-call', toolCallId: `${run.id}-tc`, tool: 'bash', status: run.state === 'done' ? 'done' : 'running', target: `gitspace script run ${script.name}`, args: { command: `gitspace script run ${script.name}` },
+  const call: TranscriptItem = { id: `${run.id}-call`, type: 'tool-call', toolCallId: `${run.id}-tc`, tool: 'script', status: run.state === 'done' ? 'done' : 'running', target: `run ${script.name}`, args: { method: 'run', name: script.name },
     startedAt: at(2), ...(run.state === 'done' ? { endedAt: at(0) } : {}), result: [{ id: `${run.id}-out`, type: 'code', language: 'text', text: lines.join('\n') }] };
   const said: TranscriptItem = { id: `${run.id}-said`, type: 'message', role: 'assistant', at: at(3), text: `Running \`${script.name}\` by name. It asks a person for ${version.prompts.map((prompt) => prompt.name).join(' and ')}; I never see the answers.` };
   const after: TranscriptItem = { id: `${run.id}-after`, type: 'message', role: 'assistant', at: at(0), text: `\`${script.name}\` finished: exit 0. Secret values and the answers show as *** or not at all.` };
@@ -382,7 +382,7 @@ export function ScriptDetailDialog({ scriptId, onClose }: { scriptId: string; on
       ['Scope', `${scopeLabel(script.scope)}${script.scope.kind === 'me' ? ' · only their agents run it' : ''} · runs in the agent’s working copy`],
       ['In use', current ? `v${current.n} #${current.hash} · approved by ${principalOf(current.approvedBy ?? '').name} ${current.approvedWhen ?? ''}` : 'No approved version'],
       ['Waiting', pending ? `v${pending.n} #${pending.hash} · submitted by ${pending.submittedBy} ${pending.when}${current ? `; v${current.n} stays in use until revoked` : ''}` : 'Nothing'],
-      ['Agents run it', <span key="run" className="font-mono text-[12px]">gitspace script run {script.name}</span>],
+      ['Agents run it', <span key="run" className="font-mono text-[12px]">script run {script.name}</span>],
     ]} />
     <div data-script-versions="" className="flex flex-col gap-2">
       <span className="text-caption font-medium text-foreground">Versions</span>

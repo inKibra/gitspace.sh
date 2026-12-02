@@ -61,21 +61,33 @@ Environment is a section of Project settings. It holds:
 ## 4. Machine profiles
 
 A **machine profile** is a team library entry (Settings › Machine profiles) describing what a machine must have for a
-kind of work, for example **Web**, **iOS** or **Data**. Each profile has:
+kind of work, for example **Web**, **iOS** or **Data**. Each profile has versions, and each version has:
 
 - **checks**, each with an install line;
-- **setup and teardown scripts**, approved by content hash;
+- **setup and teardown scripts**;
 - **a cloud image**.
 
-Rules:
+Approvals (built, not deployed; SIMPLIFICATION 469, 478, 480). A profile's checks and setup run on a machine only for
+the version approved there, never because of a workspace's lifecycle hash approval:
 
-- **Leads propose** profiles; **Owners and Admins approve** them.
-- **A team machine's scripts are approved by an Admin.**
-- **A personal machine's owner approves or declines each profile** on their machine. An Admin can decline a profile on
-  a team machine.
-- **Readiness:** machines show which profiles they are ready for, e.g. "Ready: Web · iOS (simulator missing)", with
-  **Run setup**.
-- **Placement** prefers a machine that is ready for the project's profiles.
+- **Leads propose** a new profile or a new version (`machine.profiles.propose`); the proposal waits in the Owners' and
+  Admins' Needs you. **Owners and Admins approve** it with a passkey, which saves it as the next version and approves
+  it for team machines (Q-F1), or decline it with a reason, which the proposer is told. A proposal written against an
+  older version is approved against the current one. An Owner's or Admin's own save also approves the version it
+  leaves current for team machines; **Approve for team machines** covers a version saved before.
+- **A team machine** runs only the version approved for team machines.
+- **A personal machine's owner approves or declines each version** on their machine; an approval takes their passkey
+  and covers exactly that version, so each new version waits for them again. They are asked in Needs you when a
+  workspace first claims a run there or placement first picks the machine with the version undecided, one row per
+  version, never for team machines (Q-F2). The row opens the decision on Settings › Machines.
+- **An Owner or Admin can decline** a profile on any machine, with a reason, and lift a decline on a team machine. A
+  decline holds across versions until someone allowed approves there again. Decisions are audited, except a personal
+  machine owner's own. Declining a profile that is already set up runs no teardown.
+- **Readiness:** a machine is ready for a profile only where its current version is approved and its checks passed.
+  Settings › Machines, the Machines page and Settings › Machine profiles show each machine's state ("Approved by …",
+  "Waits for … to approve it here", "Declined by …: reason") with Approve and Decline for whoever may decide; a
+  project's Environment shows why a machine isn't ready and offers **Run setup** only where the version is approved.
+- **Placement** and `on: { profile }` dispatch skip machines where the version is declined or undecided.
 
 ## 5. Approved scripts
 
@@ -83,22 +95,30 @@ Approved scripts replace lifecycle scripts for anything that needs secrets or mu
 library, approval scopes (For me, For the project, For the team), versions and Revoke are in `TEAMS-DESIGN.md` ›
 Approved scripts. In short:
 
-- An agent **submits** a script with its content, the secrets it needs by name, typed inputs (enums or patterns, never
-  free text), network destinations, the machine profile it needs, and the prompts it may ask.
+- An agent **submits** a script through its `script` tool with its body, the secrets it needs by name, typed inputs
+  (enums or whole-value patterns, never free text), network destinations (declared, not enforced), the machine profile
+  it needs, and the prompts it may ask.
 - The approver sees all of it on the approval card. Nobody approves a script that uses a secret they couldn't use
   themselves; a script refused only for that reason can be forwarded to someone who can approve it.
-- Agents **run it by name, in the agent's working copy**. The approval covers the hash of the script's content only;
-  files it calls are the agent's code, by decision. Secrets go only into that process, and its output is redacted.
+- Agents **run it by name, in the agent's working copy**. The approval covers the body and its whole manifest; files
+  it calls are the agent's code, by decision. Secrets go only into that process, and its output is redacted.
 
 ### Interactive prompts
 
 A script may declare prompts it asks while running: **code**, **password**, **choice**, or **open-a-link** (for example
-an AWS MFA code or an SSO device code).
+an AWS MFA code or an SSO device code). Built, not deployed (SIMPLIFICATION 479); a machine needs the release that
+reports `script-prompts`, and older machines are refused with an update message.
 
-- The run **pauses** and a card goes to the answerer.
-- **The answer goes straight to the process**, never into the transcript or to the model.
-- **Over MCP**, the prompt is a URL elicitation that opens GitSpace's secure-input page.
-- A prompt addressed to **"anyone in scope"** goes only to people who can see the workspace.
+- The run's `PATH` starts with a `gitspace` command that does only `gitspace prompt NAME` and
+  `gitspace prompt-link NAME` (a device-login command piped into it), for names the version declares; anything else
+  exits 2.
+- The run **pauses** and a Needs-you row goes to the answerers: for a holder prompt, the workspace's holders (a bot's
+  sponsor in its place); for a scope prompt, the project's members and the Owners. It opens GitSpace's prompt page
+  beside the secure-input page; code and password answers take a passkey, choice and link answers a signed-in browser.
+- **The answer goes straight to the process** that asked, never into the transcript or to the model, and later echoes
+  are redacted. GitSpace records who answered and when, never the answer.
+- A decline, or 15 minutes without an answer, stops the process and ends the run as failed.
+- **Over MCP**, a task paused on a prompt elicits its page's URL.
 
 ## 6. Secret delivery
 
@@ -201,7 +221,9 @@ Read from `packages/protocol-environment` and this repository's own `.gitspace/`
 2. **Instructions** delivered to agents, and "Set up with an agent".
 3. **Import** of `.gitspace/`, `AGENTS.md` and `CLAUDE.md` as a proposal.
 4. **Machine profiles:** library, approvals, per-machine approve or decline, readiness and Run setup, placement.
+   Approvals, per-machine decisions, readiness and placement built, not deployed (SIMPLIFICATION 478, 480; they ship
+   together); teardown on decline is not built.
 5. **Approved scripts with interactive prompts** (after the library in `TEAMS-DESIGN.md`), including the MCP URL
-   elicitation.
+   elicitation. Built, not deployed (SIMPLIFICATION 470–476, 479).
 6. **Stop the prepare turn and lifecycle runs** for projects with an approved revision.
 7. **Delete** the lifecycle runner, lifecycle approvals, environment profiles and drafts, and the services manager.

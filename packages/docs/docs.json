@@ -54,7 +54,7 @@
       {
         "group": "Use GitSpace",
         "icon": "panels-top-left",
-        "pages": ["concepts", "agent-workflow", "workspace-lifecycle", "remote-access"]
+        "pages": ["concepts", "agent-workflow", "workspace-lifecycle", "remote-access", "approvals"]
       },
       {
         "group": "Reference",

@@ -311,7 +311,12 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
     transcript reads "Filled X on site · value not shown";
   - **a cleared shell for 1–60 minutes with a passkey.** An Admin can forbid the shell per secret. Never for bots,
     which have no passkey;
-  - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you.
+  - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built
+    so far (SIMPLIFICATION 477): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by its sponsor,
+    Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes approved
+    scripts or the sponsor rule, never a shell, roles or browser autofill. A sponsor-rule secret is stored and still
+    always refused ("<NAME> waits for its sponsor's approval of this use"): asking the sponsor per use is Approvals
+    B4b, in progress.
 - There is no network-secret or proxy delivery.
 
 **Redaction:** known secret values are redacted from command output. This is best effort: values derived from a secret
@@ -332,21 +337,47 @@ Plugins gains a transport **"on <machine>"**:
 
 ## 14. Approved scripts
 
-Approved scripts are a library at team, project and personal level: Settings › Approved scripts (the team's, plus the
-project and personal ones you can see), My approved scripts, and a bot's approved scripts. Each entry shows its
-versions, approver, scope, usage history and **Revoke**.
+Built (SIMPLIFICATION 470, 472–476, 479); not deployed. A summary for admins is in the user docs, "Approvals".
 
-- **Submitting:** an agent submits a script with its content, the secrets it needs by name, typed inputs (enums or
-  patterns, never free text), network destinations, the machine profile it needs, and the prompts it may ask.
-- **Approving:** the approval card shows all of that. The approver picks a scope: **For me** (the holder), **For the
-  project** (a Lead), or **For the team** (an Admin). Nobody approves a script using a secret they couldn't use
-  themselves. A script refused only because of a secret can be forwarded to someone who can approve it.
-- **Running:** agents run it by name in the agent's working copy. The approval covers the hash of the script's content
-  only; files it calls are the agent's code, by decision. Secrets go only into that process, and its output is
-  redacted.
-- **Versions:** an edit makes a new version that needs approval while the old one stays in use. Approving a new version
-  offers to revoke the old one, checked by default. A version still pending can be edited, which replaces it.
-- **Interactive prompts** (code, password, choice, open-a-link) are described in `ENVIRONMENT-DESIGN.md`.
+Approved scripts are a library at team, project and personal level: Settings › Approved scripts (the team's, plus,
+behind Also show, the project and personal ones you can see), Settings › My approved scripts, a bot's Approved scripts
+under Settings for <bot>, and a project's under Project settings › Environment. A script's page shows its scope, the
+version in use and any waiting, every version with its body, hash, submitter and approver, its last 50 runs in the
+projects you see, **Edit**, **Promote** and **Revoke**.
+
+- **Submitting:** an agent submits through its `script` tool (`submit`), as the person its turn acts as; a turn no
+  person started can't, nor can a subagent. A version holds a bash body (≤ 64 KiB) and a manifest: secrets by name,
+  typed inputs (an enum of ≤ 32 values or a whole-value pattern with a matching example; a pattern that accepts shell
+  metacharacters is refused as free text), prompts, network destinations and a machine profile. The body may read only
+  what it declares and hold no credential. A pending version is replaced by a resubmit. The agent hears each decision
+  once, added to its conversation's next model request; nothing wakes an idle agent for it.
+- **What an approval covers:** the version hash, over the body and the whole manifest, so changing a secret, input,
+  prompt, destination or profile makes a new version (Q-V1). The content hash `sha256("script\n"+body)` is what the
+  card shows and what the machine checks before running. Files the body calls are the agent's code, by decision; the
+  card says "Runs working-copy code the agent can change" when the body runs a relative path (Q-V3). Network
+  destinations are shown "Declared, not enforced" (Q-V4).
+- **Approving:** the card (Needs you, `/approve/<script>/<n>`, and the confirmation page of an MCP client's
+  `scripts.approve` or `scripts.revoke`) shows the body, its diff from the previous approved version, and each secret
+  with whether the viewer may use it. Approve takes a passkey. Who decides each scope: **For me**, a holder of the
+  submitting workspace (for a bot holder, its sponsor, into the bot's library, Q-V7); **For the project**, its Leads and
+  every Owner and Admin (Q-V6); **For the team**, Owners and Admins. Bots never approve. Nobody approves a script using
+  a secret its rule wouldn't give them in the submitting project, whether or not they hold the workspace; the card
+  names the secret. A holder, or a decider refused only by a secret, can **Forward** it to people who can approve it,
+  whose Needs you then shows it. The first approval fixes the scope; a wider scope later copies the version there
+  (**Promote**), and narrowing is revoke and resubmit (Q-V5). Decline needs a reason, Ask for changes a note.
+- **Running:** `script run` by name: the person's own script while they hold the workspace, then the project's, then
+  the team's, or the scope named; the newest approved version unless an older approved one is named (Q-V8, Q-V12). It
+  runs on a machine that reports approved scripts and is ready for its profile, in the working copy, as
+  `bash --noprofile --norc` on the approved body. Secrets are checked for the run's person in the run's own project
+  (Q-V11), pulled by the machine for that run only, put only into that process and redacted from its output; each use
+  is audited. An automation's turn runs as the person who enabled it, and with nobody to run as, a script with
+  secrets is refused (Q-V16). A bot's sponsor-rule secret is still refused (section 12).
+- **Versions:** an edit (body only) of an approved version makes a new pending version while the old stays in use; of
+  a pending one replaces it. Approving a new version offers to revoke the earlier approved ones, ticked by default;
+  unticked, both stay approved. Revoke takes one version or the whole script (pending versions declined), the typed
+  name and a passkey. A personal script is revoked or edited by its owner (a bot's by its sponsor), others by their
+  scope's deciders. Runs already going finish.
+- **Interactive prompts** (code, password, choice, open-a-link) are in `ENVIRONMENT-DESIGN.md` § 5.
 
 ## 15. Budgets (not built yet)
 
@@ -389,7 +420,9 @@ Each step ships on its own and is proven on a live account, with old and new cod
    credential helper).
 7. **Secrets with rules:** team, project, personal and asked-for values; delivery to approved scripts, browser
    autofill and the cleared shell; redaction. Replaces today's account Secrets and workspace credentials.
-8. **Approved scripts** library and approvals (and prompts, per `ENVIRONMENT-DESIGN.md`).
+8. **Approved scripts** library and approvals (and prompts, per `ENVIRONMENT-DESIGN.md`). Built, not deployed
+   (SIMPLIFICATION 469–480): the library, card and pages, running by name, prompts, a bot's own secrets, and machine
+   profile approvals. In progress: a bot's sponsor approving each use (B4b).
 9. **Per-person MCP grants** with the slice picker.
 10. **Bots**, replacing account integrations: profile pages, Sign-ins, the bot's secrets with sponsor approval per use,
     commit author, blocked sign-ins when the sponsor goes.
