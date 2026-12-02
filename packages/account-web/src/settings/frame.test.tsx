@@ -8,9 +8,9 @@ import type { AccountRole } from '@gitspace/protocol/teams';
 import type { SettingsPageProps } from '../SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
 
-const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn() }));
-// The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own.
-vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, settings: { agent: { get: rpc.agentGet } }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
+const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
+// The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own; Approved scripts the library.
+vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, scripts: { list: rpc.scriptsList }, settings: { agent: { get: rpc.agentGet } }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
@@ -99,6 +99,8 @@ it('shows a Member their own Agent preferences under You, with no Settings for',
   await render('agent', null);
   expect(document.body.querySelector('[data-settings-for]')).toBeNull();
   expect(labels('you')).toContain('Agent preferences');
+  expect(labels('you')).toContain('My approved scripts');
+  expect(labels('account')).toContain('Approved scripts');
   expect(document.body.querySelector('[data-settings-page="agent"] h1')?.textContent).toBe('Agent preferences');
   expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Agent preferences"]')?.value).toBe('Answer tersely.');
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
@@ -114,7 +116,7 @@ it('switches Settings to a bot the viewer manages: its own pages in place of you
 
   await render('git', 'b-release');
   expect(document.body.querySelector('[data-settings-group="you"]')).toBeNull();
-  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Sign-ins']);
+  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Approved scripts', 'Sign-ins']);
   expect(document.body.querySelector('[data-settings-group="bot"]')?.textContent).toContain('Bot · Release bot');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Git identity');
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
@@ -125,6 +127,17 @@ it('switches Settings to a bot the viewer manages: its own pages in place of you
   await click(document.body.querySelector('[aria-label="Settings for"]'));
   await click(options()[0]);
   expect(onOpenPage).toHaveBeenLastCalledWith('git', null);
+});
+
+it('lists a bot’s approved scripts on its Approved scripts page, through the viewer’s own library', async () => {
+  const version = { n: 1, state: 'approved', contentHash: `sha256:${'1'.repeat(64)}`, versionHash: 'sha256:v1', body: 'echo cut', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null },
+    requestedScope: 'personal', submittedBy: 'b-release', submittedVia: 'agent in release', projectId: 'crumb', workspaceId: 'release', conversationId: null, submittedAt: stamp, forwardedTo: [], decidedBy: 'theo', decidedAt: stamp, note: null };
+  const script = (id: string, name: string, scopeId: string) => ({ id, name, description: name, scope: 'personal', scopeId, createdBy: scopeId, createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions: [version] });
+  rpc.scriptsList.mockResolvedValue(ok([script('s-bot', 'cut-release', 'b-release'), script('s-robin', 'tail-logs', 'robin')]));
+  await render('my-scripts', 'b-release');
+  expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Approved scripts');
+  expect([...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))]).toEqual(['s-bot']);
+  expect(document.body.textContent).toContain('Release bot’s approved scripts');
 });
 
 it('tells someone who manages no bot why its pages don’t open', async () => {

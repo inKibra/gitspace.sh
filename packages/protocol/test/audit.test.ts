@@ -106,6 +106,10 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Revoked script seed-staging-db: Replaced · confirmed with Theo Park’s passkey' }],
     ['one script version revoked', { actor: 'theo', action: 'script.revoke', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', revoked: ['1'], n: '1' } },
       { actor: 'Theo Park', text: 'Revoked script seed-staging-db v1' }],
+    ['a script run with typed inputs', { actor: 'maya', action: 'script.run', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', runId: 'r-1', machine: 'studio', inputs: ['TARGET=staging'], exit: '0' } },
+      { actor: 'Maya Chen', text: 'Ran script seed-staging-db v2 on studio with TARGET=staging · exit 0 in Crumb' }],
+    ['a script run the machine refused', { actor: 'maya', action: 'script.run', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', runId: 'r-2', machine: 'studio', inputs: [], failed: 'The body changed' } },
+      { actor: 'Maya Chen', text: 'Ran script seed-staging-db v2 on studio · failed: The body changed' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);

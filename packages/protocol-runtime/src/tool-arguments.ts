@@ -345,8 +345,9 @@ export const RuntimeEnvironmentArgumentsSchema = z.discriminatedUnion('method', 
   }),
 ]);
 /** `script` (TEAMS-DESIGN §14, Q-V10): an agent submits a script for a person's approval, as the person its turn acts
- * as, and reads the approved scripts it may use. The account checks a submission against the script model
- * (`@gitspace/protocol` `approved-scripts.ts`) and refuses it with that model's sentence; this schema only shapes it. */
+ * as, reads the approved scripts it may use and runs one by name. The account checks a submission against the script
+ * model (`@gitspace/protocol` `approved-scripts.ts`) and refuses it with that model's sentence, and resolves and checks a
+ * run before sending it to a machine; this schema only shapes them. */
 export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
   z.object({
     method: z.literal('submit').describe('Submit a script for approval. A pending version of the same name and scope is replaced; otherwise it is the next version.'),
@@ -362,8 +363,31 @@ export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
   }).strict(),
   z.object({ method: z.literal('list').describe('The scripts this workspace may use: the person\'s own, the project\'s and the team\'s, with each version\'s state.') }).strict(),
   z.object({ method: z.literal('get').describe('Each script of this name you may use, with every version\'s body, declarations, state and decision note.'), name: z.string().min(1).describe('The script\'s name.') }).strict(),
+  RuntimeDispatchSelectionSchema.extend({
+    method: z.literal('run').describe('Run an approved script by name on a machine and wait for its exit code and output.'),
+    name: z.string().min(1).describe('The script\'s name; yours wins over the project\'s, which wins over the team\'s.'),
+    inputs: z.record(z.string(), z.string()).default({}).describe('A value for each declared input, by name, of its declared type.'),
+    version: z.number().int().positive().optional().describe('An older version still approved; the newest approved one when omitted.'),
+    scope: z.enum(['personal', 'project', 'team']).optional().describe('Run the one in this scope when several share the name.'),
+    cwd: path.optional().describe('Working directory: a repository path, or an absolute path under /tmp on the machine; the session\'s working directory when omitted.'),
+  }).strict(),
 ]);
 export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema>;
+/** A `script` dispatch to a machine (`APPROVED_SCRIPTS_FEATURE`): the run's id and the approved version's name, number,
+ * content hash and body, which the machine hashes again before running, and its typed input values; `on` names the
+ * machine it was sent to. Secrets are never in it: the machine pulls them by the dispatch's attempt
+ * (`runtime.script.secrets`). */
+export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
+  runId: z.string().min(1).max(64),
+  scriptId: z.string().min(1).max(64),
+  name: z.string().min(1).max(64),
+  n: z.number().int().positive(),
+  contentHash: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+  body: z.string().min(1),
+  inputs: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/u), z.string()),
+  cwd: path.optional(),
+}).strict();
+export type RuntimeScriptDispatchArguments = z.infer<typeof RuntimeScriptDispatchArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git
  * credentials and publishes it to the project's cloud repository, for origins the cloud cannot read. `repo` names the
  * base workspace's repository whose origin and project repository are meant; absent, the first. */

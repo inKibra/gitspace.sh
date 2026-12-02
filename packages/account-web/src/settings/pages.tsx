@@ -3,7 +3,7 @@
 // manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own pages in place of yours
 // (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageTextSquare01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageTextSquare01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -15,6 +15,7 @@ import {
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AuditLogPage } from './audit.js';
+import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
@@ -64,12 +65,14 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
   'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: () => <MyInferenceSettings />, Actions: NoActions },
   'my-secrets': { group: 'you', icon: glyph(Lock01), description: 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.', Page: MySecretsSettings, Actions: NoActions },
+  'my-scripts': { group: 'you', icon: glyph(Code02), description: 'Scripts approved “For me”, and the team and project scripts your agents may also run. Revoke or edit your own here.', Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   audit: { group: 'account', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
   inference: { group: 'account', icon: glyph(Stars01), surface: 'inference' },
   plugins: { group: 'account', icon: glyph(PuzzlePiece01), surface: 'plugins' },
   skills: { group: 'account', icon: glyph(BookOpen01), surface: 'skills' },
   secrets: { group: 'account', icon: glyph(Lock01), surface: 'secrets' },
+  'approved-scripts': { group: 'account', icon: glyph(Code02), description: 'Scripts approved for agents: the team’s, and the project and personal ones you can see, each with its versions and who approved them.', Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
   machines: { group: 'account', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: SaveChanges },
   'machine-profiles': { group: 'account', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
   runtime: { group: 'account', icon: glyph(Settings02), description: 'Shared runtime configuration for every inference profile. Models, agents and providers are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },

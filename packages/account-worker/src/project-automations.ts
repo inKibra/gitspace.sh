@@ -1272,6 +1272,15 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
+  /** Who enabled the automation whose run `runId` is running in `workspaceId` (Q-V16: an automation runs approved scripts
+   * with secrets as that person); null when nobody did, or no such run is running there. */
+  runEnabledBy(input: { projectId: string; runId: string; workspaceId: string }): string | null {
+    this.ensureProject(input.projectId);
+    const run = this.run(input.runId);
+    if (!run || run.workspace_id !== input.workspaceId || run.state !== 'running') return null;
+    return this.rows<{ enabled_by: string | null }>('SELECT enabled_by FROM automations WHERE id=?', run.automation_id)[0]?.enabled_by ?? null;
+  }
+
   /** The workspace's word on a run's turn. Idempotent: a report the workspace sends again changes nothing. */
   async runTurnChanged(raw: AutomationTurnReport): Promise<void> {
     const report = AutomationTurnReportSchema.parse(raw);

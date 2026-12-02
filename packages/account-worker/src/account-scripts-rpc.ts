@@ -5,7 +5,7 @@
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import type { ApprovedScriptView, ScriptScopeKind } from '@gitspace/protocol/approved-scripts';
+import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptScopeKind } from '@gitspace/protocol/approved-scripts';
 import type { AuditDetail, DirectAuditAction } from '@gitspace/protocol/audit';
 import {
   approveScriptContract, declineScriptContract, editScriptContract, forwardScriptContract, getApprovedScriptContract, listApprovedScriptsContract,
@@ -95,9 +95,34 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     try { return ok(await library.scriptList(await visibility(await vault.teamPeople()))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list approved scripts', message: message(error) })); }
   });
+  /** A script the caller sees, with its last `SCRIPT_USAGE_MAX` runs in projects they see: who ran each and where, by
+   * name. A project's own space is named by the project. */
   const get = server.implement(getApprovedScriptContract).handler(async ({ input, errors }) => {
-    try { return ok(await visibleScript(input.scriptId, await vault.teamPeople())); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'get approved script', message: message(error) })); }
+    try {
+      const people = await vault.teamPeople();
+      const visible = await visibility(people);
+      const script = await visibleScript(input.scriptId, people);
+      const runs = await library.scriptRuns(script.id, SCRIPT_USAGE_MAX, visible.projects);
+      const names = namesOf(people);
+      const places = new Map<string, Promise<string | null>>();
+      const placeName = (projectId: string, workspaceId: string): Promise<string | null> => {
+        const key = `${projectId}:${workspaceId}`;
+        const known = places.get(key);
+        if (known !== undefined) return known;
+        const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
+        const found = workspaceId === projectId ? authority.getProject().then((project) => project?.name ?? null) : authority.getWorkspace(workspaceId).then((workspace) => workspace?.name ?? null);
+        places.set(key, found);
+        return found;
+      };
+      return ok({
+        ...script,
+        runs: await Promise.all(runs.map(async (run) => ({
+          runId: run.runId, n: run.n, by: { principalId: run.principalId, name: names[run.principalId] ?? run.principalId }, projectId: run.projectId,
+          workspace: { id: run.workspaceId, name: await placeName(run.projectId, run.workspaceId) ?? run.workspaceId },
+          state: run.state, exitCode: run.exitCode, startedAt: run.startedAt, endedAt: run.endedAt,
+        }))),
+      });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'get approved script', message: message(error) })); }
   });
   /** The card's view of a version the caller may see: their refusals for each scope and secret (`scriptReview`), the
    * names it shows, and the newest earlier approved version to diff against. */

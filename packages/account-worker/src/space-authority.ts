@@ -21,7 +21,7 @@ import { lifecycleRetired, projectMachineProfiles, recordRunReadiness } from './
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
-import { questionState, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -1345,6 +1345,21 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       throw new Error('This command was not sent with cleared shells');
     }
     return { principalId: dispatch.principal.principalId, shells: dispatch.shells };
+  }
+
+  /** The approved script run a machine's `script` dispatch was sent as (`runtime.script.secrets`): its run id and the
+   * person it runs as (`principal`; null when no person's), from a dispatch this workspace keeps for that machine's
+   * attachment at its generation. */
+  async runtimeAttemptScript(raw: unknown): Promise<{ runId: string; principalId: string | null }> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
+    // Opening the runtime opens the kept dispatches.
+    await this.getRuntime(input);
+    const dispatch = savedToolDispatch(this.ctx.storage, input.attemptId);
+    const args = dispatch?.tool === 'script' ? RuntimeScriptDispatchArgumentsSchema.safeParse(dispatch.args) : null;
+    if (!dispatch || !args?.success || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
+      throw new Error('This command was not sent as an approved script run');
+    }
+    return { runId: args.data.runId, principalId: dispatch.principal?.principalId ?? null };
   }
 
   /** A call this workspace sent the machine hosting an MCP server (`runtime.mcp.call`), claimed once, with the

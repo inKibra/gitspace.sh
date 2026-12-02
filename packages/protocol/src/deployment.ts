@@ -314,9 +314,14 @@ export const PROJECT_ENVIRONMENT_FEATURE = 'project-environment';
  * from its own store (`~/.gitspace/mcp/<connectionId>.env`, set with `gitspace machine mcp env set`). The account saves
  * such a draft only for a machine that reports it, and the Add-server wizard offers "On this machine" only there. */
 export const MCP_MACHINE_ENV_FEATURE = 'mcp-machine-env';
+/** The feature of a machine that runs an approved script by name (TEAMS-DESIGN §14, `script` dispatches): it hashes
+ * the body again and refuses one that differs from the approved version's, pulls the run's secrets by the dispatch's
+ * attempt (`runtime.script.secrets`) into that one process, and redacts them from its output. The cloud runs approved
+ * scripts only on a machine that reports it. */
+export const APPROVED_SCRIPTS_FEATURE = 'approved-scripts';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

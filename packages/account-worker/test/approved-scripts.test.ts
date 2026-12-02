@@ -128,6 +128,31 @@ it('lets a bot’s sponsor approve “For <bot>” into the bot’s own library 
   expect(await scriptOf(submitted.scriptId)).toMatchObject({ scope: 'personal', scopeId: bot.principalId });
 });
 
+it('lists a personal script to its owner and their bot’s to its sponsor, never to another Member of the same project', async () => {
+  const [holder, colleague, sponsor] = await Promise.all([caller(), caller(), caller('admin')]);
+  const place = await project([[holder, 'lead'], [colleague, 'lead']]);
+  await index().claimHandle({ workspaceId: place.workspaceId, principalId: holder.principalId, via: 'claim' });
+  const mine = await submit(place, { scope: 'personal', submittedBy: holder.principalId });
+  await approve(holder, await approval(mine.scriptId, 1, 'personal', place.projectId));
+  const handle = `v${crypto.randomUUID().slice(0, 8)}-bot`;
+  const input = { name: 'Release bot', handle, description: 'Cuts releases', sponsorId: sponsor.principalId, projects: [] };
+  const stepUp = procedureStepUp('bots.create', input);
+  if (!stepUp) throw new Error('bots.create takes a step-up');
+  const bot = z.object({ principalId: z.string() }).parse(await value(sponsor, 'bots.create', input, await recoveryProof(sponsor, stepUp.action)));
+  const other = await project();
+  await index().putProjectMember({ projectId: other.projectId, principalId: bot.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await index().claimHandle({ workspaceId: other.workspaceId, principalId: bot.principalId, via: 'claim' });
+  const bots = await submit(other, { scope: 'personal', submittedBy: bot.principalId });
+  await approve(sponsor, await approval(bots.scriptId, 1, 'personal', other.projectId));
+
+  const seen = async (from: Caller) => z.array(z.object({ id: z.string() })).parse(await value(from, 'scripts.list', {})).map((script) => script.id);
+  expect(await seen(holder)).toContain(mine.scriptId);
+  expect(await seen(colleague)).not.toContain(mine.scriptId);
+  expect(await call(colleague, 'scripts.get', { scriptId: mine.scriptId })).toContain('No approved script you can see has that id');
+  expect(await seen(sponsor)).toContain(bots.scriptId);
+  expect(await seen(colleague)).not.toContain(bots.scriptId);
+});
+
 it('refuses a decider a needed secret’s rule refuses, naming the secret; they forward it to someone who can, and never to someone who can’t', async () => {
   const [designer, lead, engineer, admin] = await Promise.all([caller(), caller(), caller(), caller('admin')]);
   const place = await project([[designer, 'designer'], [lead, 'lead'], [engineer, 'engineer']]);
@@ -303,4 +328,18 @@ it('starts on a secrets object that holds only the tables from before the librar
   });
   expect(listed).toEqual({ secrets: ['API_TOKEN'], scripts: [] });
   expect((await submit(place, { scope: 'team' })).state).toBe('pending');
+});
+
+it('starts on a secrets object that holds the library from before runs were recorded, keeps its scripts and reads no runs', async () => {
+  const place = await project();
+  const { scriptId } = await submit(place, { scope: 'team' });
+  const stub = secrets();
+  const after = await runInDurableObject(stub, async (_instance, state) => {
+    // The object as the release before runs left it: the library, no runs table.
+    state.storage.sql.exec('DROP TABLE approved_script_runs;');
+    const restarted = new ProjectSecretsDO(state, env);
+    await state.blockConcurrencyWhile(async () => {});
+    return { kept: restarted.script(scriptId)?.id ?? null, runs: restarted.scriptRuns(scriptId, 10, null) };
+  });
+  expect(after).toEqual({ kept: scriptId, runs: [] });
 });

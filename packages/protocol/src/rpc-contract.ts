@@ -26,7 +26,7 @@ import { DRIVE_FILE_MAX_BYTES } from './artifact-storage.js';
 import { AUDIT_GROUPS } from './audit.js';
 import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
 import {
-  ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
+  ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
   RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
 } from './approved-scripts.js';
 import {
@@ -1135,8 +1135,9 @@ const ApprovedScriptCodec = runtimeWire(ApprovedScriptViewSchema, 'gitspace/appr
  * Admins), their own and the bots' they manage. */
 export const listApprovedScriptsContract = gitspaceRpc.procedure().input(wire.object({}))
   .output(runtimeWire(z.array(ApprovedScriptViewSchema), 'gitspace/approved-scripts/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** A script the caller may see, with its usage history (`ApprovedScriptDetailSchema`). */
 export const getApprovedScriptContract = gitspaceRpc.procedure().input(wire.object({ scriptId: wire.string }))
-  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+  .output(runtimeWire(ApprovedScriptDetailSchema, 'gitspace/approved-script-detail/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 /** Who could approve a version for a scope: their role decides it and they may use every secret it needs. */
 export const scriptApproversContract = gitspaceRpc.procedure().input(runtimeWire(ScriptApproversInputSchema, 'gitspace/script-approvers-input/v1'))
   .output(runtimeWire(z.array(ScriptApproverSchema), 'gitspace/script-approvers/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();

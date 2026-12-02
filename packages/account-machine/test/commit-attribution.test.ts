@@ -92,6 +92,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
@@ -132,6 +133,7 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get shells() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); },
     commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
     // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named);
     // for `uncovered`, the account answered no token.

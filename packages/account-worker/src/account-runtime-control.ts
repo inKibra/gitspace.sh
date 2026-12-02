@@ -15,7 +15,7 @@ import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './acco
 import { originAccess } from './origin-access.js';
 import { updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease } from './release-worker.js';
-import { deliverShellSecrets } from './secret-delivery.js';
+import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -213,6 +213,19 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     if (!attachment || attachment.state === 'detached') throw new Error('Cleared shells reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input));
     return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
+  }
+  if (operation === 'runtime.script.secrets') {
+    // An approved script run's secrets (TEAMS-DESIGN §14): only for a `script` dispatch this workspace sent this
+    // machine's current checkout, while its version is approved and visible to its person, each secret allowed by its
+    // rule for that person in this project.
+    const input = RuntimeDispatchSecretsInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new Error('Script run target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input));
+    return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId });
   }
   if (operation === 'runtime.mcp.call') {
     // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims

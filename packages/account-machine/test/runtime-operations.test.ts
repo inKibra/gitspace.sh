@@ -31,6 +31,7 @@ test('a cache accepts the human run the account authorized, including interactiv
     environments: { async acceptRun(spaceId, request, _local, principalId) { accepted.push({ spaceId, request, principalId }); return run; } },
     get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({
     projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine',
@@ -74,6 +75,7 @@ test('import_ref publishes the origin ref the base checkout fetched, leaving its
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, repository: input.binding.repository }); } },
       originEnvironment: async () => ({}), get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'project', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -124,6 +126,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     const operations = machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote, originEnvironment: async () => { originReads++; return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -193,6 +196,7 @@ test('publish_commit runs git in the first repository\'s root, not the workspace
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push(input.repositoryPath); } },
       get originEnvironment() { return unexpected(); }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, ownershipGeneration: 1, role: 'cache',
@@ -231,6 +235,7 @@ test('import_ref and publish_commit with `repo` act on that repository of a two-
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
       gitRemote: { async publishRef(input) { published.push({ ref: input.ref, commit: input.commit, binding: input.binding, repositoryPath: input.repositoryPath }); } },
       originEnvironment: async (_checkout, target) => { reached.push(target.repo.repoId); return {}; }, get commitHooks() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+      get scriptSecrets() { return unexpected(); },
     });
     const attachment = RuntimeAttachmentSchema.parse({
       projectId: 'project', workspaceId: 'project', attachmentId: 'cache', machineId: 'machine', generation: 1,
@@ -277,6 +282,7 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
     // The account's answer for the attempt's shells.
     async shells(attachment, attemptId) { asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return { SHELL_TOKEN: secret }; },
+    get scriptSecrets() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
@@ -333,6 +339,7 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
       commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
       github: { async attempt() { return { helper: '!f() { echo username=x-access-token; echo password=unused; }; f', token }; } },
       async shells() { return { SHELL_TOKEN: shellValue }; },
+      get scriptSecrets() { return unexpected(); },
     }),
   });
   const body = JSON.stringify({

@@ -20,7 +20,7 @@ import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
 import { isSubagentToolCallAllowed, runtimeOperationIsReadOnly, workspaceActivity, workspaceBoard, RuntimeBashCommandArgumentsSchema, RuntimeSyncArgumentsSchema, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema } from '@gitspace/protocol-runtime';
 import { RuntimeAutomationsArgumentsSchema, RuntimeWorkspaceArgumentsSchema } from '@gitspace/protocol/inspector-contract';
-import { automationValue } from './project-automations.js';
+import { AUTOMATION_REQUEST_PREFIX, automationValue } from './project-automations.js';
 import { confirmMachinePresence } from './machine-notices.js';
 import { readInspectorContext, InspectorCloudArtifacts } from './account-inspector-data.js';
 import { workspaceDrive } from './workspace-drive.js';
@@ -51,13 +51,13 @@ import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention } from './account-scripts-rpc.js';
-import { scopeOfView, scopePhrase } from '@gitspace/protocol/approved-scripts';
-import { RuntimeScriptArgumentsSchema } from '@gitspace/protocol-runtime/tool-arguments';
+import { scopeOfView, scopePhrase, type ScriptResolution } from '@gitspace/protocol/approved-scripts';
+import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
@@ -468,15 +468,17 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     await selections.cache(args);
   }
   const selecting = new Map<string, { fingerprint: string; promise: Promise<RuntimeToolResult> }>();
-  async function executeMachine(input: Invocation, deadlineAt?: string): Promise<RuntimeToolResult> {
+  /** Runs `input` on a machine. `runPerson`: whose secrets an approved script run uses, sent as the dispatch's
+   * `principal`. */
+  async function executeMachine(input: Invocation, deadlineAt?: string, runPerson: string | null = null): Promise<RuntimeToolResult> {
     const fingerprint = canonicalJson({ requestId: input.requestId, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, args: input.args, replay: input.replay });
     const prior = selecting.get(input.attemptId);
     if (prior) return prior.fingerprint === fingerprint ? prior.promise : failed(input, new Error('Concurrent attempt identity changed'));
-    const promise = executeMachineOnce(input, deadlineAt);
+    const promise = executeMachineOnce(input, deadlineAt, runPerson);
     selecting.set(input.attemptId, { fingerprint, promise });
     try { return await promise; } finally { selecting.delete(input.attemptId); }
   }
-  async function executeMachineOnce(input: Invocation, deadlineAt?: string): Promise<RuntimeToolResult> {
+  async function executeMachineOnce(input: Invocation, deadlineAt: string | undefined, runPerson: string | null): Promise<RuntimeToolResult> {
     const conversation = await options.runtime().browserConversation(input.conversationId);
     if (!conversation.root && !isSubagentToolCallAllowed(input.tool, input.args, conversation.tools ?? [])) return failed(input, new Error(`This subagent cannot use ${input.tool} this way`));
     let dispatch = savedDispatch(input.attemptId);
@@ -519,8 +521,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const open = person !== undefined && selected.capabilities.includes(SECRET_SHELL_FEATURE)
           ? await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).liveShells(identity.workspaceId, person)) : [];
         const shells = open.length > 0 ? { shells: open } : {};
-        // A lifecycle run's scripts use secrets as the person who asked for it; a machine reads it from `principal`.
-        const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : null;
+        // A lifecycle run's scripts use secrets as the person who asked for it, an approved script run's as its person; a
+        // machine reads it from `principal`.
+        const requester = tool === 'lifecycle' ? await lifecycleRequester(ctx.storage, input.requestId, input.conversationId) : tool === 'script' ? runPerson : null;
         dispatch = RuntimeToolDispatchSchema.parse({ version: 1, ...identity, conversationId: input.conversationId, conversationKind: conversation.root ? 'main' : 'subagent', taskId: input.taskId, machineId: selected.machineId, attachmentId: selected.attachmentId, generation: selected.generation, requestId: input.requestId, attemptId: input.attemptId, snapshot, ...credits, ...github, ...shells, ...(requester === null ? {} : { principal: { principalId: requester, git: null } }), tool, args: input.args, deadlineAt: deadline, replay: input.replay });
         const state = await runtime.cloudFiles.state();
         keepDispatch(dispatch, { stateVersion: state.version, repositories: state.repositories });
@@ -907,10 +910,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * workspaces in the project, through `ProjectSecretsDO.submitScript` (which refuses an invalid declaration with the
    * script model's sentence); the version's Needs-you row is raised for whoever could approve it, and the call answers
    * at once with who can. list and get read the scripts this workspace may use: the person's own while they hold it,
-   * the project's and the team's.
+   * the project's and the team's. run is `scriptRun`'s.
    */
-  async function scriptTool(input: Invocation): Promise<unknown> {
-    const args = RuntimeScriptArgumentsSchema.parse(input.args);
+  async function scriptTool(input: Invocation, args: Exclude<RuntimeScriptArguments, { method: 'run' }>): Promise<unknown> {
     const actor = await actingFor(ctx.storage, input.conversationId);
     const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
     if (args.method !== 'submit') {
@@ -953,6 +955,71 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const candidates = await Promise.all(people.filter(person => person.kind === 'person' && person.status === 'active').map(person => scriptDeciderIn(env, env.ACCOUNT_ID, people, person.principalId, place)));
     const approvers = await acrossRelease(() => library.scriptApprovers({ scriptId: script.id, n: submitted.n, scope: args.scope, projectName, candidates, people: names }));
     return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId) };
+  }
+  /** Whose secrets a turn no person started runs approved scripts with: the enabler of the automation whose watched turn
+   * is running here (Q-V16); null when none is, or nobody enabled it. */
+  async function automationEnabler(): Promise<string | null> {
+    const watched = ctx.storage.sql.exec<{ request_id: string }>('SELECT request_id FROM workspace_automation_turns WHERE started=1').toArray();
+    for (const { request_id: requestId } of watched) {
+      if (!requestId.startsWith(AUTOMATION_REQUEST_PREFIX) || (await options.runtime().turn(requestId))?.state !== 'running') continue;
+      const runId = requestId.slice(AUTOMATION_REQUEST_PREFIX.length);
+      return acrossRelease(() => accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).runEnabledBy({ projectId: identity.projectId, runId, workspaceId: identity.workspaceId }));
+    }
+    return null;
+  }
+  /**
+   * `script run` (approvals map §4f): resolves `name` for this run (the acting person's own while they hold the
+   * workspace, then the project's, then the team's; the newest approved version unless one is named), on a machine that
+   * runs approved scripts (`APPROVED_SCRIPTS_FEATURE`) and is ready for the version's profile. `ProjectSecretsDO`
+   * checks its inputs and records the run, which is sent with the approved body and content hash; the machine pulls its
+   * secrets by the attempt (`runtime.script.secrets`) as the run's person: the turn's, or for an automation's turn the
+   * person who enabled it (Q-V16). The run ends with the machine's exit code, and `script.run` is audited.
+   */
+  async function scriptRun(input: Invocation, args: Extract<RuntimeScriptArguments, { method: 'run' }>): Promise<RuntimeToolResult> {
+    const actor = await actingFor(ctx.storage, input.conversationId);
+    const person = actor.system ? await automationEnabler() : actor.principalId;
+    const own = !actor.system && (await workspaceHolders(env, identity.workspaceId)).includes(actor.principalId) ? actor.principalId : null;
+    const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+    const resolved = await acrossRelease(async (): Promise<ScriptResolution> => library.resolveScript({ projectId: identity.projectId, personalPrincipalId: own }, {
+      name: args.name, ...(args.scope === undefined ? {} : { scope: args.scope }), ...(args.version === undefined ? {} : { version: args.version }),
+    }));
+    if (!resolved.ok) throw new Error(resolved.reason);
+    const [script, workspace] = await Promise.all([acrossRelease(() => library.script(resolved.script.id)), acrossRelease(() => authority().getWorkspace(identity.workspaceId))]);
+    const profile = script?.versions.find(version => version.n === resolved.version.n)?.manifest.profile ?? null;
+    // With no machine named, a ready one that runs approved scripts (and is ready for the version's profile) first.
+    const selection = args.on === undefined ? {} : { on: args.on };
+    const preferred = args.on === undefined ? await selections.find({ on: { needs: [APPROVED_SCRIPTS_FEATURE], ...(profile === null ? {} : { profile }) } }) : null;
+    if (preferred === null) await requireMachine(input, selection);
+    const selected = preferred ?? await selections.cache(selection);
+    const fleet = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+    const label = (await fleet.listMachines()).find(machine => machine.id === selected.machineId)?.label ?? selected.machineId;
+    if (!selected.capabilities.includes(APPROVED_SCRIPTS_FEATURE)) throw new Error(`${label} needs a machine release to run approved scripts: update GitSpace on it, then run ${args.name} again`);
+    if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
+      throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
+    }
+    const started = await acrossRelease(() => library.startScriptRun({
+      scriptId: resolved.script.id, n: resolved.version.n, inputs: args.inputs, attemptId: input.attemptId, projectId: identity.projectId,
+      workspaceId: identity.workspaceId, principalId: person, machineId: selected.machineId,
+    }));
+    const { run } = started;
+    const result = await executeMachine({
+      ...input, tool: 'script', replay: 'unsafe',
+      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }) }),
+    }, undefined, person);
+    const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
+    const exit = result.status === 'completed' ? /^Exit code: (-?\d+)$/mu.exec(text)?.[1] ?? null : null;
+    const ended = await acrossRelease(() => library.endScriptRun(run.runId, exit === null ? null : Number(exit)));
+    if (ended !== null) {
+      await appendAuditBestEffort(env, {
+        actor: person ?? SYSTEM_ACTOR, action: 'script.run', subject: null, projectId: identity.projectId, workspaceId: identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId,
+        via: actor.via ?? `${actor.system ? 'automation' : 'agent'} in ${workspace?.name ?? identity.workspaceId}`, viaDevice: actor.deviceId,
+        detail: {
+          script: started.name, scriptId: run.scriptId, n: String(run.n), runId: run.runId, machine: label, inputs: Object.entries(run.inputs).map(([name, value]) => `${name}=${value}`),
+          ...(exit !== null ? { exit } : { failed: result.status === 'failed' ? result.error.message : text }),
+        },
+      });
+    }
+    return result;
   }
   /** The live ghosts each conversation of this workspace started, by ghost id, with when each fades (`ghost_ask`). Memory
    * only: a reset forgets them, and a follow-up then still reaches its ghost's object, which knows who started it. */
@@ -1080,7 +1147,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'chatter_read') return await chatterRead(input);
       if (input.tool === 'chatter_topic') return await chatterTopic(input);
       if (input.tool === 'ghost_ask') return await ghostAsk(input);
-      if (input.tool === 'script') return completed(input, await scriptTool(input));
+      if (input.tool === 'script') {
+        const args = RuntimeScriptArgumentsSchema.parse(input.args);
+        return args.method === 'run' ? await scriptRun(input, args) : completed(input, await scriptTool(input, args));
+      }
       if (runtimeSpaceToolNames.includes(input.tool)) return completed(input, await invokeRuntimeSpaceTool(env, identity, input));
       if (input.tool === 'space_workspace') {
         const args = RuntimeWorkspaceArgumentsSchema.parse(input.args);

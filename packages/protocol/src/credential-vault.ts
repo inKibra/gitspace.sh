@@ -118,6 +118,10 @@ export const controlOperationSchema = z.enum([
   /** The values of a dispatch's cleared shells (`shells`), by its attempt: answered only for a dispatch the workspace
    *  sent this machine's attachment, while each shell is open and its person holds the workspace. `credential.access`. */
   'runtime.dispatch.secrets',
+  /** The values of an approved script run's secrets, by the attempt its `script` dispatch was sent as: answered only for
+   *  a dispatch the workspace sent this machine's attachment, while the version is approved and the run's person may use
+   *  each secret. `credential.access`. */
+  'runtime.script.secrets',
   /** A call to an MCP server pinned to this machine, by its id (`RuntimeMcpHostCallInputSchema`): answered once, only
    *  to the machine the workspace sent it to. `space.control`. */
   'runtime.mcp.call',

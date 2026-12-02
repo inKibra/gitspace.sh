@@ -13,6 +13,7 @@ import {
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
+import { ProjectScriptsSection } from '../settings/approved-scripts.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
 import { environmentRevisionFromUrl } from '../routes.js';
@@ -233,6 +234,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
           </Row>)}</Rows>
         </Section> : null}
       </>}
+      <ProjectScriptsSection projectId={projectId} projectName={projectName} />
       <Section title="Workspace setup" description={`What ${projectName}’s base space runs and opens today: machines, services, scripts and browser sites.`}>{setup}</Section>
     </div>
     {view && dialog?.kind === 'edit' && access !== 'read' ? <EditDialog projectId={projectId} projectName={projectName} current={current} propose={access === 'propose'} onSaved={setView} onClose={closed} /> : null}

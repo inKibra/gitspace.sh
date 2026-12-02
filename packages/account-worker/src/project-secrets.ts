@@ -1,10 +1,11 @@
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
-  approverSecretRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES, scriptVersionHash,
-  SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
-  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptScope, type ScriptScopeKind,
-  type ScriptSecretView,
+  approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
+  scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
+  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView, type ScriptScope,
+  type ScriptScopeKind, type ScriptSecretView,
 } from '@gitspace/protocol/approved-scripts';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
@@ -821,6 +822,59 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** The script and version `name` resolves to for a run in `context` (`ScriptLibrary.resolve`). */
   resolveScript(context: ScriptRunContext, request: { name: string; scope?: ScriptScopeKind; version?: number }): ScriptResolution {
     return this.scripts.resolve(context, request);
+  }
+
+  /** Records a run of the version `resolveScript` picked, sent as `attemptId` to `machineId` (`ScriptLibrary.startRun`),
+   * once it is still approved and its script not revoked, it asks no person anything while it runs (prompts are not
+   * relayed yet), `inputs` fit what it declares (`inputRefusal`), and a version that uses secrets has a person to use
+   * them as (`principalId`; null for a turn no person started and no automation enabler, Q-V16). Answers the run with
+   * the body to send. */
+  startScriptRun(input: {
+    scriptId: string; n: number; inputs: Readonly<Record<string, string>>; attemptId: string; projectId: string; workspaceId: string;
+    principalId: string | null; machineId: string;
+  }): { run: ScriptRunView; name: string; body: string } {
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    if (script.revokedAt !== null) throw new Error(`${script.name} was revoked`);
+    if (version === undefined || version.state !== 'approved') throw new Error(`${script.name} v${input.n} isn’t approved`);
+    if (version.manifest.prompts.length > 0) throw new Error(`${script.name} v${version.n} asks a person while it runs, which GitSpace can’t relay to a run yet`);
+    const refused = inputRefusal(version.manifest.inputs, input.inputs);
+    if (refused !== null) throw new Error(`${script.name} v${version.n} did not run: ${refused}`);
+    if (input.principalId === null && version.manifest.secrets.length > 0) {
+      throw new Error(`${script.name} uses ${version.manifest.secrets.join(', ')}, and no person started this turn: a script with secrets runs only as a person (an automation’s, the one who enabled it)`);
+    }
+    const run = this.scripts.startRun({
+      scriptId: script.id, n: version.n, contentHash: version.contentHash, projectId: validateProjectId(input.projectId), workspaceId: input.workspaceId,
+      attemptId: input.attemptId, principalId: input.principalId ?? SYSTEM_ACTOR, machineId: input.machineId, inputs: input.inputs,
+    });
+    return { run, name: script.name, body: version.body };
+  }
+
+  /** Ends run `runId` with its machine's exit code, or as failed (`ScriptLibrary.endRun`). */
+  endScriptRun(runId: string, exitCode: number | null): ScriptRunView | null {
+    return this.scripts.endRun(runId, exitCode);
+  }
+
+  /** A script's runs in `projects` (every project's when null), newest first, at most `limit`: its usage history. */
+  scriptRuns(scriptId: string, limit: number, projects: readonly string[] | null): ScriptRunView[] {
+    return this.scripts.runs(scriptId, limit, projects);
+  }
+
+  /** The values of run `runId`'s secrets for its machine's pull, by the attempt it was sent as (approvals map §4f.3):
+   * the run's version must still be approved and its script visible to the run's person (`ScriptLibrary.runVersion`),
+   * then each secret its manifest names is delivered to `user` through the `script` channel (`materialize`, each
+   * checked against its rule as it reads now in the run's own project, Q-V11; a workspace id equal to the project's is
+   * its project space). `user`: null for a run no person's; such a run's version uses no secret. */
+  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
+    const version = this.scripts.runVersion({
+      runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId,
+      principalId: input.user?.actor.principalId ?? null, holding: input.user?.actor.holding ?? false,
+    });
+    if (version.secrets.length === 0) return { name: version.name, n: version.n, delivered: [] };
+    if (input.user === null) throw new Error(`${version.name} uses secrets, and its run is no person’s`);
+    const place = input.workspaceId === input.projectId ? null : input.workspaceId;
+    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, channel: 'script' });
+    return { name: version.name, n: version.n, delivered };
   }
 
   /** The scripts holding a version submitted from conversation `conversationId` (`ScriptLibrary.submittedFrom`). */

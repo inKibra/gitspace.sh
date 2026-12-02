@@ -487,4 +487,51 @@ describe('account lifecycle authorization', () => {
       { actor: a.userId, viaDevice: 'machine', place: workspaceId, detail: { name: 'TOKEN', scope: 'project', channel: 'shell', shell: 'attempt-shell' } },
     ]);
   });
+
+  it('answers an approved script run\'s secrets only for a script dispatch the workspace sent this checkout at its generation, to a machine that may read credentials', async () => {
+    const a = await account();
+    const projectId = `script-${crypto.randomUUID()}`, workspaceId = `${projectId}-ws`;
+    const authority = env.PROJECT_AUTHORITY.getByName(`${a.userId}:${projectId}`);
+    const created = await authority.bootstrap({ id: projectId, name: 'Crumb', baseBranch: 'main', repositoryReference: null, createdBy: 'machine' });
+    await env.USER_PROJECTS.getByName(a.userId).put(created);
+    await authority.setProjectLifecycle(created.revision, 'active');
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const space = env.SPACE_AUTHORITY.getByName(`${a.userId}:${workspaceId}`);
+    await space.runtimeSnapshot({ projectId, workspaceId });
+    const services: AttachmentServices = { seal: async () => 'sealed', open: async () => { throw new Error('Not recovered here'); }, dispatch: async () => { throw new Error('Nothing is dispatched here'); } };
+    await runInDurableObject(space, async (_instance, state) => {
+      await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: ['approved-scripts'] }), true);
+    });
+    const [attachment] = await space.runtimeAttachmentRecords({ projectId, workspaceId });
+    if (!attachment) throw new Error('The fixture attached no checkout');
+    const run = { runId: 'run-unknown', scriptId: 'script-1', name: 'seed-staging-db', n: 1, contentHash: `sha256:${'0'.repeat(64)}`, body: 'echo seeded', inputs: {} };
+    /** A dispatch the workspace keeps, as its dispatch builder sends it to this machine's checkout. */
+    const keep = (attemptId: string, sent: Record<string, unknown>) => runInDurableObject(space, (_instance, state) => {
+      const dispatch = RuntimeToolDispatchSchema.parse({
+        version: 1, projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task',
+        requestId: attemptId, attemptId, principal: { principalId: a.userId, git: null }, tool: 'script', args: run, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe', ...sent,
+      });
+      state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), Date.parse('2099-01-02T00:00:00.000Z'));
+    });
+    await keep('attempt-script', {});
+    await keep('attempt-bash', { tool: 'bash', args: { command: 'deploy' } });
+    await keep('attempt-older', { generation: 0 });
+    const pull = async (attemptId: string, lease: Record<string, unknown> = {}) => (await SELF.fetch('https://auth.test/v1/control', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(a.signed('runtime.script.secrets', { projectId, workspaceId, machineId: 'machine', attachmentId: attachment.attachmentId, generation: 1, attemptId, ...lease })),
+    })).json();
+    // The script dispatch reaches the library, which knows no such run.
+    expect(await pull('attempt-script')).toMatchObject({ status: 'error', error: { message: 'This command was not sent as that approved script run' } });
+    // A bash command, one kept for an older generation of the checkout, and one never sent are no script run.
+    for (const attemptId of ['attempt-bash', 'attempt-older', 'attempt-unknown']) {
+      expect({ attemptId, answer: await pull(attemptId) }).toMatchObject({ attemptId, answer: { status: 'error', error: { message: 'This command was not sent as an approved script run' } } });
+    }
+    expect(await pull('attempt-script', { generation: 0 })).toMatchObject({ status: 'error', error: { message: 'Approved script runs reach only a current assigned checkout' } });
+    // A machine that may read storage but not credentials is refused before anything is read.
+    await a.vault.registerDevice(signCredentialAuthorityGrant({ ...a.grant.grant, machineId: 'storage-only', capabilities: ['storage.access', 'space.control'] }, a.root));
+    const refused = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({
+      userId: a.userId, machineId: 'storage-only', operation: 'runtime.script.secrets', payload: { projectId, workspaceId, machineId: 'storage-only', attachmentId: attachment.attachmentId, generation: 1, attemptId: 'attempt-script' }, signingPrivateKey: a.signing,
+    })) });
+    expect(refused.status).toBe(401);
+  });
 });

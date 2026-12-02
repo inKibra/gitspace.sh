@@ -3,9 +3,9 @@
 // name in one scope (the team's, a project's, a principal's own) with numbered versions; each decision re-reads the
 // version in the transaction that writes it.
 import {
-  ApprovedScriptViewSchema, ScriptForwardSchema, ScriptManifestSchema, SCRIPT_SCOPES, SCRIPT_VERSION_STATES, resolveByName, revokeRefusal,
-  scopeChangeRefusal, scopeOfView, scopePhrase, scopeRoleRefusal, scriptOfView, widerScope,
-  type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptScope,
+  ApprovedScriptViewSchema, ScriptForwardSchema, ScriptManifestSchema, ScriptRunViewSchema, SCRIPT_RUN_STATES, SCRIPT_SCOPES, SCRIPT_VERSION_STATES, resolveByName,
+  revokeRefusal, scopeChangeRefusal, scopeOfView, scopePhrase, scopeRoleRefusal, scriptOfView, widerScope,
+  type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptRunView, type ScriptScope,
   type ScriptScopeKind, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
 import { z } from 'zod';
@@ -19,6 +19,11 @@ interface VersionRow extends Record<string, SqlStorageValue> {
   requested_scope: string; submitted_by: string; submitted_via: string | null; project_id: string; workspace_id: string | null;
   conversation_id: string | null; submitted_at: number; forwarded_to_json: string | null; decided_by: string | null;
   decided_at: number | null; note: string | null; confirmed_with: string | null;
+}
+interface RunRow extends Record<string, SqlStorageValue> {
+  id: string; script_id: string; n: number; content_hash: string; project_id: string; workspace_id: string; attempt_id: string;
+  principal_id: string; machine_id: string | null; inputs_json: string; state: string; exit_code: number | null; started_at: number;
+  ended_at: number | null;
 }
 
 const scopeSchema = z.enum(SCRIPT_SCOPES);
@@ -76,6 +81,14 @@ export class ScriptLibrary {
         decided_by TEXT, decided_at INTEGER, note TEXT, confirmed_with TEXT,
         PRIMARY KEY(script_id, n)
       );
+      CREATE TABLE IF NOT EXISTS approved_script_runs(
+        id TEXT PRIMARY KEY, script_id TEXT NOT NULL, n INTEGER NOT NULL, content_hash TEXT NOT NULL,
+        project_id TEXT NOT NULL, workspace_id TEXT NOT NULL, attempt_id TEXT NOT NULL UNIQUE,
+        principal_id TEXT NOT NULL, machine_id TEXT, inputs_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('waiting-sponsor', 'running', 'paused', 'ended', 'failed', 'refused')),
+        exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS approved_script_runs_by_script ON approved_script_runs(script_id, started_at);
     `);
   }
 
@@ -105,6 +118,54 @@ export class ScriptLibrary {
   submittedFrom(conversationId: string): ApprovedScriptView[] {
     return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE id IN (SELECT script_id FROM approved_script_versions WHERE conversation_id = ?) ORDER BY name', conversationId)
       .toArray().map((row) => this.viewOf(row));
+  }
+
+  /** Records a run of version `n` sent to a machine as `attemptId`, running. A call retried with the same attempt gets
+   * the run already recorded for it. `principalId`: whose secrets it uses (`system` when nobody's). */
+  startRun(input: {
+    readonly scriptId: string; readonly n: number; readonly contentHash: string; readonly projectId: string; readonly workspaceId: string;
+    readonly attemptId: string; readonly principalId: string; readonly machineId: string; readonly inputs: Readonly<Record<string, string>>;
+  }, now = Date.now()): ScriptRunView {
+    this.storage.sql.exec(`
+      INSERT INTO approved_script_runs(id, script_id, n, content_hash, project_id, workspace_id, attempt_id, principal_id, machine_id, inputs_json, state, started_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?) ON CONFLICT(attempt_id) DO NOTHING
+    `, crypto.randomUUID(), input.scriptId, input.n, input.contentHash, input.projectId, input.workspaceId, input.attemptId, input.principalId, input.machineId,
+    JSON.stringify(input.inputs), now);
+    return this.runView(this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE attempt_id = ?', input.attemptId).one());
+  }
+
+  /** Ends a running run: `ended` with the exit code its machine reported, or `failed` (null: refused there, or cut off). */
+  endRun(runId: string, exitCode: number | null, now = Date.now()): ScriptRunView | null {
+    const row = this.storage.sql.exec<RunRow>("UPDATE approved_script_runs SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state = 'running' RETURNING *",
+      exitCode === null ? 'failed' : 'ended', exitCode, now, runId).toArray()[0];
+    return row === undefined ? null : this.runView(row);
+  }
+
+  /** A script's runs in `projects` (every project's when null), newest first, at most `limit`. */
+  runs(scriptId: string, limit: number, projects: readonly string[] | null): ScriptRunView[] {
+    const rows = projects === null
+      ? this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE script_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?', scriptId, limit).toArray()
+      : this.storage.sql.exec<RunRow>(`SELECT * FROM approved_script_runs WHERE script_id = ? AND project_id IN (SELECT value FROM json_each(?)) ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+        scriptId, JSON.stringify(projects), limit).toArray();
+    return rows.map((row) => this.runView(row));
+  }
+
+  /** The version run `runId` may still use, read when its machine pulls its secrets (approvals map §4f.3): the run was
+   * sent as `attemptId` to this project's workspace and is running; its script isn't revoked and its version is still
+   * approved with the content hash the run was sent; a personal script is `principalId`'s own while they hold the
+   * workspace (Q-V2), a project script this project's (Q-V11). Throws naming the first that fails. */
+  runVersion(input: { readonly runId: string; readonly attemptId: string; readonly projectId: string; readonly workspaceId: string; readonly principalId: string | null; readonly holding: boolean }): { readonly name: string; readonly n: number; readonly secrets: readonly string[] } {
+    const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', input.runId).toArray()[0];
+    if (run === undefined || run.attempt_id !== input.attemptId || run.project_id !== input.projectId || run.workspace_id !== input.workspaceId) throw new Error('This command was not sent as that approved script run');
+    const script = this.requireScript(run.script_id);
+    if (run.state !== 'running') throw new Error(`${script.name}’s run ${run.id} is ${run.state}`);
+    if (script.revoked_at !== null) throw new Error(`${script.name} was revoked${script.revoke_reason === null ? '' : `: ${script.revoke_reason}`}`);
+    const version = this.requireVersion(script, run.n);
+    if (version.state !== 'approved') throw new Error(`${script.name} v${version.n} is ${version.state}, not approved`);
+    if (version.content_hash !== run.content_hash) throw new Error(`${script.name} v${version.n} changed since the run was sent`);
+    if (script.scope === 'personal' && (script.scope_id !== input.principalId || !input.holding)) throw new Error(`${script.name} is a personal script: it runs only for its owner, while they hold the workspace`);
+    if (script.scope === 'project' && script.scope_id !== run.project_id) throw new Error(`${script.name} is another project’s script`);
+    return { name: script.name, n: version.n, secrets: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets };
   }
 
   /** Saves a submitted version as pending in its requested scope's script (a personal one is the submitter's own):
@@ -351,6 +412,14 @@ export class ScriptLibrary {
   /** A script's versions, newest first. */
   private versionRows(scriptId: string): VersionRow[] {
     return this.storage.sql.exec<VersionRow>('SELECT * FROM approved_script_versions WHERE script_id = ? ORDER BY n DESC', scriptId).toArray();
+  }
+
+  private runView(row: RunRow): ScriptRunView {
+    return ScriptRunViewSchema.parse({
+      runId: row.id, scriptId: row.script_id, n: row.n, contentHash: row.content_hash, projectId: row.project_id, workspaceId: row.workspace_id,
+      principalId: row.principal_id, machineId: row.machine_id, inputs: JSON.parse(row.inputs_json), state: z.enum(SCRIPT_RUN_STATES).parse(row.state),
+      exitCode: row.exit_code, startedAt: new Date(row.started_at).toISOString(), endedAt: iso(row.ended_at),
+    });
   }
 
   private viewOf(row: ScriptRow): ApprovedScriptView {

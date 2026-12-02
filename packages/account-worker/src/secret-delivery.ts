@@ -65,6 +65,20 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
 }
 
+/** The values of approved script run `runId`'s secrets (`ProjectSecretsDO.scriptRunValues`), for its person
+ * `principalId` (null: no person's), in `projectId`'s workspace `workspaceId` (the project's id: its project space),
+ * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. A `secret.use` row per value names the
+ * script channel and the script's name. */
+export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; projectId: string; workspaceId: string; attemptId: string }): Promise<Record<string, string>> {
+  const place = input.workspaceId === input.projectId ? null : input.workspaceId;
+  const user = input.principalId === null ? null : await secretUser(env, accountId, { principalId: input.principalId, projectId: input.projectId, workspaceId: place });
+  const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({ runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user });
+  if (input.principalId !== null) {
+    await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'script', purpose: run.name }, run.delivered);
+  }
+  return Object.fromEntries(run.delivered.map((secret) => [secret.name, secret.value]));
+}
+
 /** A `secret.use` row per value delivered, its detail naming the channel and, under the channel's name, what it was for;
  * best effort (Q-A6): a row that cannot be written is logged and the delivery stands. Browser autofill records its use
  * only once the browser filled it (`autofillSecret`). */

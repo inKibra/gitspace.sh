@@ -447,3 +447,48 @@ export const ScriptReviewSchema = z.object({
   canForward: z.boolean(),
 }).strict();
 export type ScriptReview = z.infer<typeof ScriptReviewSchema>;
+
+// ── Runs ──
+
+/** A run's state. Runs by name today are `running`, then `ended` with an exit code or `failed` (refused on the machine,
+ * or cut off); `waiting-sponsor`, `paused` and `refused` are for a bot's sponsor's approval and a person's answer to a
+ * prompt, which runs don't wait for yet. */
+export const SCRIPT_RUN_STATES = ['waiting-sponsor', 'running', 'paused', 'ended', 'failed', 'refused'] as const;
+/** One run of an approved version, for its usage history: who ran it (the person a turn acted as, an automation's
+ * enabler, or `system`), where, which version, its typed inputs (never a secret) and how it ended. Times are ISO. */
+export const ScriptRunViewSchema = z.object({
+  runId: z.string(),
+  scriptId: z.string(),
+  n: z.number().int().positive(),
+  contentHash: z.string(),
+  projectId: z.string(),
+  workspaceId: z.string(),
+  principalId: z.string(),
+  machineId: z.string().nullable(),
+  inputs: z.record(z.string(), z.string()),
+  state: z.enum(SCRIPT_RUN_STATES),
+  exitCode: z.number().int().nullable(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+}).strict();
+export type ScriptRunView = z.infer<typeof ScriptRunViewSchema>;
+/** The most runs `scripts.get` shows of one script, newest first. */
+export const SCRIPT_USAGE_MAX = 50;
+/** One run as a script's usage history shows it: who ran it and the workspace by name (the id when it is gone), the
+ * version, its state and exit code, and when it started and ended (ISO). */
+export const ScriptUsageSchema = z.object({
+  runId: z.string(),
+  n: z.number().int().positive(),
+  by: z.object({ principalId: z.string(), name: z.string() }).strict(),
+  projectId: z.string(),
+  workspace: z.object({ id: z.string(), name: z.string() }).strict(),
+  state: z.enum(SCRIPT_RUN_STATES),
+  exitCode: z.number().int().nullable(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+}).strict();
+export type ScriptUsage = z.infer<typeof ScriptUsageSchema>;
+/** A script as `scripts.get` answers it: its versions and its last `SCRIPT_USAGE_MAX` runs in projects the viewer
+ * sees, newest first. */
+export const ApprovedScriptDetailSchema = ApprovedScriptViewSchema.extend({ runs: z.array(ScriptUsageSchema) }).strict();
+export type ApprovedScriptDetail = z.infer<typeof ApprovedScriptDetailSchema>;

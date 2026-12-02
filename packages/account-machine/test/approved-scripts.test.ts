@@ -1,0 +1,88 @@
+// Approvals map V5 on the machine: a `script` dispatch runs only the approved body, in the session's working directory,
+// from a run directory outside the working copy, with its typed inputs and its run's secrets in that one process.
+import { expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
+import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { daemonClientForProject } from '@gitspace/supervisor';
+import { machineOperationalTools } from '../src/runtime-operations.js';
+
+function git(cwd: string, ...args: string[]): void {
+  const result = Bun.spawnSync(['git', ...args], { cwd });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+}
+const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
+
+/** A checkout with a `sub` folder, the machine's operations whose script secrets answer `secrets` and record each pull,
+ * and `send(tool, attemptId, args)` dispatching one operation to it. */
+async function machine(secrets: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'approved-script-'));
+  const repo = join(root, 'repo');
+  git(root, 'init', '-q', '-b', 'main', repo);
+  mkdirSync(join(repo, 'sub'));
+  const pulled: string[] = [];
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
+    // The account's answer for the run's attempt.
+    async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
+  });
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const send = async (tool: 'script' | 'bash', attemptId: string, args: object): Promise<string> => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main',
+      taskId: 't', requestId: attemptId, attemptId, principal: { principalId: 'p-rina', git: null }, tool, args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const operation = operations[tool];
+    if (!operation) throw new Error(`No ${tool} operation`);
+    const [result] = await operation(dispatch, local, new AbortController().signal);
+    return result?.type === 'text' ? result.text : '';
+  };
+  const close = async () => {
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  };
+  return { repo, pulled, send, close };
+}
+
+const run = async (body: string, inputs: Record<string, string> = {}, contentHash?: string) => ({
+  runId: 'run-1', scriptId: 'script-1', name: 'seed-staging-db', n: 2, contentHash: contentHash ?? await scriptContentHash(body), body, inputs, cwd: 'sub',
+});
+
+test('a run gets its secrets and inputs in its own process only, in the session’s directory, from a run directory outside the working copy, its output redacted', async () => {
+  const value = `value-${randomUUID()}`;
+  const m = await machine({ DATABASE_URL: value });
+  try {
+    const body = 'echo "target=$TARGET dir=${PWD##*/} script=$0"\necho "url=$DATABASE_URL"';
+    const output = await m.send('script', 'attempt-run', await run(body, { TARGET: 'staging' }));
+    expect(output).toStartWith(`Ran seed-staging-db v2 #${(await scriptContentHash(body)).slice(7, 14)}\nExit code: 0\n`);
+    expect(output).toContain('target=staging dir=sub');
+    expect(output).toContain('url=[redacted]');
+    expect(output).not.toContain(value);
+    expect(m.pulled).toEqual(['cache:1:attempt-run']);
+    // The body ran from a file outside the working copy, removed once it ended.
+    const file = /script=(\S+)/u.exec(output)?.[1] ?? '';
+    expect(file).toEndWith('/seed-staging-db.sh');
+    expect(file.startsWith(m.repo)).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    // The agent's next command has no secret in its environment, and a value it prints is redacted.
+    const next = await m.send('bash', 'attempt-next', { command: `echo "url=\${DATABASE_URL:-none}"; echo ${value}` });
+    expect(next).toContain('url=none');
+    expect(next).not.toContain(value);
+  } finally { await m.close(); }
+}, 30_000);
+
+test('a body that differs from the approved version’s hash is refused before its secrets are pulled or anything runs', async () => {
+  const m = await machine({ DATABASE_URL: `value-${randomUUID()}` });
+  try {
+    const approved = 'echo approved';
+    const tampered = await run('touch ran-anyway', {}, await scriptContentHash(approved));
+    await expect(m.send('script', 'attempt-tampered', tampered)).rejects.toThrow('seed-staging-db v2 did not run: its body is not the approved version\'s');
+    expect(m.pulled).toEqual([]);
+    expect(existsSync(join(m.repo, 'sub', 'ran-anyway'))).toBe(false);
+  } finally { await m.close(); }
+}, 30_000);

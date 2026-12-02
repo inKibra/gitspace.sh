@@ -6197,8 +6197,9 @@ const worker = {
         if (body.operation === 'catalog.machine.put' && body.payload.id !== body.machineId) {
           return Response.json({ status: 'error', error: { code: 'MACHINE_FLEET_CONTROL_DENIED', message: 'A machine credential may only report its own machine.' } }, { status: 403, headers: { 'cache-control': 'no-store' } });
         }
-        // A cleared shell's values (`runtime.dispatch.secrets`) are plaintext secrets, as a materialize is.
-        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' ? 'credential.access'
+        // A cleared shell's values (`runtime.dispatch.secrets`) and a script run's (`runtime.script.secrets`) are plaintext
+        // secrets, as a materialize is.
+        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' ? 'credential.access'
           : body.operation.startsWith('runtime.repository.') || body.operation.startsWith('settings.') ? 'storage.access'
           : body.operation.startsWith('runtime.')
             || body.operation.startsWith('catalog.')

@@ -93,17 +93,30 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
  * argument) into the command's; `redact` rewrites its output before it is returned. */
 export type BashCommandOptions = Pick<MachineToolOptions, 'runCommand' | 'environmentRevision'> & { environment?: (checkout: Record<string, string>) => Promise<Record<string, string>>; redact?: (output: string) => string };
 
-/** Runs a bash `{ command }` dispatch in its checkout's supervisor, as sequence 0 of its attempt (background job controls
- * find it by that name). Its `cwd` is relative to the workspace root or an absolute path inside the machine's /tmp. The
- * command environment is the checkout's (`checkoutTerminalEnvironment`) with `GITSPACE_PROJECT_ID` and
- * `GITSPACE_WORKSPACE_ID`. Answers `Exit code: N` and the output on the lines after it. */
-export async function runBashCommand(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: BashCommandOptions): Promise<ExecutorContent> {
-  const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
+/** What a checkout runs with `/bin/bash`: its arguments, its `cwd` (relative to the workspace root or an absolute path
+ * inside the machine's /tmp; the root when absent) and how long it may take. */
+export interface CheckoutBash {
+  readonly args: readonly string[];
+  readonly cwd: string | undefined;
+  readonly timeoutMs: number | undefined;
+}
+
+/** Runs `/bin/bash` with `bash.args` for a dispatch in its checkout's supervisor, as sequence 0 of its attempt
+ * (background job controls find it by that name). The command environment is the checkout's
+ * (`checkoutTerminalEnvironment`) with `GITSPACE_PROJECT_ID` and `GITSPACE_WORKSPACE_ID`, then `options.environment`'s.
+ * Answers `Exit code: N` and the output on the lines after it. */
+export async function runCheckoutBash(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, bash: CheckoutBash, options: BashCommandOptions): Promise<ExecutorContent> {
   const checkout = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
   const env = options.environment ? await options.environment(checkout) : checkout;
-  const cwd = args.cwd ? await machineFilePath(local.rootPath, args.cwd) : local.rootPath;
-  const result = await options.runCommand({ application: '/bin/bash', args: ['-c', args.command], cwd, project: local.rootPath, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, env, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }) });
+  const cwd = bash.cwd ? await machineFilePath(local.rootPath, bash.cwd) : local.rootPath;
+  const result = await options.runCommand({ application: '/bin/bash', args: [...bash.args], cwd, project: local.rootPath, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, env, ...(bash.timeoutMs === undefined ? {} : { timeoutMs: bash.timeoutMs }) });
   return [{ type: 'text', text: `Exit code: ${result.exitCode}\n${options.redact ? options.redact(result.output) : result.output}` }];
+}
+
+/** Runs a bash `{ command }` dispatch in its checkout (`runCheckoutBash`). */
+export function runBashCommand(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: BashCommandOptions): Promise<ExecutorContent> {
+  const args = RuntimeBashCommandArgumentsSchema.parse(dispatch.args);
+  return runCheckoutBash(dispatch, local, signal, { args: ['-c', args.command], cwd: args.cwd, timeoutMs: args.timeoutMs }, options);
 }
 
 /** Runs a file or search tool on the checkout; every other tool, `bash` among them, is the machine's operation of that

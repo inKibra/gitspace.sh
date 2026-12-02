@@ -93,7 +93,9 @@ const DIRECT_ACTIONS = {
   'machine-profile.machine-decline': 'setting',
   /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,
    * `personal`) with `for` the principal of a personal library, `revokedOld` the versions an approval revoked, `to`
-   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. */
+   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. A run
+   * (`script.run`) names its `runId`, `machine`, typed `inputs` as `NAME=value` (never a secret) and its `exit` code,
+   * or `failed` with why. */
   'script.submit': 'approval',
   'script.approve': 'approval',
   'script.decline': 'approval',
@@ -101,6 +103,7 @@ const DIRECT_ACTIONS = {
   'script.forward': 'approval',
   'script.edit': 'approval',
   'script.revoke': 'approval',
+  'script.run': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -710,6 +713,12 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'script.changes': said = `Asked for changes to script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'note')}`; break;
     case 'script.edit': said = `Edited script ${text(detail, 'script')} as v${text(detail, 'n')}`; break;
     case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
+    case 'script.run': {
+      const inputs = Array.isArray(detail.inputs) ? detail.inputs : [];
+      said = `Ran script ${text(detail, 'script')} v${text(detail, 'n')} on ${text(detail, 'machine')}${inputs.length > 0 ? ` with ${inputs.join(', ')}` : ''}`
+        + (text(detail, 'exit') ? ` · exit ${text(detail, 'exit')}` : ` · failed: ${text(detail, 'failed')}`);
+      break;
+    }
     case 'bot.create': {
       const projects = projectsOf(detail.projects);
       said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;
