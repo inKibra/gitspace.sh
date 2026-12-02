@@ -4,7 +4,7 @@
 // person); the run ends with the machine's exit code and is audited, and `scripts.get` shows it.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { createModels, createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { Result } from 'better-result';
 import { credentialProtocolBase64, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeScriptDispatchArgumentsSchema, RuntimeToolDispatchSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { createRuntimeServices } from '../src/runtime-services.js';
 import { inferenceKey } from '../src/acting-person.js';
 import { deliverScriptRunSecrets } from '../src/secret-delivery.js';
+import { automationValue } from '../src/project-automations.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { actAs } from './principals.js';
 import { browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
@@ -88,16 +89,20 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
   const services = createRuntimeServices({ ctx, env, identity: runtimeIdentity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide: unsupported, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions: async () => '', rootFileChanges: async () => [], directory: unsupported }, requestAttachment: unsupported, documentMarkdown: async () => null });
   const reports: unknown[] = [];
   const models = createModels();
+  /** `beforePull`: what happens on the fake machine before it pulls a run's secrets. `duringTurn`: what happens while a
+   * turn's model request is open, before it answers. */
+  const hooks = { beforePull: async (): Promise<void> => {}, duringTurn: async (): Promise<void> => {} };
   const stream = () => {
     const message: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: 'Complete.' }], api: 'fixture', provider: 'fixture', model: 'fixture', stopReason: 'stop', timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
     const events = createAssistantMessageEventStream();
-    events.push({ type: 'done', reason: 'stop', message });
-    events.end(message);
+    void hooks.duringTurn().finally(() => {
+      events.push({ type: 'done', reason: 'stop', message });
+      events.end(message);
+    });
     return events;
   };
   models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream, streamSimple: stream });
   const pulls: Pull[] = [];
-  const hooks = { beforePull: async (): Promise<void> => {} };
   const answer = async (dispatch: RuntimeToolDispatch) => {
     const args = RuntimeScriptDispatchArgumentsSchema.parse(dispatch.args);
     await hooks.beforePull();
@@ -141,11 +146,25 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
       return result.status === 'failed' ? result.error.message : text;
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   };
+  /** Runs automation run `runId`'s turn in this workspace (`automation:<runId>`, its watch marked started, as
+   * `submitAutomationTurn` and the turn's hooks record it), calling `during` while it runs. */
+  const automationTurn = async (runId: string, during: () => Promise<void>) => {
+    const requestId = `automation:${runId}`;
+    ctx.storage.sql.exec('INSERT OR REPLACE INTO workspace_automation_turns(request_id, started) VALUES (?, 1)', requestId);
+    hooks.duringTurn = during;
+    try {
+      await root.submit({ type: 'input', requestId, content: 'Seed the database.' }, BACKGROUND_CONTEXT);
+      await root.waitForIdle(withAbortSignal(AbortSignal.timeout(20_000), BACKGROUND_CONTEXT));
+    } finally {
+      hooks.duringTurn = async () => {};
+      ctx.storage.sql.exec('DELETE FROM workspace_automation_turns WHERE request_id = ?', requestId);
+    }
+  };
   const close = async () => {
     await runtime?.harness.close(BACKGROUND_CONTEXT);
     if (reports.length) throw new AggregateError(reports, 'Runtime fixture reported errors');
   };
-  return { machine, script, pulls, hooks, close };
+  return { machine, script, pulls, hooks, automationTurn, close };
 }
 
 const Submitted = z.object({ scriptId: z.string(), n: z.number() });
@@ -298,4 +317,58 @@ describe('script run', () => {
       } finally { await f.close(); }
     });
   }, 60_000);
+
+  it('an automation’s turn runs a script as the person who enabled the automation, and is refused once they lose the role its secret needs', async () => {
+    const lead = await caller();
+    const place = await project([[lead, 'lead']]);
+    const value = await secret(place.projectId, 'DATABASE_URL', ['lead']);
+    const automationId = await enabledAutomation(place, lead);
+    const runId = await automationRun(place, automationId);
+    const from = new Date().toISOString();
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(lead.principalId, seed)));
+        await approve(lead, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        const run = { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'staging' } };
+        let ran = '';
+        // No person started the automation's turn: it runs as the Lead who enabled the automation.
+        await f.automationTurn(runId, async () => { ran = await f.script(null, run); });
+        expect(ran).toBe('Ran seed-staging-db v1\nExit code: 0\nreceived DATABASE_URL');
+        expect(f.pulls[0]?.values).toEqual({ DATABASE_URL: value });
+        expect(f.pulls[0]?.dispatch.principal?.principalId).toBe(lead.principalId);
+        // The enabler is now an Engineer: the automation's next run's script is refused at the pull, naming them.
+        await index().putProjectMember({ projectId: place.projectId, principalId: lead.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+        let refused = '';
+        await f.automationTurn(await automationRun(place, automationId), async () => { refused = await f.script(null, run); });
+        expect(refused).toContain(`${lead.principalId}’s project role in ${place.name} (Engineer) can’t use DATABASE_URL`);
+        expect(f.pulls[1]?.values).toBeNull();
+      } finally { await f.close(); }
+    });
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+    const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
+    expect(rows.filter(row => row.projectId === place.projectId && row.action === 'secret.use').map(row => ({ actor: row.actor, detail: row.detail }))).toEqual([
+      { actor: lead.principalId, detail: { name: 'DATABASE_URL', scope: 'project', channel: 'script', script: 'seed-staging-db' } },
+    ]);
+  }, 60_000);
 });
+
+/** An automation of `place` that `by` enabled, messaging its workspace. Answers its id. */
+async function enabledAutomation(place: { projectId: string; workspaceId: string }, by: Caller): Promise<string> {
+  return automationValue(await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${place.projectId}`).create({
+    projectId: place.projectId, by: { principalId: by.principalId, name: 'Lena' },
+    draft: { name: 'Seed nightly', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: place.workspaceId, instruction: 'Seed the database.' }, enabled: true },
+  })).id;
+}
+/** A run of `automationId` running in `place`'s workspace, as a delivered run leaves it; any earlier run finished.
+ * Answers the run's id. */
+async function automationRun(place: { projectId: string; workspaceId: string }, automationId: string): Promise<string> {
+  const runId = crypto.randomUUID(), now = Date.now();
+  await runInDurableObject(env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${place.projectId}`), (_instance, state) => {
+    state.storage.sql.exec("UPDATE automation_runs SET state = 'finished', finished_at = ? WHERE automation_id = ? AND state = 'running'", now, automationId);
+    state.storage.sql.exec(`INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, checks_json, state, workspace_id, target_name, message, timeline_json, scheduled_for, created_at, started_at)
+      VALUES (?, ?, 'Seed nightly', 'manual', 'message', '[]', 'running', ?, 'Menu', 'Seed the database.', '[]', ?, ?, ?)`, runId, automationId, place.workspaceId, now, now, now);
+  });
+  return runId;
+}
