@@ -28,7 +28,7 @@ function harness(timeout = 60_000, sameDocument = false, destination = 'https://
     clearTimeout: (id: number) => { timers.delete(id); },
     indexedDB: { open: () => ({}) }, expiresAt, destination,
     chrome: {
-      runtime: { getPlatformInfo: async () => ({ os: 'linux' }), onMessage: { addListener() {} } }, storage: { local: { remove: async () => {}, get: async () => ({}) } },
+      runtime: { getPlatformInfo: async () => ({ os: 'linux' }), onMessage: { addListener() {} } }, storage: { local: { remove: async () => {}, get: async () => ({}) }, session: { get: async () => ({}), set: async () => {} } },
       debugger: {
         getTargets: async () => [{ id: 'target', tabId: 1, type: 'page', url }],
         attach: async () => {}, detach: async () => { detached++; },
@@ -42,7 +42,7 @@ function harness(timeout = 60_000, sameDocument = false, destination = 'https://
   runInContext(extensionFiles('http://127.0.0.1:9224')['background.js'], context);
   runInContext(`groupRecord = async grant => ({record:{chromeGroupId:grant.groupId === 'first' ? 7 : 8}});
     const grant = {groupId:'first',origins:['approved.example'],expiresAt};
-    const lease = {grant,targetId:'target',source:{targetId:'target'},sessionId:'old-session',refs:new Set(),document:0};
+    const lease = {grant,targetId:'target',source:{targetId:'target'},sessionId:'old-session',refs:new Set(),names:new Map(),document:0,painting:null};
     channels.set('target',lease);
     authorizations.set('first',{targetId:'target',body:{expiresAt,dispatch:{deadlineAt:expiresAt},command:{type:'execute',args:{action:'navigate',url:destination},grant:{body:grant}}},used:new Set()});`, context);
   return {

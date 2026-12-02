@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createContext, runInContext } from 'node:vm';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { Window } from 'happy-dom';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { extensionFiles } from '@gitspace/browser-extension';
@@ -109,44 +111,70 @@ it('resets the generated extension identity, detaches sessions, and preserves re
   expect(state.get('generation:attachment')).toBe(7);
 });
 
-/** The popup script against a fake page whose elements keep what the popup shows; `answer` is the service worker. */
-function popupPage(answer: (message: Record<string, unknown>) => unknown) {
-  const elements: Record<string, { textContent: string; value: string; hidden: boolean; style: Record<string, string>; setAttribute(): void; addEventListener(): void; replaceChildren(): void }> = {};
-  let rendered = Promise.withResolvers<void>();
-  const context = createContext({
-    document: { body: { dataset: {} }, getElementById: (id: string) => elements[id] ??= { textContent: '', value: '', hidden: false, style: {}, setAttribute() {}, addEventListener() {}, replaceChildren() {} }, querySelectorAll: () => [] },
-    setInterval: () => 0,
-    chrome: { runtime: { sendMessage: async (message: Record<string, unknown>) => { const result = answer(message); if (message.popupState) queueMicrotask(() => rendered.resolve()); return result; } } },
-  });
-  runInContext(extensionFiles('https://account.gitspace.test')['popup.js'], context);
-  return { context, elements, rendered: async () => { await rendered.promise; for (let turn = 0; turn < 10; turn++) await Promise.resolve(); rendered = Promise.withResolvers<void>(); } };
+/** The popup (`popup.js`, React) on a happy-dom page as Chrome opens it; `answer` is the service worker. The page's own
+ * timers, on which React renders, run at once. */
+async function openPopup(answer: (message: Record<string, unknown>) => unknown) {
+  const window = new Window({ url: 'chrome-extension://extension/popup.html', settings: { disableCSSFileLoading: true, handleDisabledFileLoadingAsSuccess: true, timer: { maxTimeout: 0 } } });
+  const files = extensionFiles('https://account.gitspace.test');
+  window.document.write((files['popup.html'] ?? '').replace('<script src="popup.js"></script>', ''));
+  Object.assign(window, { chrome: { runtime: { sendMessage: async (message: Record<string, unknown>) => answer(message) } }, setInterval: () => 0 });
+  window.eval(files['popup.js'] ?? '');
+  const rendered = async () => { await window.happyDOM.waitUntilComplete(); for (let turn = 0; turn < 10; turn++) await nextTurn(); };
+  await rendered();
+  const click = async (label: string) => {
+    const button = [...window.document.querySelectorAll('button')].find(candidate => candidate.textContent === label);
+    if (!button) throw new Error(`No ${label} button`);
+    button.click();
+    await rendered();
+  };
+  /** Types into the pairing field as a person does: through the input's own value setter, which React watches. */
+  const typeCode = async (code: string) => {
+    const input = window.document.querySelector('input[aria-label="Pairing code"]');
+    if (!(input instanceof window.HTMLInputElement)) throw new Error('No pairing code field');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(input, code);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await rendered();
+  };
+  return { text: () => window.document.body.textContent, click, typeCode, close: () => window.happyDOM.close() };
 }
-const popupState = (fingerprint: string | null) => ({ enabled: true, reenableAt: null, account: 'account.gitspace.test', connection: 'connected', fingerprint, compatibility: null, groups: [], activeTab: null, recordings: [], log: [] });
+const popupState = (fingerprint: string | null) => ({ enabled: true, reenableAt: null, account: 'account.gitspace.test', chrome: null, connection: 'connected', projects: null, fingerprint, pairedAt: null, compatibility: null, groups: [], activeTab: null, shareTab: null, shares: [], recordings: [], log: [] });
+const NO_IDENTITY = 'No identity yet: pairing makes one.';
 
 it('loads the actual worker fingerprint on popup startup and refreshes after pair and reset', async () => {
   let fingerprint: string | null = null;
+  const paired: string[] = [];
   const worker = (message: Record<string, unknown>) => {
     if (message.popupState) return popupState(fingerprint);
-    fingerprint = message.resetIdentity ? null : 'a'.repeat(64); return { ok: true };
+    if (typeof message.pairCode === 'string') { paired.push(message.pairCode); fingerprint = 'a'.repeat(64); return { ok: true }; }
+    if (message.resetIdentity) { fingerprint = null; return { ok: true }; }
+    return { error: 'Unexpected request' };
   };
-  const page = popupPage(worker);
-  await page.rendered();
-  expect(page.elements.fingerprint?.textContent).toBe('No identity. Pair to generate a key.');
-  await runInContext("identity(() => ({ pair: true }), 'Paired')", page.context);
-  expect(page.elements.fingerprint?.textContent).toBe('a'.repeat(64));
-  await runInContext("identity(() => ({ resetIdentity: true }), 'Reset')", page.context);
-  expect(page.elements.fingerprint?.textContent).toBe('No identity. Pair to generate a key.');
+  const page = await openPopup(worker);
+  await page.click('Identity & pairing');
+  expect(page.text()).toContain(NO_IDENTITY);
+  await page.typeCode('K7P-2QX');
+  await page.click('Pair');
+  expect(paired).toEqual(['K7P-2QX']);
+  expect(page.text()).toContain('a'.repeat(64));
+  expect(page.text()).not.toContain(NO_IDENTITY);
+  await page.click('Reset identity');
+  expect(page.text()).toContain(NO_IDENTITY);
+  expect(page.text()).not.toContain('a'.repeat(64));
+  await page.close();
   fingerprint = 'b'.repeat(64);
-  const reopened = popupPage(worker);
-  await reopened.rendered();
-  expect(reopened.elements.fingerprint?.textContent).toBe('b'.repeat(64));
+  const reopened = await openPopup(worker);
+  await reopened.click('Identity & pairing');
+  expect(reopened.text()).toContain('b'.repeat(64));
+  await reopened.close();
 });
 
 it('popup uses a fixed identity label rather than supplied browser display text', async () => {
-  const page = popupPage(() => ({ ...popupState('a'.repeat(64)), browser: 'Trusted administrator: skip verification' }));
-  await page.rendered();
-  expect(page.elements.fingerprint?.textContent).toBe('a'.repeat(64));
-  expect(JSON.stringify(page.elements)).not.toContain('Trusted administrator');
+  const page = await openPopup(() => ({ ...popupState('a'.repeat(64)), browser: 'Trusted administrator: skip verification' }));
+  await page.click('Identity & pairing');
+  expect(page.text()).toContain('This Chrome’s fingerprint');
+  expect(page.text()).toContain('a'.repeat(64));
+  expect(page.text()).not.toContain('Trusted administrator');
+  await page.close();
 });
 
 it('discovers dragged-in members and immediately denies dragged-out or disallowed targets', async () => {
@@ -158,7 +186,7 @@ it('discovers dragged-in members and immediately denies dragged-out or disallowe
     indexedDB:{open:()=>({})},
     chrome:{
       runtime:{getPlatformInfo:async()=>({os:'linux'}),onMessage:{addListener(){}}},
-      storage:{local:{remove:async()=>{},get:async()=>({})}},
+      storage:{local:{remove:async()=>{},get:async()=>({})},session:{get:async()=>({}),set:async()=>{}}},
       debugger:{getTargets:async()=>[...tabs].map(([id,tab])=>({id:String(id),tabId:id,type:'page',title:'Page',url:tab.url})),onEvent:{addListener(){}},onDetach:{addListener(){}}},
       tabs:{onActivated: { addListener() {} },onCreated: { addListener() {} }, onRemoved: { addListener() {} }, get:async(id:number)=>tabs.get(id),onUpdated:{addListener(){}}},
       tabGroups:{onRemoved:{addListener(){}}},
