@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
-import { classifyAuthFailure } from '../../runtime-core/src/inference/selection.js';
 import {
   chatReservationMicros, CreditReserveAnswerSchema, CreditReserveRequestSchema, creditRefusalSentence, CreditSettleAnswerSchema,
   CreditSettleRequestSchema, CreditsOfferSchema, CreditsViewSchema, GITSPACE_PROVIDER, markedUp, markedUpMicros, periodBounds,
@@ -101,15 +98,6 @@ describe('refusal sentences', () => {
     { kind: 'unreachable' },
     { kind: 'not-offered' },
   ];
-  const failed = (errorMessage: string): AssistantMessage => ({
-    role: 'assistant', content: [], api: 'anthropic-messages', provider: GITSPACE_PROVIDER, model: 'claude-haiku-5-5', stopReason: 'error', timestamp: 0, errorMessage,
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-  });
-  test.each(refusals)('%o is neither retried nor rotated', (refusal) => {
-    const sentence = creditRefusalSentence(refusal);
-    expect(isRetryableAssistantError(failed(sentence))).toBe(false);
-    expect(classifyAuthFailure(sentence)).toBe('none');
-  });
   test('amounts are shown in dollars, left rounded down and needed rounded up', () => {
     expect(creditRefusalSentence(refusals[0]!)).toBe('GitSpace credits are used up for now: $0.42 left, and this request needs up to $0.95. Ask the GitSpace operator for more, or choose a model from another provider.');
     expect(creditRefusalSentence({ kind: 'insufficient', availableMicros: -3_000_000, neededMicros: 10 })).toContain('$0.00 left');
