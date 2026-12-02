@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AvailableModel, ProviderView, UserSettings } from '@gitspace/protocol';
+import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { DEFAULT_INFERENCE_PROFILE_ID, INFERENCE_PROFILE_VERSION, inferenceSettingMetadata, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
 import type { InferenceController } from './InferenceContext.js';
+import type { CreditsAnswer, GitSpaceCreditsProps } from './GitSpaceCredits.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import type { ProvidersSectionProps } from './ProvidersSection.js';
 import { OnboardingPage } from './SettingsPage.js';
@@ -20,13 +22,13 @@ const connected: ProviderView = { id: 'anthropic', credentialProvider: 'anthropi
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by the onboarding inference step'); };
 
-interface Scenario { providers: readonly ProviderView[]; models: readonly AvailableModel[]; modelsReady: boolean; defaultModel: string | null }
+interface Scenario { providers: readonly ProviderView[]; models: readonly AvailableModel[]; modelsReady: boolean; defaultModel: string | null; credits?: GitSpaceCreditsProps; profileSettings?: InferenceProfile['settings']; onUpdate?(settings: InferenceProfile['settings']): void }
 
-function Onboarding({ providers, models, modelsReady, defaultModel }: Scenario) {
-  const current: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 1, settings: defaultModel === null ? {} : { modelRoles: { default: defaultModel } }, createdAt: stamp, updatedAt: stamp };
+function Onboarding({ providers, models, modelsReady, defaultModel, credits, profileSettings, onUpdate }: Scenario) {
+  const current: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 1, settings: profileSettings ?? (defaultModel === null ? {} : { modelRoles: { default: defaultModel } }), createdAt: stamp, updatedAt: stamp };
   const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 1, profiles: [current], assignments: [] };
-  const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: noop, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
-  const section: ProvidersSectionProps = { providers, usage: null, usageStatus: 'idle', onShow: () => undefined, onRefreshUsage: noop, onSignIn: noop, onDisableAccount: noop, onEnableAccount: noop, onRemoveAccount: noop, onSetApiKey: noop, login: { flow: null, respond: noop, cancel: noop } };
+  const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: noop, create: async () => state, update: async (_profile, _name, next) => { onUpdate?.(next); return state; }, remove: async () => state, assign: async () => state };
+  const section: ProvidersSectionProps = { providers, usage: null, usageStatus: 'idle', onShow: () => undefined, onRefreshUsage: noop, onSignIn: noop, onDisableAccount: noop, onEnableAccount: noop, onRemoveAccount: noop, onSetApiKey: noop, login: { flow: null, respond: noop, cancel: noop }, ...(credits ? { credits } : {}) };
   const gate = onboardingInferenceGate({ profile: current, models, modelsReady, modelsError: null, providers: section });
   return <Toasts><OnboardingPage
     settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
@@ -133,4 +135,47 @@ it('lands on the Models tab when a provider connects while Default is unset', as
   expect(selectedTab()).toContain('Providers');
   await render({ providers: [connected], models: [claude], modelsReady: true, defaultModel: null });
   expect(selectedTab()).toContain('Models');
+});
+
+const offeredView: CreditsAnswer = { offered: true, reason: null, view: { account: { status: 'active', balanceMicros: 0, reservedMicros: 0, quarantineReason: null },
+  allowance: { amountMicros: 5_000_000, period: 'month', leftMicros: 5_000_000, endsAt: '2027-01-01T00:00:00.000Z' }, caps: [], spend: [], since: '2026-11-02T00:00:00.000Z' } };
+const gitspace: ProviderView = { id: 'gitspace', credentialProvider: 'gitspace', name: 'GitSpace', available: true, loginable: false, supportsOAuth: false, supportsApiKey: false, authKind: 'none', hasAuth: false, source: null, accounts: [], hasUsage: false, credits: { offered: true, reason: null } };
+const gitspaceModels: AvailableModel[] = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'].map((id) => ({ provider: 'gitspace', id, name: id, contextWindow: 1_000_000, images: true, unavailable: null }));
+
+/** The step 3 harness with GitSpace credits offered: enabling connects the `gitspace` provider and its models, and a
+ * saved profile replaces the Default profile's settings, as `providers.credits.enable` and `inference.update` do. */
+function CreditsOnboarding({ onEnable, onUpdate }: { onEnable(): void; onUpdate(settings: InferenceProfile['settings']): void }) {
+  const [enabled, setEnabled] = useState(false);
+  const [saved, setSaved] = useState<InferenceProfile['settings']>({});
+  const provider: ProviderView = enabled ? { ...gitspace, hasAuth: true, authKind: 'api_key', accounts: [{ id: 'row-1', type: 'api_key', label: 'GitSpace credits', email: null, disabled: false, outUntil: null, outReason: null }] } : gitspace;
+  return <Onboarding providers={[provider]} models={enabled ? gitspaceModels : []} modelsReady defaultModel={null} profileSettings={saved}
+    credits={{ answer: offeredView, error: null, refusal: null, onEnable: async () => { onEnable(); setEnabled(true); } }}
+    onUpdate={(settings) => { onUpdate(settings); setSaved(settings); }} />;
+}
+
+it('offers GitSpace’s models on step 3 while offered: one click turns on credits, sets Default, Deep and Fast, and reaches Continue', async () => {
+  const onEnable = vi.fn<() => void>();
+  const onUpdate = vi.fn<(settings: InferenceProfile['settings']) => void>();
+  await act(() => root.render(<CreditsOnboarding onEnable={onEnable} onUpdate={onUpdate} />));
+  for (let step = 0; step < 2; step += 1) await act(async () => button('Continue')!.click());
+  const card = container.querySelector<HTMLElement>('[data-provider="gitspace"]')!;
+  expect(card.textContent).toContain('Agents run on Claude, GPT and open models, paid from this account’s GitSpace credits ($5.00 free this month).');
+  expect(button('Continue')?.disabled).toBe(true);
+  await act(async () => button('Use GitSpace’s models')!.click());
+  expect(onEnable).toHaveBeenCalledOnce();
+  expect(onUpdate).toHaveBeenCalledOnce();
+  expect(onUpdate.mock.calls[0]![0]).toEqual({ modelRoles: { default: 'gitspace/claude-sonnet-5-5', deep: 'gitspace/claude-opus-5-5', fast: 'gitspace/claude-haiku-5-5' } });
+  expect(status()).toBe('');
+  expect(button('Continue')?.disabled).toBe(false);
+});
+
+it('shows nothing new on step 3 when GitSpace credits are not offered, and keeps Skip for now', async () => {
+  const notOffered: GitSpaceCreditsProps = { answer: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null }, error: null, refusal: null, onEnable: async () => { throw new Error('not offered'); } };
+  await openInferenceStep({ providers: [{ ...gitspace, available: false, credits: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }) } }], models: [], modelsReady: true, defaultModel: null, credits: notOffered });
+  expect(container.querySelector('[data-provider="gitspace"]')).toBeNull();
+  expect(container.textContent).not.toContain('GitSpace’s models');
+  expect(container.textContent).not.toContain('GitSpace credits');
+  expect(status()).toBe('Connect a provider to continue.');
+  expect(container.textContent).toContain('Agents can’t run until a provider is connected.');
+  expect(button('Skip for now')).toBeDefined();
 });

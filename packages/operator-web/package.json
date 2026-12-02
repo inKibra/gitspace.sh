@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "bun run --cwd ../account-web build && vite build",
-    "typecheck": "tsgo --noEmit -p tsconfig.json"
+    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@gitspace/protocol": "workspace:*",
@@ -25,6 +26,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "tailwindcss": "^4.1.0",
-    "vite": "^7.0.0"
+    "vite": "^7.0.0",
+    "vitest": "^4.1.11"
   }
 }

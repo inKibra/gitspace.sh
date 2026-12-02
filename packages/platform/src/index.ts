@@ -4,8 +4,9 @@ import { verifyRelayAuthorization } from '@gitspace/protocol/relay';
 import { PlatformStorageActionSchema, platformObjectStorage } from './storage-quarantine.js';
 import { runStorageWatchdog } from './storage-watchdog.js';
 import { sendSpendDigestIfDue } from './spend-digest.js';
+import { reconcileGatewayLogs } from './gateway-reconcile.js';
 
-/** `wrangler.jsonc` cron of the storage watchdog and the spend digest; the other cron is the daily usage report. */
+/** `wrangler.jsonc` cron of the storage watchdog, the spend digest and Gateway reconciliation; the other cron is the daily usage report. */
 const STORAGE_WATCHDOG_CRON = '*/10 * * * *';
 import { legacyPlatformDeployRequestSchema, platformDeployRequestSchema, platformRevertRequestSchema, tenantIdSchema, workerStartupWarning } from '@gitspace/protocol/deployment';
 import { CloudflareR2PlatformClient } from './storage-provider.js';
@@ -15,6 +16,8 @@ import { TenantControlDO } from './tenant-control.js';
 import { invokeCompute } from './compute-provider.js';
 import { fetchUsageReport, usageReportKey, usageReportSchema, usageReportScripts, usageSpikes, utcDate, utcDayWindow, HOURLY_SPIKE_FLOORS, SPIKE_FLOORS, SPIKE_RATIO, type UsageReport } from './usage-report.js';
 
+import { CreditReserveRequestSchema, CreditSettleRequestSchema, type CreditsOffer } from '@gitspace/protocol/credits';
+import { z } from 'zod';
 export { CreditLedgerDO } from './credit-ledger.js';
 export { TenantDeploymentsDO } from './tenant-deployments.js';
 export { TenantControlDO } from './tenant-control.js';
@@ -120,8 +123,38 @@ async function handleTenantBootstrap(request: Request, env: Env, tenant: string)
     const deployed: DeployResult = current.active ? { status: 'ok', value: { sha: current.active.sha, healthy: current.active.healthy, revertedTo: null, appliedMigrationTag: current.appliedMigrationTag, startupTimeMs: current.active.startupTimeMs } } : await deployments.deploy(tenant, { kind: 'bootstrap' }, null);
     if (deployed.status === 'error') return platformError(deployed.error.status, deployed.error.code, deployed.error.message);
     const domains = domainsFromSettings(env);
-    return Response.json({ tenant, relayUrl: relayUrl(domains, tenant), accountUrl: accountUrl(domains, tenant), deployment: deployed.value });
+    const allowance = await applyDefaultAllowance(env, tenant);
+    return Response.json({ tenant, relayUrl: relayUrl(domains, tenant), accountUrl: accountUrl(domains, tenant), deployment: deployed.value, allowance });
   } catch (error) { return platformError(409, 'TENANT_PROVISIONING_FAILED', error instanceof Error ? error.message : 'Tenant provisioning failed'); }
+}
+
+/** Ledger rows the operator tenant view lists, newest first. */
+const OPERATOR_LEDGER_ROWS = 50;
+
+/** The free allowance a new tenant starts with (`CREDIT_DEFAULT_ALLOWANCE_MICROS` a month); null when the var is 0 or unset. */
+function defaultAllowance(env: Env): { amountMicros: number; period: 'month' } | null {
+  const amountMicros = Number(env.CREDIT_DEFAULT_ALLOWANCE_MICROS ?? 0);
+  return Number.isSafeInteger(amountMicros) && amountMicros > 0 ? { amountMicros, period: 'month' } : null;
+}
+
+/**
+ * Sets the default allowance on a tenant that has none; a bootstrap retry keeps whatever the operator set since.
+ * A failure is logged and answered as `failed`: the tenant stays provisioned, and the operator view flags the
+ * missing allowance (`allowanceMissing`) with a Retry.
+ */
+async function applyDefaultAllowance(env: Env, tenant: string): Promise<'applied' | 'kept' | 'none' | 'failed'> {
+  const allowance = defaultAllowance(env);
+  if (!allowance) return 'none';
+  try {
+    const credits = env.CREDITS.getByName(tenant);
+    if ((await credits.view()).allowance) return 'kept';
+    const result = await credits.setAllowance({ amountMicros: allowance.amountMicros, period: allowance.period, source: 'default' });
+    if (result.status === 'error') throw new Error(result.error.message);
+    return 'applied';
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'default-allowance-failed', tenant, reason: error instanceof Error ? error.message : String(error) }));
+    return 'failed';
+  }
 }
 
 
@@ -167,7 +200,55 @@ async function handleCreditAdmin(request: Request, env: Env, tenant: string): Pr
     }
     return Response.json(await credits.quarantine(body.reason));
   }
-  return platformError(400, 'INVALID_ADMIN_REQUEST', `Unknown credit action ${body.action}`);
+  return await applyCreditAction(credits, body, 'admin')
+    ?? platformError(400, 'INVALID_ADMIN_REQUEST', `Unknown credit action ${body.action}`);
+}
+
+const creditGrantSchema = z.object({
+  action: z.literal('grant'),
+  id: z.string().min(1).max(200),
+  amountMicros: z.number().int().positive(),
+  reason: z.string().min(1).max(500),
+  grantedBy: z.string().min(1).max(320),
+});
+const creditAllowanceSchema = z.object({
+  action: z.literal('allowance'),
+  amountMicros: z.number().int().nonnegative(),
+  period: z.enum(['week', 'month']),
+  source: z.string().regex(/^(?:operator|invite:[A-Za-z0-9_-]{1,100})$/u).default('operator'),
+});
+const capMicros = z.number().int().nonnegative().nullable().default(null);
+const creditCapsSchema = z.object({ action: z.literal('caps'), monthMicros: capMicros, weekMicros: capMicros, chatDayMicros: capMicros });
+
+/**
+ * The ledger actions the signed admin route and the operator route share: `grant`, `allowance` and `caps`. A null cap
+ * falls back to the platform default. Null when `body.action` is none of them.
+ */
+async function applyCreditAction(credits: DurableObjectStub<CreditLedgerDO>, body: { action?: unknown }, actor: 'admin' | 'operator'): Promise<Response | null> {
+  const code = actor === 'admin' ? 'INVALID_ADMIN_REQUEST' : 'INVALID_OPERATOR_ACTION';
+  if (body.action === 'grant') {
+    const grant = creditGrantSchema.safeParse(body);
+    if (!grant.success) return platformError(400, code, 'Grant requires id, positive integer amountMicros, reason and grantedBy');
+    return Response.json(await credits.grant({ id: grant.data.id, amountMicros: grant.data.amountMicros, reason: grant.data.reason, grantedBy: grant.data.grantedBy }));
+  }
+  if (body.action === 'allowance') {
+    const allowance = creditAllowanceSchema.safeParse(body);
+    if (!allowance.success) return platformError(400, code, 'Allowance requires integer amountMicros and a week or month period');
+    return Response.json(await credits.setAllowance({ amountMicros: allowance.data.amountMicros, period: allowance.data.period, source: allowance.data.source }));
+  }
+  if (body.action === 'caps') {
+    const caps = creditCapsSchema.safeParse(body);
+    if (!caps.success) return platformError(400, code, 'Caps are integer micros or null');
+    return Response.json(await credits.setCaps({ monthMicros: caps.data.monthMicros, weekMicros: caps.data.weekMicros, chatDayMicros: caps.data.chatDayMicros, updatedBy: actor }));
+  }
+  return null;
+}
+
+/** The credits offer in `/state`: only with a gateway id and a ledger that is configured or has an allowance. */
+async function creditsOffer(env: Env, tenant: string): Promise<CreditsOffer | null> {
+  if (!env.AI_GATEWAY_ID) return null;
+  const view = await env.CREDITS.getByName(tenant).view();
+  return view.account || view.allowance ? { gateway: env.AI_GATEWAY_ID } : null;
 }
 
 /** Mints (or rotates) the bearer token the tenant worker presents to `/deploy` and `/revert`; shown once. */
@@ -296,15 +377,24 @@ async function handleOperatorTenant(request: Request, env: Env, tenant: string, 
   const credits = env.CREDITS.getByName(tenant);
   const deployments = env.DEPLOYMENTS.getByName(tenant);
   if (request.method === 'GET') {
-    const [controlState, creditAccount, usage, deploymentState] = await Promise.all([
+    const [controlState, creditAccount, usage, deploymentState, creditsView, grants, ledger] = await Promise.all([
       control.get(),
       credits.getAccount(),
       credits.usageSummary(),
       deployments.getState(),
+      credits.view(),
+      credits.listGrants(),
+      credits.listLedger(OPERATOR_LEDGER_ROWS),
     ]);
+    const allowance = defaultAllowance(env);
     return Response.json({
       control: controlState,
       credits: creditAccount.status === 'ok' ? creditAccount.value : null,
+      creditsView,
+      grants,
+      ledger,
+      allowanceMissing: allowance !== null && creditsView.allowance === null,
+      defaultAllowance: allowance,
       usage,
       deployment: {
         active: deploymentState.active?.sha ?? null,
@@ -337,7 +427,9 @@ async function handleOperatorTenant(request: Request, env: Env, tenant: string, 
     if (previous.status === 'quarantined' && creditAccount.status === 'ok') await credits.resume();
     return Response.json({ control: await control.set({ status: 'active', reason: null }) });
   }
-  return platformError(400, 'INVALID_OPERATOR_ACTION', 'Tenant action must be suspend, quarantine, or restore');
+  const creditAction = await applyCreditAction(credits, body, 'operator');
+  if (creditAction) return creditAction;
+  return platformError(400, 'INVALID_OPERATOR_ACTION', 'Tenant action must be suspend, quarantine, restore, grant, allowance, or caps');
 }
 
 
@@ -359,8 +451,23 @@ async function handleTenantResource(request: Request, env: Env, tenant: string, 
     return Response.json(result.value);
   }
   if (path === '/state' && request.method === 'GET') {
-    const [control, deployment] = await Promise.all([env.TENANT_CONTROL.getByName(tenant).get(), deployments.getState()]);
-    return Response.json({ control, deployment: { active: deployment.active?.sha ?? null, startupTimeMs: deployment.active?.startupTimeMs ?? null } }, { headers: { 'cache-control': 'private, no-store' } });
+    const [control, deployment, credits] = await Promise.all([env.TENANT_CONTROL.getByName(tenant).get(), deployments.getState(), creditsOffer(env, tenant)]);
+    return Response.json({ control, deployment: { active: deployment.active?.sha ?? null, startupTimeMs: deployment.active?.startupTimeMs ?? null }, ...(credits ? { credits } : {}) }, { headers: { 'cache-control': 'private, no-store' } });
+  }
+  if (path === '/credits' && request.method === 'GET') {
+    return Response.json(await env.CREDITS.getByName(tenant).view(), { headers: { 'cache-control': 'private, no-store' } });
+  }
+  if (path === '/credits/reserve' && request.method === 'POST') {
+    const body = CreditReserveRequestSchema.safeParse(await request.json().catch(() => null));
+    if (!body.success) return platformError(400, 'INVALID_CREDIT_REQUEST', 'Credit reservation is malformed');
+    return Response.json(await env.CREDITS.getByName(tenant).reserve(body.data));
+  }
+  if (path === '/credits/settle' && request.method === 'POST') {
+    const body = CreditSettleRequestSchema.safeParse(await request.json().catch(() => null));
+    if (!body.success) return platformError(400, 'INVALID_CREDIT_REQUEST', 'Credit settle is malformed');
+    const settled = await env.CREDITS.getByName(tenant).settle(body.data);
+    if (settled.status === 'error') return platformError(409, settled.error.code, settled.error.message);
+    return Response.json(settled.value);
   }
   if (path === '/storage' && request.method === 'GET') return Response.json({ bucket: config.blobBucket, endpoint: 'https://' + env.CF_ACCOUNT_ID + '.r2.cloudflarestorage.com', region: 'auto' });
   if (path === '/storage/credentials' && request.method === 'POST') {
@@ -461,7 +568,7 @@ export default {
     if (url.pathname === '/__platform/health') return Response.json({ status: 'ok' });
     if (url.pathname === '/__platform/admin/storage' && request.method === 'POST') return handleStorageAdmin(request, env);
 
-    const resource = /^\/__platform\/tenants\/([a-z0-9-]+)(\/(?:state|storage|provider|machine-release|operations)(?:\/.*)?)$/u.exec(url.pathname);
+    const resource = /^\/__platform\/tenants\/([a-z0-9-]+)(\/(?:state|storage|provider|machine-release|operations|credits)(?:\/.*)?)$/u.exec(url.pathname);
     if (resource && tenantIdSchema.safeParse(resource[1]).success) return handleTenantResource(request, env, resource[1]!, resource[2]!);
     const adminMatch = CREDIT_ADMIN_PATH.exec(url.pathname);
     if (adminMatch) return handleCreditAdmin(request, env, adminMatch[1]!);
@@ -519,6 +626,7 @@ export default {
     if (controller.cron === STORAGE_WATCHDOG_CRON) {
       await runStorageWatchdog(env, controller.scheduledTime);
       await sendSpendDigestIfDue(env, controller.scheduledTime);
+      await reconcileGatewayLogs(env, controller.scheduledTime);
     }
     else await reportUsage(env, controller.scheduledTime);
   },

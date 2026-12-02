@@ -8,6 +8,7 @@ import { glyph } from './glyph.js';
 import { usd } from './inspector/UsageView.js';
 import { USAGE_HIGH_SHARE, UsageMeter, usedShare } from './ProvidersSection.js';
 import { SERVICE_LABEL } from './ServiceUsage.js';
+import { CreditsUsageSection, type CreditsAnswer } from './GitSpaceCredits.js';
 
 /** Days of Service usage the page reads: today (UTC) and the six days before it. */
 export const USAGE_PAGE_DAYS = 7;
@@ -25,6 +26,8 @@ export interface UsagePageProps {
   profiles: readonly ProfileUsage[] | undefined;
   /** Why the inference profiles could not be read. */
   error: string | null;
+  /** The account's GitSpace credits (`credits.view`): `answer` is undefined while it loads or when it failed. */
+  credits: { answer: CreditsAnswer | undefined; error: string | null };
   workspaces: readonly { id: string; projectId: string }[];
   projects: readonly { id: string; name: string }[];
   now: number;
@@ -95,11 +98,11 @@ function PaidTable({ label, head, rows, today, group }: { label: string; head: s
   </section>;
 }
 
-/** How much of the account's plans is used, who paid for model requests and what GitSpace's own Services spent: every
+/** The account's GitSpace credits, how much of the account's plans is used, who paid for model requests and what GitSpace's own Services spent: every
  * profile's signed-in accounts with their usage windows, each payer's requests (a person's own accounts while they hold
  * a workspace, TEAMS-DESIGN §7, or the team's) and each turn starter's, and the ghosts', decisions' and assistant's spend today and
  * this week, by project, service and profile. Profiles and providers are configured in Settings → Inference. */
-export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
+export function UsagePage({ profiles, error, credits, workspaces, projects, now, nameOf, onOpenInference, onOpenProject }: UsagePageProps): ReactElement {
   const today = new Date(now).toISOString().slice(0, 10);
   const read = (profiles ?? []).flatMap((profile) => profile.error === null ? [profile] : []);
   const reports = read.flatMap((profile) => profile.usage.reports.map((report) => ({ profile, report })));
@@ -118,13 +121,14 @@ export function UsagePage({ profiles, error, workspaces, projects, now, nameOf, 
   const weekSpend = spent.reduce((sum, { row }) => sum + row.costUsd, 0);
   const todaySpend = spent.reduce((sum, { row }) => row.day === today ? sum + row.costUsd : sum, 0);
   return <PageCanvas>
-    <PageHeader kicker="Account" title="Usage" description="How much of each signed-in plan is used now, and what GitSpace’s own services spent today and this week." actions={<Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={() => onOpenInference(null)}>Inference settings</Button>} />
+    <PageHeader kicker="Account" title="Usage" description="This account’s GitSpace credits, how much of each signed-in plan is used now, and what GitSpace’s own services spent today and this week." actions={<Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={() => onOpenInference(null)}>Inference settings</Button>} />
     {error ? <p role="alert" className="pb-2 text-caption text-destructive">{error}</p> : null}
     {(profiles ?? []).flatMap((profile) => profile.error === null ? [] : [<p key={profile.id} role="alert" className="pb-2 text-caption text-destructive">{profile.name}: {profile.error}</p>])}
     {profiles === undefined ? error ? null : <p className="text-body text-muted-foreground">Reading usage…</p> : <div className="flex flex-col gap-10">
       <p className="text-caption text-muted-foreground">
         {high} of {limits.length} plan {limits.length === 1 ? 'window' : 'windows'} at {Math.round(USAGE_HIGH_SHARE * 100)}% or more · ghosts, decisions and the assistant {usd(todaySpend)} today, {usd(weekSpend)} in the last {USAGE_PAGE_DAYS} days
       </p>
+      <CreditsUsageSection answer={credits.answer} error={credits.error} now={now} />
       <section className="flex flex-col gap-3" aria-label="Plan usage">
         <div className="flex flex-col gap-1">
           <h2 className="text-subtitle font-semibold text-foreground">Plan usage</h2>

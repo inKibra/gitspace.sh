@@ -57,6 +57,7 @@ import { MachinesPage } from './MachinesPage.js';
 import { MachineProfileDecisions } from './settings/machine-profile-decisions.js';
 import { BrowsersPage } from './BrowsersPage.js';
 import { USAGE_PAGE_DAYS, UsagePage, type ProfileUsage } from './UsagePage.js';
+import { creditsProvider, type CreditsAnswer } from './GitSpaceCredits.js';
 import { accountBrowserStatus } from './browser-relay-client.js';
 import { AccountDirectoryContext, useWorkspaceProjection } from './useAccountDirectory.js';
 import { useOriginCheck } from './useOriginCheck.js';
@@ -785,6 +786,7 @@ function GitSpaceProduct() {
   const enableProviderAccount = useResultMutation(rpcClient.providers.account.enable);
   const removeProviderAccount = useResultMutation(rpcClient.providers.account.remove);
   const setProviderApiKey = useResultMutation(rpcClient.providers.apiKey.set);
+  const enableProviderCredits = useResultMutation(rpcClient.providers.credits.enable);
   const [loginFlow, setLoginFlow] = useState<(ProviderLoginFlow & { done: boolean }) | null>(null);
   const loginStream = useRef<AbortController | null>(null);
   useEffect(() => () => loginStream.current?.abort(), []);
@@ -1063,6 +1065,15 @@ function GitSpaceProduct() {
     if (result.status === 'error') throw result.error;
     await refreshProviders();
   };
+  // GitSpace credits: read while the profile lists them (offered, or holding their account).
+  const creditsShown = creditsProvider(providersValue?.providers ?? []) !== null;
+  const creditsQuery = useResultQuery(rpcClient.credits.view, {}, { enabled: providersEnabled && creditsShown });
+  const enableCredits = async (): Promise<void> => {
+    const result = await enableProviderCredits.mutateAsync({ profileId });
+    if (result.status === 'error') throw result.error;
+    await refreshProviders();
+    void creditsQuery.refetch();
+  };
   const refreshUsage = async (): Promise<void> => {
     await providersQuery.refetch();
     if (usageVisible) void serviceUsageQuery.refetch();
@@ -1089,6 +1100,13 @@ function GitSpaceProduct() {
     onEnableAccount: enableAccount,
     onRemoveAccount: removeAccount,
     onSetApiKey: saveProviderApiKey,
+    credits: {
+      answer: creditsQuery.state === 'success' ? creditsQuery.value : undefined,
+      error: creditsQuery.state === 'failure' ? rpcErrorMessage(creditsQuery.error, 'credits.view') : null,
+      refusal: machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.inference'),
+      onEnable: enableCredits,
+      onOpenUsage: () => navigateProductUrl(setProductRoute(new URL(window.location.href), 'usage')),
+    },
     login: { flow: loginFlow?.profileId === profileId ? loginFlow : null, respond: respondLogin, cancel: dismissLogin, reconnect: () => { if (loginFlow) connectProviderLogin(loginFlow); } },
   };
   const profileModels = { models: modelsValue?.models ?? [], imageModels: modelsValue?.imageModels ?? [], decisionModels: modelsValue?.decisionModels ?? [], modelsReady: modelsValue !== undefined, modelsError: modelsQuery.state === 'failure' ? rpcErrorMessage(modelsQuery.error, 'providers.models') : null };
@@ -1801,8 +1819,17 @@ function AccountUsage() {
     void Promise.all(profiles.map((profile) => profileUsage(profile.id, profile.name))).then((read) => { if (current) setUsage(read); });
     return () => { current = false; };
   }, [profiles]);
+  // GitSpace credits are the account's, not a profile's: read once when the page opens.
+  const [credits, setCredits] = useState<{ answer: CreditsAnswer | undefined; error: string | null }>({ answer: undefined, error: null });
+  useEffect(() => {
+    let current = true;
+    void rpcClient.credits.view({}).then((read) => {
+      if (current) setCredits(read.status === 'ok' ? { answer: read.value, error: null } : { answer: undefined, error: rpcErrorMessage(read.error, 'credits.view') });
+    }, (cause: unknown) => { if (current) setCredits({ answer: undefined, error: rpcErrorMessage(cause, 'credits.view') }); });
+    return () => { current = false; };
+  }, []);
   const snapshot = directory.value;
-  return <UsagePage profiles={usage} error={inference?.error ?? null} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()} nameOf={(principalId) => handle?.nameOf(principalId) ?? 'Someone'}
+  return <UsagePage profiles={usage} error={inference?.error ?? null} credits={credits} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} now={Date.now()} nameOf={(principalId) => handle?.nameOf(principalId) ?? 'Someone'}
     onOpenInference={(profileId) => {
       const url = settingsUrl('inference');
       if (profileId) { url.searchParams.set('profile', profileId); url.searchParams.set('tab', 'providers'); }

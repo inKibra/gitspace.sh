@@ -1,5 +1,6 @@
 import type { ProviderAccount, ProviderLoginEvent, ProviderUsage, ProviderUsageLimit, ProviderUsageReport, ProviderView } from '@gitspace/protocol';
 import { BOT_SUBSCRIPTION_REFUSAL } from '@gitspace/protocol/bots';
+import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import {
   Badge,
   Button,
@@ -30,6 +31,7 @@ import {
 import { AlertCircle, ChevronDown, CpuChip01, DotsHorizontal, RefreshCcw01 } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { EmptyState } from './GitSpaceShell.js';
+import { creditsProvider, GitSpaceCreditsCard, type GitSpaceCreditsProps } from './GitSpaceCredits.js';
 import type { ServiceUsageProps } from './ServiceUsage.js';
 import { glyph } from './glyph.js';
 import { formatRelativeTime } from './relative-time.js';
@@ -66,6 +68,8 @@ export interface ProvidersSectionProps {
   /** Whose accounts these are: an inference profile's (the default), the viewer's own (`personal.providers.*`), or a bot's
    * they manage, which takes API keys only. */
   owner?: 'profile' | 'you' | 'bot';
+  /** A team profile's GitSpace credits; their card shows while the platform offers them or the profile holds their account. */
+  credits?: GitSpaceCreditsProps;
 }
 type UsageFailure = ProviderUsage['errors'][number];
 
@@ -358,7 +362,7 @@ export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: P
   </>;
 }
 
-export function ProvidersSection({ providers, loading = false, error, usage, usageStatus, usageError, onShow, onRefreshUsage, onSignIn, onDisableAccount, onEnableAccount, onRemoveAccount, onSetApiKey, login, owner = 'profile' }: ProvidersSectionProps) {
+export function ProvidersSection({ providers, loading = false, error, usage, usageStatus, usageError, onShow, onRefreshUsage, onSignIn, onDisableAccount, onEnableAccount, onRemoveAccount, onSetApiKey, login, owner = 'profile', credits }: ProvidersSectionProps) {
   const copy = OWNER_COPY[owner];
   const [pending, setPending] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -382,8 +386,9 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
   const codex = groups.get('openai-codex');
   const codexDevice = codex?.signInMethods.find((method) => method.id === 'openai-codex-device' && method.available);
   if (codex && codexDevice) codex.signInMethods = [codexDevice];
-  // A bot's list leaves out the providers it could only sign in to.
-  const visible = [...groups.values()].filter(({ provider, signInMethods }) => owner === 'bot' ? provider.hasAuth || provider.supportsApiKey : provider.loginable || signInMethods.length || provider.hasAuth || provider.available);
+  // A bot's list leaves out the providers it could only sign in to. GitSpace credits have their own card.
+  const visible = [...groups.values()].filter(({ provider }) => provider.id !== GITSPACE_PROVIDER).filter(({ provider, signInMethods }) => owner === 'bot' ? provider.hasAuth || provider.supportsApiKey : provider.loginable || signInMethods.length || provider.hasAuth || provider.available);
+  const gitspace = owner === 'profile' && credits && !error && !loading ? creditsProvider(providers) : null;
   const connected = visible.filter(({ provider }) => provider.hasAuth);
   // Providers you can sign in to before key-only ones.
   const others = visible.filter(({ provider }) => !provider.hasAuth)
@@ -411,6 +416,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
     : null;
   const signIn = (providerId: string): void => void run(`login:${providerId}`, () => onSignIn(providerId));
   return <section className="flex flex-col gap-8" aria-label="Model providers">
+    {gitspace && credits ? <GitSpaceCreditsCard provider={gitspace} credits={credits} now={now} /> : null}
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-subtitle font-semibold text-foreground">{connected.length && !error && !loading ? 'Connected' : 'Providers'}</h2>
@@ -424,7 +430,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
         ? <EmptyState icon={icon(CpuChip01)} title="Providers are unavailable" description={error} action={<Button variant="ghost" type="button" onClick={() => void onRefreshUsage()}>Retry</Button>} />
         : loading ? <EmptyState icon={<ThinkingIndicator />} title={copy.loading} />
         : visible.length === 0 ? <EmptyState icon={icon(CpuChip01)} title={copy.empty} description="The cloud provider catalog reports no loginable or configured model providers." />
-        : connected.length === 0 ? <p className="text-caption text-muted-foreground">No provider is connected yet. Connect one below.</p>
+        : connected.length === 0 ? <p className="text-caption text-muted-foreground">{gitspace?.hasAuth ? 'No other provider is connected.' : 'No provider is connected yet. Connect one below.'}</p>
         : connected.map(({ provider, signInMethods }, index) => {
           const using = provider.accounts.filter((account) => accountState(account, now, copy.active).color === 'green').length;
           const summary = provider.accounts.length

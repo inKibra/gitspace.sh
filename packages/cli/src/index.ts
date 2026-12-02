@@ -12,6 +12,7 @@ import openBrowser from 'open';
 import { BrowserRelaySupervisor, CloudDataCheckpointBlobStore, CloudSpaceCheckpointAuthority, listMachineMcpEnv, machineMcpEnvRoot, setMachineMcpEnv, unsetMachineMcpEnv } from '@gitspace/account-machine';
 import { SERVICE_TOKEN_MAX_TTL_S, SERVICE_TOKEN_MIN_TTL_S, ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
 import { installRuntime } from './bootstrap.js';
+import { grantOperatorCredits } from './operator-credits.js';
 
 const CONFIG_ROOT = process.env.GITSPACE_CONFIG_HOME ?? join(homedir(), '.config', 'gitspace');
 const CONFIG_PATH = join(CONFIG_ROOT, 'config.json');
@@ -467,6 +468,16 @@ service.command('token <service>').description('Mint a GitSpace-signed token for
     const authority = new CloudSpaceCheckpointAuthority({ baseUrl: config.apiUrl, userId: config.userId, machineId: config.machine.id, signingPrivateKey: credentialProtocolBase64.decode(config.machine.signingPrivateKey), clock: accountClock });
     const grant = await authority.mintServiceToken(projectId, workspaceId, request);
     console.log(JSON.stringify(grant, null, 2));
+  });
+const operatorCredits = program.command('operator').description('Platform operator actions, signed with the platform admin key').command('credits').description('GitSpace credits on the platform ledger');
+operatorCredits.command('grant <tenant> <usd>').description('Add dollars of GitSpace credits to an account; the key comes from GITSPACE_ADMIN_PRIVATE_KEY')
+  .requiredOption('--reason <text>', 'Why, recorded with the grant')
+  .requiredOption('--by <who>', 'Who grants, recorded with the grant, e.g. your email')
+  .requiredOption('--platform <url>', 'The platform origin, e.g. https://gitspace.sh')
+  .action(async (tenant: string, usd: string, options: { reason: string; by: string; platform: string }) => {
+    const adminPrivateKey = process.env.GITSPACE_ADMIN_PRIVATE_KEY;
+    if (!adminPrivateKey) throw new Error('Set GITSPACE_ADMIN_PRIVATE_KEY to the platform admin key (base64) to sign the grant');
+    console.log(JSON.stringify(await grantOperatorCredits({ platformUrl: options.platform, tenant, usd, reason: options.reason, grantedBy: options.by, adminPrivateKey }), null, 2));
   });
 program.command('doctor').description('Check this machine installation and account connection').action(async () => {
   const config = await loadConfig();

@@ -9,6 +9,7 @@ import { useInference, type InferenceController } from './InferenceContext.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { profileSettingViews, updatedProfileSettings } from './inference-settings.js';
 import { useToasts } from './toasts.js';
+import { GITSPACE_DEFAULT_ROLES } from './GitSpaceCredits.js';
 
 /** Used on both the profile detail and project settings; no second assignment store. */
 export function ProjectInferenceSelector({ projectId, projectName }: { projectId: string; projectName: string }) {
@@ -91,6 +92,13 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
   // A connected provider leaves Default as the remaining onboarding choice; never auto-pick a model.
   useEffect(() => { if (onboarding && connected && defaultUnset) setTab('Models'); }, [connected, defaultUnset]);
   const editor = profile ? profileSettingViews(schema, profile) : null;
+  // Onboarding's "Use GitSpace's models" also gives the profile GitSpace's Default, Deep and Fast models.
+  const credits = providers.credits;
+  const section: ProvidersSectionProps = onboarding && credits && profile ? { ...providers, credits: { ...credits, onboarding: true, onEnable: async () => {
+    await credits.onEnable();
+    const roles = applyInferenceSettings({}, profile.settings).modelRoles;
+    await inference.update(profile, profile.name, updatedProfileSettings(profile, 'modelRoles', { ...(roles !== null && typeof roles === 'object' && !Array.isArray(roles) ? roles : {}), ...GITSPACE_DEFAULT_ROLES }));
+  } } } : providers;
   const assignments = state?.assignments.filter((entry) => entry.profileId === selectedProfileId) ?? [];
   const assignedIds = new Set(assignments.map((entry) => entry.projectId));
   const affected = assignments.map((entry) => ({ id: entry.projectId, name: projects.find((project) => project.id === entry.projectId)?.name ?? entry.projectId }));
@@ -143,7 +151,7 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
         {schemaError ? <div role="alert" className="text-caption text-destructive">{schemaError}<Button variant="ghost" onClick={onRefreshSchema}>Retry editor metadata</Button></div> : null}
         {modelsError ? <p role="alert" className="text-caption text-destructive">Models: {modelsError}. Connect this profile’s providers or refresh. Existing selections are preserved.</p> : !modelsReady ? <p role="status" className="text-caption text-muted-foreground">{modelsLoading ? 'Loading this profile’s models…' : 'This profile’s model catalog is not ready yet.'}</p> : !models.length ? <p className="text-caption text-muted-foreground">No runnable models in this profile. Connect a provider on the Providers tab.</p> : null}
         {editor?.missingDefaults.length ? <p role="alert" className="text-caption text-destructive">Editor defaults are unavailable for {editor.missingDefaults.join(', ')}. Refresh cloud metadata. Account values are not substituted.</p> : null}
-        {schemaLoading && !schema.length ? <p role="status" className="text-caption text-muted-foreground">Loading editor metadata…</p> : <RuntimeSettingsEditor key={profile.id} profileId={profile.id} sections={['Models', 'Providers', 'Services']} tab={tab} onTabChange={setTab} runtimeSettings={editor?.items ?? []} runtimeGeneration={profile.revision} models={models} imageModels={imageModels} decisionModels={decisionModels} modelsReady={modelsReady} providers={providers} saving={inference.pending || !!schemaError} onSetRuntimeSetting={async (path, value) => { await inference.update(profile, profile.name, updatedProfileSettings(profile, path, value)); }} />}
+        {schemaLoading && !schema.length ? <p role="status" className="text-caption text-muted-foreground">Loading editor metadata…</p> : <RuntimeSettingsEditor key={profile.id} profileId={profile.id} sections={['Models', 'Providers', 'Services']} tab={tab} onTabChange={setTab} runtimeSettings={editor?.items ?? []} runtimeGeneration={profile.revision} models={models} imageModels={imageModels} decisionModels={decisionModels} modelsReady={modelsReady} providers={section} saving={inference.pending || !!schemaError} onSetRuntimeSetting={async (path, value) => { await inference.update(profile, profile.name, updatedProfileSettings(profile, path, value)); }} />}
         <section aria-label="Project assignments" className="flex flex-col gap-3">
           <h3 className="text-subtitle font-semibold">Affected projects <span className="tabular-nums">({affected.length})</span></h3>
           {affected.length ? affected.map((project) => <div key={project.id} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{project.name}</span><ProjectInferenceSelector projectId={project.id} projectName={project.name} /></div>) : <p className="text-caption text-muted-foreground">No projects use this profile yet.</p>}

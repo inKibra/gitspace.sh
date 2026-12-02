@@ -3,6 +3,7 @@ import { credentialProtocolBase64, SIGNED_REQUEST_MAX_AGE_MS } from '@gitspace/p
 import { verifyRelayAuthorization } from '@gitspace/protocol/relay';
 import { SIGNED_REQUEST_EXPIRED_CODE, SIGNED_REQUEST_EXPIRED_MESSAGE } from '@gitspace/protocol/server-clock';
 import { tenantIdSchema } from '@gitspace/protocol/deployment';
+import type { CreditsView } from '@gitspace/protocol/credits';
 import { AccountRegistryDO, type OperatorAccountRecord } from './account-registry.js';
 import { InviteRegistryDO } from './invite-registry.js';
 import { operatorIdentity } from './access-auth.js';
@@ -37,13 +38,22 @@ function inviteRegistry(env: Env) {
   const namespace = env.INVITES as DurableObjectNamespace<InviteRegistryDO>;
   return namespace.get(namespace.idFromName('global'));
 }
+/** `GET /__platform/operator/tenants/<t>`: the platform's control, credit ledger and deployment state of a tenant. */
 interface OperatorPlatformState {
   control: { status: 'active' | 'quarantined' | 'suspended'; reason: string | null; updatedAt: string | null };
-  credits: { balanceMicros: number; reservedMicros: number; riskReserveMicros: number; status: 'active' | 'quarantined'; reason: string | null; updatedAt: string } | null;
+  /** The ledger's account (`CreditAccount`); null until a grant or `configure` creates it. */
+  credits: { balanceMicros: number; reservedMicros: number; riskReserveMicros: number; availableMicros: number; status: 'active' | 'quarantined'; reason?: string } | null;
+  creditsView: CreditsView;
+  grants: Array<{ id: string; amountMicros: number; reason: string; grantedBy: string; createdAt: string }>;
+  /** The newest ledger rows, newest first. */
+  ledger: Array<{ id: string; resource: string; quantity: string; debitMicros: number; createdAt: string }>;
+  /** The platform has a default allowance and this tenant has no allowance: bootstrap could not set it. */
+  allowanceMissing: boolean;
+  defaultAllowance: { amountMicros: number; period: 'month' } | null;
   usage: { records: number; debitedMicros: number };
   deployment: { active: string | null; uploadedAt: string | null; appliedMigrationTag: string | null };
 }
-async function operatorPlatformRequest(env: Env, handle: string, init?: RequestInit): Promise<OperatorPlatformState> {
+async function platformOperatorFetch(env: Env, handle: string, init?: RequestInit): Promise<unknown> {
   if (!env.PLATFORM_URL || !env.PLATFORM_BOOTSTRAP_TOKEN) throw new Error('Platform operator connection is not configured');
   const response = await fetch(`${env.PLATFORM_URL.replace(/\/+$/u, '')}/__platform/operator/tenants/${encodeURIComponent(handle)}`, {
     ...init,
@@ -52,15 +62,63 @@ async function operatorPlatformRequest(env: Env, handle: string, init?: RequestI
       ...(init?.body ? { 'content-type': 'application/json' } : {}),
     },
   });
-  const body = await response.json() as OperatorPlatformState | { error?: { message?: unknown } };
-  if (!response.ok || !('control' in body)) {
-    throw new Error('error' in body && typeof body.error?.message === 'string' ? body.error.message : `Platform operator request failed with HTTP ${response.status}`);
+  const body: unknown = await response.json();
+  if (!response.ok) {
+    const message = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'object' && body.error !== null && 'message' in body.error && typeof body.error.message === 'string' ? body.error.message : null;
+    throw new Error(message ?? `Platform operator request failed with HTTP ${response.status}`);
   }
+  return body;
+}
+/** The platform's tenant GET answers with a `control` object; its error answers carry none. */
+function isOperatorPlatformState(body: unknown): body is OperatorPlatformState {
+  return typeof body === 'object' && body !== null && 'control' in body && typeof body.control === 'object' && body.control !== null;
+}
+async function operatorPlatformRequest(env: Env, handle: string, init?: RequestInit): Promise<OperatorPlatformState> {
+  const body = await platformOperatorFetch(env, handle, init);
+  if (!isOperatorPlatformState(body)) throw new Error('Platform operator response has no tenant control state');
   return body;
 }
 async function operatorAccountView(env: Env, account: OperatorAccountRecord) {
   const platform = await operatorPlatformRequest(env, account.handle).catch(() => null);
-  return { ...account, status: account.status === 'active' ? platform?.control.status ?? account.status : account.status, reason: platform?.control.reason ?? account.reason, credits: platform?.credits ?? null, usage: platform?.usage ?? { records: 0, debitedMicros: 0 }, deployment: platform?.deployment ?? null };
+  return {
+    ...account,
+    status: account.status === 'active' ? platform?.control.status ?? account.status : account.status,
+    reason: platform?.control.reason ?? account.reason,
+    credits: platform?.credits ?? null,
+    creditsView: platform?.creditsView ?? null,
+    grants: platform?.grants ?? [],
+    ledger: platform?.ledger ?? [],
+    allowanceMissing: platform?.allowanceMissing ?? false,
+    defaultAllowance: platform?.defaultAllowance ?? null,
+    usage: platform?.usage ?? { records: 0, debitedMicros: 0 },
+    deployment: platform?.deployment ?? null,
+  };
+}
+/** The most an allowance may give per period: $100 (map Q-A1). */
+const ALLOWANCE_MAX_MICROS = 100_000_000;
+const isMicros = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+/**
+ * The platform body for an operator credits action, with the operator's identity as `grantedBy`; a string when the
+ * request is refused.
+ */
+function platformCreditAction(body: Record<string, unknown>, operator: string): Record<string, unknown> | string {
+  if (body.action === 'grant') {
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (!isMicros(body.amountMicros) || body.amountMicros === 0) return 'A grant is a whole number of micros above 0';
+    if (!reason || reason.length > 500) return 'A grant needs a reason of 1 to 500 characters';
+    return { action: 'grant', id: `operator:${crypto.randomUUID()}`, amountMicros: body.amountMicros, reason, grantedBy: operator };
+  }
+  if (body.action === 'allowance') {
+    if (!isMicros(body.amountMicros) || body.amountMicros > ALLOWANCE_MAX_MICROS) return 'An allowance is $0 to $100 per period';
+    if (body.period !== 'week' && body.period !== 'month') return 'An allowance period is week or month';
+    return { action: 'allowance', amountMicros: body.amountMicros, period: body.period, source: 'operator' };
+  }
+  if (body.action === 'caps') {
+    const caps = [body.monthMicros, body.weekMicros, body.chatDayMicros];
+    if (!caps.every((cap) => cap === null || isMicros(cap))) return 'Each cap is a whole number of micros, or null for the platform default';
+    return { action: 'caps', monthMicros: body.monthMicros, weekMicros: body.weekMicros, chatDayMicros: body.chatDayMicros };
+  }
+  return 'Credits action must be grant, allowance, or caps';
 }
 const operatorWorker = {
  async fetch(request: Request, env: Env): Promise<Response> {
@@ -164,6 +222,20 @@ const operatorWorker = {
           return Response.json(publicError('ACCOUNT_ACTION_FAILED', error instanceof Error ? error.message : 'Account action failed'), { status: 502 });
         }
       }
+      const creditsMatch = /^\/v1\/operator\/accounts\/(u-[a-f0-9]{32})\/credits$/u.exec(url.pathname);
+      if (creditsMatch && request.method === 'POST') {
+        const account = await accounts.get(creditsMatch[1]!);
+        if (!account) return Response.json(publicError('ACCOUNT_NOT_FOUND', 'Operator account record was not found'), { status: 404 });
+        const body: unknown = await readBoundedJson(request).catch(() => null);
+        const action = typeof body === 'object' && body !== null ? platformCreditAction({ ...body }, identity.email) : 'Credits request must be a JSON object';
+        if (typeof action === 'string') return Response.json(publicError('INVALID_CREDITS_ACTION', action), { status: 400, headers: { 'cache-control': 'no-store' } });
+        try {
+          await platformOperatorFetch(env, account.handle, { method: 'POST', body: JSON.stringify(action) });
+          return Response.json({ status: 'ok', value: { account: await operatorAccountView(env, account) } }, { headers: { 'cache-control': 'no-store' } });
+        } catch (error) {
+          return Response.json(publicError('CREDITS_ACTION_FAILED', error instanceof Error ? error.message : 'Credits action failed'), { status: 502, headers: { 'cache-control': 'no-store' } });
+        }
+      }
       if (url.pathname === '/v1/operator/invites' && request.method === 'GET') {
         return Response.json({ status: 'ok', value: { invites: await invites.list() } }, { headers: { 'cache-control': 'no-store' } });
       }
@@ -215,8 +287,10 @@ const operatorWorker = {
       await accounts.upsertProvisioning({ userId, handle });
       accountId = userId;
       const platform = await fetch(new URL('/__platform/bootstrap/' + handle, env.PLATFORM_URL), { method: 'POST', headers: { authorization: 'Bearer ' + env.PLATFORM_BOOTSTRAP_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ rootPublicKey: payload.rootPublicKey }) });
-      const deployment = await platform.json() as { deployment?: { sha: string }; error?: { message: string } };
+      const deployment = await platform.json() as { deployment?: { sha: string }; allowance?: string; error?: { message: string } };
       if (!platform.ok) throw new Error(deployment.error?.message ?? 'Provider bootstrap failed');
+      // The account opens either way; the operator view flags the missing allowance with a Retry.
+      if (deployment.allowance === 'failed') console.error(JSON.stringify({ event: 'default-allowance-not-applied', userId, handle }));
       const domains = domainsFromSettings(env);
       const accountUrl = accountUrlOf(domains, handle);
       if (reservation && !(await invites.consume({ ...reservation, handle })).consumed) throw new Error('Invitation consumption failed');

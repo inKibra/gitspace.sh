@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dialog } from '@gitspace/ui';
 import type { ProviderAccount, ProviderUsage, ProviderView } from '@gitspace/protocol';
+import { creditRefusalSentence } from '@gitspace/protocol/credits';
+import { whyAccount } from '@gitspace/protocol/teams';
+import type { CreditsAnswer, GitSpaceCreditsProps } from './GitSpaceCredits.js';
 import { ProvidersSection, SignInFlowView, formatUsageAmount, formatUsageReset, type ProviderLoginFlow, type ProvidersSectionProps } from './ProvidersSection.js';
 
 const rejects = async (): Promise<never> => { throw new Error('not called during render'); };
@@ -196,6 +199,68 @@ describe('ProvidersSection', () => {
     expect(html).toContain('machine offline');
     expect(html).toContain('usage timed out');
     expect(html).not.toContain('Anthropic');
+  });
+
+  describe('GitSpace credits', () => {
+    const offered = provider({ id: 'gitspace', name: 'GitSpace', loginable: false, supportsOAuth: false, credits: { offered: true, reason: null } });
+    const enabled: ProviderView = { ...offered, hasAuth: true, authKind: 'api_key', accounts: [account({ id: 'cred-g', type: 'api_key', label: 'GitSpace credits' })] };
+    const answer: CreditsAnswer = { offered: true, reason: null, view: {
+      account: { status: 'active', balanceMicros: 12_400_000, reservedMicros: 0, quarantineReason: null },
+      allowance: { amountMicros: 5_000_000, period: 'month', leftMicros: 3_100_000, endsAt: '2027-01-01T00:00:00.000Z' },
+      caps: [{ window: 'month', capMicros: 25_000_000, usedMicros: 5_000_000, resetsAt: '2027-01-01T00:00:00.000Z' }],
+      spend: [], since: '2026-11-02T00:00:00.000Z',
+    } };
+    const credits = (overrides: Partial<GitSpaceCreditsProps> = {}): GitSpaceCreditsProps => ({ answer, error: null, refusal: null, onEnable: rejects, ...overrides });
+    const buttons = (element: Element) => Array.from(element.querySelectorAll('button'), (button) => button.textContent);
+
+    it('shows the balance, the allowance left with its reset date and the platform-set caps once turned on, apart from the other providers', async () => {
+      const onOpenUsage = vi.fn();
+      await render({ providers: [anthropic, openai, enabled], credits: credits({ onOpenUsage }) });
+      const gitspace = card('gitspace');
+      expect(gitspace.textContent).toContain('GitSpace credits');
+      expect(gitspace.textContent).toContain('Balance $12.40');
+      expect(gitspace.textContent).toContain('Free this month: $3.10 of $5.00 left, resets Jan 1 00:00 UTC');
+      expect(gitspace.querySelector('[data-usage-limit="gitspace-month"]')?.textContent).toContain('This month$5.00 / $25.00');
+      expect(gitspace.textContent).toContain('The GitSpace operator sets the caps and grants credits');
+      expect(buttons(gitspace)).toEqual(['Usage']);
+      await act(async () => gitspace.querySelector('button')!.click());
+      expect(onOpenUsage).toHaveBeenCalledOnce();
+      expect(container.querySelectorAll('[data-provider="gitspace"]')).toHaveLength(1);
+    });
+
+    it('turns credits on for an Owner or Admin while offered', async () => {
+      const onEnable = vi.fn(async () => undefined);
+      await render({ providers: [anthropic, offered], credits: credits({ onEnable }) });
+      expect(card('gitspace').textContent).toContain('Use GitSpace’s models');
+      expect(card('gitspace').textContent).toContain('($5.00 free this month)');
+      await act(async () => Array.from(card('gitspace').querySelectorAll('button')).find((button) => button.textContent === 'Turn on')!.click());
+      expect(onEnable).toHaveBeenCalledOnce();
+    });
+
+    it('shows a Member the card and the balance read-only', async () => {
+      const refusal = whyAccount('member', 'account.inference');
+      expect(refusal).not.toBeNull();
+      await render({ providers: [anthropic, offered], credits: credits({ refusal }) });
+      expect(buttons(card('gitspace'))).toEqual([]);
+      expect(card('gitspace').textContent).toContain(refusal!);
+      expect(card('gitspace').textContent).toContain('Balance $12.40');
+      await render({ providers: [anthropic, enabled], credits: credits({ refusal }) });
+      expect(buttons(card('gitspace'))).toEqual([]);
+      expect(card('gitspace').textContent).toContain('Balance $12.40');
+    });
+
+    it('shows nothing new while the platform offers no credits and the profile holds none', async () => {
+      const notOffered = { ...offered, available: false, credits: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }) } };
+      await render({ providers: [anthropic, openai, notOffered], credits: credits({ answer: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null } }) });
+      expect(container.querySelector('[data-provider="gitspace"]')).toBeNull();
+      expect(container.textContent).not.toContain('GitSpace');
+    });
+
+    it('says why a profile that holds the GitSpace account can no longer use it once the offer is gone', async () => {
+      await render({ providers: [{ ...enabled, credits: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }) } }], credits: credits({ answer: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null } }) });
+      expect(card('gitspace').textContent).toContain(creditRefusalSentence({ kind: 'not-offered' }));
+      expect(card('gitspace').textContent).not.toContain('Balance');
+    });
   });
 
   it('formats usage amounts and reset times', () => {

@@ -3,6 +3,7 @@ import type { CredentialSpendRow, ProviderUsageLimit, ProviderView, ServiceUsage
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { UsagePage, type ProfileUsage, type UsagePageProps } from './UsagePage.js';
 
 let root: Root;
@@ -52,10 +53,50 @@ const profiles: ProfileUsage[] = [
   { id: 'broken', name: 'Broken', error: 'providers.list: vault locked' },
 ];
 
+const NOT_OFFERED: UsagePageProps['credits'] = { answer: { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null }, error: null };
+const OFFERED: UsagePageProps['credits'] = { error: null, answer: { offered: true, reason: null, view: {
+  account: { status: 'active', balanceMicros: 12_400_000, reservedMicros: 0, quarantineReason: null },
+  allowance: { amountMicros: 5_000_000, period: 'month', leftMicros: 3_100_000, endsAt: '2026-12-01T00:00:00.000Z' },
+  caps: [
+    { window: 'chat-day', capMicros: 2_000_000, usedMicros: 1_900_000, resetsAt: '2026-12-01T00:00:00.000Z' },
+    { window: 'week', capMicros: 10_000_000, usedMicros: 2_500_000, resetsAt: '2026-12-07T00:00:00.000Z' },
+    { window: 'month', capMicros: 25_000_000, usedMicros: 5_000_000, resetsAt: '2026-12-01T00:00:00.000Z' },
+  ],
+  spend: [
+    { service: 'chat', model: 'gitspace/claude-haiku-5-5', micros: 400_000 },
+    { service: 'chat', model: 'gitspace/claude-sonnet-5-5', micros: 4_200_000 },
+    { service: 'chat', model: 'gitspace/claude-haiku-5-5', micros: 400_000 },
+  ],
+  since: '2026-10-31T12:00:00.000Z',
+} } };
+const EMPTY_PROFILE: ProfileUsage = { id: 'default', name: 'Default', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [], payers: [] };
+const credits = () => container.querySelector<HTMLElement>('section[aria-label="GitSpace credits"]')!;
+
+it('shows the GitSpace credits balance, the allowance with its reset date, spend against each cap and by model', async () => {
+  await act(() => root.render(<UsagePage profiles={[EMPTY_PROFILE]} error={null} credits={OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  expect(credits().textContent).toContain('Balance $12.40');
+  expect(credits().querySelector('[data-credits-allowance]')?.textContent).toBe('Free this month: $3.10 of $5.00 left, resets Dec 1 00:00 UTC');
+  expect(Array.from(credits().querySelectorAll('[data-usage-limit]'), (meter) => meter.textContent?.split('resets')[0])).toEqual(['Chat today$1.90 / $2.00', 'This week$2.50 / $10.00', 'This month$5.00 / $25.00']);
+  expect(Array.from(credits().querySelectorAll('[role="meter"]'), (meter) => meter.getAttribute('aria-valuenow'))).toEqual(['95', '25', '20']);
+  expect(credits().textContent).toContain('The GitSpace operator sets the caps and grants credits');
+  expect(Array.from(credits().querySelectorAll('tbody tr'), (row) => Array.from(row.querySelectorAll('td'), (cell) => cell.textContent))).toEqual([
+    ['gitspace/claude-sonnet-5-5', '$4.20'], ['gitspace/claude-haiku-5-5', '$0.80'],
+  ]);
+  expect(credits().textContent).toContain('By model, since Oct 31');
+  expect(Array.from(credits().querySelectorAll('button'), (button) => button.textContent)).toEqual([]);
+});
+
+it('says in one sentence that GitSpace credits are not offered, with no balance or caps', async () => {
+  await act(() => root.render(<UsagePage profiles={[EMPTY_PROFILE]} error={null} credits={NOT_OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  expect(credits().textContent).toContain(creditRefusalSentence({ kind: 'not-offered' }));
+  expect(credits().textContent).not.toContain('Balance');
+  expect(credits().querySelector('[role="meter"]')).toBeNull();
+});
+
 it('shows each account’s plan windows and what ghosts, decisions and the assistant spent by project, service and profile, with links to them', async () => {
   const onOpenInference = vi.fn<UsagePageProps['onOpenInference']>();
   const onOpenProject = vi.fn<UsagePageProps['onOpenProject']>();
-  await act(() => root.render(<UsagePage profiles={profiles} error={null} workspaces={[{ id: 'bakery-menu', projectId: 'bakery' }]} projects={[{ id: 'bakery', name: 'Bakery' }]}
+  await act(() => root.render(<UsagePage profiles={profiles} error={null} credits={NOT_OFFERED} workspaces={[{ id: 'bakery-menu', projectId: 'bakery' }]} projects={[{ id: 'bakery', name: 'Bakery' }]}
     now={NOW} nameOf={nameOf} onOpenInference={onOpenInference} onOpenProject={onOpenProject} />));
   expect(container.textContent).toContain('1 of 2 plan windows at 90% or more · ghosts, decisions and the assistant $3.75 today, $4.25 in the last 7 days');
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Broken: providers.list: vault locked');
@@ -92,7 +133,7 @@ it('shows each account’s plan windows and what ghosts, decisions and the assis
 
 it('says when no account reports usage and nothing was spent', async () => {
   await act(() => root.render(<UsagePage profiles={[{ id: 'default', name: 'Default', error: null, providers: [], usage: { generatedAt: '2026-11-30T12:00:00Z', reports: [], errors: [] }, services: [], payers: [] }]}
-    error={null} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+    error={null} credits={NOT_OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
   expect(container.textContent).toContain('No signed-in account reports its usage.');
   expect(container.textContent).toContain('Nothing spent in the last 7 days.');
   expect(container.textContent).toContain('No model request was paid in the last 7 days.');
@@ -100,7 +141,7 @@ it('says when no account reports usage and nothing was spent', async () => {
 });
 
 it('shows why the profiles could not be read in place of the loading line', async () => {
-  await act(() => root.render(<UsagePage profiles={undefined} error="Inference: vault unavailable" workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  await act(() => root.render(<UsagePage profiles={undefined} error="Inference: vault unavailable" credits={NOT_OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Inference: vault unavailable');
   expect(container.textContent).not.toContain('Reading usage');
 });

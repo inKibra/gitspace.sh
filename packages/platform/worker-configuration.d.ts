@@ -18,6 +18,18 @@ interface Env {
   PUBLIC_ASSETS_SERVICE: string;
   RELEASE_CHANNEL_SERVICE: string;
   CF_ACCOUNT_ID: string;
+  /** The AI Gateway that bills GitSpace credits; unset, `/state` offers no credits. */
+  AI_GATEWAY_ID?: string;
+  /** Cloudflare API token with "AI Gateway Read", for reconciliation's Logs API reads; unset, reconciliation does nothing. */
+  CF_AI_GATEWAY_LOGS_TOKEN?: string;
+  /** `apply` makes reconciliation's adjustments; anything else (default `report`) only records them. */
+  GATEWAY_RECONCILE_MODE?: string;
+  /** Default per-account credit caps in micros; unset or empty, no default cap. */
+  CREDIT_CAP_MONTH_MICROS?: string | number;
+  CREDIT_CAP_WEEK_MICROS?: string | number;
+  CREDIT_CAP_CHAT_DAY_MICROS?: string | number;
+  /** The free allowance in micros a month that bootstrap sets on a new tenant; unset or 0, none. */
+  CREDIT_DEFAULT_ALLOWANCE_MICROS?: string | number;
   CF_API_TOKEN: string;
   CF_ANALYTICS_TOKEN: string;
   USAGE_REPORT_SCRIPTS: string;

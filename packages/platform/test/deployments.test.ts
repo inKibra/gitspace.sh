@@ -746,4 +746,42 @@ describe('operator account-bound deployment', () => {
     expect(unavailable.status).toBe(503);
     expect(await unavailable.json()).toMatchObject({ error: { code: 'TENANT_AUTHORITY_UNAVAILABLE' } });
   });
+
+  describe('default allowance at bootstrap', () => {
+    const allowanceEnv: Env = { ...testEnv, CREDIT_DEFAULT_ALLOWANCE_MICROS: 5_000_000 };
+    async function provisioned(prefix: string) {
+      const tenant = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+      await deploy(tenant, await mintToken(tenant), 'owned-release', ['v1']);
+      const config = await env.DEPLOYMENTS.getByName(tenant).tenantConfig();
+      const bootstrap = (bindings: Env) => worker.fetch(new Request(`https://platform.test/__platform/bootstrap/${tenant}`, {
+        method: 'POST', headers: { authorization: 'Bearer test-bootstrap-token', 'content-type': 'application/json' },
+        body: JSON.stringify(config),
+      }), bindings, createExecutionContext());
+      const operatorView = async () => (await worker.fetch(new Request(`https://platform.test/__platform/operator/tenants/${tenant}`, { headers: { authorization: 'Bearer test-bootstrap-token' } }), allowanceEnv, createExecutionContext())).json();
+      return { tenant, bootstrap, operatorView };
+    }
+
+    it('shows a new tenant\'s ledger with the default allowance and keeps an operator\'s later change on retry', async () => {
+      const { tenant, bootstrap, operatorView } = await provisioned('allow');
+      const first = await bootstrap(allowanceEnv);
+      expect(first.status).toBe(200);
+      expect(await first.json()).toMatchObject({ allowance: 'applied' });
+      expect(await operatorView()).toMatchObject({
+        creditsView: { allowance: { amountMicros: 5_000_000, period: 'month', leftMicros: 5_000_000 } },
+        allowanceMissing: false,
+        defaultAllowance: { amountMicros: 5_000_000, period: 'month' },
+      });
+      await env.CREDITS.getByName(tenant).setAllowance({ amountMicros: 9_000_000, period: 'week', source: 'operator' });
+      expect(await (await bootstrap(allowanceEnv)).json()).toMatchObject({ allowance: 'kept' });
+      expect(await operatorView()).toMatchObject({ creditsView: { allowance: { amountMicros: 9_000_000, period: 'week' } } });
+    });
+
+    it('leaves the tenant active and flags the allowance when setting it fails', async () => {
+      const { bootstrap, operatorView } = await provisioned('noallow');
+      const failed = await bootstrap({ ...allowanceEnv, get CREDITS(): Env['CREDITS'] { throw new Error('Credit authority unavailable'); } });
+      expect(failed.status).toBe(200);
+      expect(await failed.json()).toMatchObject({ deployment: { sha: 'owned-release' }, allowance: 'failed' });
+      expect(await operatorView()).toMatchObject({ control: { status: 'active' }, creditsView: { allowance: null }, allowanceMissing: true });
+    });
+  });
 });

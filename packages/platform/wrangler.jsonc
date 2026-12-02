@@ -101,7 +101,19 @@
     "WATCHDOG_EMAIL_FROM": "watchdog@alerts.gitspace.sh",
     "WATCHDOG_EMAIL_TO": "bradleat@inkibra.com",
     "SPEND_DIGEST_TIMEZONE": "America/Los_Angeles",
-    "SPEND_DIGEST_HOURS": "8,13,18"
+    "SPEND_DIGEST_HOURS": "8,13,18",
+    // GitSpace credits. Empty: `/state` offers no credits. The operator sets it to the gateway's id ("gitspace-credits")
+    // once the gateway exists on CF_ACCOUNT_ID with Unified Billing loaded.
+    "AI_GATEWAY_ID": "",
+    // Default caps per account, in USD micros; an account's own caps (operator `caps`) override them.
+    "CREDIT_CAP_MONTH_MICROS": 150000000,
+    "CREDIT_CAP_WEEK_MICROS": 50000000,
+    "CREDIT_CAP_CHAT_DAY_MICROS": 20000000,
+    // The free allowance a newly bootstrapped account gets each month, in USD micros; 0 gives none.
+    "CREDIT_DEFAULT_ALLOWANCE_MICROS": 5000000,
+    // Gateway reconciliation: `report` records differences in each ledger and changes no balance; `apply` adjusts.
+    // Stays `report` until the Gateway logs' cost is confirmed to equal what Unified Billing charges.
+    "GATEWAY_RECONCILE_MODE": "report"
   },
   "send_email": [{ "name": "WATCHDOG_EMAIL" }],
   "triggers": {

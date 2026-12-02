@@ -1,4 +1,5 @@
 import { installDomains } from './install-domains.js';
+import { AccountCredits, type AccountCreditsState, type CreditsAction } from './AccountCredits.js';
 import { Badge, Button, Card, CardContent } from '@gitspace/ui';
 import { CheckCircle, Copy01, LogOut01, Plus, Trash01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -22,7 +23,7 @@ interface CreatedInvite {
   token: string;
   signupUrl: string;
 }
-interface OperatorAccount {
+interface OperatorAccount extends AccountCreditsState {
   userId: string;
   handle: string;
   status: AccountStatus;
@@ -33,7 +34,7 @@ interface OperatorAccount {
   tenantRelease: string | null;
   tenantProvisionedAt: number | null;
   lastError: string | null;
-  credits: { balanceMicros: number; reservedMicros: number; riskReserveMicros: number; status: 'active' | 'quarantined'; reason: string | null; updatedAt: string } | null;
+  credits: { balanceMicros: number; reservedMicros: number; riskReserveMicros: number; availableMicros: number; status: 'active' | 'quarantined'; reason?: string } | null;
   usage: { records: number; debitedMicros: number };
   deployment: { active: string | null; uploadedAt: string | null; appliedMigrationTag: string | null };
 }
@@ -136,6 +137,19 @@ export function OperatorApp() {
     }
   };
 
+  const changeCredits = async (account: OperatorAccount, action: CreditsAction): Promise<void> => {
+    setPending(true);
+    setError(null);
+    try {
+      await operatorRequest<{ account: OperatorAccount }>(`/v1/operator/accounts/${account.userId}/credits`, { method: 'POST', body: JSON.stringify(action) });
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Credits action failed');
+    } finally {
+      setPending(false);
+    }
+  };
+
   const controlAccount = async (account: OperatorAccount, action: 'suspend' | 'quarantine' | 'restore'): Promise<void> => {
     const destructive = action !== 'restore';
     if (destructive && !window.confirm(`${action === 'suspend' ? 'Suspend' : 'Quarantine'} ${account.handle}.${installDomains().account}? Tenant dispatch will be blocked.`)) return;
@@ -188,7 +202,8 @@ export function OperatorApp() {
           {selectedAccount ? <Card className="bg-surface-2 shadow-surface-3"><CardContent className="p-6 lg:p-8"><div className="flex flex-wrap items-start justify-between gap-4"><div><Badge color={statusColor(selectedAccount.status)}>{selectedAccount.status}</Badge><h2 className="mt-4 text-display font-semibold tracking-tight">{selectedAccount.handle}</h2><p className="mt-2 font-mono text-caption text-muted-foreground">{selectedAccount.userId}</p></div><div className="flex flex-wrap gap-2">{selectedAccount.status === 'active' ? <><Button variant="secondary" disabled={pending} onClick={() => void controlAccount(selectedAccount, 'quarantine')}>Quarantine</Button><Button variant="secondary" disabled={pending} onClick={() => void controlAccount(selectedAccount, 'suspend')}>Suspend</Button></> : <Button variant="primary" disabled={pending} onClick={() => void controlAccount(selectedAccount, 'restore')}>Restore</Button>}</div></div>
             {selectedAccount.reason || selectedAccount.lastError ? <p className="mt-5 rounded-lg bg-surface-3 p-4 text-body text-muted-foreground shadow-surface-1">{selectedAccount.reason ?? selectedAccount.lastError}</p> : null}
             <div className="mt-8"><MetricCard label="Ledger debits" value={formatMicros(selectedAccount.usage.debitedMicros)} detail={`${selectedAccount.usage.records} usage records`} /></div>
-            <dl className="mt-8 grid gap-x-8 gap-y-5 border-t border-border pt-6 sm:grid-cols-2"><div><dt className="text-caption text-muted-foreground">Tenant</dt><dd className="mt-1 text-body">{selectedAccount.tenantHostname}</dd></div><div><dt className="text-caption text-muted-foreground">Release</dt><dd className="mt-1 break-all font-mono text-caption">{selectedAccount.deployment.active ?? 'Unknown'}</dd></div><div><dt className="text-caption text-muted-foreground">Created</dt><dd className="mt-1 text-body tabular-nums">{formatDate(selectedAccount.createdAt)}</dd></div><div><dt className="text-caption text-muted-foreground">Credits</dt><dd className="mt-1 text-body tabular-nums">{selectedAccount.credits ? `${formatMicros(selectedAccount.credits.balanceMicros)} · ${selectedAccount.credits.status}` : 'Unconfigured'}</dd></div></dl>
+            <dl className="mt-8 grid gap-x-8 gap-y-5 border-t border-border pt-6 sm:grid-cols-2"><div><dt className="text-caption text-muted-foreground">Tenant</dt><dd className="mt-1 text-body">{selectedAccount.tenantHostname}</dd></div><div><dt className="text-caption text-muted-foreground">Release</dt><dd className="mt-1 break-all font-mono text-caption">{selectedAccount.deployment.active ?? 'Unknown'}</dd></div><div><dt className="text-caption text-muted-foreground">Created</dt><dd className="mt-1 text-body tabular-nums">{formatDate(selectedAccount.createdAt)}</dd></div></dl>
+            <AccountCredits account={selectedAccount} pending={pending} onAction={(action) => changeCredits(selectedAccount, action)} />
           </CardContent></Card> : <Card className="bg-surface-2 shadow-surface-3"><CardContent className="p-10 text-center text-body text-muted-foreground">Select an account.</CardContent></Card>}
         </div>
       </> : null}
