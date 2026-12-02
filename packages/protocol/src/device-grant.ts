@@ -484,6 +484,11 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'bot.client-secret',
   /** A sponsor approves one use of their bot's own secret, for one run; target: the sponsor request id. */
   'secret.sponsor.approve',
+  /** Approve a Lead's machine profile proposal, or save a profile version, for team machines; targets: the proposal or
+   * profile id, the version's content hash. */
+  'machine-profile.approve',
+  /** Approve a profile version on one's own machine; targets: the machine id, the profile id, the version's hash. */
+  'machine-profile.machine',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;

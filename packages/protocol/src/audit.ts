@@ -83,6 +83,14 @@ const DIRECT_ACTIONS = {
   'environment.revision.approve': 'setting',
   'environment.revision.decline': 'setting',
   'environment.revision.import': 'setting',
+  /** Machine profiles (TEAMS-DESIGN §14): `profile` its name, `n` the version, `proposal` the proposal's id, `machine`
+   * the machine's name, `reason` a decline's. A personal machine owner's own decisions are not recorded. */
+  'machine-profile.propose': 'setting',
+  'machine-profile.approve': 'setting',
+  'machine-profile.decline': 'setting',
+  'machine-profile.team-approve': 'setting',
+  'machine-profile.machine-approve': 'setting',
+  'machine-profile.machine-decline': 'setting',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -659,6 +667,12 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'environment.revision.approve': said = `Approved proposed Environment revision ${text(detail, 'proposed') || text(detail, 'n')}${text(detail, 'proposed') ? ` as revision ${text(detail, 'n')}` : ''}`; break;
     case 'environment.revision.decline': said = `Declined proposed Environment revision ${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
     case 'environment.revision.import': said = `Imported the repository at ${text(detail, 'commit').slice(0, 7)} as proposed Environment revision ${text(detail, 'n')}`; break;
+    case 'machine-profile.propose': said = `Proposed machine profile ${text(detail, 'profile')}`; break;
+    case 'machine-profile.approve': said = `Approved the proposed machine profile ${text(detail, 'profile')} as version ${text(detail, 'n')} for team machines`; break;
+    case 'machine-profile.decline': said = `Declined the proposed machine profile ${text(detail, 'profile')}: ${text(detail, 'reason')}`; break;
+    case 'machine-profile.team-approve': said = `Approved machine profile ${text(detail, 'profile')} version ${text(detail, 'n')} for team machines`; break;
+    case 'machine-profile.machine-approve': said = `Approved machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}`; break;
+    case 'machine-profile.machine-decline': said = `Declined machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}: ${text(detail, 'reason')}`; break;
     case 'bot.create': {
       const projects = projectsOf(detail.projects);
       said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;
