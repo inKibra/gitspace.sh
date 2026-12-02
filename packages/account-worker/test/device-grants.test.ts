@@ -13,6 +13,7 @@ import {
 } from '@gitspace/protocol';
 
 import { tenantRootPrivateKey as rootPrivateKey } from './setup.js';
+import { delegatedClient } from './fixtures/delegated-client.js';
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 33);
 const browserPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 90);
 
@@ -97,29 +98,24 @@ describe('device grants', () => {
     expect(await mismatched.json()).toMatchObject({ error: { code: 'INVALID_DEVICE_BINDING' } });
   });
 
-  it('enrolls a client delegated by an enrolled browser and refuses escalation', async () => {
+  it('verifies a client an enrolled browser delegated only within the browser\'s own rights, and not once the browser is revoked', async () => {
     const userId = await bootstrapUser();
-    const browserInvite = invite(userId);
-    const browser = await enroll(browserInvite);
+    const browser = await enroll(invite(userId));
     const { value: browserDevice } = await browser.json() as { value: { deviceId: string } };
-    const clientPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 140);
-    const delegated = (capabilities: Array<'rpc.read' | 'fleet.control'>) => signDeviceInvite({
-      version: 1, userId, inviteId: crypto.randomUUID(), kind: 'client', label: 'CI', scope: { kind: 'user' },
-      capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: 3_600_000, enrollUrl: 'https://auth.test',
-    }, browserPrivateKey, { kind: 'device', deviceId: browserDevice.deviceId });
-    const enrolled = await enroll(delegated(['rpc.read']), clientPrivateKey);
-    expect(enrolled.status).toBe(200);
-    const escalated = await enroll(delegated(['rpc.read', 'fleet.control']), clientPrivateKey);
-    expect(await escalated.json()).toMatchObject({ error: { code: 'INVALID_DEVICE_INVITE' } });
+    const vault = env.CREDENTIALS.getByName(userId);
+    const issuer = { userId, deviceId: browserDevice.deviceId, key: browserPrivateKey };
+    const client = await delegatedClient(vault, issuer, { label: 'CI', capabilities: ['rpc.read'] });
+    // The browser holds no fleet.control, so a client it delegates can't either.
+    const escalated = await delegatedClient(vault, issuer, { label: 'CI escalated', capabilities: ['rpc.read', 'fleet.control'] });
     const records = (await (await listDevices(userId)).json() as { value: DeviceGrantRecord[] }).value;
     const resolve = (deviceId: string) => records.find((record) => record.binding.deviceId === deviceId) ?? null;
-    const client = records.find((record) => record.invite.invite.kind === 'client')!;
-    expect(verifyDeviceGrantRecord(client, ed25519.getPublicKey(rootPrivateKey), Date.now(), resolve)).toMatchObject({ kind: 'client', capabilities: ['rpc.read'] });
+    expect(verifyDeviceGrantRecord(resolve(client.deviceId)!, ed25519.getPublicKey(rootPrivateKey), Date.now(), resolve)).toMatchObject({ kind: 'client', capabilities: ['rpc.read'] });
+    expect(verifyDeviceGrantRecord(resolve(escalated.deviceId)!, ed25519.getPublicKey(rootPrivateKey), Date.now(), resolve)).toBeNull();
     // Revoking the browser silently invalidates the key it minted.
-    await env.CREDENTIALS.getByName(userId).revokeDeviceGrant(browserDevice.deviceId);
+    await vault.revokeDeviceGrant(browserDevice.deviceId);
     const after = (await (await listDevices(userId)).json() as { value: DeviceGrantRecord[] }).value;
     const resolveAfter = (deviceId: string) => after.find((record) => record.binding.deviceId === deviceId) ?? null;
-    expect(verifyDeviceGrantRecord(after.find((record) => record.invite.invite.kind === 'client')!, ed25519.getPublicKey(rootPrivateKey), Date.now(), resolveAfter)).toBeNull();
+    expect(verifyDeviceGrantRecord(resolveAfter(client.deviceId)!, ed25519.getPublicKey(rootPrivateKey), Date.now(), resolveAfter)).toBeNull();
   });
 });
 
