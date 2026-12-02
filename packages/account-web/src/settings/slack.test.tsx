@@ -6,9 +6,9 @@ import type { SlackState } from '@gitspace/protocol/slack';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { SlackAppSettings } from './slack.js';
 
-const rpc = vi.hoisted(() => ({ get: vi.fn(), setCredentials: vi.fn(), install: vi.fn(), disconnect: vi.fn(), setChannel: vi.fn(), removeChannel: vi.fn(), assign: vi.fn() }));
+const rpc = vi.hoisted(() => ({ get: vi.fn(), setCredentials: vi.fn(), install: vi.fn(), disconnect: vi.fn(), setChannel: vi.fn(), removeChannel: vi.fn(), setAssistantView: vi.fn(), assign: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
-  rpcClient: { slack: { get: rpc.get, credentials: { set: rpc.setCredentials }, install: rpc.install, disconnect: rpc.disconnect, channels: { set: rpc.setChannel, remove: rpc.removeChannel } } },
+  rpcClient: { slack: { get: rpc.get, credentials: { set: rpc.setCredentials }, install: rpc.install, disconnect: rpc.disconnect, channels: { set: rpc.setChannel, remove: rpc.removeChannel }, assistantView: { set: rpc.setAssistantView } } },
   stepUpRpcClient: vi.fn(),
 }));
 
@@ -16,7 +16,7 @@ const MANIFEST = 'https://api.slack.com/apps?new_app=1&manifest_json=%7B%7D';
 const CREDENTIALS = { clientId: '1234567890.9876543210', clientSecret: 'a1'.repeat(16), signingSecret: 'b2'.repeat(16) };
 const MANIFEST_JSON = JSON.stringify({ display_information: { name: 'GitSpace' } }, null, 2);
 const empty: SlackState = { manifestUrl: MANIFEST, manifest: MANIFEST_JSON, app: null, channels: [] };
-const saved: SlackState = { ...empty, app: { clientId: CREDENTIALS.clientId, credentialsBy: 'Maya Chen', credentialsAt: '2026-11-01T00:00:00.000Z', installation: null } };
+const saved: SlackState = { ...empty, app: { clientId: CREDENTIALS.clientId, credentialsBy: 'Maya Chen', credentialsAt: '2026-11-01T00:00:00.000Z', assistantView: false, installation: null } };
 const ALL_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
 const installed: SlackState = { ...empty, app: { ...saved.app!, installation: { teamName: 'Crumb & Co', appId: 'A0CRUMB', installedBy: 'Maya Chen', installedAt: '2026-11-01T00:00:00.000Z', scopes: ALL_SCOPES, update: null } } };
 /** An app installed from the K2 manifest: it lacks every assistant scope. */
@@ -151,4 +151,35 @@ it('shows no update to an install with every scope, and a Member cannot reinstal
   rpc.get.mockResolvedValue(ok(outdated));
   await render('Your account role (Member) can\'t manage team plugins and skills');
   expect(button('Reinstall')?.closest('[data-refused]')).not.toBeNull();
+});
+
+it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope needs; a Member cannot', async () => {
+  rpc.get.mockResolvedValue(ok(installed));
+  const on: SlackState = { ...installed, app: { ...installed.app!, assistantView: true, installation: { ...installed.app!.installation!, update: {
+    scopes: ['assistant:write'], events: ['assistant_thread_started', 'assistant_thread_context_changed'],
+  } } } };
+  rpc.setAssistantView.mockResolvedValue(ok(on));
+  await render();
+  const toggle = () => document.body.querySelector<HTMLElement>('[data-slack-assistant-view] [role="switch"]');
+  expect(document.body.querySelector('[data-slack-assistant-view]')?.textContent).toContain('Off');
+  expect(document.body.querySelector('[data-slack-update]')).toBeNull();
+  await click(toggle());
+  expect(rpc.setAssistantView).toHaveBeenCalledWith({ enabled: true });
+  expect(document.body.querySelector('[data-slack-assistant-view]')?.textContent).toContain('It starts once the app is updated below');
+  const update = document.body.querySelector('[data-slack-update]')?.textContent ?? '';
+  expect(update).toContain('This install lacks assistant:write. Until it is updated, Slack’s Agents & AI Apps surface stays off');
+  expect(update).toContain('Subscribes to assistant_thread_started, assistant_thread_context_changed');
+  expect(update).not.toContain('message.im');
+  // What each scope is for, as the Admin allows it: history is read only when someone asks, and nothing is stored.
+  const scopes = document.body.querySelector('[data-slack-scopes]')?.textContent ?? '';
+  expect(scopes).toContain('only when someone mentions @GitSpace or messages it');
+  expect(scopes).toContain('does not subscribe to message.channels');
+  expect(scopes).toContain('GitSpace stores no Slack message text');
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  rpc.setAssistantView.mockReset();
+  await render('Your account role (Member) can\'t manage team plugins and skills');
+  await click(toggle());
+  expect(rpc.setAssistantView).not.toHaveBeenCalled();
 });

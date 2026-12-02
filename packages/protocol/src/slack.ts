@@ -49,17 +49,27 @@ export type SlackChannelView = z.infer<typeof SlackChannelViewSchema>;
 export const SLACK_ASSISTANT_SCOPES = ['channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'] as const;
 /** The events the assistant needs beyond `app_mention`: a direct message to the bot and a group DM message. */
 export const SLACK_ASSISTANT_EVENTS = ['message.im', 'message.mpim'] as const;
+/** What Slack's Agents & AI Apps surface adds, only while an Admin turns it on (`assistantView`): the scope that sets an
+ * assistant thread's suggested prompts, status and title, and the events of a person opening an assistant thread and
+ * changing the channel it is about. */
+export const SLACK_ASSISTANT_VIEW_SCOPES = ['assistant:write'] as const;
+export const SLACK_ASSISTANT_VIEW_EVENTS = ['assistant_thread_started', 'assistant_thread_context_changed'] as const;
+
+/** Turns Slack's Agents & AI Apps surface on or off for the team's app. */
+export const SlackAssistantViewSetSchema = z.object({ enabled: z.boolean() }).strict();
+export type SlackAssistantViewSet = z.infer<typeof SlackAssistantViewSetSchema>;
 
 /** The account's Slack app. `manifestUrl` opens Slack's Create app page with GitSpace's manifest filled in; `manifest`
  * is that manifest as JSON, to paste into an existing app. `app` is null until credentials are saved; its
- * `installation` is null until the install finishes. `scopes`: what the install granted, null until read. `update`:
- * what an install made from an older manifest lacks (scopes, and the events the new manifest adds), null when it has
- * every scope. No secret is ever in it. */
+ * `installation` is null until the install finishes. `assistantView`: whether an Admin turned on Slack's Agents & AI
+ * Apps surface, which the manifest then asks for. `scopes`: what the install granted, null until read. `update`: what
+ * the install lacks of the manifest (scopes, and the events that come with them), null when it has every scope. No
+ * secret is ever in it. */
 export const SlackStateSchema = z.object({
   manifestUrl: z.string().url(),
   manifest: z.string(),
   app: z.object({
-    clientId: z.string(), credentialsBy: z.string(), credentialsAt: z.string(),
+    clientId: z.string(), credentialsBy: z.string(), credentialsAt: z.string(), assistantView: z.boolean(),
     installation: z.object({
       teamName: z.string(), appId: z.string(), installedBy: z.string(), installedAt: z.string(),
       scopes: z.array(z.string()).nullable(), update: z.object({ scopes: z.array(z.string()), events: z.array(z.string()) }).nullable(),
@@ -72,6 +82,7 @@ export type SlackState = z.infer<typeof SlackStateSchema>;
 export const SlackStateCodec = wire.serializable((value): value is SlackState => SlackStateSchema.safeParse(value).success, { id: 'gitspace/slack-state/v1', jsonSchema: SlackStateSchema });
 export const SlackCredentialsCodec = wire.serializable((value): value is SlackCredentials => SlackCredentialsSchema.safeParse(value).success, { id: 'gitspace/slack-credentials/v1', jsonSchema: SlackCredentialsSchema });
 export const SlackChannelSetCodec = wire.serializable((value): value is SlackChannelSet => SlackChannelSetSchema.safeParse(value).success, { id: 'gitspace/slack-channel-set/v1', jsonSchema: SlackChannelSetSchema });
+export const SlackAssistantViewSetCodec = wire.serializable((value): value is SlackAssistantViewSet => SlackAssistantViewSetSchema.safeParse(value).success, { id: 'gitspace/slack-assistant-view-set/v1', jsonSchema: SlackAssistantViewSetSchema });
 
 /** The settings URL parameter carrying the one-time token of a link an @GitSpace reply offers. */
 export const SLACK_LINK_PARAM = 'slack-link';

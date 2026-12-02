@@ -140,4 +140,25 @@ describe('the assistant thread object (A3)', () => {
     expect(await thread.open(key)).toEqual({ subject: { kind: 'project', id: 'crumb' }, lastAnswer: 'Your projects: Crumb' });
     expect(await counts(key)).toEqual({ assistant_answers: 1, assistant_calls: 0, assistant_suggestions: 0, assistant_thread: 1 });
   });
+
+  it('starts beside an object from before Slack’s Agents & AI Apps surface, then keeps a thread’s channel and title until its deadline', async () => {
+    const maya = `p-maya-${crypto.randomUUID()}`;
+    const key = slackKey(maya);
+    const thread = await assistantThread(env, key);
+    await thread.open(key);
+    await thread.setSubject(maya, { kind: 'project', id: 'crumb' });
+    await runInDurableObject(thread, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE assistant_slack_view');
+      state.storage.sql.exec(ASSISTANT_THREAD_TABLES);
+    });
+    expect(await thread.slackView(maya)).toBeNull();
+    await thread.setSlackContext(maya, 'C0KITCHEN');
+    await thread.setSlackTitled(maya, 'project:crumb');
+    expect(await thread.slackView(maya)).toEqual({ contextChannel: 'C0KITCHEN', titled: 'project:crumb' });
+    expect(await thread.open(key)).toEqual({ subject: { kind: 'project', id: 'crumb' }, lastAnswer: null });
+    expect(String(await thread.slackView(`p-theo-${crypto.randomUUID()}`).catch((error: unknown) => error))).toContain('someone else');
+    await runInDurableObject(thread, (_instance, state) => { state.storage.sql.exec('UPDATE assistant_thread SET expires_at = ?', Date.now() - 1); });
+    expect(await runDurableObjectAlarm(thread)).toBe(true);
+    expect(await runInDurableObject(thread, (_instance, state) => state.storage.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM assistant_slack_view').one().count)).toBe(0);
+  });
 });

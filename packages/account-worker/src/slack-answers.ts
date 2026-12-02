@@ -7,12 +7,21 @@
 // no Slack messages read and no buttons. Bot messages, the bot's own, edits and other subtypes are ignored, a group DM
 // message only when it mentions the bot, and each delivery is answered once. Each asker's thread keeps its subject and
 // GitSpace's answers (`assistant-thread.ts`), never the question. A Slack user GitSpace does not know is sent the link
-// that lets them confirm who they are, or told to use GitSpace.
+// that lets them confirm who they are, or told to use GitSpace. With Slack's Agents & AI Apps surface on and its scope
+// granted (`assistantView`), an assistant thread gets the starter prompts when it opens, the one project its channel
+// posts as the default subject, "is thinking…" while it is answered, and its subject's name as its title; otherwise a
+// direct message is answered as above.
+import { ASSISTANT_STARTER_PROMPTS } from '@gitspace/protocol/assistant-skills';
 import { SLACK_LINK_TTL_MS } from '@gitspace/protocol/slack';
 import { accountObject } from './account-objects.js';
-import { askAssistant } from './assistant.js';
+import { askAssistant, type AssistantReply } from './assistant.js';
+import { assistantThread, type AssistantSlackView, type AssistantThreadKey } from './assistant-thread.js';
+import { acrossRelease } from './release-worker.js';
 import { slackAnswerBlocks } from './slack-actions.js';
 import { escaped, type SlackAsker, type SlackConversation } from './slack-app.js';
+
+/** The status an assistant thread shows while its question is answered. */
+const THINKING = 'is thinking…';
 
 /** One delivery to answer: its event id, the Slack workspace, how it came (a mention, a direct message or a group DM
  * message), who wrote it (null for some bot messages), where, its text, its timestamp, the thread it is in, and the
@@ -21,6 +30,10 @@ export interface SlackMessage {
   eventId: string; teamId: string; kind: 'mention' | 'im' | 'mpim'; user: string | null; channel: string; text: string; ts: string; threadTs: string | null;
   botId: string | null; subtype: string | null;
 }
+
+/** An Agents & AI Apps event: Slack user `user` opened the assistant thread `threadTs` of their direct message
+ * `channel` with the bot (`started`), or changed the channel it is about (`context`) to `contextChannel` (null: none). */
+export interface SlackAssistantThreadEvent { teamId: string; kind: 'started' | 'context'; user: string; channel: string; threadTs: string; contextChannel: string | null }
 
 /** Answers `message` once: in a direct message (a channel id starting with D) with a normal message, anywhere else to
  * its asker alone. Ignored: a bot's or a subtype's message, the bot's own, a delivery from a Slack workspace the app is
@@ -42,19 +55,35 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
   let text: string;
   let blocks: unknown[] | null = null;
   if (asker.status === 'mapped') {
+    const key: AssistantThreadKey = { surface: 'slack', teamId: message.teamId, channelId: message.channel, threadTs, principalId: asker.viewer.principalId };
+    // A reply in a thread of Slack's Agents & AI Apps surface; null for any other message, and while it is off.
+    const view: AssistantSlackView | null = direct && message.threadTs !== null && install.assistantView
+      ? await acrossRelease(async () => (await assistantThread(env, key)).slackView(key.principalId)) : null;
     const [channelProjects, conversation] = await Promise.all([
-      vault.slackChannelProjects(message.channel),
+      vault.slackChannelProjects(view?.contextChannel ?? message.channel),
       install.ready ? vault.slackConversation({ channel: message.channel, threadTs: message.threadTs, ts: message.ts }) : null,
     ]);
-    const reply = await askAssistant(env, {
-      actor: { surface: 'slack', teamId: message.teamId, slackUserId: user },
-      viewer: asker.viewer,
-      key: { surface: 'slack', teamId: message.teamId, channelId: message.channel, threadTs, principalId: asker.viewer.principalId },
-      question: message.text.replace(/<@[A-Z0-9]+>/gu, '').trim(),
-      channelProject: channelProjects.length === 1 ? channelProjects[0] ?? null : null,
-      context: conversation === null ? null : conversationContext(conversation, direct, message.kind === 'mpim'),
-      agent: install.ready,
-    });
+    const place = { channel: message.channel, threadTs };
+    if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: THINKING } });
+    let reply: AssistantReply;
+    try {
+      reply = await askAssistant(env, {
+        actor: { surface: 'slack', teamId: message.teamId, slackUserId: user },
+        viewer: asker.viewer,
+        key,
+        question: message.text.replace(/<@[A-Z0-9]+>/gu, '').trim(),
+        channelProject: channelProjects.length === 1 ? channelProjects[0] ?? null : null,
+        context: conversation === null ? null : conversationContext(conversation, direct, message.kind === 'mpim'),
+        agent: install.ready,
+      });
+    } finally {
+      if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: '' } });
+    }
+    const titled = reply.subject === null ? null : `${reply.subject.kind}:${reply.subject.id}`;
+    if (view !== null && titled !== null && reply.subjectName !== null && titled !== view.titled) {
+      await assistantCall(env, 'setTitle', { ...place, fields: { title: reply.subjectName } });
+      await acrossRelease(async () => (await assistantThread(env, key)).setSlackTitled(key.principalId, titled));
+    }
     text = reply.text;
     if (install.ready) {
       blocks = await slackAnswerBlocks(env, {
@@ -67,6 +96,34 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
   }
   if (direct) await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
   else await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text, blocks });
+}
+
+/** An Agents & AI Apps event, with the surface on and its scope granted: an opened thread gets the starter prompts,
+ * and, for a person GitSpace knows, the thread keeps the channel it is about (whose one project becomes the default
+ * subject). Nothing else is kept, and nothing for an install without the surface. */
+export async function slackAssistantThreadEvent(env: Env, event: SlackAssistantThreadEvent): Promise<void> {
+  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  const install = await vault.slackInstall(event.teamId);
+  if (install === null || !install.assistantView) return;
+  if (event.kind === 'started') {
+    const prompts = ASSISTANT_STARTER_PROMPTS.map(({ title, message }) => ({ title, message }));
+    await assistantCall(env, 'setSuggestedPrompts', { channel: event.channel, threadTs: event.threadTs, fields: { prompts: JSON.stringify(prompts) } });
+  }
+  const asker = await vault.slackAsker(event.teamId, event.user);
+  if (asker.status !== 'mapped') return;
+  const key: AssistantThreadKey = { surface: 'slack', teamId: event.teamId, channelId: event.channel, threadTs: event.threadTs, principalId: asker.viewer.principalId };
+  await acrossRelease(async () => {
+    const thread = await assistantThread(env, key);
+    await thread.open(key);
+    await thread.setSlackContext(key.principalId, event.contextChannel);
+  });
+}
+
+/** One `assistant.threads.*` call; Slack refusing it is logged, and the answer goes on without it. */
+async function assistantCall(env: Env, method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }): Promise<void> {
+  await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).slackAssistantThread(method, input).catch((error: unknown) => {
+    console.error(JSON.stringify({ event: 'slack_assistant_thread_call_failed', method, message: error instanceof Error ? error.message : String(error) }));
+  });
 }
 
 /** The conversation as the agent reads it: where it is, its messages marked untrusted, or why there are none. */

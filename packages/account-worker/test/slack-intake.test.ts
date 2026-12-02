@@ -1,37 +1,43 @@
-// @GitSpace's Slack intake (map A5) and the install update path (A7): a direct message is answered with a normal
-// message, a channel or group DM mention to the asker alone with a Share button, each delivery once; the conversation is
-// read from Slack for the agent and never stored. An install made from the older manifest is answered as before (K2)
-// and raises one Needs-you row for the Owners and Admins, which a reinstall with every scope resolves. Slack's Web API
-// and the team's model are faked at the fetch boundary.
+// @GitSpace's Slack intake (map A5), the install update path (A7) and Slack's Agents & AI Apps surface (A8): a direct
+// message is answered with a normal message, a channel or group DM mention to the asker alone with a Share button, each
+// delivery once; the conversation is read from Slack for the agent and never stored. An install made from the older
+// manifest is answered as before (K2) and raises one Needs-you row for the Owners and Admins, which a reinstall with
+// every scope resolves. With the Admin's toggle on and its scope granted, an assistant thread gets starter prompts, its
+// channel's project as the default subject, a status while it is answered and a title. Slack's Web API and the team's
+// model are faked at the fetch boundary.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import { SLACK_ASSISTANT_SCOPES } from '@gitspace/protocol/slack';
+import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES } from '@gitspace/protocol/slack';
 import { needsYouFor } from '../src/account-needs-you-rpc.js';
-import { assistantThread } from '../src/assistant-thread.js';
-import { teamModel } from './assistant-fixtures.js';
+import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
+import { project, teamModel } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
 const K2_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email'];
 const ALL_SCOPES = [...K2_SCOPES, ...SLACK_ASSISTANT_SCOPES];
+/** What an install from the manifest with Agents & AI Apps on grants. */
+const VIEW_SCOPES = [...ALL_SCOPES, ...SLACK_ASSISTANT_VIEW_SCOPES];
 const BOT_USER = 'U0GITSPACE';
 /** Built at runtime: no secret-shaped literal. */
 const credentials = () => ({ clientId: '1234567890.9876543210', clientSecret: crypto.randomUUID().replaceAll('-', ''), signingSecret: crypto.randomUUID().replaceAll('-', '') });
 const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 
-/** What the fake Slack saw: messages everyone sees, messages only their asker sees (with their blocks), and the
- * conversation reads. */
+/** What the fake Slack saw: messages everyone sees, messages only their asker sees (with their blocks), the
+ * conversation reads, and the `assistant.threads.*` calls (method and fields). */
 interface Seen {
   posts: Array<{ channel: string; text: string; threadTs: string | null; blocks: unknown }>;
   replies: Array<{ channel: string; user: string; text: string; blocks: unknown }>;
   reads: string[];
+  assistant: Array<{ method: string; fields: Record<string, string> }>;
 }
 /** Slack: OAuth grants `granted`; auth.test reports `header` as the token's scopes; `history` is the conversation's
  * messages, or the error code Slack refuses reading it with. Maya is U0MAYA with `email`. */
 function slackApi(input: { email: string; granted: readonly string[]; header?: readonly string[]; history?: Array<{ ts: string; user?: string; text: string }> | string }): Seen {
-  const seen: Seen = { posts: [], replies: [], reads: [] };
+  const seen: Seen = { posts: [], replies: [], reads: [], assistant: [] };
   const form = async (request: { formData(): Promise<FormData> }) => Object.fromEntries((await request.formData()).entries());
   const history = () => typeof input.history === 'string' ? HttpResponse.json({ ok: false, error: input.history }) : HttpResponse.json({ ok: true, messages: input.history ?? [] });
   network.use(
@@ -54,6 +60,11 @@ function slackApi(input: { email: string; granted: readonly string[]; header?: r
       const sent = await form(request);
       seen.replies.push({ channel: String(sent.channel), user: String(sent.user), text: String(sent.text), blocks: sent.blocks === undefined ? null : JSON.parse(String(sent.blocks)) });
       return HttpResponse.json({ ok: true, message_ts: '9.2' });
+    }),
+    http.post(`${API}/assistant.threads.:method`, async ({ request, params }) => {
+      const sent = await form(request);
+      seen.assistant.push({ method: String(params.method), fields: Object.fromEntries(Object.entries(sent).map(([name, value]) => [name, String(value)])) });
+      return HttpResponse.json({ ok: true });
     }),
   );
   return seen;
@@ -230,5 +241,133 @@ describe('updating an install made from the older manifest (A7)', () => {
     await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec('UPDATE slack_app SET scopes_json = NULL'); });
     expect((await vault().slackState()).app?.installation?.update?.scopes).toEqual([...SLACK_ASSISTANT_SCOPES]);
     expect((await vault().openAttention()).filter((row) => row.kind === 'slack-update')).toHaveLength(1);
+  });
+});
+
+/** An Agents & AI Apps event from Maya's direct message with the bot: her assistant thread `threadTs`, about
+ * `contextChannel` when given. */
+const assistantEvent = (type: typeof SLACK_ASSISTANT_VIEW_EVENTS[number], threadTs: string, contextChannel?: string) => ({
+  type, event_ts: threadTs, assistant_thread: { user_id: 'U0MAYA', channel_id: 'D0MAYA', thread_ts: threadTs, context: contextChannel === undefined ? {} : { channel_id: contextChannel } },
+});
+/** Maya's assistant thread `threadTs`. */
+const mayaThread = (maya: string, threadTs: string): AssistantThreadKey => ({ surface: 'slack', teamId: 'T0CRUMB', channelId: 'D0MAYA', threadTs, principalId: maya });
+/** A short real delay: an ignored assistant event leaves no signal to await (it runs in the Worker's waitUntil), so
+ * this lets any call it would still make land before the test reads what Slack saw. */
+async function quiet(): Promise<void> {
+  const settled = Promise.withResolvers<void>();
+  setTimeout(settled.resolve, 1_500);
+  await settled.promise;
+}
+
+describe('Slack’s Agents & AI Apps surface (A8)', () => {
+  it('makes no assistant call with the toggle off or the scope missing, and answers a direct message in a thread as before', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: VIEW_SCOPES });
+    await install(theo);
+    await teamModel('waiting', []);
+    await deliver(signingSecret, 'Ev1', assistantEvent('assistant_thread_started', '400.1', 'C0KITCHEN'));
+    await deliver(signingSecret, 'Ev2', dm('400.2', 'anything waiting on me?', { thread_ts: '400.1' }));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]).toMatchObject({ channel: 'D0MAYA', text: 'Nothing is waiting on you in GitSpace.', threadTs: '400.1' });
+    await quiet();
+    expect(seen.assistant).toEqual([]);
+    expect(await (await assistantThread(env, mayaThread(maya, '400.1'))).slackView(maya)).toBeNull();
+
+    // On, but the install lacks assistant:write: still nothing.
+    const lacking = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    await vault().setSlackAssistantView(theo, { enabled: true });
+    await deliver(signingSecret, 'Ev3', assistantEvent('assistant_thread_started', '401.1', 'C0KITCHEN'));
+    await deliver(signingSecret, 'Ev4', dm('401.2', 'anything waiting on me?', { thread_ts: '401.1' }));
+    await vi.waitFor(() => expect(lacking.posts).toHaveLength(1), { timeout: 10_000 });
+    await quiet();
+    expect(lacking.assistant).toEqual([]);
+  });
+
+  it('gives an opened thread three starter prompts, takes its channel’s one project as the subject, shows a status while answering, and titles it once', async () => {
+    const { maya, theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: VIEW_SCOPES });
+    await vault().setSlackAssistantView(theo, { enabled: true });
+    await install(theo);
+    const rye = await project(maya, 'Rye Oven');
+    await runInDurableObject(vault(), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO slack_channels(channel_id, name, projects_json, kinds_json, added_by, added_at) VALUES ('C0KITCHEN', 'kitchen-dev', ?, '[\"phase\"]', ?, ?)", JSON.stringify([rye.projectId]), theo, Date.now());
+    });
+    const thread = await assistantThread(env, mayaThread(maya, '410.1'));
+
+    await deliver(signingSecret, 'Ev1', assistantEvent('assistant_thread_started', '410.1'));
+    await vi.waitFor(async () => expect(await thread.slackView(maya)).toEqual({ contextChannel: null, titled: null }), { timeout: 10_000 });
+    expect(seen.assistant.map((call) => call.method)).toEqual(['setSuggestedPrompts']);
+    expect(seen.assistant[0]?.fields).toMatchObject({ channel_id: 'D0MAYA', thread_ts: '410.1' });
+    expect(JSON.parse(seen.assistant[0]?.fields.prompts ?? '[]')).toEqual([
+      { title: 'What is waiting on me?', message: 'What is waiting on me?' },
+      { title: 'How are my workspaces going?', message: 'How are my workspaces going?' },
+      { title: 'Where do my pull requests stand?', message: 'Where do my open pull requests stand, and which workspaces own them?' },
+    ]);
+
+    await deliver(signingSecret, 'Ev2', assistantEvent('assistant_thread_context_changed', '410.1', 'C0KITCHEN'));
+    await vi.waitFor(async () => expect((await thread.slackView(maya))?.contextChannel).toBe('C0KITCHEN'), { timeout: 10_000 });
+    expect(seen.assistant).toHaveLength(1);
+
+    await teamModel('project', []);
+    const question = `how is the bake for ${crypto.randomUUID()} going?`;
+    await deliver(signingSecret, 'Ev3', dm('410.2', question, { thread_ts: '410.1' }));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]).toMatchObject({ channel: 'D0MAYA', text: '*Rye Oven* has no workspaces.', threadTs: '410.1' });
+    await vi.waitFor(() => expect(seen.assistant).toHaveLength(4), { timeout: 10_000 });
+    expect(seen.assistant.slice(1).map((call) => [call.method, call.fields.status ?? call.fields.title])).toEqual([
+      ['setStatus', 'is thinking…'], ['setStatus', ''], ['setTitle', 'Rye Oven'],
+    ]);
+
+    // A follow-up about the same subject keeps the title.
+    await deliver(signingSecret, 'Ev4', dm('410.3', 'and now?', { thread_ts: '410.1' }));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(seen.assistant).toHaveLength(6), { timeout: 10_000 });
+    expect(seen.assistant.slice(4).map((call) => call.method)).toEqual(['setStatus', 'setStatus']);
+
+    // A reply in a direct-message thread the surface did not open is answered as before, with no assistant call.
+    await deliver(signingSecret, 'Ev5', dm('420.2', 'anything waiting on me?', { thread_ts: '420.1' }));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.posts[2]).toMatchObject({ channel: 'D0MAYA', threadTs: '420.1' });
+    expect(seen.assistant).toHaveLength(6);
+    const stored = await runInDurableObject(thread, (_instance, state) => everything(state));
+    expect(stored).toContain('C0KITCHEN');
+    expect(stored).not.toContain(question);
+  });
+
+  it('asks for the surface in the manifest once turned on, flags the install for a reinstall, and a reinstall with its scope clears it', async () => {
+    const { theo, email } = await setUp();
+    slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    const ManifestSchema = z.object({
+      features: z.object({ assistant_view: z.object({ assistant_description: z.string().min(1) }).optional() }),
+      oauth_config: z.object({ scopes: z.object({ bot: z.array(z.string()) }) }),
+      settings: z.object({ event_subscriptions: z.object({ bot_events: z.array(z.string()) }) }),
+    });
+    const off = await vault().slackState();
+    const offManifest = ManifestSchema.parse(JSON.parse(off.manifest));
+    expect(offManifest.features.assistant_view).toBeUndefined();
+    expect(offManifest.oauth_config.scopes.bot).toEqual(ALL_SCOPES);
+    expect(offManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim']);
+    expect(off.app).toMatchObject({ assistantView: false, installation: { update: null } });
+
+    const on = await vault().setSlackAssistantView(theo, { enabled: true });
+    const onManifest = ManifestSchema.parse(JSON.parse(on.manifest));
+    expect(onManifest.features.assistant_view?.assistant_description).toContain('what you can see in GitSpace');
+    expect(onManifest.oauth_config.scopes.bot).toEqual(VIEW_SCOPES);
+    expect(onManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim', ...SLACK_ASSISTANT_VIEW_EVENTS]);
+    expect(JSON.parse(new URL(on.manifestUrl).searchParams.get('manifest_json') ?? '')).toEqual(JSON.parse(on.manifest));
+    expect(on.app).toMatchObject({ assistantView: true, installation: { update: { scopes: ['assistant:write'], events: [...SLACK_ASSISTANT_VIEW_EVENTS] } } });
+    expect((await vault().openAttention()).filter((row) => row.kind === 'slack-update').map((row) => row.kind === 'slack-update' ? row.slackUpdate : null)).toEqual([{ scopes: ['assistant:write'] }]);
+    expect(new URL((await vault().startSlackInstall(theo)).url).searchParams.get('scope')?.split(',')).toEqual(VIEW_SCOPES);
+
+    slackApi({ email, granted: VIEW_SCOPES });
+    await install(theo);
+    expect((await vault().slackState()).app?.installation?.update).toBeNull();
+    expect((await vault().openAttention()).filter((row) => row.kind === 'slack-update')).toEqual([]);
+    // Off again: the manifest drops the surface, and the scope the install holds asks for nothing.
+    const again = await vault().setSlackAssistantView(theo, { enabled: false });
+    expect(ManifestSchema.parse(JSON.parse(again.manifest)).features.assistant_view).toBeUndefined();
+    expect(again.app?.installation?.update).toBeNull();
   });
 });

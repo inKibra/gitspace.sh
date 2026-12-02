@@ -2,17 +2,33 @@
 // page with GitSpace's manifest filled in, pastes back the client ID, client secret and signing secret, and installs it;
 // Slack's callback lands back here with `?slack=installed` (or `error` and a `message`). Once installed, channels the bot
 // is in are added with the projects and kinds of posts they receive. An app made from an older manifest is updated
-// here: what its install lacks, the new manifest to paste into the app's settings in Slack, and Reinstall.
-import { Button, InputField, InputGroup } from '@gitspace/ui';
+// here: what its install lacks, the new manifest to paste into the app's settings in Slack, and Reinstall. An Owner or
+// Admin turns Slack's Agents & AI Apps surface on or off here (off by default); on, the manifest asks for it, so the app
+// is updated the same way.
+import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { LinkExternal01, Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
-import { SLACK_POST_KINDS, SLACK_POST_LABEL, SlackChannelNameSchema, SlackCredentialsSchema, type SlackChannelView, type SlackPostKind, type SlackState } from '@gitspace/protocol/slack';
+import {
+  SLACK_ASSISTANT_EVENTS, SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_POST_KINDS, SLACK_POST_LABEL, SlackChannelNameSchema, SlackCredentialsSchema,
+  type SlackChannelView, type SlackPostKind, type SlackState,
+} from '@gitspace/protocol/slack';
 import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
 import { useConfirmedChange } from './team-flows.js';
 import { Act, ChipPicker, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 const STEPS = ['Open in Slack', 'Paste credentials', 'Install', 'Done'] as const;
+
+/** What each scope the manifest asks for lets GitSpace do, for the Admin who allows it. */
+const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
+  ['chat:write', 'Post updates to the channels you add, and answer the people who ask it.'],
+  ['channels:read, groups:read', 'Find a channel you add by its name, and check that GitSpace is in it.'],
+  ['app_mentions:read', 'Hear when someone mentions @GitSpace.'],
+  ['users:read, users:read.email', 'Know who is asking: their Slack name, and the email Slack confirmed for them, matched to a person of the team.'],
+  ['channels:history, groups:history, im:history, mpim:history', 'Read the thread, or the latest messages before the question, only when someone mentions @GitSpace or messages it, and only for that answer. GitSpace does not subscribe to message.channels or message.groups, so it is never sent channel messages that do not mention it.'],
+  ['mpim:read', 'See the group DMs @GitSpace is in; a group DM message is answered only when it mentions @GitSpace.'],
+  ['assistant:write', 'Only with Agents & AI Apps on: set an assistant thread’s starter questions, its “is thinking…” status and its title.'],
+];
 
 export interface SlackProject { id: string; name: string }
 
@@ -53,12 +69,21 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
   const installation = state?.app?.installation ?? null;
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? 'A project you cannot see';
   const update = installation?.update ?? null;
+  // What the update brings: the assistant's scopes (an app from before them), and the Agents & AI Apps surface's.
+  const updatesAssistant = update !== null && SLACK_ASSISTANT_SCOPES.some((scope) => update.scopes.includes(scope));
+  const updatesView = update !== null && SLACK_ASSISTANT_VIEW_SCOPES.some((scope) => update.scopes.includes(scope));
+  const assistantView = state?.app?.assistantView ?? false;
+  const [viewProblem, setViewProblem] = useState<string | null>(null);
+  const toggleView = () => void rpcClient.slack.assistantView.set({ enabled: !assistantView }).then((result) => {
+    if (result.status === 'error') setViewProblem(refusalOf(result.error, 'Change Slack’s Agents & AI Apps surface'));
+    else { setViewProblem(null); setState(result.value); }
+  });
   const status = state === null ? 'Loading…'
     : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}${update ? '' : ' · answers mentions and direct messages'}`
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
   return <Section title="Slack app" scope="Team" readOnly={refusal}
-    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned in a channel or group DM, it answers the person alone; sent a direct message, it answers there. It answers with what that person can see in GitSpace and changes nothing itself.">
+    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned in a channel or group DM, it answers the person alone; sent a direct message, it answers there. It answers with what that person can see in GitSpace and changes nothing itself: a change it suggests is made only when that person confirms it.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
@@ -68,24 +93,52 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           : <Act reason={refusal} variant="primary" size="compact" disabled={state === null} onClick={() => setSetup('open')}>{state?.app ? 'Install' : 'Set up'}</Act>}
       </Row>
     </Rows>
+    {state?.app ? <div className="flex flex-col gap-2 pt-2" data-slack-assistant-view="">
+      <Rows label="Agents & AI Apps">
+        <Row index={0} title={<span className="flex flex-wrap items-center gap-2">Slack’s Agents & AI Apps<Pill tone={assistantView ? 'blue' : 'gray'}>{assistantView ? 'On' : 'Off'}</Pill></span>}
+          description={assistantView
+            ? updatesView ? 'On in the manifest. It starts once the app is updated below; until then direct messages are answered as before.'
+              : 'People can open GitSpace in Slack’s assistant panel. A new thread offers three starter questions; opened beside a channel that posts one project, it is about that project. It shows “is thinking…” while GitSpace answers, and takes the name of what it is about as its title.'
+            : 'Off. Turning it on adds Slack’s assistant panel to the manifest, so the app needs an update and a reinstall; until then, and while it is off, direct messages to @GitSpace are answered as normal messages.'}>
+          <Switch label="Agents & AI Apps" checked={assistantView} disabled={refusal !== null} onToggle={toggleView} />
+        </Row>
+      </Rows>
+      {viewProblem ? <FlowError>{viewProblem}</FlowError> : null}
+    </div> : null}
     {update && state ? <div className="flex flex-col gap-2 pt-2" data-slack-update="">
       <Rows label="Slack app update">
         <Row index={0} title={<span className="flex flex-wrap items-center gap-2">Update the app<Pill tone="amber">Needs reinstall</Pill></span>}
-          description={`This install lacks ${update.scopes.join(', ')}. Until it is updated, @GitSpace answers mentions only, in fixed sentences, without reading Slack messages, and does not answer direct messages.`}>
+          description={updatesAssistant
+            ? `This install lacks ${update.scopes.join(', ')}. Until it is updated, @GitSpace answers mentions only, in fixed sentences, without reading Slack messages, and does not answer direct messages.`
+            : `This install lacks ${update.scopes.join(', ')}. Until it is updated, Slack’s Agents & AI Apps surface stays off; mentions and direct messages are answered as now.`}>
           <Act reason={refusal} variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Act>
           <Act reason={refusal} variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Act>
         </Row>
       </Rows>
       <Facts title="What the new manifest changes" items={[
-        `Adds the scopes ${update.scopes.join(', ')}: reading the conversation @GitSpace is asked in, and seeing group DMs`,
-        `Subscribes to ${update.events.join(', ')}: direct messages to @GitSpace, and group DM messages that mention it`,
-        'Turns on the Messages tab in App Home, so people can message @GitSpace',
-        'Sends button clicks to this account (Interactivity)',
+        ...updatesAssistant ? [
+          `Adds the scopes ${SLACK_ASSISTANT_SCOPES.filter((scope) => update.scopes.includes(scope)).join(', ')}: reading the conversation @GitSpace is asked in, and seeing group DMs`,
+          `Subscribes to ${SLACK_ASSISTANT_EVENTS.join(', ')}: direct messages to @GitSpace, and group DM messages (answered only when they mention it)`,
+          'Turns on the Messages tab in App Home, so people can message @GitSpace',
+          'Sends button clicks to this account (Interactivity)',
+        ] : [],
+        ...updatesView ? [
+          `Adds the scope ${SLACK_ASSISTANT_VIEW_SCOPES.join(', ')}: setting an assistant thread’s starter questions, status and title`,
+          `Subscribes to ${SLACK_ASSISTANT_VIEW_EVENTS.join(', ')}: a person opening an assistant thread, and changing the channel it is about`,
+          'Turns on the Agents & AI Apps assistant panel',
+        ] : [],
       ]} />
       <Hint>In Slack, open the app’s settings › App Manifest, replace it with the copied manifest and save. Then press Reinstall here and allow the new scopes; channels, links and people stay as they are.</Hint>
       {reinstall.error ? <FlowError>{reinstall.error}</FlowError> : null}
       <details><summary className="cursor-pointer text-caption text-muted-foreground">Show the manifest</summary><pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-muted p-2 text-[11px]" data-slack-manifest-json="">{state.manifest}</pre></details>
     </div> : null}
+    {state?.app ? <details className="pt-2" data-slack-scopes="">
+      <summary className="cursor-pointer text-caption text-muted-foreground">What each Slack scope is for</summary>
+      <dl className="mt-1 flex flex-col gap-1 text-caption">
+        {SCOPE_REASONS.map(([scopes, reason]) => <div key={scopes}><dt className="font-medium text-foreground"><code>{scopes}</code></dt><dd className="text-muted-foreground">{reason}</dd></div>)}
+      </dl>
+      <Hint>GitSpace stores no Slack message text: the messages it reads are given to that one answer. It keeps the answers it wrote, each asker’s Slack name and confirmed email, and what each thread is about.</Hint>
+    </details> : null}
     {installation ? <>
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
         <Note>Channels receive the kinds of posts picked for their projects. Run <code>/invite @GitSpace</code> in a channel before adding it.</Note>

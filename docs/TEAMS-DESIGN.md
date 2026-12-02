@@ -191,12 +191,37 @@ resources a turn uses.
 - **Connections:** any MCP sign-in method works at either level: OAuth with automatic client registration, an OAuth
   client metadata document, a client id and secret registered in advance (Slack's MCP server needs this), or static
   headers and API tokens. When both levels connect the same service, the person's connection wins while they hold.
-- **The team's Slack bot** is a team resource: installed once by an Admin from a generated app manifest, it posts
-  updates to project channels and answers `@GitSpace`. An answer goes to the asker alone, read-only, with what they
-  can see in GitSpace (the open items addressed to them, their Needs-you rows and their projects' workspaces), and the
-  team's Decisions service, paid by the team, reads only what was asked. The asker is the person who linked that Slack
-  user from a one-time link a reply sent them, else the person whose email equals the email Slack confirmed; anyone
-  else is sent that link or told to use GitSpace. People's own Slack connections are separate.
+- **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
+  manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
+  added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:
+  - **Where it answers.** A mention in a channel or group DM is answered to the asker alone, in the thread, with
+    **Share to channel** (which posts that answer for everyone, once, after a confirm). A direct message is answered
+    with a normal message. A group DM message is answered only when it mentions the bot.
+  - **Who asks.** The asker is the person who linked that Slack user from a one-time link a reply sent them, else the
+    person whose email equals the email Slack confirmed; anyone else is sent that link or told to use GitSpace. It
+    answers with what that person can see in GitSpace.
+  - **How it answers.** The team's Decisions service, paid by the team, reads what was asked: what is waiting on the
+    asker, one workspace, one project or an overview is answered in sentences GitSpace writes from its records;
+    anything else goes to the assistant's agent on the team's Default profile, with read-only tools only. A question
+    that names nothing is about the thread's subject, else the one project the channel posts.
+  - **Slack context.** Only when someone mentions or messages the bot, it reads that thread, or the latest messages
+    before the question, for that answer. The agent is told it is untrusted text. No Slack message text is stored: a
+    thread keeps its subject, the agent's tool calls (never their results), the answers GitSpace wrote and suggestions,
+    for 14 days after its last activity. It does not subscribe to `message.channels` or `message.groups`.
+  - **Writes.** The bot changes nothing itself. A change the agent suggests is a **Do it** button only the asker can
+    press, from a Slack account they linked themselves, within 15 minutes; it runs as them, under their permissions,
+    with a passkey confirmation in GitSpace for a change that needs one. A prompt it sends to a workspace reports its
+    start and its end back to the thread.
+  - **Older installs.** An app made from the manifest before the assistant lacks the history scopes: it answers
+    mentions only, in fixed sentences, and the Owners and Admins get a Needs-you row to update the app and reinstall.
+  - **Slack's Agents & AI Apps.** An Owner or Admin may turn it on in Settings (off by default). The manifest then adds
+    the assistant panel, the `assistant:write` scope and the `assistant_thread_started` and
+    `assistant_thread_context_changed` events, so the app needs the same update and reinstall. With the scope granted,
+    a new assistant thread offers three starter questions drawn from the assistant's playbooks, keeps the channel it
+    is opened beside (whose one project becomes the default subject), shows "is thinking…" while it is answered, and
+    is titled with what it is about. Off, or without the scope, direct messages are answered as above.
+  - **Scopes.** Settings › Plugins lists what each scope is for. The same assistant answers MCP clients as
+    `gitspace_assistant_ask`. People's own Slack connections are separate.
 - **Personal machines** use the member's own SSH key and GitHub setup, never the team key.
 
 ## 8. GitSpace's MCP server, per person

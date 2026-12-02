@@ -14,6 +14,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "slack.disconnect": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   "slack.channels.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   "slack.channels.remove": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  "slack.assistantView.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "slack.links.get": { readOnlyHint: true, openWorldHint: false },
   "slack.link.remove": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   // It keeps the asker's thread and calls a model provider; its tools only read, so it is not destructive (map Q9).

@@ -2,7 +2,7 @@ import { accountObject } from './account-objects.js';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import type { VerifiedDevice } from '@gitspace/protocol/device-grant';
 import {
-  slackChannelsRemoveContract, slackChannelsSetContract, slackCredentialsSetContract, slackDisconnectContract, slackGetContract, slackInstallContract,
+  slackAssistantViewSetContract, slackChannelsRemoveContract, slackChannelsSetContract, slackCredentialsSetContract, slackDisconnectContract, slackGetContract, slackInstallContract,
   slackLinkConfirmContract, slackLinkPreviewContract, slackLinkRemoveContract, slackLinksGetContract,
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
@@ -42,6 +42,10 @@ export function slackCloudProcedures(env: Env, principalId: string, currentDevic
     try { return ok(await acrossRelease(() => vault().removeSlackChannel(input.channelId))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'remove the Slack channel', message: message(error) })); }
   });
+  const setAssistantView = server.implement(slackAssistantViewSetContract).handler(async ({ input, errors }) => {
+    try { return ok(await acrossRelease(() => vault().setSlackAssistantView(principalId, input))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'change Slack’s Agents & AI Apps surface', message: message(error) })); }
+  });
   const links = server.implement(slackLinksGetContract).handler(async ({ errors }) => {
     try { return ok(await acrossRelease(() => vault().slackLinks(principalId))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read your Slack links', message: message(error) })); }
@@ -61,7 +65,7 @@ export function slackCloudProcedures(env: Env, principalId: string, currentDevic
     catch (error) { return err(errors.OperationFailed({ operation: 'unlink the Slack account', message: message(error) })); }
   });
   return {
-    get, credentials: { set: setCredentials }, install, disconnect, channels: { set: setChannel, remove: removeChannel },
+    get, credentials: { set: setCredentials }, install, disconnect, channels: { set: setChannel, remove: removeChannel }, assistantView: { set: setAssistantView },
     links: { get: links }, link: { preview, confirm, remove: unlink },
   };
 }

@@ -3292,6 +3292,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   disconnectSlack() { return this.slack.disconnect(); }
   setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
+  setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
   /** Whether a delivery to `/slack/events` carries the app's signature, sent within five minutes. */
@@ -3320,6 +3321,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackRememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }) { this.slack.rememberConfirmation(input); }
   /** Replaces the text of a message the bot posted. */
   slackUpdate(input: { channel: string; ts: string; text: string }) { return this.slack.update(input); }
+  /** Sets an assistant thread's status, suggested prompts or title in Slack's Agents & AI Apps surface. */
+  slackAssistantThread(method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }) { return this.slack.assistantThread(method, input); }
   /** The projects whose updates a Slack channel receives (the assistant's channel default). */
   slackChannelProjects(channelId: string) { return this.slack.channelProjects(channelId); }
   slackLinkOffer(token: string) { return this.slack.linkOffer(token); }

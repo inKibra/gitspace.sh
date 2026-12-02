@@ -40,7 +40,7 @@ export function SlackLinkSettings() {
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Unlink the Slack account'));
     else { setProblem(null); setLinks(result.value.links); }
   };
-  return <Section title="Slack" description="Slack users @GitSpace answers with what you can see in GitSpace. Mention @GitSpace in Slack: when it doesn’t know you, it sends you a link to confirm here.">
+  return <Section title="Slack" description="Slack users @GitSpace answers with what you can see in GitSpace. Mention @GitSpace or message it in Slack: when it doesn’t know you, it sends you a link to confirm here.">
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack links">{links?.length ? links.map((link, index) => <Row key={link.slackUserId} index={index}
       title={<span data-slack-link={link.slackUserId}>@{link.slackName}</span>}
@@ -63,8 +63,9 @@ function SlackLinkConfirm({ offer, token, onLinked, onClose }: { offer: SlackLin
     footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Link</Button></>}>
     <p className="text-body text-foreground" data-slack-link-consequence="">{slackLinkConsequence(offer)}</p>
     <Facts title="Linking" items={[
-      'Mentioning @GitSpace in Slack as that user answers with your Inbox and the projects and workspaces you see',
-      'Only that Slack user sees the answers; @GitSpace changes nothing',
+      'Mentioning or messaging @GitSpace in Slack as that user answers with your Inbox and the projects and workspaces you see',
+      'In a channel, only that Slack user sees the answers until they share one',
+      '@GitSpace changes something only when that Slack user presses Do it on a change it suggests, with your passkey when the change needs one',
       'Unlink it here at any time',
     ]} />
     {change.error ? <FlowError>{change.error}</FlowError> : null}

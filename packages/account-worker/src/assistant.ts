@@ -50,9 +50,9 @@ export interface AssistantQuestion {
   context: string | null;
   agent: boolean;
 }
-/** The answer as the surface shows it, what the thread is now about, the changes the agent suggested, and the id the
- * thread keeps the answer under (Share posts it). */
-export interface AssistantReply { text: string; subject: AssistantSubject | null; suggestions: AssistantSuggested[]; answerId: string }
+/** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested, and
+ * the id the thread keeps the answer under (Share posts it). */
+export interface AssistantReply { text: string; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; answerId: string }
 
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
@@ -75,7 +75,7 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   const format = key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT;
   const records = await readRecords(env, viewer);
   const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject });
-  let reply: Omit<AssistantReply, 'answerId'>;
+  let reply: Omit<AssistantReply, 'answerId' | 'subjectName'>;
   if (classified.kind === 'fixed') {
     reply = { text: classified.text, subject: classified.subject, suggestions: [] };
   } else if (!asked.agent) {
@@ -94,7 +94,9 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
     if (subject !== null) await object.setSubject(viewer.principalId, subject);
     return object.recordAnswer(viewer.principalId, reply.text);
   });
-  return { ...reply, answerId };
+  const subjectName = subject === null ? null
+    : subject.kind === 'project' ? records.projectNames.get(subject.id) ?? null : records.workspaces.find((workspace) => workspace.id === subject.id)?.name ?? null;
+  return { ...reply, subjectName, answerId };
 }
 
 /** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */

@@ -4,8 +4,9 @@
 // arguments, outcome and result size, never a result body), the last answers GitSpace wrote, and suggestions with their
 // expiry. The agent runs here (`answer`, `assistant-agent.ts`), one run at a time; the question it answers is never
 // stored. A Slack thread also keeps the prompts its asker sent to workspaces from suggestions and posts their start and
-// end (`assistant_tasks`, `assistant-tasks.ts`). Every row is dropped ASSISTANT_THREAD_TTL_MS after the thread's last
-// activity, by the one alarm set at that deadline.
+// end (`assistant_tasks`, `assistant-tasks.ts`). A thread of Slack's Agents & AI Apps surface keeps the channel it is
+// about and the subject its title names (`assistant_slack_view`), no message text. Every row is dropped
+// ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that deadline.
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
@@ -56,6 +57,11 @@ export const ASSISTANT_THREAD_TABLES = `
     outcome TEXT CHECK (outcome IN ('finished','failed','withdrawn','asked')), ended_at INTEGER,
     posted TEXT NOT NULL DEFAULT 'none' CHECK (posted IN ('none','started','ended')), slack_ts TEXT
   );
+  -- A thread of Slack's Agents & AI Apps surface (one row, present once Slack said it opened): the channel it is about
+  -- (context_channel_id, null for none) and the subject its title was set to ('<kind>:<id>', null until set).
+  CREATE TABLE IF NOT EXISTS assistant_slack_view (
+    id INTEGER PRIMARY KEY CHECK (id = 1), context_channel_id TEXT, titled TEXT
+  );
 `;
 
 /** Task rows a thread keeps; older ones are deleted as new ones arrive. */
@@ -89,6 +95,8 @@ export type AssistantThreadKey =
 
 /** A thread as a follow-up reads it: its subject and the last answer GitSpace wrote in it. */
 export interface AssistantThreadView { subject: AssistantSubject | null; lastAnswer: string | null }
+/** A thread of Slack's Agents & AI Apps surface: the channel it is about, and the subject its title was set to. */
+export interface AssistantSlackView { contextChannel: string | null; titled: string | null }
 
 export interface AssistantCall { tool: string; args: unknown; outcome: 'ok' | 'refused' | 'failed'; resultBytes: number; runId: string | null }
 /** A ledger row: the call with its arguments as kept (JSON cut at ARGS_CHARACTERS), and when it was made. */
@@ -159,6 +167,28 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     this.owned(principalId);
     const parsed = subject === null ? null : AssistantSubjectSchema.parse(subject);
     this.ctx.storage.sql.exec('UPDATE assistant_thread SET subject_kind = ?, subject_id = ? WHERE id = 1', parsed?.kind ?? null, parsed?.id ?? null);
+    await this.touch(Date.now());
+  }
+
+  /** Marks the thread as one of Slack's Agents & AI Apps surface, about `contextChannel` (null: about no channel). */
+  async setSlackContext(principalId: string, contextChannel: string | null): Promise<void> {
+    this.owned(principalId);
+    this.ctx.storage.sql.exec('INSERT INTO assistant_slack_view(id, context_channel_id) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET context_channel_id = excluded.context_channel_id', contextChannel);
+    await this.touch(Date.now());
+  }
+
+  /** The thread as Slack's Agents & AI Apps surface opened it; null for any other thread, and one not opened yet. */
+  slackView(principalId: string): AssistantSlackView | null {
+    if (this.row() === undefined) return null;
+    this.owned(principalId);
+    const row = this.ctx.storage.sql.exec<{ context_channel_id: string | null; titled: string | null }>('SELECT context_channel_id, titled FROM assistant_slack_view WHERE id = 1').toArray()[0];
+    return row === undefined ? null : { contextChannel: row.context_channel_id, titled: row.titled };
+  }
+
+  /** Records the subject (`<kind>:<id>`) the thread's Slack title was set to. */
+  async setSlackTitled(principalId: string, titled: string): Promise<void> {
+    this.owned(principalId);
+    this.ctx.storage.sql.exec('UPDATE assistant_slack_view SET titled = ? WHERE id = 1', titled);
     await this.touch(Date.now());
   }
 
@@ -315,7 +345,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
       await this.ctx.storage.setAlarm(row.expires_at);
       return;
     }
-    for (const table of ['assistant_calls', 'assistant_answers', 'assistant_suggestions', 'assistant_tasks', 'assistant_thread']) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ['assistant_calls', 'assistant_answers', 'assistant_suggestions', 'assistant_tasks', 'assistant_slack_view', 'assistant_thread']) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
   }
 
   private row(): ThreadRow | undefined {

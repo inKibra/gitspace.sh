@@ -59,6 +59,9 @@ it('shows what a reply’s link would link and links it only when confirmed', as
   expect(rpc.preview).toHaveBeenCalledWith({ token: 'one-time-token' });
   expect(window.location.search).toBe('?page=profile');
   expect(document.body.querySelector('[data-slack-link-consequence]')?.textContent).toBe('Slack user @sam in Crumb & Co will see what you can see in GitSpace.');
+  // A write needs that Slack user's click on Do it, and the person's passkey where the change needs one.
+  expect(document.body.textContent).toContain('@GitSpace changes something only when that Slack user presses Do it on a change it suggests, with your passkey when the change needs one');
+  expect(document.body.textContent).not.toContain('changes nothing');
   expect(rpc.confirm).not.toHaveBeenCalled();
   expect(linked()).toEqual([]);
   await click(button('Link'));

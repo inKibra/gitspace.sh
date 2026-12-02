@@ -44,3 +44,11 @@ export const ASSISTANT_SKILL_INDEX: ReadonlyArray<{ id: string; description: str
   if (front?.name !== id) throw new Error(`Assistant skill front matter does not name ${id}`);
   return { id, description: front.description };
 });
+
+/** The questions Slack's Agents & AI Apps surface offers a person who opens an assistant thread: one per playbook it
+ * leads to (`skill`), with the button's `title` and the `message` it sends. */
+export const ASSISTANT_STARTER_PROMPTS: ReadonlyArray<{ skill: string; title: string; message: string }> = [
+  { skill: 'assistant-waiting', title: 'What is waiting on me?', message: 'What is waiting on me?' },
+  { skill: 'assistant-workspace-status', title: 'How are my workspaces going?', message: 'How are my workspaces going?' },
+  { skill: 'assistant-pull-request', title: 'Where do my pull requests stand?', message: 'Where do my open pull requests stand, and which workspaces own them?' },
+];

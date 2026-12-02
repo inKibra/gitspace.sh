@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS, skillFrontMatter } from '../src/assistant-skills.js';
+import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS, ASSISTANT_STARTER_PROMPTS, skillFrontMatter } from '../src/assistant-skills.js';
 import { DEFAULT_SKILLS } from '../src/default-skills.js';
 import { gitspaceContract } from '../src/rpc-contract.js';
 
@@ -31,5 +31,10 @@ describe('assistant skills', () => {
       expect(named.length).toBeGreaterThan(0);
       expect(named.filter((name) => !toolNames.has(name))).toEqual([]);
     }
+  });
+
+  test('Slack’s three starter prompts each lead to a playbook', () => {
+    expect(ASSISTANT_STARTER_PROMPTS).toHaveLength(3);
+    for (const prompt of ASSISTANT_STARTER_PROMPTS) expect(Object.hasOwn(ASSISTANT_SKILLS, prompt.skill)).toBe(true);
   });
 });

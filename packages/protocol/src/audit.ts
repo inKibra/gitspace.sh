@@ -331,6 +331,7 @@ export const PROCEDURE_AUDIT = {
   'slack.disconnect': resource,
   'slack.channels.set': resource,
   'slack.channels.remove': resource,
+  'slack.assistantView.set': resource,
   'slack.links.get': null,
   'slack.link.preview': null,
   'slack.link.confirm': handler('resource'),

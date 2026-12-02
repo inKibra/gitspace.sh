@@ -570,6 +570,7 @@ export const PROCEDURE_POLICY = {
   'slack.disconnect': { account: 'account.connections' },
   'slack.channels.set': { account: 'account.connections' },
   'slack.channels.remove': { account: 'account.connections' },
+  'slack.assistantView.set': { account: 'account.connections' },
   // A person's own Slack links: anyone's, each to themselves.
   'slack.links.get': personal,
   'slack.link.preview': personal,

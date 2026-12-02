@@ -493,7 +493,7 @@ describe('@GitSpace answers (K2)', () => {
       migrateSlackTables(state.storage.sql);
       const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'slack_%' ORDER BY name").toArray().map((row) => row.name);
       expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_seen', 'slack_states', 'slack_users']);
-      expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null }]);
+      expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id, assistant_view FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null, assistant_view: 0 }]);
     });
   });
 });
