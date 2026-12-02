@@ -5,7 +5,7 @@ import { machineDiscardConfirmationSchema, machineReplacementPreparedSchema, typ
 export * from './provision.js';
 
 interface ManagedEnrollment { userId: string; machineId: string; environment: Record<string, string> }
-interface ProviderEnv extends Env { PROVIDER_ACCOUNT_ID?: string; PROVIDER_IMAGE?: string }
+export interface ProviderEnv extends Env { PROVIDER_ACCOUNT_ID?: string; PROVIDER_IMAGE?: string }
 const ENROLLMENT_KEY = 'gitspace:managed-enrollment';
 const MACHINE_KEY = 'gitspace:machine-record';
 const IMAGE_STATE_KEY = 'gitspace:image-state';
@@ -489,6 +489,10 @@ export default {
     const incarnation = request.headers.get('x-gitspace-image-incarnation');
     if (incarnation && !operationIdPattern.test(incarnation)) return Response.json({ status: 'error', error: { code: 'INVALID_MACHINE_INSTANCE', message: 'Machine instance identity is invalid' } }, { status: 400 });
     try {
+      if (url.pathname === '/v1/images/default' && request.method === 'POST') {
+        if (!env.PROVIDER_IMAGE) return Response.json({ status: 'error', error: { code: 'PROVIDER_IMAGE_UNSET', message: 'This provider has no PROVIDER_IMAGE' } }, { status: 404 });
+        return Response.json({ status: 'ok', value: { image: env.PROVIDER_IMAGE } });
+      }
       if (url.pathname === '/_image/preflight' && request.method === 'POST') {
         return await (await sandbox(env, userId, 'sandbox-image-preflight', null)).preflightImage();
       }

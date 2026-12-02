@@ -9,6 +9,7 @@ vi.mock('@cloudflare/sandbox', () => ({
 
 import { getSandbox } from '@cloudflare/sandbox';
 import worker, { GitSpaceSandbox } from '../src/index.js';
+import { testEnv } from './env.js';
 
 function sandbox() {
   const records = new Map<string, unknown>([['gitspace:managed-enrollment', {
@@ -34,7 +35,7 @@ function sandbox() {
       for (const key of keys) if (records.delete(key)) removed += 1;
       return removed;
     },
-  } } as never, { SANDBOX_HOSTNAME: 'sandbox.example' } as never);
+  } } as never, testEnv());
   const methods = {
     startAndWaitForPorts: vi.fn(async () => { container.running = true; }),
     exposePort: vi.fn(async () => {}),
@@ -168,12 +169,12 @@ describe('managed runtime startup', () => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const destroyed = await worker.fetch(new Request('https://provider.test/v1/sandboxes/sandbox-a/destroy', {
         method: 'POST', headers: { 'x-gitspace-user-id': 'user-a' },
-      }), { Sandbox: {} } as never);
+      }), testEnv());
       expect(destroyed.status).toBe(200);
     }
     const late = await worker.fetch(new Request('https://provider.test/v1/sandboxes', {
       method: 'POST', headers: { 'x-gitspace-user-id': 'user-a', 'content-type': 'application/json' }, body: JSON.stringify(enrollment),
-    }), { Sandbox: {} } as never);
+    }), testEnv());
     expect(late.status).toBe(409);
   });
 
@@ -260,7 +261,7 @@ describe('managed runtime startup', () => {
     const caller = new AbortController();
     const response = await worker.fetch(new Request('https://provider.test/v1/sandboxes/sandbox-a/rpc', {
       method: 'POST', headers: { 'x-gitspace-user-id': 'user-a' }, signal: caller.signal,
-    }), { Sandbox: {} } as never);
+    }), testEnv());
     expect(response.status).toBe(200);
     const upstream = await containerCall.promise;
     expect(upstream.signal.aborted).toBe(false);
@@ -313,7 +314,7 @@ describe('managed runtime startup', () => {
     vi.mocked(getSandbox).mockReturnValue(runtime as never);
     const response = await worker.fetch(new Request('https://provider.test/v1/sandboxes/sandbox-a/image/status', {
       method: 'POST', headers: { 'x-gitspace-user-id': 'user-a' },
-    }), { Sandbox: {} } as never);
+    }), testEnv());
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: 'SANDBOX_OPERATION_FAILED', message: 'Sandbox machine is not enrolled' } });
   });
