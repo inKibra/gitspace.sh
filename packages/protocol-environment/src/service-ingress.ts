@@ -128,18 +128,30 @@ export function serviceIngressGroupsContent(groups: readonly ServiceIngressGroup
 }
 
 /** An Environment revision's Signed callers: `services.json` ingress routes grouped by service and `http` port, a
- * service port listed once. A service's first listed port's workspace URL keeps the service's name; each later port's
- * adds its own (`<service>-<port>`). */
+ * service port listed once. Workspace URLs are named from the services definition's port order, not this list
+ * (`signedCallerServices`). */
 export const SignedCallersSchema = z.array(ServiceIngressGroupSchema).max(SERVICE_INGRESS_ROUTE_LIMIT)
   .refine((groups) => new Set(groups.map((group) => `${group.service} ${group.port}`)).size === groups.length, { message: 'Signed callers list each service port once' });
 
 /** The `command` of the `ingress` execution a revision's Signed callers derive: where they are edited. */
 export const SIGNED_CALLERS_REVISION_COMMAND = 'Project settings › Environment › Signed callers';
 
-/** The services signed callers name, each with its listed ports in order: what workspace URLs are named from. */
-export function signedCallerServices(groups: readonly ServiceIngressGroup[]): Array<{ name: string; ports: Array<{ name: string; protocol: 'http' }> }> {
-  const services = new Map<string, Array<{ name: string; protocol: 'http' }>>();
-  for (const group of groups) services.set(group.service, [...services.get(group.service) ?? [], { name: group.port, protocol: 'http' }]);
+/** A port of a services definition, as workspace URLs are named from it. */
+export interface ServicePortName { name: string; protocol: 'http' | 'tcp' }
+
+/**
+ * The services signed callers name, each with its ports in the services definition's (`declared`) order: what workspace
+ * URLs are named from. A service's first `http` port's URL keeps the service's name and each later port's adds its own
+ * (`<service>-<port>`), so a declared port without routes keeps its place. A routed port the definition does not declare
+ * follows the declared ones in the list's order.
+ */
+export function signedCallerServices(groups: readonly ServiceIngressGroup[], declared: readonly { name: string; ports: readonly ServicePortName[] }[]): Array<{ name: string; ports: ServicePortName[] }> {
+  const services = new Map<string, ServicePortName[]>();
+  for (const group of groups) {
+    const ports = services.get(group.service) ?? [...declared.find((service) => service.name === group.service)?.ports ?? []];
+    if (!ports.some((port) => port.name === group.port)) ports.push({ name: group.port, protocol: 'http' });
+    services.set(group.service, ports);
+  }
   return [...services].map(([name, ports]) => ({ name, ports }));
 }
 

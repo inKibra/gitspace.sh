@@ -244,6 +244,37 @@ describe('WorkspaceServiceManager', () => {
       expect(JSON.parse(env.GITSPACE_SERVICE_URLS_JSON ?? '')).toEqual(urls);
     } finally { await manager.dispose(); }
   });
+
+  it('names a revision\'s workspace URLs from the declared port order, as services.json alone does', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-revision-order-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, '.gitspace'), { recursive: true });
+    writeFileSync(join(workspace, '.gitspace', 'services.json'), JSON.stringify({ services: [
+      { name: 'web', command: 'bun', ports: [{ name: 'http' }] },
+      { name: 'api', command: 'bun', ports: [{ name: 'http' }, { name: 'admin' }] },
+    ] }));
+    const route = [{ method: 'POST' as const, path: '/hooks/*' }];
+    const environment = async (signedCallers: ServiceIngressGroup[] | null) => {
+      let env: Record<string, string> = {};
+      const terminals = {
+        list: async () => [],
+        startService: async (spaceId: string, serviceName: string, _application: string, _args: string[], _cwd: string, received: Record<string, string>) => {
+          env = received;
+          return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'exited', `gitspace:${spaceId}:service:${serviceName}`);
+        },
+        stop: async () => terminal('space-a', 'gitspace-svc-space-a-web', 'exited', 'gitspace:space-a:service:web'),
+      };
+      const manager = new WorkspaceServiceManager(checkouts(workspace, workspace, signedCallers === null ? null : { n: 1, terminal: null }, signedCallers), terminals, 'machine-a', join(root, 'runtime'), 'gssh.dev', 'brad', new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+      try { await manager.start('space-a', 'web'); } finally { await manager.dispose(); }
+      return env;
+    };
+    const urls = { api: 'https://api--space-a--brad-srv.gssh.dev', 'api-admin': 'https://api-admin--space-a--brad-srv.gssh.dev' };
+    const fromFile = await environment(null);
+    const fromRevision = await environment([{ service: 'api', port: 'admin', routes: route }]);
+    expect(fromFile).toMatchObject({ GITSPACE_SERVICE_URL_API: urls.api, GITSPACE_SERVICE_URL_API_ADMIN: urls['api-admin'] });
+    expect(JSON.parse(fromRevision.GITSPACE_SERVICE_URLS_JSON ?? '')).toEqual(urls);
+  });
 });
 
 describe('loopback service forwarding boundary', () => {

@@ -221,13 +221,14 @@ export class WorkspaceServiceManager {
   }
   /** A declared service's environment: the project's command environment in the checkout at `roots`
    * (`checkoutTerminalEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
-   * current revision names in its Signed callers, or with no revision of every declared service (`definitions`). */
+   * current revision names in its Signed callers, or with no revision of every declared service (`definitions`), named
+   * from the declared port order either way. */
   async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
     const [revision, signedCallers] = await Promise.all([this.checkouts.environmentRevision(projectId), this.checkouts.signedCallers(projectId)]);
     const env: Record<string, string> = {
       ...await checkoutTerminalEnvironment(roots, revision, inheritedCommandEnvironment()), ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
-      ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers))),
+      ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers, definitions))),
     };
     if (ports[0]) env.PORT = String(ports[0].port);
     for (const port of ports) env[`GITSPACE_PORT_${port.name.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}`] = String(port.port);

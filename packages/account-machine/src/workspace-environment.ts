@@ -295,9 +295,11 @@ export class WorkspaceEnvironmentManager {
     });
     const checkout = workingDirectory ?? space.rootFiles;
     // The workspace URLs of the services the project's revision names in its Signed callers, or with no revision of the
-    // checkout's declared services; a broken services.json refuses the run before its claim.
+    // checkout's declared services, named from the declared port order either way; a broken services.json refuses the run
+    // before its claim.
     const signedCallers = await this.authority.signedCallers(current.projectId);
-    const services = signedCallers === null ? parseServiceDefinitions(await readServicesJson(checkout)) : signedCallerServices(signedCallers);
+    const declared = parseServiceDefinitions(await readServicesJson(checkout));
+    const services = signedCallers === null ? declared : signedCallerServices(signedCallers, declared);
     const serviceUrls = serviceUrlEnvironment(this.options.services.workspaceUrls(spaceId, services));
     const secretNames = planned.length > 0 ? [...current.effective.secrets] : [];
     const steps = await Promise.all(planned.map(async (execution): Promise<WorkspaceLifecyclePlanStep> => {
@@ -507,7 +509,7 @@ export class WorkspaceEnvironmentManager {
     const { current, spaceId, signedCallers } = input;
     const source = await readFile(input.ingressFile, 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
     const credentials = source === null ? null : parseIngressFile(source).credentials;
-    const services = signedCallers === null ? await readServicesJson(input.checkout) : null;
+    const services = await readServicesJson(input.checkout);
     const declaredIn = signedCallers === null ? '.gitspace/services.json' : 'the project’s Environment revision';
     const content = signedCallers === null ? serviceIngressContent(services) : serviceIngressGroupsContent(signedCallers);
     if (content === null) {
@@ -521,7 +523,8 @@ export class WorkspaceEnvironmentManager {
     if (!approved) {
       throw new EnvironmentError('ApprovalRequired', `The signed caller routes in ${declaredIn} need approval before credentials are registered`, { executionId: SERVICE_INGRESS_EXECUTION_ID });
     }
-    const definitions = signedCallers === null ? parseServiceDefinitions(services) : signedCallerServices(signedCallers);
+    const declared = parseServiceDefinitions(services);
+    const definitions = signedCallers === null ? declared : signedCallerServices(signedCallers, declared);
     const hosted = (credentials ?? []).map((credential): { group: ServiceIngressGroup; credential: HostedIngressCredential } => {
       const port = credential.port ?? definitions.find((service) => service.name === credential.service)?.ports.find((item) => item.protocol === 'http')?.name;
       const group = groups.find((item) => item.service === credential.service && item.port === port);

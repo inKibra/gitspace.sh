@@ -82,14 +82,18 @@ describe('signed-caller routes', () => {
     expect(await derive(services(declared), [])).toEqual([]);
   });
 
-  it('keeps a revision\'s service ports once each, and names workspace URLs from its listed order', () => {
+  it('keeps a revision\'s service ports once each, and names workspace URLs from the declared port order', () => {
     const group = { service: 'api', port: 'http', routes: [{ method: 'GET' as const, path: '/' }] };
     expect(SignedCallersSchema.safeParse([group, group]).success).toBe(false);
     expect(SignedCallersSchema.safeParse([{ ...group, port: 'Admin' }]).success).toBe(false);
-    expect(signedCallerServices([{ ...group, port: 'admin' }, { ...group, service: 'web' }, group])).toEqual([
+    // Undeclared services keep the list's order.
+    expect(signedCallerServices([{ ...group, port: 'admin' }, { ...group, service: 'web' }, group], [])).toEqual([
       { name: 'api', ports: [{ name: 'admin', protocol: 'http' }, { name: 'http', protocol: 'http' }] },
       { name: 'web', ports: [{ name: 'http', protocol: 'http' }] },
     ]);
+    // `http` has no routes but keeps its place before `admin`, as `.gitspace/services.json` alone names them.
+    const declared = [{ name: 'api', ports: [{ name: 'http', protocol: 'http' as const }, { name: 'admin', protocol: 'http' as const }] }, { name: 'web', ports: [{ name: 'http', protocol: 'http' as const }] }];
+    expect(signedCallerServices([{ ...group, port: 'admin' }], declared)).toEqual([declared[0]]);
   });
 
   it('fetches issuers and keys only over https from public DNS names outside GitSpace', () => {
