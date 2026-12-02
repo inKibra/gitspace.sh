@@ -3,6 +3,7 @@ import { accountHostname, accountUrl, domainsFromSettings, handleOfAccountHostna
 import { setBedrockProviderModule } from '@earendil-works/pi-ai/api/bedrock-converse-stream.lazy';
 import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
 import { machineProjectBaseUpdate, runtimeMachineControl } from './account-runtime-control.js';
+import { bearerMatchesSecret } from './browser-share.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { storedVaultCredentialSchema } from '@gitspace/provider-auth';
 import { z } from 'zod';
@@ -6128,7 +6129,7 @@ const worker = {
       }
     }
     if (url.pathname === '/__dev/bootstrap' && request.method === 'POST' && env.GITSPACE_DEV_BOOTSTRAP_TOKEN) {
-      if (request.headers.get('authorization') !== `Bearer ${env.GITSPACE_DEV_BOOTSTRAP_TOKEN}`) return new Response('Unauthorized', { status: 401 });
+      if (!bearerMatchesSecret(request, env.GITSPACE_DEV_BOOTSTRAP_TOKEN)) return new Response('Unauthorized', { status: 401 });
       try {
         const body = await readBoundedJson(request) as {
           userId?: unknown;

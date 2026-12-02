@@ -55,7 +55,7 @@ import { ServiceSessions, ServiceSessionSchema, sameServiceCaller, type ServiceS
 import { AccountBrowserRelay, BROWSER_SCRIPT_PATH, browserRelayArchive } from './browser-relay.js';
 import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serveBrowserUpload, type BrowserSignedRequest, type BrowserUploadStep } from './browser-upload.js';
 import { BROWSER_COMMENT_PATH, BROWSER_WORKSPACES_PATH, type RuntimeBrowserCommentThread } from '@gitspace/protocol-runtime';
-import { BROWSER_SHARE_PATH, browserShareAccount, serveBrowserShare } from './browser-share.js';
+import { BROWSER_SHARE_PATH, bearerMatchesSecret, browserShareAccount, serveBrowserShare } from './browser-share.js';
 import { BROWSER_WATCH_INTERNAL_PATH, browserWatchDeviceActive, serveBrowserWatch } from './browser-watch.js';
 import { serveBrowserCaptureShare, type CaptureShareViewer } from './browser-capture-share.js';
 import { serveSecureInput } from './secure-input.js';
@@ -1184,12 +1184,12 @@ export default {
       return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors } });
     }
     if (url.pathname === '/__platform/storage') {
-      if (request.headers.get('authorization') !== `Bearer ${env.PLATFORM_TOKEN}`) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
+      if (!bearerMatchesSecret(request, env.PLATFORM_TOKEN)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
       if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Storage control requires POST');
       return platformStorageControl(request, env);
     }
     if (url.pathname.startsWith('/__platform/objects/')) {
-      if (request.headers.get('authorization') !== `Bearer ${env.PLATFORM_TOKEN}`) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
+      if (!bearerMatchesSecret(request, env.PLATFORM_TOKEN)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
       if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Provider object access is read-only');
       const key = decodeURIComponent(url.pathname.slice('/__platform/objects/'.length));
       // A published release's Worker is read from the channel (`channel.ts`), checked by the platform against its pin.

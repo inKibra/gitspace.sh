@@ -129,6 +129,10 @@ export type BrowserShareHost = {
 export type BrowserShareAccount = { url: string; name(): Promise<string>; viewer(token: string): Promise<ShareViewerToken | null> };
 
 export function equalSecret(left: string, right: string) { const a = new TextEncoder().encode(left), b = new TextEncoder().encode(right); return a.length === b.length && timingSafeEqual(a, b); }
+/** A bound, non-empty secret is required; an unset or empty one refuses every caller. */
+export function bearerMatchesSecret(request: Request, secret: string | undefined): boolean {
+  return !!secret && equalSecret(request.headers.get('authorization') ?? '', `Bearer ${secret}`);
+}
 export function closeOpenSocket(socket: WebSocket, code: number, reason: string) { if (socket.readyState === 1) socket.close(code, reason); }
 function iso(ms: number) { return new Date(ms).toISOString(); }
 function described(error: unknown) { return error instanceof Error ? error.message : String(error); }
