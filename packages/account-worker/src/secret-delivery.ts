@@ -2,11 +2,14 @@
 // MCP connection's header or env bindings (`connection`), to the browser filling a form (`autofill`) and to a command
 // in a cleared shell (`shell`). Each value is checked against its secret's rule as it reads at delivery
 // (`ProjectSecretsDO.materialize`, `shellValues`), and each one delivered writes a `secret.use` row naming its channel,
-// never its value.
+// never its value. A bot's own `sponsor`-delivered secret reaches a use only once its sponsor approved that use
+// (TEAMS-DESIGN §10): the use asks (`askSponsor`), the sponsor gets a `bot-secret` Needs-you row, and the use is
+// refused saying so until they decide.
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
+import { SPONSOR_REQUEST_TTL_MS } from '@gitspace/protocol/bots';
 import { HANDLE_ENFORCED_PEOPLE } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
-import type { DeliveredSecret, DeliveryUse, SecretUser } from './project-secrets.js';
+import type { DeliveredSecret, DeliveryUse, SecretUser, SponsoredUse } from './project-secrets.js';
 
 /** Who `principalId` is to the secrets of the account `accountId` in `projectId`'s `workspaceId` (null: its project
  * space): an active person's or bot's account role (a bot's is Member), their project role there and whether they hold
@@ -47,11 +50,50 @@ export type SecretDeliveryInput = {
  * a row that cannot be written is logged and the delivery stands. */
 export async function deliverSecrets(env: Env, accountId: string, input: SecretDeliveryInput): Promise<Record<string, string>> {
   if (input.names.length === 0) return {};
-  const user = await secretUser(env, accountId, input);
+  const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
+  const user = await secretUserAmong(env, accountId, people, input);
   const use: DeliveryUse = input.channel === 'autofill' ? { channel: 'autofill', site: input.site } : input.channel === 'connection' ? { channel: 'connection', team: input.team } : { channel: 'script' };
-  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, ...use });
+  // A command's or a binding's use is keyed by its place and purpose: the next such use reads the sponsor's approval.
+  const sponsored: SponsoredUse = {
+    runKey: `${input.channel}:${input.workspaceId ?? input.projectId}:${input.purpose}`,
+    use: { kind: input.channel === 'connection' ? 'connection' : 'command', label: input.purpose || input.channel },
+    sponsor: sponsorOf(people, input.principalId),
+  };
+  if (user.actor.kind === 'bot') {
+    const waiting = await askSponsor(env, accountId, { projectId: input.projectId, workspaceId: input.workspaceId, names: input.names, user, sponsored, use });
+    if (waiting !== null) throw new Error(waiting);
+  }
+  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, sponsored, ...use });
   await recordUses(env, accountId, input, delivered);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
+}
+
+/** Bot `principalId`'s sponsor among `people`, null while it is blocked (and for a person, who has none). */
+export function sponsorOf(people: readonly PersonView[], principalId: string): SponsoredUse['sponsor'] {
+  return people.find((candidate) => candidate.principalId === principalId)?.bot?.sponsor ?? null;
+}
+
+/** Asks bot `user`'s sponsor to approve `sponsored`, a use of its own secrets among `names` (`ProjectSecretsDO.askSponsor`),
+ * and raises a `bot-secret` Needs-you row for the sponsor for each request this opened. Null once every one is approved;
+ * else the sentence the use is refused with. Throws when the bot is blocked, or the sponsor denied this use or let it
+ * expire. */
+export async function askSponsor(env: Env, accountId: string, input: { projectId: string; workspaceId: string | null; names: readonly string[]; user: SecretUser; sponsored: SponsoredUse; use: DeliveryUse }): Promise<string | null> {
+  const wait = await accountObject(env.PROJECT_SECRETS, accountId).askSponsor({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user: input.user, sponsored: input.sponsored, ...input.use });
+  if (wait === null) return null;
+  const { sponsor } = input.sponsored;
+  const raised = wait.requests.filter((entry) => entry.raised);
+  if (sponsor !== null && raised.length > 0) {
+    const workspace = input.workspaceId === null ? input.user.projectName
+      : (await accountObject(env.PROJECT_AUTHORITY, `${accountId}:${input.projectId}`).getWorkspace(input.workspaceId))?.name ?? input.workspaceId;
+    const vault = accountObject(env.CREDENTIALS, accountId);
+    for (const { request } of raised) {
+      await vault.raiseBotSecret({
+        projectId: request.projectId, sponsor: sponsor.principalId,
+        botSecret: { requestId: request.id, bot: request.ownerPrincipal, name: request.name, workspaceId: request.workspaceId, workspace, use: request.use, expiresAt: request.requestedAt + SPONSOR_REQUEST_TTL_MS },
+      });
+    }
+  }
+  return wait.refusal;
 }
 
 /** The values of a command's cleared shells `ids` (`ProjectSecretsDO.shellValues`), for `principalId`, whose shells
@@ -71,8 +113,11 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
  * script channel and the script's name. */
 export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; projectId: string; workspaceId: string; attemptId: string }): Promise<Record<string, string>> {
   const place = input.workspaceId === input.projectId ? null : input.workspaceId;
-  const user = input.principalId === null ? null : await secretUser(env, accountId, { principalId: input.principalId, projectId: input.projectId, workspaceId: place });
-  const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({ runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user });
+  const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
+  const user = input.principalId === null ? null : await secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place });
+  const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({
+    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
+  });
   if (input.principalId !== null) {
     await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'script', purpose: run.name }, run.delivered);
   }

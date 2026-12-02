@@ -44,7 +44,7 @@ function rule(delivery: Delivery, overrides: Partial<SecretRule> = {}): SecretRu
 }
 const engineer: SecretActor = { principalId: 'maya', kind: 'person', accountRole: 'member', projectRole: 'engineer', holding: true, device: 'browser' };
 const USES: Readonly<Record<SecretUse['channel'], SecretUse>> = {
-  script: { channel: 'script', projectId: 'crumb', place: 'workspace', sponsorApproved: false },
+  script: { channel: 'script', projectId: 'crumb', place: 'workspace' },
   connection: { channel: 'connection', projectId: 'crumb', place: 'workspace', team: false },
   autofill: { channel: 'autofill', projectId: 'crumb', place: 'workspace', origin: 'staging.crumb.example' },
   shell: { channel: 'shell', projectId: 'crumb', place: 'workspace', minutes: 20 },
@@ -58,7 +58,8 @@ describe('delivery by channel', () => {
     scripts: { script: true, connection: true, autofill: false, shell: false },
     shell: { script: true, connection: true, autofill: false, shell: true },
     autofill: { script: true, connection: true, autofill: true, shell: false },
-    sponsor: { script: false, connection: true, autofill: false, shell: false },
+    // A sponsor rule answers who and where; its sponsor's approval of each use is the account's to check.
+    sponsor: { script: true, connection: true, autofill: false, shell: false },
   };
   for (const kind of DELIVERY_KINDS) {
     for (const channel of CHANNELS) {
@@ -68,8 +69,8 @@ describe('delivery by channel', () => {
       });
     }
   }
-  it('a sponsor-approved use reaches the script', () => {
-    expect(secretRefusal({ secret: botOwn, rule: rule(DELIVERIES.sponsor), actor: { ...engineer, principalId: 'deploy-bot', kind: 'bot' }, use: { channel: 'script', projectId: 'crumb', place: 'workspace', sponsorApproved: true }, names })).toBeNull();
+  it('leaves a bot’s sponsor-delivered secret to the sponsor’s per-use approval: the rule passes its own bot', () => {
+    expect(secretRefusal({ secret: botOwn, rule: rule(DELIVERIES.sponsor), actor: { ...engineer, principalId: 'deploy-bot', kind: 'bot' }, use: { channel: 'script', projectId: 'crumb', place: 'workspace' }, names })).toBeNull();
   });
   it('autofill only on a named site, and the shell only up to its minutes', () => {
     expect(secretRefusal({ secret: project, rule: rule(DELIVERIES.autofill), actor: engineer, use: { channel: 'autofill', projectId: 'crumb', place: 'workspace', origin: 'evil.example' }, names }))
@@ -218,9 +219,9 @@ describe('legacyRule allows exactly today’s deliveries', () => {
   }
   it('not to a project it is not granted to, nor where a grant turned it off', () => {
     expect(secretRefusal({ secret: team, rule: legacy, actor: anyone('lead'), use: { ...USES.connection, projectId: 'other' }, names })).not.toBeNull();
-    expect(secretRefusal({ secret: team, rule: legacy, actor: anyone('lead'), use: { channel: 'script', projectId: 'ledger', place: 'workspace', sponsorApproved: false }, names }))
+    expect(secretRefusal({ secret: team, rule: legacy, actor: anyone('lead'), use: { channel: 'script', projectId: 'ledger', place: 'workspace' }, names }))
       .toBe('STRIPE_KEY doesn’t reach Ledger’s workspaces');
-    expect(secretRefusal({ secret: team, rule: legacy, actor: anyone('lead'), use: { channel: 'script', projectId: 'ledger', place: 'base', sponsorApproved: false }, names })).toBeNull();
+    expect(secretRefusal({ secret: team, rule: legacy, actor: anyone('lead'), use: { channel: 'script', projectId: 'ledger', place: 'base' }, names })).toBeNull();
   });
   it('a project secret reaches every role of its project; whoever holds; only to scripts', () => {
     const projectLegacy = legacyRule(project, { roleIds: ROLE_IDS, grants: [] });

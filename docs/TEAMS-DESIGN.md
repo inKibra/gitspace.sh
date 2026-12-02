@@ -311,12 +311,14 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
     transcript reads "Filled X on site · value not shown";
   - **a cleared shell for 1–60 minutes with a passkey.** An Admin can forbid the shell per secret. Never for bots,
     which have no passkey;
-  - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built
-    so far (SIMPLIFICATION 477): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by its sponsor,
-    Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes approved
-    scripts or the sponsor rule, never a shell, roles or browser autofill. A sponsor-rule secret is stored and still
-    always refused ("<NAME> waits for its sponsor's approval of this use"): asking the sponsor per use is Approvals
-    B4b, in progress.
+  - for a bot's secrets, **"the sponsor approves each use with a passkey"**, through the sponsor's Needs you. Built,
+    not deployed (SIMPLIFICATION 477, 482): a bot's own secrets under Settings for <bot> › <bot>'s secrets, managed by
+    its sponsor, Owners and Admins; a bot's secret starts as only while holding, only to approved scripts, and takes
+    approved scripts or the sponsor rule, never a shell, roles or browser autofill. Under the sponsor rule each use (a
+    command or lifecycle phase, an approved script run, an MCP binding) raises a `bot-secret` row in the sponsor's
+    Needs you; approving takes their passkey and covers that one use, and a later use asks again. A denial (with a
+    reason) or an hour without an answer fails the use with why, and a blocked bot's use is refused. A script run waits
+    unsent and the bot runs it again with its run id once approved; the bot's conversation is not told of the decision.
 - There is no network-secret or proxy delivery.
 
 **Redaction:** known secret values are redacted from command output. This is best effort: values derived from a secret
@@ -371,7 +373,7 @@ projects you see, **Edit**, **Promote** and **Revoke**.
   `bash --noprofile --norc` on the approved body. Secrets are checked for the run's person in the run's own project
   (Q-V11), pulled by the machine for that run only, put only into that process and redacted from its output; each use
   is audited. An automation's turn runs as the person who enabled it, and with nobody to run as, a script with
-  secrets is refused (Q-V16). A bot's sponsor-rule secret is still refused (section 12).
+  secrets is refused (Q-V16). A bot's run needing a sponsor-rule secret waits for its sponsor (section 12).
 - **Versions:** an edit (body only) of an approved version makes a new pending version while the old stays in use; of
   a pending one replaces it. Approving a new version offers to revoke the earlier approved ones, ticked by default;
   unticked, both stay approved. Revoke takes one version or the whole script (pending versions declined), the typed
@@ -421,8 +423,8 @@ Each step ships on its own and is proven on a live account, with old and new cod
 7. **Secrets with rules:** team, project, personal and asked-for values; delivery to approved scripts, browser
    autofill and the cleared shell; redaction. Replaces today's account Secrets and workspace credentials.
 8. **Approved scripts** library and approvals (and prompts, per `ENVIRONMENT-DESIGN.md`). Built, not deployed
-   (SIMPLIFICATION 469–480): the library, card and pages, running by name, prompts, a bot's own secrets, and machine
-   profile approvals. In progress: a bot's sponsor approving each use (B4b).
+   (SIMPLIFICATION 469–480, 482): the library, card and pages, running by name, prompts, a bot's own secrets with its
+   sponsor approving each use, and machine profile approvals.
 9. **Per-person MCP grants** with the slice picker.
 10. **Bots**, replacing account integrations: profile pages, Sign-ins, the bot's secrets with sponsor approval per use,
     commit author, blocked sign-ins when the sponsor goes.

@@ -37,7 +37,7 @@ export function botSecretsApi(client: typeof rpcClient): BotSecretsApi {
 /** What a rule's delivery does for a bot today. */
 function deliveryNote(rule: SecretRule, bot: string): string {
   return rule.delivery.kind === 'sponsor'
-    ? `Waits for its sponsor’s approval of each use: GitSpace doesn’t ask the sponsor yet, so ${bot}’s scripts are refused it, saying so.`
+    ? `Each use asks its sponsor in Needs you and waits until they approve it with a passkey; an approval covers that one use of ${bot}’s.`
     : `Approved scripts ${bot}’s turns run get it; nothing else in the workspace does.`;
 }
 

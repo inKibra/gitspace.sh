@@ -149,7 +149,7 @@ import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
-import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, type BotBlockReason } from '@gitspace/protocol/bots';
+import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
@@ -453,6 +453,13 @@ const scriptPromptAttentionSchema = z.object({
   kind: z.enum(['code', 'password', 'choice', 'link']), workspaceId: z.string(), workspace: z.string(), url: z.string(), expiresAt: z.string(),
 });
 export type ScriptPromptAttention = z.infer<typeof scriptPromptAttentionSchema>;
+/** A bot's request that its sponsor approve one use of its own secret (TEAMS-DESIGN §10), keyed `sponsor:<request>`:
+ * the request, the bot, the secret's name, the workspace (its id, null for the project space, and name), the use and
+ * when the request expires. For the sponsor only. Never the value. */
+const botSecretAttentionSchema = z.object({
+  requestId: z.string(), bot: z.string(), name: z.string(), workspaceId: z.string().nullable(), workspace: z.string(), use: SponsorUseSchema, expiresAt: z.number(),
+});
+export type BotSecretAttention = z.infer<typeof botSecretAttentionSchema>;
 /** A legacy API client (TEAMS-DESIGN §10): a client grant, not revoked, that no MCP connection or bot sign-in holds;
  * `principalId` is the person it acts as. */
 export interface LegacyApiClient { deviceId: string; label: string; principalId: string }
@@ -465,7 +472,8 @@ export type AttentionRecord = { id: string; subjectKey: string; since: string; u
     | { kind: 'script'; projectId: string; script: ScriptAttention }
     | { kind: 'machine-profile'; proposal: ProfileProposalAttention }
     | { kind: 'profile-machine'; profileMachine: ProfileMachineAttention }
-    | { kind: 'script-prompt'; projectId: string; scriptPrompt: ScriptPromptAttention });
+    | { kind: 'script-prompt'; projectId: string; scriptPrompt: ScriptPromptAttention }
+    | { kind: 'bot-secret'; projectId: string; botSecret: BotSecretAttention });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -2061,8 +2069,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
+  /** Opens the row of a bot's sponsor request (`sponsor:<request>`) in project `projectId`, for the sponsor only. */
+  raiseBotSecret(input: { projectId: string; sponsor: string; botSecret: BotSecretAttention }): void {
+    this.upsertAttention({
+      kind: 'bot-secret', projectId: input.projectId, subjectKey: `sponsor:${input.botSecret.requestId}`,
+      detail: botSecretAttentionSchema.parse(input.botSecret), audience: { staff: false, leadsOf: null, principals: [input.sponsor] },
+    });
+  }
+
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention | ProfileProposalAttention | ProfileMachineAttention | ScriptPromptAttention; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention | ProfileProposalAttention | ProfileMachineAttention | ScriptPromptAttention | BotSecretAttention; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -2088,7 +2104,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script', 'machine-profile', 'profile-machine', 'script-prompt') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script', 'machine-profile', 'profile-machine', 'script-prompt', 'bot-secret') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
@@ -2099,6 +2115,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'machine-profile') return { ...base, kind: 'machine-profile', proposal: profileProposalAttentionSchema.parse(detail) };
       if (row.kind === 'profile-machine') return { ...base, kind: 'profile-machine', profileMachine: profileMachineAttentionSchema.parse(detail) };
       if (row.kind === 'script-prompt') return { ...base, kind: 'script-prompt', projectId: row.project_id ?? '', scriptPrompt: scriptPromptAttentionSchema.parse(detail) };
+      if (row.kind === 'bot-secret') return { ...base, kind: 'bot-secret', projectId: row.project_id ?? '', botSecret: botSecretAttentionSchema.parse(detail) };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }

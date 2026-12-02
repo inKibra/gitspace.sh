@@ -665,6 +665,8 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   // Machine profiles: approving one for team machines or on a machine lets its setup run there; declining a Lead's
   // proposal is told to them, and declining on a machine keeps its setup off it.
   'machine.profiles.approve': true, 'machine.profiles.decline': true, 'machine.profiles.approveForTeam': true, 'machine.profiles.machineDecision': true,
+  // A sponsor's decision on one use of their bot's own secret lets that use have it, or fails it.
+  'bots.secretRequests.decide': true,
 };
 export const OPERATOR_SESSION_COMMANDS = [
   'answerAsk', 'stageAnswer', 'browserEverything', 'browserTakeOver', 'browserResume', 'browserTabGroup', 'browserShareCreate', 'browserShareConnect',

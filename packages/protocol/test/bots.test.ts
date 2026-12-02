@@ -20,6 +20,9 @@ import {
   handleFor,
   handleDeciders,
   sponsorApprovalRefusal,
+  sponsorDecisionRefusal,
+  sponsorlessRefusal,
+  sponsorUseLine,
   sponsorLapse,
   sponsorRefusal,
   sponsorRequestState,
@@ -162,24 +165,38 @@ describe('sign-ins', () => {
 
 describe('sponsor approval per use', () => {
   const use = { ownerPrincipal: 'release-bot', name: 'NPM_PUBLISH_TOKEN', runKey: 'run-1' };
-  const request = (state: SponsorRequest['state'], over: Partial<SponsorRequest> = {}): SponsorRequest => ({ ...use, state, requestedAt: 0, ...over });
+  const request = (state: SponsorRequest['state'], over: Partial<SponsorRequest> = {}): SponsorRequest => ({ ...use, state, requestedAt: 0, reason: null, ...over });
   const refusal = (value: SponsorRequest | null, now = 0) => sponsorApprovalRefusal({ request: value, use, sponsor: 'Theo', now });
 
-  it('covers the one run it was approved for', () => {
+  it('covers the one use it was approved for', () => {
     expect(refusal(request('approved'))).toBeNull();
-    expect(refusal(request('approved', { runKey: 'run-2' }))).toBe('NPM_PUBLISH_TOKEN reaches this run only once Theo approves it with a passkey');
+    expect(refusal(request('approved', { runKey: 'run-2' }))).toBe('NPM_PUBLISH_TOKEN reaches this use only once Theo approves it with a passkey');
     expect(refusal(request('approved', { name: 'OTHER' }))).not.toBeNull();
     expect(refusal(request('approved', { ownerPrincipal: 'deps-bot' }))).not.toBeNull();
-    expect(refusal(null)).toBe('NPM_PUBLISH_TOKEN reaches this run only once Theo approves it with a passkey');
+    expect(refusal(null)).toBe('NPM_PUBLISH_TOKEN reaches this use only once Theo approves it with a passkey');
   });
 
-  it('waits an hour, then the run goes without it', () => {
+  it('waits an hour, then the use goes without it; a denial says why', () => {
     expect(SPONSOR_REQUEST_TTL_MS).toBe(60 * 60_000);
     expect(refusal(request('open'), SPONSOR_REQUEST_TTL_MS - 1)).toBe('NPM_PUBLISH_TOKEN is waiting for Theo’s approval');
     expect(sponsorRequestState(request('open'), SPONSOR_REQUEST_TTL_MS)).toBe('expired');
-    expect(refusal(request('open'), SPONSOR_REQUEST_TTL_MS)).toBe('Theo didn’t approve NPM_PUBLISH_TOKEN within an hour, so this run goes without it');
+    expect(refusal(request('open'), SPONSOR_REQUEST_TTL_MS)).toBe('Theo didn’t approve NPM_PUBLISH_TOKEN within an hour, so this use goes without it');
     expect(sponsorRequestState(request('approved'), 10 * SPONSOR_REQUEST_TTL_MS)).toBe('approved');
-    expect(refusal(request('denied'))).toBe('Theo denied NPM_PUBLISH_TOKEN for this run');
+    expect(refusal(request('denied'))).toBe('Theo denied NPM_PUBLISH_TOKEN for this use');
+    expect(refusal(request('denied', { reason: 'not before the freeze lifts' }))).toBe('Theo denied NPM_PUBLISH_TOKEN for this use: not before the freeze lifts');
+  });
+
+  it('is decided by the bot’s current sponsor only, and a blocked bot has none', () => {
+    expect(sponsorDecisionRefusal(release, 'theo')).toBeNull();
+    expect(sponsorDecisionRefusal(release, 'maya')).toBe('Only Theo (its sponsor) approves Release bot’s use of its own secrets');
+    expect(sponsorDecisionRefusal({ name: 'Release bot', sponsor: null }, 'theo')).toBe('Release bot is blocked: it has no sponsor to approve its secrets, until an Admin or Owner takes it over');
+    expect(sponsorlessRefusal('Release bot', 'NPM_PUBLISH_TOKEN')).toBe('Release bot is blocked: it has no sponsor to approve NPM_PUBLISH_TOKEN, until an Admin or Owner takes it over');
+  });
+
+  it('names the use', () => {
+    expect(sponsorUseLine({ kind: 'command', label: 'setup' })).toBe('command setup');
+    expect(sponsorUseLine({ kind: 'script', label: 'publish v2' })).toBe('script publish v2');
+    expect(sponsorUseLine({ kind: 'connection', label: 'Linear' })).toBe('MCP binding Linear');
   });
 });
 

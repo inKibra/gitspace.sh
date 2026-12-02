@@ -233,6 +233,8 @@ Submit answers at once with \`{ scriptId, n, state, approvers }\` and never wait
 
 Run an approved script by name with \`script({ method: 'run', name, inputs })\`, a value of its declared type for each input. Your own script wins a name over the project's, which wins over the team's; \`scope\` picks one, \`version\` an older version still approved (the newest approved otherwise), \`on\` a machine, and \`cwd\` the working directory (the session's when omitted). The machine runs only the approved body in your working copy and the call waits for it, answering "Ran <name> v<n> #<hash>", the exit code and the output with its secrets redacted. A machine that can't run approved scripts, or can't relay a script's prompts, is refused with an update message.
 
+When you are a bot and the script needs one of your own secrets whose rule is that your sponsor approves each use, the run doesn't start: the call answers that it waits for your sponsor, naming its run id, and they decide in their Needs you within an hour. Nothing tells you when they decide; once they approve, call \`script({ method: 'run', name, runId })\` with that run id, which runs it with the version and inputs it was asked with. The approval covers that one run, and a later run asks again. A denial, an expired request or a blocked bot refuses the run with why.
+
 Explain that content approval permits repository code to run as the machine user; it is not sandboxing. Review invoked helpers, install hooks, tools, and remote payloads too. Hashing an entry script does not pin its transitive dependencies. Redaction does not prevent arbitrary secret exfiltration or make unsafe output safe.
 
 ## Execute and inspect shared state

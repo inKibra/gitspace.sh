@@ -120,7 +120,8 @@ const DIRECT_ACTIONS = {
   'bot.client-secret.slice': 'bot',
   /** One of a bot's sign-ins (a client secret or a client connected as it) revoked by someone who manages it. */
   'bot.signin.revoke': 'bot',
-  /** A sponsor's answer to their bot's request to use its own secret in one run. */
+  /** A sponsor's answer to their bot's request to use its own secret for one use: `name` the secret, `workspace`, `use`
+   * the use in words (`sponsorUseLine`), `requestId`; a denial's `reason`. Never the value. */
   'secret.sponsor.approve': 'bot',
   'secret.sponsor.deny': 'bot',
   /** A person linked a Slack user to themselves, or unlinked one: `slackUserId`, its `name` and the Slack `team`. */
@@ -255,6 +256,9 @@ export const PROCEDURE_AUDIT = {
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),
+  // A sponsor's decision writes its own `secret.sponsor.approve|deny` row, naming the passkey that confirmed an approval.
+  'bots.secretRequests.list': null,
+  'bots.secretRequests.decide': handler('bot'),
   'needsYou.list': null,
   'needsYou.clear': own,
   'projects.members.list': null,
@@ -754,8 +758,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'bot.client-secret.rotate': said = `Rotated ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
     case 'bot.client-secret.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${possessive(subject)} client secret ${text(detail, 'label')}`; break;
     case 'bot.signin.revoke': said = `Revoked ${possessive(subject)} sign-in ${text(detail, 'label')}`; break;
-    case 'secret.sponsor.approve': said = `Approved ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
-    case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'secret.sponsor.approve': said = `Approved ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}${text(detail, 'use') ? ` for ${text(detail, 'use')}` : ''}`; break;
+    case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}${text(detail, 'use') ? ` for ${text(detail, 'use')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
     case 'slack.link': said = `Linked Slack user @${text(detail, 'name')} in ${text(detail, 'team')} to themselves`; break;
     case 'slack.unlink': said = `Unlinked Slack user @${text(detail, 'name')} in ${text(detail, 'team')}`; break;
     case 'settings.agent.set': said = `Saved agent preferences, revision ${text(detail, 'revision')} (${text(detail, 'bytes')} bytes)`; break;

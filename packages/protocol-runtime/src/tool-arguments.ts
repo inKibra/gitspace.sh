@@ -370,6 +370,7 @@ export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
     version: z.number().int().positive().optional().describe('An older version still approved; the newest approved one when omitted.'),
     scope: z.enum(['personal', 'project', 'team']).optional().describe('Run the one in this scope when several share the name.'),
     cwd: path.optional().describe('Working directory: a repository path, or an absolute path under /tmp on the machine; the session\'s working directory when omitted.'),
+    runId: z.string().min(1).max(64).optional().describe('A run that waited for a bot\'s sponsor to approve its secrets: run it again with its runId once they approved. Its version and inputs are the ones it was asked with.'),
   }).strict(),
 ]);
 export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema>;

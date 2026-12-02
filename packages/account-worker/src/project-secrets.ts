@@ -6,6 +6,7 @@ import {
   type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView,
 } from '@gitspace/protocol/approved-scripts';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
@@ -15,6 +16,7 @@ import {
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
 import { ScriptLibrary, type ScriptDecision, type ScriptPromptRecord, type ScriptSecretRefusal } from './approved-scripts.js';
+import { SponsorRequests, type SponsorRequestRecord } from './sponsor-requests.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 // These scopes cannot be a valid project id, keeping AES-GCM team/project/personal data distinct. A team secret is
@@ -77,6 +79,18 @@ export type DeliveryUse =
   | { readonly channel: 'connection'; readonly team: boolean }
   | { readonly channel: 'autofill'; readonly site: string }
   | { readonly channel: 'shell'; readonly minutes: number };
+/** One use of a bot's own `sponsor`-delivered secrets: its key (an approved script's run id; a command's or binding's
+ * workspace and use), what it is, and the bot's sponsor (null while the bot is blocked). */
+export interface SponsoredUse {
+  readonly runKey: string;
+  readonly use: SponsorUse;
+  readonly sponsor: { readonly principalId: string; readonly name: string } | null;
+}
+/** A use that waits for the sponsor: the requests it waits on (`raised`: opened by this ask) and the sentence. */
+export interface SponsorWait {
+  readonly requests: readonly { readonly request: SponsorRequestRecord; readonly raised: boolean }[];
+  readonly refusal: string;
+}
 /** One delivered value, with the scope it came from. */
 export interface DeliveredSecret {
   readonly name: string;
@@ -251,10 +265,12 @@ export interface ScriptDecisionInput {
 
 export class ProjectSecretsDO extends BudgetedDurableObject {
   private readonly scripts: ScriptLibrary;
+  private readonly sponsorRequests: SponsorRequests;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.scripts = new ScriptLibrary(ctx.storage);
+    this.sponsorRequests = new SponsorRequests(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS project_secret_config (
@@ -711,11 +727,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
 
   /** The secrets that reach `projectId`'s `workspaceId` (null: its project space). With `user`, only those whose rule
    * lets that person's scripts use them there while holding it, their own values for its asks first: what they would
-   * see delivered. */
+   * see delivered. A bot's own secret that waits for its sponsor's approval of each use is not listed. */
   listEffective(projectIdInput: string, workspaceId: string | null, user: SecretUser | null): EffectiveSecretMetadata[] {
     const projectId = validateProjectId(projectIdInput);
     const rows = this.effectiveRows(projectId, workspaceId, [], user?.actor.principalId ?? null, ownBot(user));
-    const listed = user === null ? rows : rows.filter((entry) => this.refusal(entry, projectId, workspaceId, { ...user, actor: { ...user.actor, holding: true } }, { channel: 'script' }) === null);
+    const listed = user === null ? rows : rows.filter((entry) => !this.sponsored(entry) && this.refusal(entry, projectId, workspaceId, { ...user, actor: { ...user.actor, holding: true } }, { channel: 'script' }) === null);
     return listed.map(({ scope, row }) => ({
       projectId,
       name: row.name,
@@ -730,21 +746,82 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * space), delivered to `user` through `input.channel`: a bot's own secret of that name when `user` is the bot and
    * names it, else their own value for a project's ask while they hold the workspace, else the project's, else the
    * team's. Each is checked against its rule as it reads now (`secretRefusal`); one refusal refuses the delivery,
-   * naming why. A name with no secret is left out. */
-  async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser } & DeliveryUse): Promise<DeliveredSecret[]> {
+   * naming why. A bot's own `sponsor`-delivered secret also needs its sponsor's approval of this use
+   * (`input.sponsored`, asked with `askSponsor`), which this delivery consumes. A name with no secret is left out. */
+  async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; sponsored?: SponsoredUse } & DeliveryUse): Promise<DeliveredSecret[]> {
     const projectId = validateProjectId(input.projectId);
     const names = [...new Set(input.names.map(validateSecretName))];
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
-    const { actor } = input.user;
-    // A bot's own secret reaches only work that names it, so one waiting for its sponsor never refuses the rest.
-    const rows = this.effectiveRows(projectId, input.workspaceId, names, actor.holding ? actor.principalId : null, names.length > 0 ? ownBot(input.user) : null);
-    for (const entry of rows) {
-      const refused = this.refusal(entry, projectId, input.workspaceId, input.user, input);
-      if (refused !== null) throw new Error(refused);
-    }
+    const rows = this.checkedRows(projectId, input.workspaceId, names, input.user, input);
+    const approvals = rows.filter((entry) => this.sponsored(entry)).map(({ row }) => {
+      const { sponsored } = input;
+      if (sponsored === undefined) throw new Error(`${row.name} reaches this use only once its sponsor approves it with a passkey`);
+      if (sponsored.sponsor === null) throw new Error(sponsorlessRefusal(input.user.name, row.name));
+      const request = this.sponsorRequests.current(input.user.actor.principalId, row.name, sponsored.runKey);
+      const refused = sponsorApprovalRefusal({ request, use: { ownerPrincipal: input.user.actor.principalId, name: row.name, runKey: sponsored.runKey }, sponsor: sponsored.sponsor.name, now: Date.now() });
+      if (refused !== null || request === null) throw new Error(refused ?? `${row.name} has no approval for this use`);
+      return request.id;
+    });
+    // The approvals are consumed before any value is opened: the one use each covers is this one.
+    for (const id of approvals) this.sponsorRequests.consume(id);
     const key = credentialProtocolBase64.decode(config.vault_key);
     return Promise.all(rows.map(async ({ scope, row }) => ({ name: row.name, scope, value: await open(row, key) })));
+  }
+
+  /** Asks the sponsor of bot `user` to approve this use of each of its own `sponsor`-delivered secrets among `names`
+   * (`SponsorRequests.ask`), once every rule passes: null when each is approved (or none needs it), else the requests
+   * it waits on and why. Throws when the bot is blocked, or a request was denied or expired (told to this use once). */
+  askSponsor(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; sponsored: SponsoredUse } & DeliveryUse): SponsorWait | null {
+    const projectId = validateProjectId(input.projectId);
+    const names = [...new Set(input.names.map(validateSecretName))];
+    const { sponsored, user } = input;
+    const asked = this.checkedRows(projectId, input.workspaceId, names, user, input).filter((entry) => this.sponsored(entry)).map(({ row }) => {
+      if (sponsored.sponsor === null) throw new Error(sponsorlessRefusal(user.name, row.name));
+      const ask = this.sponsorRequests.ask({ ownerPrincipal: user.actor.principalId, name: row.name, projectId, workspaceId: input.workspaceId, runKey: sponsored.runKey, use: sponsored.use });
+      const refused = sponsorApprovalRefusal({ request: ask.request, use: { ownerPrincipal: user.actor.principalId, name: row.name, runKey: sponsored.runKey }, sponsor: sponsored.sponsor.name, now: Date.now() });
+      if (refused !== null && ask.request.state !== 'open') throw new Error(refused);
+      return { ...ask, refused };
+    });
+    const waiting = asked.filter((entry) => entry.refused !== null);
+    const first = waiting[0]?.refused;
+    return first ? { requests: waiting.map(({ request, raised }) => ({ request, raised })), refusal: first } : null;
+  }
+
+  /** Sponsor request `id`, or null (`SponsorRequests.get`). */
+  sponsorRequest(id: string): SponsorRequestRecord | null {
+    return this.sponsorRequests.get(id);
+  }
+
+  /** The open requests of bots `owners` (`SponsorRequests.open`). */
+  openSponsorRequests(owners: readonly string[]): SponsorRequestRecord[] {
+    return this.sponsorRequests.open(owners);
+  }
+
+  /** Decides sponsor request `id` (`SponsorRequests.decide`). A denial for an approved script's run refuses the run,
+   * which then never starts. */
+  decideSponsorRequest(input: { id: string; decision: 'approved' | 'denied'; by: string; confirmedWith: string | null; reason: string | null }): SponsorRequestRecord {
+    const decided = this.sponsorRequests.decide(input);
+    if (decided.state === 'denied' && decided.use.kind === 'script') this.scripts.refuseRun(decided.runKey);
+    return decided;
+  }
+
+  /** The effective rows of `names` for `user`, each checked against its rule (`refusal`); one refusal throws. */
+  private checkedRows(projectId: string, workspaceId: string | null, names: string[], user: SecretUser, use: DeliveryUse): EffectiveRow[] {
+    const { actor } = user;
+    // A bot's own secret reaches only work that names it, so one waiting for its sponsor never refuses the rest.
+    const rows = this.effectiveRows(projectId, workspaceId, names, actor.holding ? actor.principalId : null, names.length > 0 ? ownBot(user) : null);
+    for (const entry of rows) {
+      const refused = this.refusal(entry, projectId, workspaceId, user, use);
+      if (refused !== null) throw new Error(refused);
+    }
+    return rows;
+  }
+
+  /** Whether `entry` is a bot's own secret its sponsor approves each use of. */
+  private sponsored(entry: EffectiveRow): boolean {
+    return entry.scope === 'personal' && entry.subject.ownerKind === 'bot'
+      && [entry.bound, ...(entry.narrowed === null ? [] : [entry.narrowed])].some((rule) => rule.delivery.kind === 'sponsor');
   }
 
   /** Opens a cleared shell for each of `names` for `user` in `projectId`'s workspace `workspaceId` (the project's id:
@@ -912,6 +989,37 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return { run, name: script.name, body: version.body, prompts: version.manifest.prompts };
   }
 
+  /** Holds a run not yet sent while its bot's sponsor decides (`ScriptLibrary.holdRun`). */
+  holdScriptRun(runId: string): void {
+    this.scripts.holdRun(runId);
+  }
+
+  /** Refuses a run before it started (`ScriptLibrary.refuseRun`). */
+  refuseScriptRun(runId: string): void {
+    this.scripts.refuseRun(runId);
+  }
+
+  /** Run `runId` waiting for its sponsor, run again by name (`ScriptLibrary.waitingRun`), with the secrets its version
+   * needs. */
+  waitingScriptRun(input: { runId: string; name: string; projectId: string; workspaceId: string; principalId: string | null }): { run: ScriptRunView; secrets: readonly string[] } {
+    const run = this.scripts.waitingRun(input);
+    const version = this.requireScript(run.scriptId).versions.find((entry) => entry.n === run.n);
+    return { run, secrets: version?.manifest.secrets ?? [] };
+  }
+
+  /** Starts waiting run `runId`, sent as `attemptId` to `machineId`, once its version is still approved and its script
+   * not revoked (`ScriptLibrary.resumeRun`). Answers as `startScriptRun` does. */
+  resumeScriptRun(input: { runId: string; attemptId: string; machineId: string }): { run: ScriptRunView; name: string; body: string; prompts: ScriptPrompt[] } {
+    const waiting = this.scripts.run(input.runId);
+    if (waiting === null) throw new Error(`No run ${input.runId}`);
+    const script = this.requireScript(waiting.scriptId);
+    const version = script.versions.find((entry) => entry.n === waiting.n);
+    if (script.revokedAt !== null) throw new Error(`${script.name} was revoked`);
+    if (version === undefined || version.state !== 'approved' || version.contentHash !== waiting.contentHash) throw new Error(`${script.name} v${waiting.n} isn’t approved`);
+    const run = this.scripts.resumeRun(input);
+    return { run, name: script.name, body: version.body, prompts: version.manifest.prompts };
+  }
+
   /** Ends run `runId` with its machine's exit code, or as failed (`ScriptLibrary.endRun`). */
   endScriptRun(runId: string, exitCode: number | null): ScriptRunView | null {
     return this.scripts.endRun(runId, exitCode);
@@ -947,7 +1055,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * then each secret its manifest names is delivered to `user` through the `script` channel (`materialize`, each
    * checked against its rule as it reads now in the run's own project, Q-V11; a workspace id equal to the project's is
    * its project space). `user`: null for a run no person's; such a run's version uses no secret. */
-  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
+  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null; sponsor: SponsoredUse['sponsor'] }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
     const version = this.scripts.runVersion({
       runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId,
       principalId: input.user?.actor.principalId ?? null, holding: input.user?.actor.holding ?? false,
@@ -955,7 +1063,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (version.secrets.length === 0) return { name: version.name, n: version.n, delivered: [] };
     if (input.user === null) throw new Error(`${version.name} uses secrets, and its run is no person’s`);
     const place = input.workspaceId === input.projectId ? null : input.workspaceId;
-    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, channel: 'script' });
+    const sponsored: SponsoredUse = { runKey: input.runId, use: { kind: 'script', label: `${version.name} v${version.n}` }, sponsor: input.sponsor };
+    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, sponsored, channel: 'script' });
     return { name: version.name, n: version.n, delivered };
   }
 
@@ -1134,7 +1243,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         secret: subject,
         rule,
         actor: user.actor,
-        use: use.channel === 'script' ? { channel: 'script', projectId, place, sponsorApproved: false }
+        use: use.channel === 'script' ? { channel: 'script', projectId, place }
           : use.channel === 'autofill' ? { channel: 'autofill', projectId, place, origin: use.site }
           : use.channel === 'shell' ? { channel: 'shell', projectId, place, minutes: use.minutes }
           : { channel: 'connection', projectId, place, team: use.team },

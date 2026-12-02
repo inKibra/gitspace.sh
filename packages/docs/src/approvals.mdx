@@ -39,6 +39,10 @@ Bots never approve. The agent asks for a scope, and the approver can pick anothe
 
 Each run checks secrets again, for the person the run acts as, in the project the run is in. A team script used in another project gets that project's secret of the same name, and only for someone that secret's rule allows.
 
+### A bot's own secrets
+
+A bot's own secret can require its sponsor to approve each use. Each time the bot needs it (a command, an approved script run or an MCP connection), the sponsor gets a request in **Needs you**. Approving takes their passkey and covers that one use only. Denying takes a reason, which the bot's use fails with. A request nobody answers expires after an hour.
+
 ### Forwarding
 
 If a secret is the only thing stopping you, or you hold the workspace the script came from, choose **Forward** and pick from the people who could approve it. It then appears in their Needs you.

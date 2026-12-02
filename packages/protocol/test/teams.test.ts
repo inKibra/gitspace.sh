@@ -256,18 +256,22 @@ describe('procedure policy', () => {
       ['machine.profiles.approveForTeam', { id: 'web', hash: 'sha256:cd' }, { purpose: 'machine-profile.approve', targets: ['profile', 'web', 'sha256:cd'] }, null, 'Approve machine profile web for team machines'],
       // An approval on one machine names the machine, the profile and the version.
       ['machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'approved' }, { purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', 'sha256:cd'] }, null, 'Approve machine profile web on machine ada-mac'],
+      // A sponsor's approval of one use names the request.
+      ['bots.secretRequests.decide', { requestId: 'r-1', decision: 'approved' }, { purpose: 'secret.sponsor.approve', targets: ['r-1'] }, null, 'Approve one use of a bot’s secret (request r-1)'],
     ];
     for (const [path, input, action, projectId, change] of cases) {
       const stepUp = procedureStepUp(path, input);
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
     expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.decline', { proposalId: 'p-1', reason: 'no' })).toBeNull();
     // A decline on a machine takes no passkey.
     expect(procedureStepUp('machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'declined', reason: 'not on my Mac' })).toBeNull();
+    // A sponsor's denial takes no passkey.
+    expect(procedureStepUp('bots.secretRequests.decide', { requestId: 'r-1', decision: 'denied', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.propose', { profileId: null, base: null, name: 'Web' })).toBeNull();
     expect(procedureStepUp('secrets.asks.rule.set', { name: 'GITHUB_TOKEN', rule: {} })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     // A call the procedure would refuse still needs a step-up, and no proof names it.

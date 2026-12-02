@@ -35,8 +35,8 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * about no project; `environment`: an Environment proposal to decide; `script`: an approved-script version to decide or
  * forwarded to the viewer; `machine-profile`: a Lead's machine profile proposal to decide, about no project;
  * `profile-machine`: a profile version to decide on the viewer's own machine, about no project;
- * `script-prompt`: a running approved script asks the viewer something on its prompt page; the server
- * has already chosen who sees it). An alert whose newest
+ * `script-prompt`: a running approved script asks the viewer something on its prompt page; `bot-secret`: a bot the
+ * viewer sponsors asks to use its own secret once; the server has already chosen who sees each). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
@@ -49,7 +49,8 @@ export type AccountItem =
   | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false }
   | { key: string; kind: 'machine-profile'; projectId: null; item: Extract<NeedsYouItem, { kind: 'machine-profile' }>; stale: false }
   | { key: string; kind: 'profile-machine'; projectId: null; item: Extract<NeedsYouItem, { kind: 'profile-machine' }>; stale: false }
-  | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false };
+  | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false }
+  | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -202,6 +203,7 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script' ? [{ key: `needs-you:${item.id}`, kind: 'script', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
+    : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }

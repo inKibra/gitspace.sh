@@ -51,7 +51,7 @@ import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention } from './account-scripts-rpc.js';
-import { scopeOfView, scopePhrase, type ScriptResolution } from '@gitspace/protocol/approved-scripts';
+import { scopeOfView, scopePhrase, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
@@ -67,6 +67,7 @@ import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion, type Addendum } from '@gitspace/runtime-core';
 import { INSTRUCTION_SLOT_LABEL, revisionDiff } from '@gitspace/protocol/environment-revisions';
 import { proposeProjectAnswers } from './project-answers.js';
+import { askSponsor, secretUserAmong, sponsorOf } from './secret-delivery.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 export type RuntimeIdentity = Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>;
@@ -987,8 +988,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const person = actor.system ? await automationEnabler() : actor.principalId;
     const own = !actor.system && (await workspaceHolders(env, identity.workspaceId)).includes(actor.principalId) ? actor.principalId : null;
     const library = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+    // A run that waited for a bot's sponsor (Q-B11) is run again by its id, with the version it was asked with.
+    const waiting = args.runId === undefined ? null
+      : await library.waitingScriptRun({ runId: args.runId, name: args.name, projectId: identity.projectId, workspaceId: identity.workspaceId, principalId: person });
+    const version = waiting?.run.n ?? args.version;
     const resolved = await acrossRelease(async (): Promise<ScriptResolution> => library.resolveScript({ projectId: identity.projectId, personalPrincipalId: own }, {
-      name: args.name, ...(args.scope === undefined ? {} : { scope: args.scope }), ...(args.version === undefined ? {} : { version: args.version }),
+      name: args.name, ...(args.scope === undefined ? {} : { scope: args.scope }), ...(version === undefined ? {} : { version }),
     }));
     if (!resolved.ok) throw new Error(resolved.reason);
     const [script, workspace] = await Promise.all([acrossRelease(() => library.script(resolved.script.id)), acrossRelease(() => authority().getWorkspace(identity.workspaceId))]);
@@ -1009,10 +1014,32 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
       throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
     }
-    const started = await acrossRelease(() => library.startScriptRun({
-      scriptId: resolved.script.id, n: resolved.version.n, inputs: args.inputs, attemptId: input.attemptId, projectId: identity.projectId,
-      workspaceId: identity.workspaceId, principalId: person, machineId: selected.machineId,
-    }));
+    /** A bot's run asks its sponsor to approve its own `sponsor`-delivered secrets (TEAMS-DESIGN §10) before it is sent:
+     * while they decide it is held in `waiting-sponsor` and not sent; a denial, an expiry or a blocked bot refuses it. */
+    const sponsorGate = async (runId: string, n: number): Promise<void> => {
+      const people = person === null || (manifest?.secrets.length ?? 0) === 0 ? [] : await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople();
+      if (person === null || !people.some(entry => entry.principalId === person && entry.kind === 'bot')) return;
+      const place = identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId;
+      const user = await secretUserAmong(env, env.ACCOUNT_ID, people, { principalId: person, projectId: identity.projectId, workspaceId: place });
+      const asked = await askSponsor(env, env.ACCOUNT_ID, {
+        projectId: identity.projectId, workspaceId: place, names: manifest?.secrets ?? [], user, use: { channel: 'script' },
+        sponsored: { runKey: runId, use: { kind: 'script', label: `${args.name} v${n}` }, sponsor: sponsorOf(people, person) },
+      }).catch(async (error: unknown) => { await library.refuseScriptRun(runId); throw error; });
+      if (asked === null) return;
+      await library.holdScriptRun(runId);
+      throw new Error(`${asked}. ${args.name}’s run ${runId} waits and has not started: once they approve, run it again with runId ${runId}`);
+    };
+    let started: { run: ScriptRunView; name: string; body: string; prompts: ScriptPrompt[] };
+    if (waiting !== null) {
+      await sponsorGate(waiting.run.runId, waiting.run.n);
+      started = await library.resumeScriptRun({ runId: waiting.run.runId, attemptId: input.attemptId, machineId: selected.machineId });
+    } else {
+      started = await acrossRelease(() => library.startScriptRun({
+        scriptId: resolved.script.id, n: resolved.version.n, inputs: args.inputs, attemptId: input.attemptId, projectId: identity.projectId,
+        workspaceId: identity.workspaceId, principalId: person, machineId: selected.machineId,
+      }));
+      await sponsorGate(started.run.runId, started.run.n);
+    }
     const { run } = started;
     const prompts = started.prompts.map(prompt => ({ name: prompt.name, kind: prompt.kind }));
     const result = await executeMachine({

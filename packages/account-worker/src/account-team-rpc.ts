@@ -24,6 +24,7 @@ import type { CredentialVaultResult, InviteProject, TeamActor } from './applicat
 import type { ProjectViewer } from './project-authority.js';
 import { invalidateDeviceAuthority } from './device-authority.js';
 import type { AuditConfirmation } from './audit-batch.js';
+import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -364,7 +365,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 
   return {
     people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices },
-    bots: { create: createBot, update: updateBot, reassign: reassignBot },
+    bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
     team: { domains: { list: domains, add: addDomain, remove: removeDomain } },

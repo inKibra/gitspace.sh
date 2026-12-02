@@ -18,6 +18,7 @@ import {
 import { AgentFailureSchema, AgentIncidentChangeSchema, type AgentFailure, type AgentIncidentChange } from '@gitspace/protocol-agent';
 import { SpaceAuthorityRecordSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackRestack, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
+import { SponsorDecisionInputSchema, SponsorRequestViewSchema } from './bots.js';
 import type { DeviceScope } from './device-grant.js';
 import { CloudImageChoiceCodec, CloudImageSelectionCodec, CloudImageStateCodec } from './cloud-image.js';
 import { StreamCursorCodec, streamCodec } from './stream-codec.js';
@@ -2459,6 +2460,17 @@ export const NeedsYouItemCodec = wire.union([
       kind: wire.enum(['code', 'password', 'choice', 'link']), workspaceId: wire.string, workspace: wire.string, url: wire.string, expiresAt: wire.string,
     }),
   }),
+  /** A bot the viewer sponsors asks to use its own secret `name` once (TEAMS-DESIGN §10): request `requestId`, in
+   * workspace `workspace` (null id: the project space), for `use` (a command, an approved script run or an MCP
+   * binding), until `expiresAt`. For the sponsor only; resolved when they decide, or read after it expired. Never the
+   * value. */
+  wire.object({
+    id: wire.string, kind: wire.literal('bot-secret'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    botSecret: wire.object({
+      requestId: wire.string, bot: wire.object({ principalId: wire.string, name: wire.string }), name: wire.string,
+      workspaceId: wire.nullable(wire.string), workspace: wire.string, use: wire.object({ kind: wire.enum(['command', 'script', 'connection']), label: wire.string }), expiresAt: wire.string,
+    }),
+  }),
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
@@ -2655,6 +2667,13 @@ export const reassignBotContract = gitspaceRpc
   .output(PersonViewCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** The open requests of the bots the caller sponsors to use their own secrets, oldest first. */
+export const listSponsorRequestsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(runtimeWire(z.array(SponsorRequestViewSchema), 'gitspace/sponsor-requests/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** The sponsor approves one use (passkey `secret.sponsor.approve`, target the request id) or denies it with a reason;
+ * answers the request as decided. */
+export const decideSponsorRequestContract = gitspaceRpc.procedure().input(runtimeWire(SponsorDecisionInputSchema, 'gitspace/sponsor-decision/v1'))
+  .output(runtimeWire(SponsorRequestViewSchema, 'gitspace/sponsor-request/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 /** The audit log's filters. `actor`: a principal id, or `system`; `anyPerson`: every actor but `system`. `projectId`:
  * one project, or null for account-wide rows. `from`/`to`: ISO times, `to` exclusive. `text`: a substring of the action,
  * its detail or the actor's MCP client. */
@@ -4031,7 +4050,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
-  bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract },
+  bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },

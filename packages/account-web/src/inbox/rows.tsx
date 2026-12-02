@@ -4,7 +4,13 @@
 // high with Undo for six seconds; its call goes when that ends (held.ts).
 import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { AskUserQuestions, Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Flag01, GitBranch01, Hourglass03, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Hourglass03, Key01, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
+import { SPONSOR_DENY_REASON_MAX, sponsorUseLine } from '@gitspace/protocol/bots';
+import { procedureStepUp } from '@gitspace/protocol/teams';
+import { glyph } from '../glyph.js';
+import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
+import { useConfirmedChange } from '../settings/team-flows.js';
+import { Field, FlowDialog, FlowError, FlowSuccess, Summary, refusalOf } from '../settings/team-kit.js';
 import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
@@ -210,8 +216,9 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 /** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
  * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
- * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), an object the
- * storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
+ * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), a bot's request to use its own
+ * secret once (Deny, Approve with passkey), an object the storage watchdog paused or flagged (Inspect, Pause, Resume,
+ * Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
@@ -333,6 +340,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
+  if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
   if (item.kind === 'script-prompt') {
     const { scriptPrompt: prompt, since } = item.item;
     const asks = prompt.kind === 'code' ? 'a code' : prompt.kind === 'password' ? 'a password' : prompt.kind === 'choice' ? 'a choice' : 'a finished sign-in';
@@ -406,6 +414,80 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       {paused ? <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Resumed', about: label, run: () => resumeObject(incident.objectId) })}>Resume</Button> : null}
     </div>
   </Held></ColumnCard>;
+}
+
+/** A bot the viewer sponsors asks to use its own secret once (TEAMS-DESIGN §10): the bot, the secret's name, the
+ * workspace and the use. Approve with passkey lets exactly that use have it; Deny fails it with the reason. */
+function BotSecretRow({ item, now, onOpen }: { item: Extract<AccountItem, { kind: 'bot-secret' }>; now: number; onOpen: OpenWorkspace }) {
+  const sources = useInboxSources();
+  const name = names(sources);
+  const { botSecret: ask, since } = item.item;
+  const [flow, setFlow] = useState<'approved' | 'denied' | null>(null);
+  const expires = new Date(ask.expiresAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const workspaceId = ask.workspaceId;
+  return <ColumnCard tone={badgeColors.amber}>
+    <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+      <KindMark icon={Key01} tone={badgeColors.amber} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{ask.bot.name} asks to use <span className="font-mono">{ask.name}</span></span><Waited since={since} now={now} agent /></span>
+        <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {ask.workspace}</span> · for {sponsorUseLine(ask.use)} · once, and it waits until you decide · expires {expires}</span>
+      </div>
+    </div>
+    <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+      {workspaceId ? <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button> : null}
+      <Button variant="ghost" size="compact" onClick={() => setFlow('denied')}>Deny</Button>
+      <Button variant="primary" size="compact" leadingIcon={glyph(Fingerprint01)} onClick={() => setFlow('approved')}>Approve with passkey</Button>
+    </div>
+    {flow ? <SponsorDecisionFlow ask={ask} decision={flow} onClose={() => setFlow(null)} /> : null}
+  </ColumnCard>;
+}
+
+type BotSecretAsk = Extract<AccountItem, { kind: 'bot-secret' }>['item']['botSecret'];
+
+/** Approves one use with the sponsor's passkey (`secret.sponsor.approve`, the request id), or denies it with a reason. */
+function SponsorDecisionFlow({ ask, decision, onClose }: { ask: BotSecretAsk; decision: 'approved' | 'denied'; onClose(): void }) {
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const approval = { requestId: ask.requestId, decision: 'approved' as const };
+  const approve = useConfirmedChange(done || decision !== 'approved' ? null : procedureStepUp('bots.secretRequests.decide', approval)?.action ?? null, async (proof) => {
+    const result = await (proof ? stepUpRpcClient(proof) : rpcClient).bots.secretRequests.decide(approval);
+    if (result.status === 'error') return refusalOf(result.error, `Approve ${ask.bot.name}’s use of ${ask.name}`);
+    setDone(true);
+    return null;
+  });
+  const deny = async (): Promise<void> => {
+    const trimmed = reason.trim();
+    if (!trimmed) { setError(`Say why, in a line: ${ask.bot.name}’s use fails with it.`); return; }
+    if (trimmed.length > SPONSOR_DENY_REASON_MAX) { setError(`At most ${SPONSOR_DENY_REASON_MAX} characters.`); return; }
+    setBusy(true);
+    const result = await rpcClient.bots.secretRequests.decide({ requestId: ask.requestId, decision: 'denied', reason: trimmed });
+    setBusy(false);
+    if (result.status === 'error') { setError(refusalOf(result.error, `Deny ${ask.bot.name}’s use of ${ask.name}`)); return; }
+    setDone(true);
+  };
+  const use = sponsorUseLine(ask.use);
+  return <FlowDialog id={decision === 'denied' ? 'sponsor-deny' : 'sponsor-approve'} title={decision === 'denied' ? `Deny ${ask.bot.name}’s use of ${ask.name}` : `Approve ${ask.bot.name}’s use of ${ask.name}`} done={done} onClose={onClose}
+    description={done ? undefined : decision === 'denied' ? `The ${use} fails with your reason. A later use asks you again.` : `This approves the ${use} in ${ask.workspace} once. A later use asks you again.`}
+    footer={done ? <Button variant="primary" onClick={onClose}>Done</Button> : decision === 'denied' ? <>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" loading={busy} disabled={busy} onClick={() => void deny()}>Deny</Button>
+    </> : <>
+      <Button variant="ghost" disabled={approve.busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={approve.busy} disabled={approve.busy || !approve.ready} onClick={approve.confirm}>Approve with passkey</Button>
+    </>}>
+    {done ? <FlowSuccess title={decision === 'denied' ? `Denied ${ask.name} for this use` : `${ask.name} approved for this use`}>
+      {decision === 'denied' ? `${ask.bot.name}’s next try of this use fails with your reason.` : ask.use.kind === 'script' ? `${ask.bot.name}’s agent runs it again with its runId to start it.` : `The next ${use} in ${ask.workspace} reads it once.`}
+    </FlowSuccess> : decision === 'denied' ? <>
+      <Field label="Why" value={reason} onChange={(value) => { setReason(value); setError(null); }} placeholder="not for production" />
+      {error ? <FlowError>{error}</FlowError> : null}
+    </> : <>
+      <Summary rows={[['Bot', ask.bot.name], ['Secret', <span key="name" className="font-mono">{ask.name}</span>], ['Workspace', ask.workspace], ['Use', use]]} />
+      {approve.prompt}
+      {approve.error ? <FlowError>{approve.error}</FlowError> : null}
+    </>}
+  </FlowDialog>;
 }
 
 /** Something done to the viewer's things or asked of them: listed, never counted; Got it clears it here, and the People

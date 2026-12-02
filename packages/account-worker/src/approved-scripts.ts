@@ -174,6 +174,42 @@ export class ScriptLibrary {
     return row === undefined ? null : this.runView(row);
   }
 
+  /** Holds run `runId`, recorded but not yet sent, in `waiting-sponsor` (TEAMS-DESIGN §10, Q-B11): it waits for a bot's
+   * sponsor to approve its secrets, and starts only when the agent runs it again with its id (`resumeRun`). */
+  holdRun(runId: string): void {
+    this.storage.sql.exec("UPDATE approved_script_runs SET state = 'waiting-sponsor' WHERE id = ? AND state = 'running'", runId);
+  }
+
+  /** Refuses run `runId` before it started: its sponsor denied a secret it needs, or didn't answer within the hour. */
+  refuseRun(runId: string, now = Date.now()): void {
+    this.storage.sql.exec("UPDATE approved_script_runs SET state = 'refused', ended_at = ? WHERE id = ? AND state IN ('running', 'waiting-sponsor')", now, runId);
+  }
+
+  /** Run `runId` as it waits for a sponsor: run `name`, as `principalId`, in this project's `workspaceId`. Throws
+   * naming why when it is another's, elsewhere, or not waiting. */
+  waitingRun(input: { readonly runId: string; readonly name: string; readonly projectId: string; readonly workspaceId: string; readonly principalId: string | null }): ScriptRunView {
+    const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', input.runId).toArray()[0];
+    if (run === undefined || run.project_id !== input.projectId || run.workspace_id !== input.workspaceId || run.principal_id !== (input.principalId ?? '')) throw new Error(`No run ${input.runId} of yours in this workspace`);
+    const script = this.requireScript(run.script_id);
+    if (script.name !== input.name) throw new Error(`Run ${input.runId} is ${script.name}’s, not ${input.name}’s`);
+    if (run.state !== 'waiting-sponsor') throw new Error(`${script.name}’s run ${run.id} is ${run.state}: run ${script.name} again without runId`);
+    return this.runView(run);
+  }
+
+  /** Run `runId`, or null. */
+  run(runId: string): ScriptRunView | null {
+    const row = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', runId).toArray()[0];
+    return row === undefined ? null : this.runView(row);
+  }
+
+  /** Starts waiting run `runId`, sent now as `attemptId` to `machineId`. */
+  resumeRun(input: { readonly runId: string; readonly attemptId: string; readonly machineId: string }): ScriptRunView {
+    const row = this.storage.sql.exec<RunRow>("UPDATE approved_script_runs SET state = 'running', attempt_id = ?, machine_id = ? WHERE id = ? AND state = 'waiting-sponsor' RETURNING *",
+      input.attemptId, input.machineId, input.runId).toArray()[0];
+    if (row === undefined) throw new Error(`Run ${input.runId} isn’t waiting for its sponsor`);
+    return this.runView(row);
+  }
+
   /** Step `step` of run `runId` asks prompt `name` (approvals map §4h.3): the run was sent as `attemptId` to this
    * project's workspace and is running or paused, and its version declares `name`. Records the step open with its
    * secure-input request and the machine's `token`, and pauses the run. Asked again (a retry), the step already

@@ -17,8 +17,9 @@ const rpc = vi.hoisted(() => ({
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   reassign: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
+  decide: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { reassign: rpc.reassign } } }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { reassign: rpc.reassign, secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -286,6 +287,30 @@ it('shows a blocked bot in every project’s scope, says why and when its sign-i
 
   render(sources([], { viewer: 'p-maya', needsYou: { items: [{ ...blocked, id: 'row-4', bot: { ...bot, stage: 'expired' } }], notices: [] } }), <AccountRows scope={null} onOpen={() => {}} />);
   expect(container.querySelector('[data-needs-you="row-4"]')?.textContent).toContain('its sign-ins expired Dec 23');
+});
+
+it('shows a bot’s request to use its own secret once, naming the workspace and the use, and Deny sends the reason', async () => {
+  const ask = { requestId: 'req-1', bot: { principalId: 'b-release', name: 'Release bot' }, name: 'NPM_PUBLISH_TOKEN', workspaceId: 'ws-1', workspace: 'release-2026-11', use: { kind: 'script' as const, label: 'publish v2' }, expiresAt: '2026-11-23T12:50:00.000Z' };
+  const value = sources([], { viewer: 'p-theo', needsYou: { items: [{ id: 'row-9', kind: 'bot-secret', projectId: 'crumb', since: minutesAgo(10), updatedAt: minutesAgo(10), count: 1, botSecret: ask }], notices: [] } });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-9"]')?.textContent;
+  expect(card).toContain('Release bot asks to use NPM_PUBLISH_TOKEN');
+  expect(card).toContain('Crumb · release-2026-11 · for script publish v2 · once, and it waits until you decide');
+  expect(button('Approve with passkey')).toBeTruthy();
+  render(value, <AccountRows scope={new Set(['other'])} onOpen={() => {}} />);
+  expect(container.querySelector('[data-needs-you="row-9"]')).toBeNull();
+
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  act(() => button('Deny').click());
+  const reason = document.body.querySelector<HTMLInputElement>('input[placeholder="not for production"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(reason, 'not before the freeze lifts');
+    reason.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const deny = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(element => element.textContent?.trim() === 'Deny');
+  await act(async () => { deny?.click(); });
+  expect(rpc.decide).toHaveBeenCalledExactlyOnceWith({ requestId: 'req-1', decision: 'denied', reason: 'not before the freeze lifts' });
+  expect(document.body.textContent).toContain('Release bot’s next try of this use fails with your reason.');
 });
 
 it('shows the legacy API clients revoked soon in every project’s scope, each with who it acts as, and opens them in Settings', () => {

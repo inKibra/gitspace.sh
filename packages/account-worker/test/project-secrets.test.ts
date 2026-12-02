@@ -400,13 +400,13 @@ describe('ProjectSecretsDO', () => {
       });
     });
 
-    it('refuses a secret waiting for its sponsor, saying so, and still delivers the rest', async () => {
+    it('refuses a secret waiting for its sponsor when the use has no approval, saying so, and still delivers the rest', async () => {
       const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
       await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
         await withBotSecret(instance);
         await instance.put({ projectId: 'project-a', name: 'REGISTRY', value: 'registry-value', updatedBy: 'p-lead' });
         instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'sponsor' }), updatedBy: BOT });
-        await expect(delivered(instance, 'project-a', [NAME, 'REGISTRY'], 'workspace-a', bot(true))).rejects.toThrow(`${NAME} waits for its sponsor’s approval of this use`);
+        await expect(delivered(instance, 'project-a', [NAME, 'REGISTRY'], 'workspace-a', bot(true))).rejects.toThrow(`${NAME} reaches this use only once its sponsor approves it with a passkey`);
         expect(await delivered(instance, 'project-a', [], 'workspace-a', bot(true))).toEqual({ REGISTRY: 'registry-value' });
         expect(instance.listEffective('project-a', 'workspace-a', bot(true)).map((secret) => secret.name)).toEqual(['REGISTRY']);
       });

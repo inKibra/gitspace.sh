@@ -279,7 +279,7 @@ export function approverSecretRefusal(input: {
     const refusal = secretRefusal({
       secret, rule, names,
       actor: { ...decider, holding: true },
-      use: { channel: 'script', projectId, place: 'workspace', sponsorApproved: false },
+      use: { channel: 'script', projectId, place: 'workspace' },
     });
     if (refusal === null) continue;
     if (secret.scope === 'personal') return `${name} is ${names.person(secret.scopeId)}’s own; ${person} ${tail}`;

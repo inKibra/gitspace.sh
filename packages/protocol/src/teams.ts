@@ -787,6 +787,9 @@ export const PROCEDURE_POLICY = {
   'bots.create': { account: 'account.bots' },
   'bots.update': { account: 'account.bots' },
   'bots.reassign': { account: 'account.bots' },
+  // A bot's sponsor lists and decides its requests to use its own secrets: the handler checks the caller is the sponsor.
+  'bots.secretRequests.list': personal,
+  'bots.secretRequests.decide': personal,
   // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
   'needsYou.list': personal,
   'needsYou.clear': personal,
@@ -967,6 +970,7 @@ export const PROCEDURE_STEP_UP = {
   'machine.profiles.approve': 'machine-profile.approve',
   'machine.profiles.approveForTeam': 'machine-profile.approve',
   'machine.profiles.machineDecision': 'machine-profile.machine',
+  'bots.secretRequests.decide': 'secret.sponsor.approve',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -985,6 +989,7 @@ const StepUpSecretRuleInput = z.object({
 });
 const StepUpAskRuleInput = z.object({ projectId: z.string().min(1), name: z.string().min(1) });
 const StepUpBotInput = z.object({ handle: z.string().min(1), sponsorId: z.string().min(1) });
+const StepUpSponsorDecisionInput = z.object({ requestId: z.string().min(1), decision: z.enum(['approved', 'denied']) });
 const StepUpScriptApproveInput = z.object({ scriptId: z.string().min(1), n: z.number().int().positive(), versionHash: z.string().min(1), scope: z.enum(['team', 'project', 'personal']), projectId: z.string().min(1).optional() });
 const StepUpScriptRevokeInput = z.object({ scriptId: z.string().min(1), n: z.number().int().positive().optional(), projectId: z.string().min(1).optional() });
 const StepUpProfileSaveInput = z.object({ id: z.string().min(1).optional(), name: z.string().trim().min(1), hash: z.string().min(1) });
@@ -999,8 +1004,8 @@ const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP
  * for a new bot its handle and its sponsor's principal id; for approving a script version the script id, the version,
  * its version hash and the scope, and for revoking one the script id and the version or `all`; for a machine profile
  * version approved for team machines `profile` and its id (`new:<name>` for a new profile) or `proposal` and the
- * proposal's id, then the version's content hash. Input the procedure would refuse names no target, so no proof
- * matches it. */
+ * proposal's id, then the version's content hash; for a sponsor approving one use of their bot's secret the request
+ * id. Input the procedure would refuse names no target, so no proof matches it. */
 export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
@@ -1044,6 +1049,13 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     // A decline takes no passkey: nothing runs because of it.
     if (decision === 'declined') return null;
     return { action: { purpose, targets: [machineId, profileId, hash] }, projectId: null, change: () => `Approve machine profile ${profileId} on machine ${machineId}` };
+  }
+  if (path === 'bots.secretRequests.decide') {
+    const parsed = StepUpSponsorDecisionInput.safeParse(input);
+    if (!parsed.success) return refused;
+    // A denial takes no passkey: nothing is used because of it.
+    if (parsed.data.decision === 'denied') return null;
+    return { action: { purpose, targets: [parsed.data.requestId] }, projectId: null, change: () => `Approve one use of a bot’s secret (request ${parsed.data.requestId})` };
   }
   if (path === 'bots.create') {
     const parsed = StepUpBotInput.safeParse(input);

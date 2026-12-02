@@ -6,6 +6,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
@@ -47,6 +48,11 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
   const scriptRefusal = new Map(scriptRows.map((row, index) => [row.id, refusals[index] ?? null]));
   const shown = await Promise.all(rows.map(async (row) => {
     if (row.kind === 'script') return scriptRefusal.get(row.id) === null || row.audience.principals.includes(viewer.principalId) ? [row] : [];
+    // A sponsor request past its hour is read as expired: its row resolves here, with no alarm.
+    if (row.kind === 'bot-secret' && row.botSecret.expiresAt <= Date.now()) {
+      await vault.resolveAttention({ subjectKey: row.subjectKey, by: SYSTEM_ACTOR, resolution: 'expired' });
+      return [];
+    }
     return (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)
       || (row.audience.leadsOf !== null && await isLead(row.audience.leadsOf)) ? [row] : [];
   }));
@@ -75,6 +81,10 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       return { id, kind: 'script', projectId: row.projectId, since, updatedAt, count, script: { ...script, by: { principalId: by, name: names.get(by) ?? by }, forwarded: row.audience.principals.includes(viewer.principalId), refusal: scriptRefusal.get(row.id) ?? null } };
     }
     if (row.kind === 'script-prompt') return { id, kind: 'script-prompt', projectId: row.projectId, since, updatedAt, count, scriptPrompt: row.scriptPrompt };
+    if (row.kind === 'bot-secret') {
+      const { bot, expiresAt, ...botSecret } = row.botSecret;
+      return { id, kind: 'bot-secret', projectId: row.projectId, since, updatedAt, count, botSecret: { ...botSecret, bot: { principalId: bot, name: names.get(bot) ?? bot }, expiresAt: new Date(expiresAt).toISOString() } };
+    }
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });

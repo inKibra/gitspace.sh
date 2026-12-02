@@ -109,6 +109,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'bots.create': 'cloud',
   'bots.update': 'cloud',
   'bots.reassign': 'cloud',
+  'bots.secretRequests.list': 'cloud',
+  'bots.secretRequests.decide': 'cloud',
   'needsYou.list': 'cloud',
   'needsYou.clear': 'cloud',
   'projects.members.list': 'cloud',

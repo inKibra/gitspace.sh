@@ -3,6 +3,7 @@
 // roles are given like a person's, and its sponsor's name goes on its actions. When the sponsor leaves or loses Admin,
 // its sign-ins are blocked (kept, refused) until an Admin or Owner takes it over, and expire 30 days after. Pure data
 // and functions: the cloud enforces with them and the web renders the same sentences.
+import { z } from 'zod';
 import { whyAccount, whyMembers, type AccountRole, type ProjectRole } from './teams.js';
 
 /** The longest bot handle. */
@@ -11,7 +12,7 @@ export const BOT_HANDLE_MAX = 32;
 export const BLOCKED_SIGNIN_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Admins are warned a week before a blocked bot's sign-ins expire. */
 export const BLOCKED_WARNING_MS = 23 * 24 * 60 * 60_000;
-/** An unanswered sponsor request expires this long after it was made, and the step that needed it fails (Q-B10). */
+/** An unanswered sponsor request expires this long after it was made, and the use that needed it goes without it. */
 export const SPONSOR_REQUEST_TTL_MS = 60 * 60_000;
 /** An agent question in a workspace only bots hold goes to their sponsors at once, and to the project's Leads after
  * this long unanswered (Q-B5). */
@@ -158,21 +159,34 @@ export function clientSecretRefusal(role: AccountRole | null): string | null {
   return whyAccount(role, 'account.bots') === null ? null : 'Only Owners and Admins create client secrets';
 }
 
-/** A bot's request that its sponsor approve one use of its own secret, for one lifecycle run (Q-B10). */
+/** What a bot's own secret is used for, as its sponsor is asked about it: a command (a lifecycle phase, `label`), an
+ * approved script run (`label` its name and version) or an MCP connection's binding (`label` the connection's). */
+export const SponsorUseSchema = z.strictObject({ kind: z.enum(['command', 'script', 'connection']), label: z.string().min(1).max(256) });
+export type SponsorUse = z.infer<typeof SponsorUseSchema>;
+/** The use in words: "command setup", "script seed-db v2", "MCP binding Linear". */
+export function sponsorUseLine(use: SponsorUse): string {
+  return use.kind === 'connection' ? `MCP binding ${use.label}` : `${use.kind} ${use.label}`;
+}
+/** The longest reason a sponsor gives for denying a use. */
+export const SPONSOR_DENY_REASON_MAX = 200;
+
+/** A bot's request that its sponsor approve one use of its own secret (TEAMS-DESIGN §10): the use is keyed `runKey` (an
+ * approved script's run id; for a command or a binding, the workspace and the use, Q-B10). `reason`: a denial's. */
 export interface SponsorRequest {
   readonly ownerPrincipal: string;
   readonly name: string;
   readonly runKey: string;
   readonly state: 'open' | 'approved' | 'denied' | 'expired';
   readonly requestedAt: number;
+  readonly reason: string | null;
 }
 export type SponsorRequestState = SponsorRequest['state'];
 /** A request's state at `now`: an open one is expired an hour after it was made. */
 export function sponsorRequestState(request: SponsorRequest, now: number): SponsorRequestState {
   return request.state === 'open' && now - request.requestedAt >= SPONSOR_REQUEST_TTL_MS ? 'expired' : request.state;
 }
-/** Why the bot's secret `name` doesn't reach run `runKey`, or null when `request` approved this use: an approval covers
- * that one run only. `sponsor`: the sponsor's name. */
+/** Why the bot's secret `name` doesn't reach use `runKey`, or null when `request` approved it: an approval covers that
+ * one use only. `sponsor`: the sponsor's name. */
 export function sponsorApprovalRefusal(input: {
   readonly request: SponsorRequest | null;
   readonly use: { readonly ownerPrincipal: string; readonly name: string; readonly runKey: string };
@@ -181,14 +195,39 @@ export function sponsorApprovalRefusal(input: {
 }): string | null {
   const { request, use, sponsor } = input;
   if (request === null || request.ownerPrincipal !== use.ownerPrincipal || request.name !== use.name || request.runKey !== use.runKey) {
-    return `${use.name} reaches this run only once ${sponsor} approves it with a passkey`;
+    return `${use.name} reaches this use only once ${sponsor} approves it with a passkey`;
   }
   const state = sponsorRequestState(request, input.now);
   if (state === 'open') return `${use.name} is waiting for ${sponsor}’s approval`;
-  if (state === 'denied') return `${sponsor} denied ${use.name} for this run`;
-  if (state === 'expired') return `${sponsor} didn’t approve ${use.name} within an hour, so this run goes without it`;
+  if (state === 'denied') return `${sponsor} denied ${use.name} for this use${request.reason ? `: ${request.reason}` : ''}`;
+  if (state === 'expired') return `${sponsor} didn’t approve ${use.name} within an hour, so this use goes without it`;
   return null;
 }
+/** Why a blocked bot's own secret is refused: no sponsor can approve its use until an Admin or Owner takes it over. */
+export function sponsorlessRefusal(bot: string, name: string): string {
+  return `${bot} is blocked: it has no sponsor to approve ${name}, until an Admin or Owner takes it over`;
+}
+/** Why `deciderId` can't decide a request of bot `bot`, or null: only its current sponsor decides (none while blocked). */
+export function sponsorDecisionRefusal(bot: BotSubject, deciderId: string): string | null {
+  if (bot.sponsor === null) return sponsorlessRefusal(bot.name, 'its secrets');
+  return bot.sponsor.principalId === deciderId ? null : `Only ${bot.sponsor.name} (its sponsor) approves ${bot.name}’s use of its own secrets`;
+}
+
+/** A sponsor request as its sponsor sees it: the bot, its secret, the workspace and the use, when it was asked and
+ * until when, and its state now. Never a value. */
+export const SponsorRequestViewSchema = z.strictObject({
+  requestId: z.string(), bot: z.strictObject({ principalId: z.string(), name: z.string() }), name: z.string(),
+  projectId: z.string(), workspaceId: z.string().nullable(), workspace: z.string(), use: SponsorUseSchema, runKey: z.string(),
+  state: z.enum(['open', 'approved', 'denied', 'expired']), requestedAt: z.string(), expiresAt: z.string(),
+  decidedBy: z.string().nullable(), reason: z.string().nullable(),
+});
+export type SponsorRequestView = z.infer<typeof SponsorRequestViewSchema>;
+/** `bots.secretRequests.decide`: approve one use (with the `secret.sponsor.approve` passkey) or deny it with a reason,
+ * which a denial needs. */
+export const SponsorDecisionInputSchema = z.strictObject({
+  requestId: z.string().min(1).max(64), decision: z.enum(['approved', 'denied']), reason: z.string().trim().min(1).max(SPONSOR_DENY_REASON_MAX).optional(),
+});
+export type SponsorDecisionInput = z.infer<typeof SponsorDecisionInputSchema>;
 
 /** Who an agent question in a workspace only bots hold goes to, `askedAt` to `now`: the bots' MCP sessions and their
  * sponsors at once, and the project's Leads after 30 minutes (Q-B5). */
