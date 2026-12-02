@@ -8,8 +8,8 @@
 import { Button } from '@gitspace/ui';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import {
-  EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentSnapshotSchema, parseSignedCallers, proposalStale, rebase, revisionDiff, signedCallerLines, snapshotError,
-  type EnvironmentImport, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot,
+  EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentSnapshotSchema, INSTRUCTION_SLOT_LABEL, VARIANT_SLOTS, parseSignedCallers, proposalStale, rebase, revisionDiff, signedCallerLines, slotText, snapshotError,
+  variantsOf, type EnvironmentImport, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type VariantSlot,
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
@@ -27,6 +27,19 @@ type Dialog =
   | { kind: 'import' };
 
 const SOURCE_LABEL: Readonly<Record<EnvironmentRevision['source'], string>> = { lead: 'Saved', member: 'Proposed', agent: 'Agent', import: 'Imported', rollback: 'Roll back' };
+
+const VARIANTS_COPY = 'Base applies everywhere. A section applies to that kind of agent, or while the workspace is in that phase.';
+const DELIVERY_COPY = 'A saved change reaches new conversations in full, and running conversations as a change notice with the revision’s diff.';
+const VARIANT_GROUPS: ReadonlyArray<{ title: string; slots: readonly VariantSlot[] }> = [
+  { title: 'Agent kind', slots: ['project', 'workspace'] },
+  { title: 'Phase', slots: ['plan', 'code', 'review', 'ship'] },
+];
+
+/** Each variant's text in `snapshot`, for the form; empty without one. */
+function variantForm(snapshot: EnvironmentSnapshot | null): Record<VariantSlot, string> {
+  const text = (slot: VariantSlot): string => snapshot ? slotText(snapshot, slot) : '';
+  return { project: text('project'), workspace: text('workspace'), plan: text('plan'), code: text('code'), review: text('review'), ship: text('ship') };
+}
 
 function inline(text: string): ReactNode[] {
   return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, index) => part.startsWith('`') && part.endsWith('`') && part.length > 1
@@ -49,12 +62,25 @@ function Markdown({ text }: { text: string }) {
   return <div data-markdown="" className="flex flex-col gap-1.5 text-body text-foreground [overflow-wrap:anywhere]">{blocks}</div>;
 }
 
-/** Diff lines: removed ("- ") red, added ("+ ") green, unchanged muted. */
+/** Diff lines: removed ("- ") red, added ("+ ") green, a section label ("@ ") as a heading, unchanged muted. */
 function DiffBlock({ lines, label }: { lines: readonly string[]; label: string }) {
   return <pre aria-label={label} data-diff="" className="max-h-80 overflow-auto rounded-lg bg-surface-2 px-2.5 py-2 font-mono text-[11.5px] leading-5">
-    {lines.length ? lines.map((line, index) => <div key={`${index}:${line}`} data-line={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'same'}
-      className={line.startsWith('+') ? 'text-[#067647]' : line.startsWith('-') ? 'text-destructive' : 'text-muted-foreground'}>{line}</div>) : <div className="text-muted-foreground">No differences.</div>}
+    {lines.length ? lines.map((line, index) => line.startsWith('@ ')
+      ? <div key={`${index}:${line}`} data-line="section" className="mt-1.5 font-sans text-caption font-semibold text-foreground first:mt-0">{line.slice(2)}</div>
+      : <div key={`${index}:${line}`} data-line={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'same'}
+        className={line.startsWith('+') ? 'text-[#067647]' : line.startsWith('-') ? 'text-destructive' : 'text-muted-foreground'}>{line}</div>) : <div className="text-muted-foreground">No differences.</div>}
   </pre>;
+}
+
+/** Base, then each variant with text under its section label. */
+function Instructions({ snapshot }: { snapshot: Pick<EnvironmentSnapshot, 'instructions' | 'variants'> }) {
+  return <div className="flex flex-col gap-3">
+    <Markdown text={snapshot.instructions} />
+    {VARIANT_SLOTS.filter((slot) => slotText(snapshot, slot)).map((slot) => <div key={slot} data-variant={slot} className="flex flex-col gap-1.5 border-t border-border pt-2.5">
+      <span className="text-caption font-medium text-muted-foreground">{INSTRUCTION_SLOT_LABEL[slot]}</span>
+      <Markdown text={slotText(snapshot, slot)} />
+    </div>)}
+  </div>;
 }
 
 /** What an import read besides its snapshot: suggestions nothing is made from, and what it did not read. */
@@ -90,8 +116,10 @@ function TextArea({ label, value, onChange, rows, mono = false, placeholder }: {
 
 function lines(text: string): string[] { return text.split('\n').map((line) => line.trim()).filter(Boolean); }
 
-/** The form's text as a snapshot, keeping `profiles` from the current revision; or why it isn't one. */
-function snapshotOf(form: { instructions: string; origins: string; path: string; env: string; signedCallers: string }, profiles: readonly string[]): { snapshot: EnvironmentSnapshot } | { error: string } {
+/** The form's text as a snapshot, keeping `profiles` from the current revision; or why it isn't one. It always carries
+ * `variants` (`{}` when every section is empty), so the save writes this page's sections rather than keeping the
+ * current revision's. */
+function snapshotOf(form: { instructions: string; variants: Readonly<Record<VariantSlot, string>>; origins: string; path: string; env: string; signedCallers: string }, profiles: readonly string[]): { snapshot: EnvironmentSnapshot } | { error: string } {
   const env: Record<string, string> = {};
   for (const [index, line] of lines(form.env).entries()) {
     const split = line.indexOf('=');
@@ -103,10 +131,10 @@ function snapshotOf(form: { instructions: string; origins: string; path: string;
   const { signedCallers } = routes;
   const path = lines(form.path);
   const terminal = { ...(path.length ? { path } : {}), ...(Object.keys(env).length ? { env } : {}) };
-  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser: { origins: lines(form.origins) }, ...(path.length || Object.keys(env).length ? { terminal } : {}), ...(signedCallers.length ? { signedCallers } : {}) });
-  if (parsed.success) return { snapshot: parsed.data };
+  const parsed = EnvironmentSnapshotSchema.safeParse({ instructions: form.instructions, profiles, browser: { origins: lines(form.origins) }, ...(path.length || Object.keys(env).length ? { terminal } : {}), ...(signedCallers.length ? { signedCallers } : {}), variants: variantsOf((slot) => form.variants[slot]) ?? {} });
+  if (parsed.success) return { snapshot: { ...parsed.data, variants: parsed.data.variants ?? {} } };
   const issue = parsed.error.issues[0];
-  const field = issue?.path[0] === 'browser' ? `Browser origins, line ${Number(issue.path[2] ?? 0) + 1}` : issue?.path[0] === 'terminal' ? issue.path[1] === 'path' ? `PATH entries, line ${Number(issue.path[2] ?? 0) + 1}` : `Environment variable ${String(issue.path[2] ?? '')}` : 'Instructions';
+  const field = issue?.path[0] === 'browser' ? `Browser origins, line ${Number(issue.path[2] ?? 0) + 1}` : issue?.path[0] === 'terminal' ? issue.path[1] === 'path' ? `PATH entries, line ${Number(issue.path[2] ?? 0) + 1}` : `Environment variable ${String(issue.path[2] ?? '')}` : issue?.path[0] === 'variants' ? 'Variants' : 'Instructions';
   return { error: `${field}: ${issue?.message ?? 'not valid'}` };
 }
 
@@ -165,10 +193,10 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
             </> : null}
           </Row>)}</Rows>
         </Section> : null}
-        <Section title="Instructions" scope="Project" readOnly={readOnly} description="How to work on this project, in markdown: how to run the app and the tests, where fixtures come from. Name secrets; never paste their values. Agents read these Instructions first, then the repository’s AGENTS.md, .agents/ and .omp/. A change reaches each agent’s next turn.">
+        <Section title="Instructions" scope="Project" readOnly={readOnly} description={`How to work on this project, in markdown: how to run the app and the tests, where fixtures come from. Name secrets; never paste their values. Agents read these Instructions first, then the repository’s AGENTS.md, .agents/ and .omp/. ${VARIANTS_COPY} ${DELIVERY_COPY}`}>
           {current ? <div data-current-revision={current.n} className="flex flex-col gap-2 rounded-xl px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]">
             <span className="text-caption text-muted-foreground">Revision {current.n} · {current.summary} · {nameOf(current.by)} · {new Date(current.at).toLocaleString()}</span>
-            <Markdown text={current.snapshot.instructions} />
+            <Instructions snapshot={current.snapshot} />
           </div> : <Hint>No revision is saved yet. {access === 'save' ? 'Write the first revision to start the history.' : access === 'propose' ? 'Propose the first one; a Lead approves it.' : ''}</Hint>}
         </Section>
         {current ? <>
@@ -208,6 +236,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   const base = current?.snapshot ?? null;
   const [form, setForm] = useState(() => ({
     instructions: base?.instructions ?? `# How to work on ${projectName}\n\n`,
+    variants: variantForm(base),
     origins: (base?.browser.origins ?? []).join('\n'),
     path: (base?.terminal?.path ?? []).join('\n'),
     env: Object.entries(base?.terminal?.env ?? {}).map(([name, value]) => `${name}=${value}`).join('\n'),
@@ -221,8 +250,10 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   const built = snapshotOf(form, base?.profiles ?? []);
   const snapshot = 'snapshot' in built ? built.snapshot : null;
   const diff = snapshot ? revisionDiff(base ?? undefined, snapshot) : [];
-  const changed = diff.filter((line) => !line.startsWith('  ')).length;
-  const edit = (field: keyof typeof form) => (value: string): void => { setForm({ ...form, [field]: value }); setError(null); };
+  const changed = diff.filter((line) => line.startsWith('+') || line.startsWith('-')).length;
+  const edit = (field: Exclude<keyof typeof form, 'variants'>) => (value: string): void => { setForm({ ...form, [field]: value }); setError(null); };
+  const editVariant = (slot: VariantSlot) => (value: string): void => { setForm({ ...form, variants: { ...form.variants, [slot]: value } }); setError(null); };
+  const [variantsOpen, setVariantsOpen] = useState(() => VARIANT_SLOTS.some((slot) => form.variants[slot] !== ''));
   const verb = propose ? 'Propose' : 'Save';
   const advance = async (): Promise<void> => {
     setError(null);
@@ -253,6 +284,18 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
     {made !== null ? <FlowSuccess title={propose ? `Proposed as revision ${made}` : `Revision ${made} is current`}>{propose ? 'It’s listed under Proposals until a Lead approves or declines it.' : 'It heads the history; the previous revision stays there.'}</FlowSuccess>
       : step === 0 ? <>
         <TextArea label="How to work on this project (markdown)" value={form.instructions} onChange={edit('instructions')} rows={14} mono />
+        <details data-variants="" open={variantsOpen} onToggle={(event) => setVariantsOpen(event.currentTarget.open)} className="rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
+          <summary className="cursor-pointer text-caption font-medium text-foreground">Variants <span className="font-normal text-muted-foreground">· {VARIANT_SLOTS.filter((slot) => form.variants[slot] !== '').length} of {VARIANT_SLOTS.length} written</span></summary>
+          <div className="mt-2.5 flex flex-col gap-3">
+            <Hint>{VARIANTS_COPY} Each section is at most 32 KiB.</Hint>
+            {VARIANT_GROUPS.map((group) => <div key={group.title} data-variant-group={group.title} className="flex flex-col gap-2">
+              <span className="text-caption font-semibold text-muted-foreground">{group.title}</span>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {group.slots.map((slot) => <TextArea key={slot} label={INSTRUCTION_SLOT_LABEL[slot]} value={form.variants[slot]} onChange={editVariant(slot)} rows={4} mono />)}
+              </div>
+            </div>)}
+          </div>
+        </details>
         <TextArea label="Browser origins (one per line: host, *.host or *)" value={form.origins} onChange={edit('origins')} rows={3} mono placeholder="app.example.com" />
         <div className="grid gap-3 sm:grid-cols-2">
           <TextArea label="PATH entries (one per line)" value={form.path} onChange={edit('path')} rows={3} mono placeholder="node_modules/.bin" />
@@ -261,7 +304,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
         <TextArea label="Signed callers (one route per line: service port METHOD /path, then tokens to admit GitSpace-signed tokens)" value={form.signedCallers} onChange={edit('signedCallers')} rows={3} mono placeholder="api http POST /webhooks/*" />
         {error ? <FlowError>{error}</FlowError> : null}
       </> : <>
-        <Labelled label="Preview"><div className="max-h-72 overflow-y-auto rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]"><Markdown text={form.instructions} /></div></Labelled>
+        <Labelled label="Preview"><div className="max-h-72 overflow-y-auto rounded-xl px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--border)]"><Instructions snapshot={{ instructions: form.instructions, variants: snapshot?.variants }} /></div></Labelled>
         <Labelled label={current ? `Against revision ${current.n}` : 'Everything it writes'}><DiffBlock lines={diff} label="Environment diff" /></Labelled>
         <Field label="What changed" placeholder="e.g. Tests run with --pool=forks" value={summary} onChange={(value) => { setSummary(value); setError(null); }} error={error} />
         <Hint>{changed} changed {changed === 1 ? 'line' : 'lines'}.</Hint>

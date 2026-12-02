@@ -163,3 +163,17 @@ describe('inference settings migration', () => {
     }
   });
 });
+
+describe('agent preferences', () => {
+  it('a settings object created before agent_preferences starts, keeps its settings and saves preferences', async () => {
+    const stub = settingsStub(`settings-${crypto.randomUUID()}`);
+    await stub.update('machine-a', { expectedRevision: 0, onboardingComplete: true, profile: { displayName: 'Brad', handle: null }, git: { authorName: 'Brad', authorEmail: 'brad@example.com' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' } });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE agent_preferences');
+      new UserSettingsDO(state, env);
+    });
+    expect(await stub.get('machine-a')).toMatchObject({ revision: 1, profile: { displayName: 'Brad' } });
+    expect(await stub.getAgentPreferences()).toEqual({ text: '', revision: 0, updatedAt: null, updatedBy: null });
+    expect(await stub.setAgentPreferences('machine-a', { expectedRevision: 0, text: 'Answer tersely.' })).toMatchObject({ status: 'ok', value: { revision: 1 } });
+  });
+});

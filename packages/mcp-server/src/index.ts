@@ -1,14 +1,14 @@
-import { createMcpHandler, inputRequired, inputResponse, isLegacyRequest, ProtocolError, ProtocolErrorCode, Server, WebStandardStreamableHTTPServerTransport, type ContentBlock, type ServerContext, type Tool } from '@modelcontextprotocol/server';
+import { createMcpHandler, inputRequired, inputResponse, isLegacyRequest, ProtocolError, ProtocolErrorCode, Server, WebStandardStreamableHTTPServerTransport, type ContentBlock, type ServerContext } from '@modelcontextprotocol/server';
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/validators/cf-worker';
 import { createGitSpaceClient, type GitSpaceClient } from '@gitspace/protocol/client';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { longRpcTimeoutMs } from '@gitspace/protocol/routed-transport';
-import { OPERATOR_SESSION_COMMANDS, requiredCapability, requiredAdministrativeCapability, requiresImageSelectionControl, requiresOperatorDecision, type DeviceScope } from '@gitspace/protocol/device-grant';
+import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
-import { reviewedAnnotations } from './annotations.js';
-import { toolDescriptions } from './descriptions.js';
+import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
+import { buildToolCatalog, toolAllowed, toolName, type CatalogEntry } from './catalog.js';
 import { OperationFailure, type RpcResult } from './rpc-result.js';
 import { TASKS_EXTENSION_ID_V2 } from '@modelcontextprotocol/ext-tasks/core/v2';
 import { createGitSpaceTasks, declaredCapabilities, elicitationModes } from './tasks.js';
@@ -22,11 +22,6 @@ export interface GitSpaceMcpOptions {
   scope: DeviceScope;
 }
 type RpcCall = (input: unknown, options: { signal: AbortSignal; timeoutMs: number; retry: false }) => Promise<RpcResult>;
-/** The remaining subscriptions are finite downloads, exposed only through their `*Page`/`page` query tool. */
-const pagedStreams: Record<string, true> = {
-  'inspector.transcript': true,
-  'inspector.repository.tree': true, 'inspector.artifacts.read': true, 'inspector.resources.read': true,
-};
 const resourceReaders: Record<string, { path: string; description: string }> = {
   files: { path: 'inspector.repository.file', description: 'Read one repository file in the selected repository view; use this for source inspection, not saved artifacts or agent output. Percent-encode the JSON input accepted by gitspace_inspector_repository_file, including the workspace placement generation.' },
   artifacts: { path: 'inspector.artifacts.readPage', description: 'Read a saved artifact as metadata and base64 content chunks. Percent-encode the input for gitspace_inspector_artifacts_read_page. Start with cursor null, then pass nextCursor until it is null; a changed snapshot requires a fresh read. For a binary file, gitspace_inspector_artifacts_file gives a URL to fetch instead.' },
@@ -35,38 +30,6 @@ const resourceReaders: Record<string, { path: string; description: string }> = {
   transcripts: { path: 'inspector.transcriptPage', description: 'Read a bounded page of cloud conversation rows using an Inspector context. Percent-encode the input for gitspace_inspector_transcript_page and preserve the returned generation when paging. Use transcript-content for a shortened row.' },
   'transcript-content': { path: 'inspector.transcriptContent', description: 'Retrieve full cloud conversation row content using an Inspector context. Percent-encode the input for gitspace_inspector_transcript_content with the same generation and rowId, starting at offset 0 and following nextOffset until null.' },
 };
-// Only what a browser alone can carry out: sign-in redirects and device codes, the GitHub App's manifest and install
-// forms (their state is consumed by the browser callback) and private key upload, recording an install request the
-// browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
-// confirming a Slack link from an @GitSpace reply, pairing a Chrome, and protected terminal bytes. Decisions the
-// person makes are tools for a connection granted `operator.decide` (`requiresOperatorDecision`).
-const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
-  'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
-  'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm',
-].includes(path);
-/** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
-function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
-  if (decides || path !== 'runtime.session') return schema;
-  return { ...schema, allOf: [...(Array.isArray(schema.allOf) ? schema.allOf : []), {
-    properties: { command: { properties: { type: { not: { enum: OPERATOR_SESSION_COMMANDS } } }, required: ['type'] } },
-    required: ['command'],
-  }] };
-}
-const toolName = (path: string) => `gitspace_${path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replaceAll('.', '_').toLowerCase()}`;
-const title = (path: string) => path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('.', ' ');
-const objectSchema = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: 'object' as const, properties, required, additionalProperties: false });
-/** JSON Schema references are document-relative, including inside nested schemas. */
-function embedSchema(value: unknown, pointer: string): unknown {
-  if (Array.isArray(value)) return value.map(item => embedSchema(item, pointer));
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-    key,
-    key === '$ref' && typeof item === 'string' && item.startsWith('#')
-      ? `${pointer}${item.slice(1)}`
-      : embedSchema(item, pointer),
-  ]));
-}
 const record = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Expected an input object');
   return value as Record<string, unknown>;
@@ -207,43 +170,16 @@ function errorResult(error: unknown) {
 
 /** Worker authenticates and revalidates backing authority before constructing this adapter per HTTP request. */
 export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(request: Request): Promise<Response> } {
-  const allowed = (path: string, input?: unknown) => {
-    const procedure = gitspaceContract.procedures.get(path);
-    if (!procedure || !accountRpcAuthority(path) || excluded(path) || !options.capabilities.includes(requiredCapability(path, procedure._def.kind))) return false;
-    if (requiresOperatorDecision(path, input) && !options.capabilities.includes('operator.decide')) return false;
-    const readOnly = reviewedAnnotations[path]?.readOnlyHint === true;
-    if (procedure._def.kind !== 'mutation' && !readOnly && !options.capabilities.includes('rpc.write')) return false;
-    if (path === 'machines' && !options.capabilities.includes('fleet.control')) return false;
-    const admin = requiredAdministrativeCapability(path, input);
-    if (admin && (options.scope.kind !== 'user' || !options.capabilities.includes('rpc.write') || !options.capabilities.includes(admin))) return false;
-    return !requiresImageSelectionControl(path, input) || options.capabilities.includes('deployment.control');
-  };
+  const allowed = (path: string, input?: unknown) => toolAllowed(options, path, input);
   const call = (client: GitSpaceClient, path: string): RpcCall => {
     let target: unknown = client;
     for (const part of path.split('.')) target = (target as Record<string, unknown>)[part];
     if (typeof target !== 'function') throw new Error('Missing GitSpace client procedure');
     return target as RpcCall;
   };
-  for (const [path, procedure] of gitspaceContract.procedures) {
-    if (!accountRpcAuthority(path)) throw new Error(`Missing RPC authority: ${path}`);
-    if (excluded(path) || pagedStreams[path]) continue;
-    if (procedure._def.kind === 'subscription') throw new Error(`Subscription without a page tool: ${path}`);
-    if (!toolDescriptions[path]) throw new Error(`Missing MCP tool description: ${path}`);
-    if (!reviewedAnnotations[path]) throw new Error(`Missing MCP tool annotation: ${path}`);
-  }
-  const catalog = new Map<string, { path: string; tool: Tool }>();
-  for (const [path] of gitspaceContract.procedures) {
-    if (pagedStreams[path] || !allowed(path)) continue;
-    const authority = accountRpcAuthority(path);
-    const representation = procedureJsonRepresentation(path);
-    const name = toolName(path);
-    if (catalog.has(name)) throw new Error('MCP tool name collision');
-    catalog.set(name, { path, tool: {
-      name, title: title(path), description: `${toolDescriptions[path]} Authority: ${authority}.${authority === 'machine' ? ' Supply the explicit machineId; no holder or default machine is selected.' : ''}`,
-      inputSchema: agentInputSchema(path, representation.inputSchema, options.capabilities.includes('operator.decide')) as Tool['inputSchema'], outputSchema: objectSchema({ result: embedSchema(representation.outputSchema, '#/properties/result') }) as Tool['outputSchema'],
-      annotations: reviewedAnnotations[path],
-    } });
-  }
+  const catalog = new Map<string, CatalogEntry>(buildToolCatalog(options).map((entry) => [entry.name, entry]));
+  // The assistant's playbooks are for a client that may prompt; `session.prompt` is what spending inference takes.
+  const assistantSkills = options.capabilities.includes('session.prompt') ? ASSISTANT_SKILL_INDEX : [];
   async function execute(path: string, raw: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
     const entry = catalog.get(toolName(path));
     if (!entry || !allowed(path)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown or unavailable tool');
@@ -293,7 +229,7 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
    * request's server answers exactly as before. */
   function build(era: 'legacy' | 'modern', request: Request): Server {
     const server = new Server({ name: 'gitspace', version: '0.0.0' }, {
-      capabilities: { tools: {}, resources: {}, ...(era === 'modern' ? { extensions: { [TASKS_EXTENSION_ID_V2]: {} } } : {}) }, jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
+      capabilities: { tools: {}, resources: {}, prompts: {}, ...(era === 'modern' ? { extensions: { [TASKS_EXTENSION_ID_V2]: {} } } : {}) }, jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
       // 2026-07-28 list results carry a cache policy. Each depends on this caller's grant, so caches are private; every
       // call is authorized again, so a list cached across a grant change only lists a tool that then refuses.
       cacheHints: { 'tools/list': { ttlMs: 300_000, cacheScope: 'private' }, 'resources/templates/list': { ttlMs: 300_000, cacheScope: 'private' }, 'resources/list': { ttlMs: 60_000, cacheScope: 'private' } },
@@ -320,15 +256,23 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
         return errorResult(error);
       }
     });
+    server.setRequestHandler('prompts/list', async () => ({ prompts: assistantSkills.map((skill) => ({ name: skill.id, description: skill.description })) }));
+    server.setRequestHandler('prompts/get', async (message) => {
+      const skill = assistantSkills.find((candidate) => candidate.id === message.params.name);
+      if (!skill) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown or unavailable prompt');
+      return { description: skill.description, messages: [{ role: 'user', content: { type: 'text', text: ASSISTANT_SKILLS[skill.id]! } }] };
+    });
     server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [
       ...Object.entries(resourceReaders).filter(([, reader]) => allowed(reader.path)).map(([name, reader]) => ({ name, description: reader.description, uriTemplate: `gitspace://${name}/{input}`, mimeType: 'application/json' })),
       ...(allowed('skills.list') ? [{ name: 'skill-content', description: 'Read instructions for an enabled built-in GitSpace skill, identified by the id returned by gitspace_skills_list. These are the agent workflow instructions, not an executable MCP Skills extension; use named MCP tools instead of the injected space code-mode namespace.', uriTemplate: 'gitspace://skills/{id}', mimeType: 'text/markdown' }] : []),
+      ...(assistantSkills.length > 0 ? [{ name: 'assistant-skill', description: 'Read a GitSpace assistant playbook by id, as listed by prompts/list: which read-only tools answer a kind of question and how to answer it.', uriTemplate: 'gitspace://assistant-skills/{id}', mimeType: 'text/markdown' }] : []),
     ] }));
     server.setRequestHandler('resources/list', async (_message, ctx) => {
-      if (!allowed('skills.list')) return { resources: [] };
+      const playbooks = assistantSkills.map((skill) => ({ uri: `gitspace://assistant-skills/${encodeURIComponent(skill.id)}`, name: skill.id, description: skill.description, mimeType: 'text/markdown' }));
+      if (!allowed('skills.list')) return { resources: playbooks };
       const result = await execute('skills.list', {}, AbortSignal.any([request.signal, ctx.mcpReq.signal]));
       const skills = result.result as Array<{ id: string; name: string; description: string; enabled: boolean }>;
-      return { resources: skills.filter((skill) => skill.enabled && Object.hasOwn(DEFAULT_SKILLS, skill.id)).map((skill) => ({ uri: `gitspace://skills/${encodeURIComponent(skill.id)}`, name: skill.name, description: skill.description, mimeType: 'text/markdown' })) };
+      return { resources: [...skills.filter((skill) => skill.enabled && Object.hasOwn(DEFAULT_SKILLS, skill.id)).map((skill) => ({ uri: `gitspace://skills/${encodeURIComponent(skill.id)}`, name: skill.name, description: skill.description, mimeType: 'text/markdown' })), ...playbooks] };
     });
     server.setRequestHandler('resources/read', async (message, ctx) => {
       let uri: URL;
@@ -336,6 +280,12 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
       if (uri.protocol !== 'gitspace:' || uri.search || uri.hash) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid resource URI');
       const signal = AbortSignal.any([request.signal, ctx.mcpReq.signal]);
       try {
+        if (uri.hostname === 'assistant-skills') {
+          const id = decodeURIComponent(uri.pathname.slice(1));
+          const skill = assistantSkills.find((candidate) => candidate.id === id);
+          if (!skill) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable skill content');
+          return { contents: [{ uri: message.params.uri, mimeType: 'text/markdown', text: ASSISTANT_SKILLS[skill.id]! }] };
+        }
         if (uri.hostname === 'skills') {
           if (!allowed('skills.list')) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable resource');
           const id = decodeURIComponent(uri.pathname.slice(1));

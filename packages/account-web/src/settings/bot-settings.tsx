@@ -16,6 +16,7 @@ import type { SettingsPageId } from '../routes.js';
 import { botRpcClient, rpcClient } from '../rpc-client.js';
 import { BotSignIns } from './bot-signins.js';
 import { MyInferenceSettings } from './my-inference.js';
+import { AgentPreferencesEditor, agentPreferencesApi } from './agent-preferences.js';
 import { personName, type InviteProject } from './team-flows.js';
 import { Facts, Field, FlowError, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 
@@ -26,11 +27,12 @@ export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   profile: (name) => ({ label: 'Profile', description: `${name}’s name, handle, sponsor and projects.` }),
   git: (name) => ({ label: 'Git identity', description: `The commit author of turns ${name} starts, and its own fine-grained GitHub token.` }),
   defaults: (name) => ({ label: 'Defaults', description: `What a new run ${name} starts begins with.` }),
+  agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. Plain text, never a secret value.` }),
   'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
   passkeys: (name) => ({ label: 'Sign-ins', description: `How ${name} signs in over MCP: connected apps and client secrets, each with its slice of ${name}’s projects and capabilities.` }),
 };
 /** The bot's nav, in order: Sign-ins last. */
-export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'my-inference', 'passkeys'];
+export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'passkeys'];
 
 /** The bot page `page` opens: MCP clients are part of Sign-ins, and a page a bot lacks opens its Profile. */
 export function botPageOf(page: SettingsPageId): SettingsPageId {
@@ -60,8 +62,10 @@ export function useManagedBots(accountRole: AccountRole | null): { bots: readonl
 export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { bot: PersonView; page: SettingsPageId; projects: readonly InviteProject[]; machines: readonly { id: string; label: string }[]; onChanged(): void }) {
   const name = personName(bot);
   const client = useMemo(() => botRpcClient(bot.principalId), [bot.principalId]);
+  const preferences = useMemo(() => agentPreferencesApi(client), [client]);
   const info = (BOT_PAGES[page] ?? BOT_PAGES.profile)?.(name);
   const body: ReactNode = page === 'git' || page === 'defaults' ? <BotSettingsForm key={page} client={client} page={page} bot={bot} machines={machines} />
+    : page === 'agent' ? <AgentPreferencesEditor key={bot.principalId} api={preferences} owner={name} />
     : page === 'my-inference' ? <MyInferenceSettings client={client} bot />
     : page === 'passkeys' ? <BotSignIns bot={bot} projects={projects} />
     : <BotProfile bot={bot} onChanged={onChanged} />;

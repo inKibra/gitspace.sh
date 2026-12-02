@@ -227,6 +227,10 @@ describe('procedure policy', () => {
       expect(procedureStepUp(path, {})).toBeNull();
     }
     expect(isBotManagedProcedure('settings.update')).toBe(true);
+    // A sponsor edits a bot's agent preferences from "Settings for"; they are personal, so no account action gates them.
+    expect(isBotManagedProcedure('settings.agent.get')).toBe(true);
+    expect(isBotManagedProcedure('settings.agent.set')).toBe(true);
+    expect([PROCEDURE_POLICY['settings.agent.get'], PROCEDURE_POLICY['settings.agent.set']]).toEqual([{}, {}]);
     expect(isBotManagedProcedure('github.person.token.set')).toBe(true);
     for (const never of ['github.person.signIn', 'github.person.connect', 'personal.providers.login.start', 'devices.revoke', 'people.revoke', 'secrets.rule.set', 'mcp.grants.put']) {
       expect(isBotManagedProcedure(never)).toBe(false);

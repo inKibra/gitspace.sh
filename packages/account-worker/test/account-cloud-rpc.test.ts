@@ -3225,6 +3225,36 @@ describe('team management', () => {
       expect(await auditRows(from, 'project.archive')).toHaveLength(1);
     });
   });
+
+  it('saves a person’s own agent preferences at the expected revision, refuses a stale revision and secret-looking text, and audits the revision and length, never the text', async () => {
+    const owner = await account(capabilities);
+    const member = await person('member');
+    const from = new Date().toISOString();
+    expect(await value(owner, 'settings.agent.get')).toEqual({ text: '', revision: 0, updatedAt: null, updatedBy: null });
+    const text = 'Answer tersely.\nAsk before renaming files.';
+    expect(await value(owner, 'settings.agent.set', { expectedRevision: 0, text })).toMatchObject({ text, revision: 1 });
+    expect(await value(owner, 'settings.agent.get')).toMatchObject({ text, revision: 1, updatedBy: owner.deviceId });
+
+    // A stale revision is refused and changes nothing.
+    expect(parse((await call(owner, 'settings.agent.set', { expectedRevision: 0, text: 'Overwrite' })).text)).toMatchObject({ status: 'error', error: { data: { resource: 'agent-preferences', expected: 0, actual: 1 } } });
+    // Text with a value that looks like a credential is refused, naming its line.
+    const leaked = `Deploy with\n${['sk', 'live', 'x'.repeat(12)].join('_')}`;
+    expect(parse((await call(owner, 'settings.agent.set', { expectedRevision: 1, text: leaked })).text)).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('Line 2 looks like a secret value') } } });
+    expect(await value(owner, 'settings.agent.get')).toMatchObject({ text, revision: 1 });
+    // They are personal: another person reads their own, none.
+    expect(await value(member, 'settings.agent.get')).toMatchObject({ text: '', revision: 0 });
+    expect(await value(member, 'settings.agent.set', { expectedRevision: 0, text: 'Use British spelling.' })).toMatchObject({ revision: 1 });
+    expect(await value(owner, 'settings.agent.get')).toMatchObject({ text, revision: 1 });
+
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).forwardAudit();
+    const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+    const rows = page.rows.filter((row) => row.action === 'settings.agent.set').toReversed();
+    expect(rows.map((row) => [row.actor, row.group, row.detail])).toEqual([
+      [env.ACCOUNT_ID, 'setting', { revision: '1', bytes: String(new TextEncoder().encode(text).byteLength) }],
+      [member.principalId, 'setting', { revision: '1', bytes: '21' }],
+    ]);
+    expect(JSON.stringify(rows)).not.toContain('tersely');
+  });
 });
 
 describe('the workspace handle', () => {

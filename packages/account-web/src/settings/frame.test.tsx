@@ -8,9 +8,9 @@ import type { AccountRole } from '@gitspace/protocol/teams';
 import type { SettingsPageProps } from '../SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
 
-const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn() }));
-// The Profile page lists the viewer's Slack links.
-vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
+const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn() }));
+// The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own.
+vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, settings: { agent: { get: rpc.agentGet } }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
@@ -93,6 +93,17 @@ it('hides Settings for from someone who manages no bot (Q-B9)', async () => {
   expect(document.body.querySelector('[data-settings-for]')).toBeNull();
 });
 
+it('shows a Member their own Agent preferences under You, with no Settings for', async () => {
+  session.role = 'member';
+  rpc.agentGet.mockResolvedValue(ok({ text: 'Answer tersely.', revision: 1, updatedAt: stamp, updatedBy: 'browser' }));
+  await render('agent', null);
+  expect(document.body.querySelector('[data-settings-for]')).toBeNull();
+  expect(labels('you')).toContain('Agent preferences');
+  expect(document.body.querySelector('[data-settings-page="agent"] h1')?.textContent).toBe('Agent preferences');
+  expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Agent preferences"]')?.value).toBe('Answer tersely.');
+  expect(rpc.botRpcClient).not.toHaveBeenCalled();
+});
+
 it('switches Settings to a bot the viewer manages: its own pages in place of yours, then back', async () => {
   await render('mcp', null);
   await click(document.body.querySelector('[aria-label="Settings for"]'));
@@ -103,7 +114,7 @@ it('switches Settings to a bot the viewer manages: its own pages in place of you
 
   await render('git', 'b-release');
   expect(document.body.querySelector('[data-settings-group="you"]')).toBeNull();
-  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Inference', 'Sign-ins']);
+  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Sign-ins']);
   expect(document.body.querySelector('[data-settings-group="bot"]')?.textContent).toContain('Bot · Release bot');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Git identity');
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');

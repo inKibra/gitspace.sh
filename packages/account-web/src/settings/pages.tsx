@@ -3,7 +3,7 @@
 // manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own pages in place of yours
 // (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageTextSquare01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -20,6 +20,7 @@ import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } f
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { MySecretsSettings } from './my-secrets.js';
+import { MyAgentPreferences } from './agent-preferences.js';
 import { SlackLinkSettings } from './slack-link.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
@@ -58,6 +59,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   profile: { group: 'you', icon: glyph(User01), description: 'Your name, GitSpace handle and appearance, shared by every machine, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
   git: { group: 'you', icon: glyph(GitBranch01), description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.', Page: GitSettings, Actions: SaveChanges },
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
+  agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you like agents to work for you: tone, habits, what to ask first. Plain text, never a secret value.', Page: () => <MyAgentPreferences />, Actions: NoActions },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys and connected browsers; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
   'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: () => <MyInferenceSettings />, Actions: NoActions },

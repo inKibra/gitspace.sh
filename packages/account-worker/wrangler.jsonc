@@ -108,6 +108,11 @@
         // One per account (src/audit-log.ts): the audit log, kept a year.
         "name": "AUDIT_LOG",
         "class_name": "AccountAuditDO"
+      },
+      {
+        // One per assistant thread and asker (src/assistant-thread.ts): its subject, tool-call ledger and suggestions.
+        "name": "ASSISTANT_THREADS",
+        "class_name": "AssistantThreadDO"
       }
     ]
   },
@@ -179,6 +184,10 @@
     {
       "tag": "account-v10-audit-log",
       "new_sqlite_classes": ["AccountAuditDO"]
+    },
+    {
+      "tag": "account-v11-assistant-threads",
+      "new_sqlite_classes": ["AssistantThreadDO"]
     }
   ],
   "vars": {

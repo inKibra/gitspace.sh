@@ -80,7 +80,14 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
       return runtime.attachments.requestCache({ ...identity, machineId: RuntimeMachineIdSchema.parse(machineId), checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities] }, true);
     }, documentMarkdown: async () => null });
     const instructions = services.tools.instructions;
+    const live = services.tools.liveInstructions;
+    const repository = services.tools.repositoryInstructions;
+    if (!live || !repository) throw new Error('Runtime services read no live or repository instructions');
+    const liveInstructions = live;
+    const repositoryInstructions = repository;
     services.tools.instructions = async () => 'Local codemode fixture instructions.';
+    services.tools.repositoryInstructions = async () => '';
+    services.tools.liveInstructions = async () => '';
     const models = createModels();
     const calls: ToolCall[] = [];
     const reports: unknown[] = [];
@@ -97,7 +104,7 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
     const root = await runtime.harness.root(BACKGROUND_CONTEXT);
     const invoke = (tool: string, args: Parameters<typeof services.tools.invoke>[0]['args']) => services.tools.invoke({ tool, args, conversationId: String(root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(500) });
     const text = (result: RuntimeToolResult) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-    return { runtime, services, root, invoke, text, identity, checkpoint, calls, reports, attachRequests, instructions };
+    return { runtime, services, root, invoke, text, identity, checkpoint, calls, reports, attachRequests, instructions, repositoryInstructions, liveInstructions };
 }
 
 test('the agent machines list names every account machine with its platform and this workspace\'s attachment; dispatch uses only live ones', async () => {
@@ -188,7 +195,7 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
   // The workspace's agent, then the project agent (the project's base workspace).
   for (const id of [workspaceId, projectId]) {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-skill:${crypto.randomUUID()}`), async (instance, ctx) => {
-      const { runtime, root, instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }));
+      const { runtime, root, liveInstructions: instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }));
       const skills = env.USER_SKILLS.getByName(env.ACCOUNT_ID);
       const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
       try {
@@ -215,7 +222,7 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
   }
 });
 
-test('an agent whose repository instructions cannot be read still gets the block brief and skills, and is told what is missing', async () => {
+test('an agent whose repository instructions cannot be read still gets its project instructions, the block brief and skills', async () => {
   const projectId = `ui-${crypto.randomUUID()}`, workspaceId = `ui-space-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
   await authority.bootstrap({ id: projectId, name: 'Bakery', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
@@ -223,14 +230,16 @@ test('an agent whose repository instructions cannot be read still gets the block
   for (const id of [workspaceId, projectId]) {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-unreadable:${crypto.randomUUID()}`), async (instance, ctx) => {
       const unreadable = async (): Promise<string> => { throw new Error('Repository not found: project-bakery'); };
-      const { runtime, root, instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }), unsupported, unreadable);
+      const { runtime, root, instructions, repositoryInstructions, liveInstructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }), unsupported, unreadable);
       const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
       try {
         for (const conversation of [String(root.id), child]) {
-          const carried = await instructions(conversation, BACKGROUND_CONTEXT);
+          // Thrown, so the conversation does not keep the failure: its next request reads them again.
+          await expect(repositoryInstructions(conversation, BACKGROUND_CONTEXT)).rejects.toThrow('Repository not found: project-bakery');
+          if (conversation === String(root.id)) expect(await instructions(conversation, BACKGROUND_CONTEXT)).toContain('You work for the user.');
+          const carried = await liveInstructions(conversation, BACKGROUND_CONTEXT);
           expect(carried).toContain(UI_BLOCK_BRIEF);
           expect(carried).toContain('read skill://gitspace-ui');
-          expect(carried).toContain('could not be read: Repository not found: project-bakery');
         }
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });

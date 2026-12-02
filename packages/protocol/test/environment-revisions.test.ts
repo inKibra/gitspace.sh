@@ -100,4 +100,49 @@ describe('environment revisions', () => {
     expect(EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), terminal: { path: ['/usr/bin'] } }).success).toBe(false);
     expect(EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), terminal: { path: ['node_modules/.bin'], env: { NODE_ENV: 'test' } } }).success).toBe(true);
   });
+
+  describe('variants', () => {
+    const withVariants = (instructions: string, variants: EnvironmentSnapshot['variants']): EnvironmentSnapshot => ({ ...snapshot(instructions), variants });
+
+    it('accepts the sections, drops empty ones, and refuses a section over 32 KiB by its name', () => {
+      const parsed = EnvironmentSnapshotSchema.parse({ ...snapshot('# A'), variants: { project: 'Triage first.', workspace: '', phases: { ship: 'Tag it.', plan: '' } } });
+      expect(parsed.variants).toEqual({ project: 'Triage first.', phases: { ship: 'Tag it.' } });
+      expect(EnvironmentSnapshotSchema.parse({ ...snapshot('# A'), variants: { workspace: '', phases: {} } }).variants).toBeUndefined();
+      const tooLong = EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), variants: { phases: { review: 'x'.repeat(33 * 1024) } } });
+      expect(tooLong.success).toBe(false);
+      expect(tooLong.error?.issues[0]?.message).toBe('The Phase: Review section is at most 32 KiB');
+      expect(EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), variants: { phases: { review: 'x'.repeat(32 * 1024) } } }).success).toBe(true);
+      expect(EnvironmentSnapshotSchema.safeParse({ ...snapshot('# A'), variants: { design: 'x' } }).success).toBe(false);
+    });
+
+    it('re-applies a variant hunk against a current revision whose section changed elsewhere', () => {
+      const base = withVariants('# A', { workspace: lines('Use bun.', '', 'Small commits.') });
+      const proposal = withVariants('# A', { workspace: lines('Use bun test.', '', 'Small commits.'), phases: { ship: 'Tag the release.' } });
+      const current = withVariants(lines('# A', 'More base.'), { workspace: lines('Intro.', 'Use bun.', '', 'Small commits, signed.') });
+      expect(rebase(base, proposal, current)).toEqual(withVariants(lines('# A', 'More base.'), { workspace: lines('Intro.', 'Use bun test.', '', 'Small commits, signed.'), phases: { ship: 'Tag the release.' } }));
+    });
+
+    it('refuses a proposal whose variant lines are gone, whatever the other sections hold', () => {
+      const base = withVariants('# A', { project: 'Triage daily.', workspace: 'Use bun.' });
+      const proposal = withVariants(lines('# A', 'Added.'), { project: 'Triage hourly.', workspace: 'Use bun.' });
+      expect(rebase(base, proposal, withVariants('# A', { project: 'Triage weekly.', workspace: 'Use bun.' }))).toBeNull();
+      expect(rebase(base, proposal, withVariants('# A', { project: 'Triage daily.', workspace: 'Use npm.' }))).toEqual(withVariants(lines('# A', 'Added.'), { project: 'Triage hourly.', workspace: 'Use npm.' }));
+    });
+
+    it('labels each changed section in the diff, after Base and before the lists', () => {
+      const before = withVariants('# A', { project: 'Triage daily.' });
+      const after = { ...withVariants(lines('# A', 'B'), { phases: { ship: 'Tag it.' } }), profiles: ['node'] };
+      expect(revisionDiff(before, after)).toEqual(['  # A', '+ B', '@ Project agent only', '- Triage daily.', '@ Phase: Ship', '+ Tag it.', '+ Machine profile: node']);
+      expect(revisionDiff(before, withVariants('# A', { project: 'Triage daily.', workspace: 'W' }))).toEqual(['@ Workspace agents only', '+ W']);
+    });
+
+    it('requires the heading in Base only, names the section of a secret, and counts section changes', () => {
+      expect(snapshotError(withVariants('# A', { workspace: 'No heading here.' }), null)).toBeNull();
+      expect(snapshotError(withVariants('Plain.', { workspace: '# Heading' }), null)).toContain('Start with a heading');
+      const stripeLike = ['sk', 'live', 'abcdefgh1234'].join('_');
+      expect(snapshotError(withVariants('# A', { phases: { code: lines('Fine.', `Key ${stripeLike}`) } }), null)).toStartWith('Phase: Code section, line 2 looks like a secret value (sk_live_abcd…)');
+      expect(snapshotError(withVariants('# A', { project: 'P' }), snapshot('# A'))).toBeNull();
+      expect(snapshotError(withVariants('# A', { project: 'P' }), withVariants('# A', { project: 'P' }))).toBe('Nothing changed yet.');
+    });
+  });
 });

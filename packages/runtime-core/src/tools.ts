@@ -23,6 +23,7 @@ import { declareTool, inputJsonSchema, toolCatalog, type ToolDeclarationSource }
 import type { WorkspaceBase } from './workspace-base.js';
 import type { ChatterTurnDigest } from './chatter-digest.js';
 import type { DriveVersions } from './media-pins.js';
+import type { AddendumSource } from './addenda.js';
 export type CodemodeToolCall = { tool: string; args: JsonValue; callId: string; signal: AbortSignal };
 export type CodemodeToolOutcome =
   | { status: 'completed'; value: JsonValue }
@@ -54,7 +55,17 @@ export type ToolServices = {
    * comes from a model's arguments. */
   invoke(input: { tool: string; args: JsonValue; conversationId: string; taskId: string; requestId: string; attemptId: string; replay: 'safe' | 'unsafe'; signal?: AbortSignal; codemodeTools?: (input: CodemodeToolCall) => Promise<CodemodeToolOutcome>; codemodeDescribe?: (name: string | null, op: string | null) => Promise<string>; mcpElicit?: RuntimeMcpElicit; mcpTask?: RuntimeMcpTaskReference }): Promise<RuntimeToolResult>;
   prepareBrowser(input: Parameters<ToolServices['invoke']>[0]): Promise<RuntimeBrowserApprovalCard>;
+  /** The conversation's pinned project instructions, built once on its first request (the `project-instructions`
+   * section) and shown unchanged for the rest of the conversation. A throw leaves the section out of that request; the
+   * next builds it. */
   instructions(conversationId: string, context: Context): Promise<string>;
+  /** The conversation's pinned repository instructions (the `repository-instructions` section), pinned like
+   * `instructions` once read; a throw (an unreadable repository) leaves them out until a later request reads them. */
+  repositoryInstructions?(conversationId: string, context: Context): Promise<string>;
+  /** Instructions read again for every request, in the `gitspace` section: they change its text when they change. */
+  liveInstructions?(conversationId: string, context: Context): Promise<string>;
+  /** Sources of context addenda (`addenda.ts`), read before every request of every conversation, subagents' included. */
+  addenda?: readonly AddendumSource[];
   /** Throws before any approval question when an effect cannot run (e.g. a machine tool with no machine attached). */
   preflight(input: Parameters<ToolServices['invoke']>[0]): Promise<void>;
   /** The tab an ask_takeover call names, on your Chrome or the cloud browser, as its card shows it; throws why it

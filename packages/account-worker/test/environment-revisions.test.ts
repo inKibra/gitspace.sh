@@ -151,6 +151,30 @@ describe('environment revisions', () => {
     expect(declined.revisions.find((revision) => revision.n === 3)).toMatchObject({ state: 'declined', declineReason: 'Deploys moved to Tuesdays' });
   });
 
+  it('saves variants, keeps them when a page from before variants saves without them, and clears them on an empty set', async () => {
+    const { projectId } = await project();
+    const lead = await person(projectId, 'lead');
+    const variants = { project: 'Triage the board first.', phases: { ship: 'Tag the release.' } };
+    const saved = await view(lead, 'environment.revisions.save', { projectId, expected: null, snapshot: { ...snapshot('# Crumb'), variants: { ...variants, workspace: '' } }, summary: 'Variants' });
+    expect(saved.current?.snapshot).toEqual({ ...snapshot('# Crumb'), variants });
+    const oldTab = await view(lead, 'environment.revisions.save', { projectId, expected: 1, snapshot: snapshot('# Crumb\nRun bun test.'), summary: 'Old tab' });
+    expect(oldTab.current?.snapshot).toEqual({ ...snapshot('# Crumb\nRun bun test.'), variants });
+    const cleared = await view(lead, 'environment.revisions.save', { projectId, expected: 2, snapshot: { ...snapshot('# Crumb\nRun bun test.'), variants: {} }, summary: 'Clear' });
+    expect(cleared.current?.snapshot).toEqual(snapshot('# Crumb\nRun bun test.'));
+    expect(cleared.current?.snapshot.variants).toBeUndefined();
+  });
+
+  it('re-applies a proposal’s variant change against a newer revision on approval', async () => {
+    const { projectId } = await project();
+    const [lead, viewer] = await Promise.all([person(projectId, 'lead'), person(projectId, 'viewer')]);
+    await view(lead, 'environment.revisions.save', { projectId, expected: null, snapshot: { ...snapshot('# Crumb'), variants: { workspace: 'Tests: bun test.\nDeploy: Fridays.' } }, summary: 'Base' });
+    const proposed = await view(viewer, 'environment.revisions.propose', { projectId, snapshot: { ...snapshot('# Crumb'), variants: { workspace: 'Tests: bun run test.\nDeploy: Fridays.', phases: { review: 'Read the diff twice.' } } }, summary: 'Tests' });
+    expect(proposed.revisions[0]?.snapshot.variants).toEqual({ workspace: 'Tests: bun run test.\nDeploy: Fridays.', phases: { review: 'Read the diff twice.' } });
+    await view(lead, 'environment.revisions.save', { projectId, expected: 1, snapshot: { ...snapshot('# Crumb\nIntro.'), variants: { workspace: 'Tests: bun test.\nDeploy: Tuesdays.' } }, summary: 'Lead edit' });
+    const approved = await view(lead, 'environment.revisions.approve', { projectId, n: 2 });
+    expect(approved.current?.snapshot).toEqual({ ...snapshot('# Crumb\nIntro.'), variants: { workspace: 'Tests: bun run test.\nDeploy: Tuesdays.', phases: { review: 'Read the diff twice.' } } });
+  });
+
   it('records every write in the audit log', async () => {
     const { projectId } = await project();
     const [lead, engineer] = await Promise.all([person(projectId, 'lead'), person(projectId, 'engineer')]);

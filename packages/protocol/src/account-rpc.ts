@@ -50,6 +50,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'settings.runtime.get': 'cloud',
   'settings.runtime.set': 'cloud',
   'settings.state': 'cloud',
+  'settings.agent.get': 'cloud',
+  'settings.agent.set': 'cloud',
   'inference.list': 'cloud',
   'inference.create': 'cloud',
   'inference.update': 'cloud',

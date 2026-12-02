@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { ProjectRepository } from '@gitspace/protocol';
-import type { EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
+import { revisionDiff, type EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 import { readEnvironmentImport, type EnvironmentImportRead, type ImportCode } from '../src/environment-import.js';
 import { ENVIRONMENT_REVISION_STATE, ProjectAuthorityDO } from '../src/project-authority.js';
 
@@ -173,6 +173,24 @@ describe('the import proposal', () => {
     const view = await authority.environmentRevisions();
     expect(view.revisions).toEqual([]);
     expect(view.importState).toBe('pending');
+  });
+
+  it('puts everything it reads into Base and never writes variants, so a Lead’s variants survive its approval', async () => {
+    const fresh = await project();
+    const first = await fresh.proposeEnvironmentImport({ read: found('# Crumb\nRun bun test.'), once: true, by: 'p-lead', via: null });
+    if (!('revision' in first)) throw new Error('The import proposed nothing');
+    expect(first.revision.snapshot).toEqual(snapshot('# Crumb\nRun bun test.'));
+    expect(first.revision.snapshot.variants).toBeUndefined();
+
+    const authority = await project();
+    const variants = { workspace: 'Small commits.', phases: { ship: 'Tag it.' } };
+    await authority.saveEnvironmentRevision({ expected: null, snapshot: { ...snapshot('# Crumb'), variants }, summary: 'Lead', by: 'p-lead', via: null });
+    const made = await authority.proposeEnvironmentImport({ read: found('# Crumb\nRun bun test.'), once: true, by: 'p-lead', via: null });
+    if (!('revision' in made)) throw new Error('The import proposed nothing');
+    expect(revisionDiff({ ...snapshot('# Crumb'), variants }, made.revision.snapshot)).toEqual(['  # Crumb', '+ Run bun test.']);
+    const approved = await authority.approveEnvironmentRevision(made.revision.n, 'p-lead');
+    if (!('revision' in approved)) throw new Error(approved.refused);
+    expect(approved.revision.snapshot).toEqual({ ...snapshot('# Crumb\nRun bun test.'), variants });
   });
 
   it('records that nothing was found and proposes nothing', async () => {

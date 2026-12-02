@@ -18,3 +18,5 @@ export { UNANSWERED_INPUT } from './runs.js';
 export { BLOCK_FIX_TRIES, BlockCorrectionEntry, BlockFixEntry, blockFixPrompt, correctedReply, invalidBlocks, type BlockCorrection, type InvalidBlock } from './block-fixes.js';
 export { commentLookup, commentWindow } from './comments.js';
 export type { WorkspaceBase } from './workspace-base.js';
+export { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION } from './harness.js';
+export type { Addendum, AddendumInput, AddendumSource } from './addenda.js';

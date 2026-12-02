@@ -111,4 +111,20 @@ describe('acting for a bot', () => {
     expect(await vault().openGitHubPersonTokens(bot, null)).toEqual([expect.objectContaining({ kind: 'fine-grained', login: 'release-machine', token })]);
     expect(await vault().openGitHubPersonTokens(admin.principalId, null)).toEqual([]);
   });
+
+  it('lets the sponsor and any Admin edit the bot’s own agent preferences as the bot, refuses a Member, and audits it via the manager', async () => {
+    const [owner, sponsor, admin, member] = await Promise.all([caller('owner'), caller('admin'), caller('admin'), caller('member')]);
+    const bot = await releaseBot(owner, sponsor.principalId);
+    const text = 'Write release notes in the past tense.';
+    expect(await value(sponsor, 'settings.agent.set', { expectedRevision: 0, text }, bot)).toMatchObject({ text, revision: 1 });
+    // The preferences are the bot's: the sponsor's own are untouched.
+    expect(await value(sponsor, 'settings.agent.get', {})).toMatchObject({ text: '', revision: 0 });
+    expect(await value(admin, 'settings.agent.get', {}, bot)).toMatchObject({ text, revision: 1 });
+    expect(await call(member, 'settings.agent.set', { expectedRevision: 1, text: 'Overwrite' }, bot)).toMatchObject({ status: 403, text: expect.stringContaining('Owners and Admins manage Release bot') });
+    expect(await value(owner, 'settings.agent.get', {}, bot)).toMatchObject({ text, revision: 1 });
+
+    const Rows = z.object({ entries: z.array(z.object({ action: z.string(), actorId: z.string().nullable(), via: z.string().nullable(), text: z.string() }).loose()) });
+    const rows = Rows.parse(await value(owner, 'audit.list', { filter: { actor: bot } })).entries.filter((row) => row.action === 'settings.agent.set');
+    expect(rows).toEqual([expect.objectContaining({ actorId: bot, via: `${sponsor.principalId} for Release bot`, text: `Saved agent preferences, revision 1 (${text.length} bytes)` })]);
+  });
 });

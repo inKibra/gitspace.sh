@@ -6,7 +6,8 @@ import { stepUpConfirmation, type StepUpGrant } from './passkeys.js';
 
 /**
  * Pending confirmations in the credential vault (TEAMS-DESIGN §8, `@gitspace/protocol/confirmations`): a step-up call an
- * MCP or API client made, kept for the client's person until they confirm it with their passkey on `/confirm/<id>`.
+ * MCP or API client made, or the assistant made for a Slack user (`via_device` their `slackDeviceId`), kept for the
+ * client's person until they confirm it with their passkey on `/confirm/<id>`.
  * A row keeps the call as the client signed it (`body`, `content_type`), the digest its same call sent again is found
  * by, and, once it ran, the account's answer (`response_*`), handed once to that call (`delivered_at`). Rows older than
  * a day are dropped.
@@ -66,8 +67,9 @@ export interface ConfirmationAnswer {
   body: string;
   contentType: string;
 }
-/** A confirmed call, taken to run once as `deviceId`'s person. */
+/** A confirmed call, taken to run once as `deviceId`'s person, `principalId`. */
 export interface ConfirmedCall {
+  principalId: string;
   procedure: string;
   deviceId: string;
   body: string;
@@ -152,7 +154,7 @@ export class ConfirmationVault {
     if (stepped.status === 'error') return stepped;
     const confirmedWith = stepUpConfirmation(stepped.value);
     this.host.storage.sql.exec("UPDATE pending_confirmations SET state = 'running', confirmed_with = ?, confirmed_at = ? WHERE id = ? AND state = 'open'", confirmedWith, now, row.id);
-    return { status: 'ok', value: { procedure: row.procedure, deviceId: row.via_device, body: row.body, contentType: row.content_type, confirmedWith } };
+    return { status: 'ok', value: { principalId: row.principal_id, procedure: row.procedure, deviceId: row.via_device, body: row.body, contentType: row.content_type, confirmedWith } };
   }
 
   /** Records what the confirmed run of `id` answered: `done` for an `ok` answer, else `failed` with why. */
@@ -163,6 +165,12 @@ export class ConfirmationVault {
     );
     const row = this.row(id);
     return row ? { status: 'ok', value: this.view(row, now) } : NOT_FOUND;
+  }
+
+  /** The device confirmation `id` was asked through, and how it ended, as `view` words it; null when there is none. */
+  settled(id: string, now: number): { viaDevice: string; view: ConfirmationView } | null {
+    const row = this.row(id);
+    return row ? { viaDevice: row.via_device, view: this.view(row, now) } : null;
   }
 
   /** Drops open confirmation `id` for its person; one that ran or ended stays as it is. */

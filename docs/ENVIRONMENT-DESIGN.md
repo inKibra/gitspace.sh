@@ -42,6 +42,16 @@ Environment is a section of Project settings. It holds:
 - **Written by "Set up with an agent"**: an agent inspects the repositories and writes the first Instructions, listing
   the approved scripts to use and, before pushing, the tests CI runs.
 - **Edited by Leads**, proposed by any member (section 2).
+- **Variants**: besides Base (at most 256 KiB), a revision holds optional sections of at most 32 KiB each: one for
+  the project agent, one for workspace agents and their subagents, and one per phase (Plan, Code, Review, Ship).
+  Base applies everywhere; a section applies to that kind of agent, or while the workspace is in that phase. A
+  proposal is re-applied section by section. A save without `variants` (a page from before them, or the import,
+  which writes everything into Base) keeps the current revision's.
+- **Delivery**: a conversation's system instructions are built on its first request, from the current revision and
+  the repository's root instructions at the branch's commit, and stay byte-identical for the rest of the conversation
+  (restarts and compactions included), so the prompt cache holds. A revision saved later reaches new conversations
+  in full; a running conversation gets it once as a message, "Instructions changed", with the revision's diff
+  against the one it started on (a pointer to the Environment page when the diff passes 8 KiB).
 
 ## 4. Machine profiles
 

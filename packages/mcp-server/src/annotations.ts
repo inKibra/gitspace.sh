@@ -219,6 +219,16 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "settings.agent.get": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "settings.agent.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
   "settings.reserveHandle": {
     "readOnlyHint": false,
     "destructiveHint": true,

@@ -12,6 +12,7 @@ import { BotSettingsPage } from './bot-settings.js';
 const rpc = vi.hoisted(() => ({
   botRpcClient: vi.fn(), getPerson: vi.fn(), updateBot: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn(), mcpAccess: vi.fn(),
   settingsGet: vi.fn(), settingsUpdate: vi.fn(), providersList: vi.fn(), providersUsage: vi.fn(), apiKeySet: vi.fn(), loginStart: vi.fn(), githubGet: vi.fn(), tokenSet: vi.fn(),
+  agentGet: vi.fn(), agentSet: vi.fn(),
 }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: { people: { get: rpc.getPerson }, bots: { update: rpc.updateBot } },
@@ -45,7 +46,7 @@ beforeEach(() => {
   root = createRoot(container);
   for (const mock of Object.values(rpc)) mock.mockReset();
   rpc.botRpcClient.mockReturnValue({
-    settings: { get: rpc.settingsGet, update: rpc.settingsUpdate },
+    settings: { get: rpc.settingsGet, update: rpc.settingsUpdate, agent: { get: rpc.agentGet, set: rpc.agentSet } },
     personal: { providers: { list: rpc.providersList, usage: rpc.providersUsage, apiKey: { set: rpc.apiKeySet }, login: { start: rpc.loginStart } } },
     github: { person: { get: rpc.githubGet, token: { set: rpc.tokenSet } } },
   });
@@ -77,10 +78,28 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'git' | 'defaults' | 'my-inference' | 'passkeys', onChanged = () => {}) {
+async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
   await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
   await settle();
 }
+
+it('shows and saves the bot’s own agent preferences, as the bot', async () => {
+  rpc.agentGet.mockResolvedValue(ok({ text: 'Write release notes in the past tense.', revision: 2, updatedAt: stamp, updatedBy: 'theo' }));
+  rpc.agentSet.mockImplementation(async ({ expectedRevision, text }: { expectedRevision: number; text: string }) => ok({ text, revision: expectedRevision + 1, updatedAt: stamp, updatedBy: 'theo' }));
+  await open('agent');
+  expect(document.body.querySelector('h1')?.textContent).toBe('Agent preferences');
+  expect(document.body.textContent).toContain('Settings for Release bot');
+  const area = document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Agent preferences"]');
+  expect(area?.value).toBe('Write release notes in the past tense.');
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, 'Tag releases as vX.Y.Z.');
+    area?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Save changes'));
+  expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
+  expect(rpc.agentSet).toHaveBeenCalledWith({ expectedRevision: 2, text: 'Tag releases as vX.Y.Z.' });
+  expect(document.body.textContent).toContain('Saved as revision 3');
+});
 
 it('shows the bot’s profile under its own header, and renames it as the viewer', async () => {
   const onChanged = vi.fn();

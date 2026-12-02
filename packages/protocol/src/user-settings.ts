@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { credentialLooking } from './environment-revisions.js';
 
 export const userProfileSettingsSchema = z.object({
   displayName: z.string().trim().max(160),
@@ -158,4 +159,19 @@ export function setRuntimeSetting(config: RuntimeSettings, path: string, value: 
   if (value === null) delete target[leaf];
   else target[leaf] = value;
   return parseRuntimeSettings(next);
+}
+
+/** The most bytes (UTF-8) a principal's agent preferences hold. */
+export const AGENT_PREFERENCES_MAX_BYTES = 4096;
+/** A principal's personal agent preferences; `revision` 0, empty `text` and null update fields before the first save. */
+export interface AgentPreferences { text: string; revision: number; updatedAt: string | null; updatedBy: string | null }
+
+/** Why `text` can't be saved as agent preferences, or null: it must fit `AGENT_PREFERENCES_MAX_BYTES` and hold no value
+ * that looks like a credential (named by line). */
+export function agentPreferencesError(text: string): string | null {
+  const bytes = new TextEncoder().encode(text).byteLength;
+  if (bytes > AGENT_PREFERENCES_MAX_BYTES) return `Agent preferences hold at most ${AGENT_PREFERENCES_MAX_BYTES.toLocaleString('en-US')} bytes; this text has ${bytes.toLocaleString('en-US')}.`;
+  const leaked = credentialLooking(text);
+  if (leaked) return `Line ${leaked.line} looks like a secret value (${leaked.excerpt}…). Keep the value in a secret and name it here instead.`;
+  return null;
 }

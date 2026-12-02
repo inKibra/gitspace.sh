@@ -6,8 +6,59 @@
 import { z } from 'zod';
 import { BrowserOriginPatternSchema, BundleTerminalSectionSchema, ServiceIngressMethodSchema, ServiceIngressPathSchema, SignedCallersSchema, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 
-/** The Instructions' size limit, the instruction loader's. */
+/** The Instructions' size limit, the instruction loader's. Base: the text every agent reads. */
 export const INSTRUCTIONS_MAX_BYTES = 256 * 1024;
+/** Each variant section's size limit: an agent's pinned text holds Base and at most one agent-kind section. */
+export const VARIANT_MAX_BYTES = 32 * 1024;
+
+/** The Instructions' sections: Base, then the variants, in the order they are diffed and edited. */
+export const INSTRUCTION_SLOTS = ['base', 'project', 'workspace', 'plan', 'code', 'review', 'ship'] as const;
+export type InstructionSlot = (typeof INSTRUCTION_SLOTS)[number];
+export type VariantSlot = Exclude<InstructionSlot, 'base'>;
+export const VARIANT_SLOTS: readonly VariantSlot[] = ['project', 'workspace', 'plan', 'code', 'review', 'ship'];
+export const INSTRUCTION_SLOT_LABEL: Record<InstructionSlot, string> = {
+  base: 'Base', project: 'Project agent only', workspace: 'Workspace agents only',
+  plan: 'Phase: Plan', code: 'Phase: Code', review: 'Phase: Review', ship: 'Phase: Ship',
+};
+
+const variantText = (slot: VariantSlot) => z.string().refine((text) => new TextEncoder().encode(text).byteLength <= VARIANT_MAX_BYTES, { message: `The ${INSTRUCTION_SLOT_LABEL[slot]} section is at most 32 KiB` });
+const PhaseVariantsSchema = z.object({ plan: variantText('plan').optional(), code: variantText('code').optional(), review: variantText('review').optional(), ship: variantText('ship').optional() }).strict();
+
+/** Sections read besides Base: one per agent kind, one per workspace phase. Empty sections are dropped on parse, and
+ * `variants` itself when none is left. */
+export const EnvironmentVariantsSchema = z.object({
+  /** The project agent only. */
+  project: variantText('project').optional(),
+  /** Workspace agents and their subagents. */
+  workspace: variantText('workspace').optional(),
+  /** While the workspace is in that phase. */
+  phases: PhaseVariantsSchema.optional(),
+}).strict().transform((variants) => variantsOf((slot) => variantSlotText(variants, slot)));
+export type EnvironmentVariants = { project?: string; workspace?: string; phases?: { plan?: string; code?: string; review?: string; ship?: string } };
+
+type VariantsShape = { project?: string | undefined; workspace?: string | undefined; phases?: { plan?: string | undefined; code?: string | undefined; review?: string | undefined; ship?: string | undefined } | undefined };
+
+function variantSlotText(variants: VariantsShape | undefined, slot: VariantSlot): string {
+  if (slot === 'project' || slot === 'workspace') return variants?.[slot] ?? '';
+  return variants?.phases?.[slot] ?? '';
+}
+
+/** The variants holding each slot's text, without empty sections; undefined when every section is empty. */
+export function variantsOf(text: (slot: VariantSlot) => string): EnvironmentVariants | undefined {
+  const phases: NonNullable<EnvironmentVariants['phases']> = {};
+  for (const slot of ['plan', 'code', 'review', 'ship'] as const) if (text(slot)) phases[slot] = text(slot);
+  const variants: EnvironmentVariants = {
+    ...(text('project') ? { project: text('project') } : {}),
+    ...(text('workspace') ? { workspace: text('workspace') } : {}),
+    ...(Object.keys(phases).length ? { phases } : {}),
+  };
+  return Object.keys(variants).length ? variants : undefined;
+}
+
+/** A section's text in `snapshot`; an absent section is empty. */
+export function slotText(snapshot: { instructions: string; variants?: VariantsShape | undefined }, slot: InstructionSlot): string {
+  return slot === 'base' ? snapshot.instructions : variantSlotText(snapshot.variants, slot);
+}
 
 export const EnvironmentSnapshotSchema = z.object({
   /** "How to work on this project": markdown agents read. */
@@ -19,6 +70,8 @@ export const EnvironmentSnapshotSchema = z.object({
   /** The routes of each service's workspace URLs open to signed callers (`services.json` ingress, grouped by service
    * port): approved by content hash like a script; with a saved revision, `.gitspace/services.json` is not read for them. */
   signedCallers: SignedCallersSchema.optional(),
+  /** Sections besides the Instructions (Base): absent when the revision has none. */
+  variants: EnvironmentVariantsSchema.optional(),
 }).strict();
 export type EnvironmentSnapshot = z.infer<typeof EnvironmentSnapshotSchema>;
 
@@ -156,21 +209,26 @@ function reapplyList(base: readonly string[], proposal: readonly string[], curre
   return [...current.filter((id) => !removed.includes(id)), ...added.filter((id) => !current.includes(id))];
 }
 
-/** Re-applies `proposal`'s change against `base` to `current`. Each run of changed Instructions lines is found in
- * `current` by the lines it removes (a pure addition by the unchanged line before it); the profiles, origins and
- * signed-caller routes it adds and removes apply to `current`'s lists; a changed `terminal` replaces `current`'s when
- * `current` kept `base`'s. Null when a run's lines are no longer in `current`, or both changed `terminal`. */
-export function rebase(base: EnvironmentSnapshot, proposal: EnvironmentSnapshot, current: EnvironmentSnapshot): EnvironmentSnapshot | null {
+/** A section's lines: Base always has one; an empty variant has none, so a section added to an empty variant applies
+ * on top of the current text rather than replacing an empty line. */
+function slotLines(snapshot: EnvironmentSnapshot, slot: InstructionSlot): string[] {
+  const text = slotText(snapshot, slot);
+  return slot !== 'base' && text === '' ? [] : text.split('\n');
+}
+
+/** `current` with the runs of lines `proposal` changed against `base`. Each run is found in `current` by the lines it
+ * removes (a pure addition by the unchanged line before it). Null when a run's lines are no longer in `current`. */
+export function rebaseText(base: readonly string[], proposal: readonly string[], current: readonly string[]): string[] | null {
   const hunks: Array<{ anchor: string | null; removed: string[]; added: string[] }> = [];
   let anchor: string | null = null;
   let open: { anchor: string | null; removed: string[]; added: string[] } | null = null;
-  for (const line of diffLines(base.instructions.split('\n'), proposal.instructions.split('\n'))) {
+  for (const line of diffLines(base, proposal)) {
     const text = line.slice(2);
     if (line.startsWith('  ')) { open = null; anchor = text; continue; }
     if (!open) { open = { anchor, removed: [], added: [] }; hunks.push(open); }
     if (line.startsWith('- ')) open.removed.push(text); else open.added.push(text);
   }
-  const lines = current.instructions.split('\n');
+  const lines = [...current];
   let cursor = 0;
   for (const hunk of hunks) {
     let at = -1;
@@ -182,17 +240,33 @@ export function rebase(base: EnvironmentSnapshot, proposal: EnvironmentSnapshot,
     lines.splice(at, hunk.removed.length, ...hunk.added);
     cursor = at + hunk.added.length;
   }
+  return lines;
+}
+
+/** Re-applies `proposal`'s change against `base` to `current`. Each section (Base and every variant; an absent one is
+ * empty) is re-applied on its own with `rebaseText`; the profiles, origins and signed-caller routes it adds and removes
+ * apply to `current`'s lists; a changed `terminal` replaces `current`'s when `current` kept `base`'s. Null when a run's
+ * lines are no longer in `current`'s section, or both changed `terminal`. */
+export function rebase(base: EnvironmentSnapshot, proposal: EnvironmentSnapshot, current: EnvironmentSnapshot): EnvironmentSnapshot | null {
+  const sections = new Map<InstructionSlot, string>();
+  for (const slot of INSTRUCTION_SLOTS) {
+    const lines = rebaseText(slotLines(base, slot), slotLines(proposal, slot), slotLines(current, slot));
+    if (!lines) return null;
+    sections.set(slot, lines.join('\n'));
+  }
+  const variants = variantsOf((slot) => sections.get(slot) ?? '');
   const terminalOf = (snapshot: EnvironmentSnapshot) => JSON.stringify(snapshot.terminal ?? null);
   const proposalTerminal = terminalOf(proposal) !== terminalOf(base);
   if (proposalTerminal && terminalOf(current) !== terminalOf(base) && terminalOf(current) !== terminalOf(proposal)) return null;
   const terminal = proposalTerminal ? proposal.terminal : current.terminal;
   const signedCallers = signedCallersFromLines(reapplyList(signedCallerLines(base), signedCallerLines(proposal), signedCallerLines(current)));
   return {
-    instructions: lines.join('\n'),
+    instructions: sections.get('base') ?? '',
     profiles: reapplyList(base.profiles, proposal.profiles, current.profiles),
     browser: { origins: reapplyList(base.browser.origins, proposal.browser.origins, current.browser.origins) },
     ...(terminal === undefined ? {} : { terminal }),
     ...(signedCallers.length ? { signedCallers } : {}),
+    ...(variants ? { variants } : {}),
   };
 }
 
@@ -204,10 +278,20 @@ export function proposalStale(proposal: Pick<EnvironmentRevision, 'baseN'>, curr
   return proposal.baseN !== currentN;
 }
 
-/** What `after` changes against `before`: the Instructions' lines, then the machine profiles, browser origins and
- * signed-caller routes added and removed, then the command environment when it changed. `profileName` names a library id. */
+/** What `after` changes against `before`: the Instructions' lines (Base, then each changed variant under a label line
+ * `@ <section>`), then the machine profiles, browser origins and signed-caller routes added and removed, then the
+ * command environment when it changed. `profileName` names a library id. */
 export function revisionDiff(before: EnvironmentSnapshot | undefined, after: EnvironmentSnapshot, profileName: (id: string) => string = (id) => id): readonly string[] {
-  const text = before ? lineDiff(before.instructions.split('\n'), after.instructions.split('\n')) : after.instructions.split('\n').map((line) => `+ ${line}`);
+  const base = before ? lineDiff(before.instructions.split('\n'), after.instructions.split('\n')) : after.instructions.split('\n').map((line) => `+ ${line}`);
+  const text = [
+    ...(base.some((line) => !line.startsWith('  ')) ? base : []),
+    ...VARIANT_SLOTS.flatMap((slot) => {
+      const was = before ? slotLines(before, slot) : [];
+      const now = slotLines(after, slot);
+      const lines = lineDiff(was, now);
+      return lines.some((line) => !line.startsWith('  ')) ? [`@ ${INSTRUCTION_SLOT_LABEL[slot]}`, ...lines] : [];
+    }),
+  ];
   const listed = (label: string, was: readonly string[], now: readonly string[], name: (id: string) => string) => [
     ...now.filter((id) => !was.includes(id)).map((id) => `+ ${label}: ${name(id)}`),
     ...was.filter((id) => !now.includes(id)).map((id) => `- ${label}: ${name(id)}`),
@@ -220,20 +304,29 @@ export function revisionDiff(before: EnvironmentSnapshot | undefined, after: Env
     ...listed('Signed caller', before ? signedCallerLines(before) : [], signedCallerLines(after), (line) => line),
     ...terminal,
   ];
-  return text.some((line) => !line.startsWith('  ')) ? [...text, ...rest] : rest;
+  return [...text, ...rest];
 }
 
 /** Values that look like a credential; every member reads the Instructions. */
 const SECRET_VALUE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|sk_(?:live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{20,}|figd_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/u;
 
-/** Why `snapshot` can't be saved or proposed over `current`, or null: the Instructions must have text, start with a
- * heading and hold no secret value (named by line), and something must change. */
+/** The first value in `text` that looks like a credential (`SECRET_VALUE`): its 1-based line and its first 12
+ * characters; null when there is none. Personal agent preferences refuse such text. */
+export function credentialLooking(text: string): { line: number; excerpt: string } | null {
+  const leaked = SECRET_VALUE.exec(text);
+  return leaked ? { line: text.slice(0, leaked.index).split('\n').length, excerpt: leaked[0].slice(0, 12) } : null;
+}
+
+/** Why `snapshot` can't be saved or proposed over `current`, or null: Base must have text and start with a heading, no
+ * section may hold a secret value (named by section and line), and something must change. */
 export function snapshotError(snapshot: EnvironmentSnapshot, current: EnvironmentSnapshot | null): string | null {
   const text = snapshot.instructions;
   if (!text.trim()) return 'Write the instructions: agents read them before every turn.';
   if (!text.trimStart().startsWith('# ')) return 'Start with a heading, like “# How to work on this project”.';
-  const leaked = SECRET_VALUE.exec(text);
-  if (leaked) return `Line ${text.slice(0, leaked.index).split('\n').length} looks like a secret value (${leaked[0].slice(0, 12)}…). Every member reads the instructions: name the secret (like DATABASE_URL) and let its rule deliver it.`;
+  for (const slot of INSTRUCTION_SLOTS) {
+    const leaked = credentialLooking(slotText(snapshot, slot));
+    if (leaked) return `${slot === 'base' ? 'Line' : `${INSTRUCTION_SLOT_LABEL[slot]} section, line`} ${leaked.line} looks like a secret value (${leaked.excerpt}…). Every member reads the instructions: name the secret (like DATABASE_URL) and let its rule deliver it.`;
+  }
   if (current && revisionDiff(current, snapshot).length === 0) return 'Nothing changed yet.';
   return null;
 }

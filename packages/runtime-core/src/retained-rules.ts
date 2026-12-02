@@ -91,10 +91,15 @@ function glob(pattern: string, path: string): boolean {
     return false;
   }
 }
+/** The rules section is built on a conversation's first request and shown verbatim after it, like its pinned
+ * instructions: rules move with the agent's own commits, and a changed section would rewrite the cached prompt. It is
+ * wrapped in its tag here (`tag: false`), so a conversation that showed it before keeps the same bytes. */
 export function createRetainedRulesExtension(services: RetainedRuleServices) {
-  return defineExtension({ name: 'gitspace.retained-rules', sections: [{ key: 'project-rules', async render(input, context) {
+  return defineExtension({ name: 'gitspace.retained-rules', sections: [{ key: 'project-rules', tag: false, async render(input, context) {
+    const pinned = input.shown['project-rules'];
+    if (pinned !== undefined) return pinned;
     const definition = await input.read.snapshot(AgentDefinitionContextDoc, input.conversationId, context);
     const rules = (await services.loadRules()).filter(rule => rule.enabled && (!rule.agents.length || rule.agents.some(pattern => glob(pattern.toLowerCase(), (definition?.child?.definition?.name ?? definition?.child?.role ?? 'main').toLowerCase()))));
-    return rules.map(rule => rule.alwaysApply ? rule.content : `Rule ${rule.name}: ${rule.description || 'Project instruction'} (read rule://${rule.name})`).join('\n\n');
+    return `<project-rules>\n${rules.map(rule => rule.alwaysApply ? rule.content : `Rule ${rule.name}: ${rule.description || 'Project instruction'} (read rule://${rule.name})`).join('\n\n')}\n</project-rules>`;
   } }] });
 }

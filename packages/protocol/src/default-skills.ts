@@ -111,7 +111,7 @@ To change an existing guide, edit one section at a time instead of re-sending th
 `;
 }
 
-function gitSpaceSkill(name: string, description: string, body: string): string {
+export function gitSpaceSkill(name: string, description: string, body: string): string {
   return `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\n${body.trim()}\n`;
 }
 

@@ -88,6 +88,8 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Denied release-bot’s use of NPM_PUBLISH_TOKEN in release-2026-11 in Crumb' }],
     ['a bot’s change, naming its sponsor at the time', { actor: 'release-bot', action: 'machine.sleep', subject: null, via: 'Claude Code', sponsor: 'theo', detail: {} },
       { actor: 'release-bot (sponsored by Theo Park) via Claude Code', text: 'machine.sleep' }],
+    ['agent preferences saved, with the revision and length and never the text', { actor: 'maya', action: 'settings.agent.set', subject: null, detail: { revision: '3', bytes: '120' } },
+      { actor: 'Maya Chen', text: 'Saved agent preferences, revision 3 (120 bytes)' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);

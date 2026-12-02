@@ -43,6 +43,7 @@
     "./resource-uri": "./src/resource-uri.ts",
     "./json-representation": "./src/json-representation.ts",
     "./default-skills": "./src/default-skills.ts",
+    "./assistant-skills": "./src/assistant-skills.ts",
     "./snapshot-page": "./src/snapshot-page.ts",
     "./service-access": "./src/service-access.ts",
     "./transcript": "./src/transcript.ts",

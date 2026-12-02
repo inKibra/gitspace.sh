@@ -9,7 +9,7 @@ import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositor
 import { EMPTY_ENVIRONMENT_SNAPSHOT } from '@gitspace/protocol/environment-revisions';
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { WorkspaceDoc } from '@gitspace/runtime-core';
-import { createRuntimeServices } from '../src/runtime-services.js';
+import { createRuntimeServices, revisionAddendum } from '../src/runtime-services.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
@@ -70,13 +70,14 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
   await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
   const root = await runtime.harness.root(BACKGROUND_CONTEXT);
   const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
-  const instructions = (conversationId: string) => services.tools.instructions(conversationId, BACKGROUND_CONTEXT);
+  /** A conversation's pinned instructions as a new one builds them: the project's, then the repository's. */
+  const instructions = async (conversationId: string) => [await services.tools.instructions(conversationId, BACKGROUND_CONTEXT), await services.tools.repositoryInstructions?.(conversationId, BACKGROUND_CONTEXT)].filter(Boolean).join('\n\n');
   const turn = async (requestId: string) => {
     await root.submit({ type: 'input', requestId, content: 'Bake the menu.' }, BACKGROUND_CONTEXT);
     await root.waitForIdle(withAbortSignal(AbortSignal.timeout(10000), BACKGROUND_CONTEXT));
     if (reports.length) throw new AggregateError(reports, 'Runtime fixture reported errors');
   };
-  return { runtime, root, child, instructions, calls, requests, before, turn };
+  return { runtime, root, child, instructions, calls, requests, before, turn, reports };
 }
 
 test('the project agent, a workspace agent and their subagents read the current revision\'s Instructions first, then the repository\'s', async () => {
@@ -104,38 +105,98 @@ test('a project with no saved revision gives its agents only the repository\'s i
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-none:${crypto.randomUUID()}`), async (instance, ctx) => {
     const { runtime, root, child, instructions } = await fixture(instance, ctx, { projectId, workspaceId });
     try {
-      // A subagent's section opens with the repository's text, unlabelled.
-      expect((await instructions(child)).startsWith(`${REPOSITORY_TEXT}\n\n`)).toBe(true);
+      // A subagent's pinned instructions are the repository's text alone, unlabelled.
+      expect(await instructions(child)).toBe(REPOSITORY_TEXT);
       const carried = await instructions(String(root.id));
-      expect(carried).toContain(`\n\n${REPOSITORY_TEXT}\n\n`);
+      expect(carried.endsWith(`\n\n${REPOSITORY_TEXT}`)).toBe(true);
       expect(carried).not.toContain('Environment revision');
       expect(carried).not.toContain('Repository instructions');
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
 
-test('a revision saved during a turn reaches the next turn; the running turn keeps the one it started on', async () => {
+test('a revision saved mid-conversation arrives once as its diff on the next request; the system instructions stay as they were, and a new conversation gets the new text', async () => {
   const { projectId, workspaceId, save } = await project();
   await save(FIRST);
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-turn:${crypto.randomUUID()}`), async (instance, ctx) => {
-    const { runtime, calls, requests, before, turn } = await fixture(instance, ctx, { projectId, workspaceId });
+    const { runtime, child, instructions, calls, requests, before, turn } = await fixture(instance, ctx, { projectId, workspaceId });
+    /** The system instructions a request carried: the system prompt and every system message. */
+    const system = (request: string) => { const sent: { system?: string; messages: Array<{ role: string }> } = JSON.parse(request); return JSON.stringify([sent.system, sent.messages.filter(message => message.role === 'system')]); };
+    const NOTICE = 'Instructions changed: Environment revision 2 was saved after this conversation\'s instructions were set from revision 1.';
+    const told = (request: string) => request.split(NOTICE).length - 1;
     try {
       // The Lead saves revision 2 while the turn's first request is answered; the turn then asks the model again.
       calls.push({ type: 'toolCall', id: 'read-hello', name: 'read', arguments: { path: 'hello.txt' } });
       before.set(0, () => save(SECOND));
       await turn('first-turn');
       expect(requests).toHaveLength(2);
-      for (const request of requests) {
-        expect(request).toContain('Environment revision 1');
-        expect(request).not.toContain('Environment revision 2');
-      }
+      expect(system(requests[0]!)).toContain('Environment revision 1');
+      expect(told(requests[0]!)).toBe(0);
+      expect(system(requests[1]!)).toBe(system(requests[0]!));
+      expect(told(requests[1]!)).toBe(1);
+      expect(requests[1]).toContain('  # How to work on Crumb & Co\\n+ Bake the menu with `bun run bake`.\\n- Bake the menu with `bun run build`.');
       await turn('second-turn');
       expect(requests).toHaveLength(3);
-      expect(requests[2]).toContain('Environment revision 2');
-      expect(requests[2]).toContain('`bun run bake`');
+      expect(system(requests[2]!)).toBe(system(requests[0]!));
+      expect(system(requests[2]!)).not.toContain('Environment revision 2');
+      // Carried where it was added, not added again.
+      expect(told(requests[2]!)).toBe(1);
+      expect(await instructions(child)).toContain(`Project instructions (Environment revision 2):\n${SECOND}`);
     } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 }, 30_000);
+
+test('an unreadable repository leaves the project instructions and revision in place with a notice; once readable its section is added once and the project section keeps its bytes', async () => {
+  const { projectId, workspaceId, save } = await project();
+  await save(FIRST);
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`env-unread:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const repository = { readable: false };
+    const load = async () => { if (!repository.readable) throw new Error('Repository not found: crumb-menu'); return REPOSITORY_TEXT; };
+    const { runtime, requests, turn, reports } = await fixture(instance, ctx, { projectId, workspaceId }, load);
+    /** The system sections a request showed, after replaying its system messages. */
+    const sections = (request: string) => {
+      const sent: { messages: Array<{ role: string; sections?: Record<string, string | null> }> } = JSON.parse(request);
+      const shown: Record<string, string | null> = {};
+      for (const message of sent.messages) if (message.role === 'system' && message.sections) Object.assign(shown, message.sections);
+      return shown;
+    };
+    const NOTICE = 'could not be read: Repository not found: crumb-menu; they will be added when readable.';
+    /** A turn whose repository read fails: the failed section is reported, and nothing else is. */
+    const unreadTurn = async (requestId: string) => {
+      await expect(turn(requestId)).rejects.toThrow('Runtime fixture reported errors');
+      expect(reports.every(report => String(report).includes('Repository not found: crumb-menu'))).toBe(true);
+      reports.length = 0;
+    };
+    try {
+      await unreadTurn('unread-1');
+      const first = sections(requests[0]!);
+      expect(first['project-instructions']).toContain('You work for the user.');
+      expect(first['project-instructions']).toContain(`Project instructions (Environment revision 1):\n${FIRST}`);
+      expect(first['repository-instructions']).toBeUndefined();
+      expect(requests[0]!.split(NOTICE)).toHaveLength(2);
+      await unreadTurn('unread-2');
+      // Told once per reason.
+      expect(requests[1]!.split(NOTICE)).toHaveLength(2);
+
+      repository.readable = true;
+      await turn('readable-1');
+      const readable = sections(requests[2]!);
+      expect(readable['repository-instructions']).toContain(REPOSITORY_TEXT);
+      expect(readable['project-instructions']).toBe(first['project-instructions']);
+      await turn('readable-2');
+      expect(sections(requests[3]!)).toEqual(readable);
+      expect(requests[3]!.split('"repository-instructions"')).toHaveLength(2);
+    } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+}, 30_000);
+
+test('a revision diff past 8 KiB points to the Environment page instead', () => {
+  const diff = Array.from({ length: 200 }, (_, index) => `+ Step ${index}: ${'knead '.repeat(10)}`);
+  const text = revisionAddendum(3, 4, diff);
+  expect(text).toContain('read revision 4 on the project\'s Environment page');
+  expect(text).not.toContain('Step 0');
+  expect(revisionAddendum(3, 4, diff.slice(0, 10))).toContain('+ Step 9:');
+});
 
 test('a workspace of subfolder repositories reads Instructions from the revision, not a repository, and is told its folders', async () => {
   const repositories: ProjectRepository[] = [

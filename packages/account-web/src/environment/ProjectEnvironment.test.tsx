@@ -128,7 +128,7 @@ it('refuses a secret value in the Instructions, then saves against the current r
   expect(document.body.textContent).toContain('Say what changed, in a line');
   await type('What changed', 'Name the database secret');
   await click('Save');
-  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Name the database secret', snapshot: { ...TWO, instructions: `${TWO.instructions}\n- Use DATABASE_URL`, browser: { origins: ['app.crumb.test', '*.crumb.dev'] } } });
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Name the database secret', snapshot: { ...TWO, instructions: `${TWO.instructions}\n- Use DATABASE_URL`, browser: { origins: ['app.crumb.test', '*.crumb.dev'] }, variants: {} } });
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Revision 3 is current');
 });
 
@@ -146,7 +146,7 @@ it('shows the revision\'s Signed callers, refuses a route services.json ingress 
   expect(diffLines('added')).toEqual(['+ Signed caller: api admin GET /status']);
   await type('What changed', 'Status for monitors');
   await click('Save');
-  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Status for monitors', snapshot: { ...routes, signedCallers: [...routes.signedCallers, { service: 'api', port: 'admin', routes: [{ method: 'GET', path: '/status' }] }] } });
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Status for monitors', snapshot: { ...routes, signedCallers: [...routes.signedCallers, { service: 'api', port: 'admin', routes: [{ method: 'GET', path: '/status' }] }], variants: {} } });
 });
 
 it('sends a member’s change as a proposal', async () => {
@@ -157,9 +157,68 @@ it('sends a member’s change as a proposal', async () => {
   await click('Next');
   await type('What changed', 'Local binaries on PATH');
   await click('Propose');
-  expect(rpc.propose).toHaveBeenCalledWith({ projectId: 'crumb', summary: 'Local binaries on PATH', snapshot: { ...TWO, terminal: { path: ['node_modules/.bin'] } } });
+  expect(rpc.propose).toHaveBeenCalledWith({ projectId: 'crumb', summary: 'Local binaries on PATH', snapshot: { ...TWO, terminal: { path: ['node_modules/.bin'] }, variants: {} } });
   expect(rpc.save).not.toHaveBeenCalled();
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Proposed as revision 3');
+});
+
+it('edits the variants in their own group, previews them by section, and saves them', async () => {
+  const withVariants = { ...TWO, variants: { workspace: 'Small commits.' } };
+  await render('save', viewOf([revision(2, 'saved', withVariants), revision(1, 'saved', ONE)]));
+  expect([...document.querySelectorAll('[data-current-revision] [data-variant]')].map((entry) => entry.getAttribute('data-variant'))).toEqual(['workspace']);
+  expect(document.querySelector('[data-current-revision] [data-variant="workspace"]')?.textContent).toBe('Workspace agents onlySmall commits.');
+  rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', withVariants), revision(2, 'saved', withVariants)])));
+  await click('Edit');
+  expect([...document.querySelectorAll('[data-variant-group]')].map((group) => [group.getAttribute('data-variant-group'), [...group.querySelectorAll('label > span')].map((label) => label.textContent)])).toEqual([
+    ['Agent kind', ['Project agent only', 'Workspace agents only']],
+    ['Phase', ['Phase: Plan', 'Phase: Code', 'Phase: Review', 'Phase: Ship']],
+  ]);
+  expect(document.querySelector('[data-variants]')?.hasAttribute('open')).toBe(true);
+  await type('Project agent only', 'Triage the board first.');
+  await type('Workspace agents only', '');
+  await type('Phase: Ship', 'Tag the release.');
+  await click('Next');
+  expect([...document.querySelectorAll('[role="dialog"] [data-variant]')].map((entry) => entry.textContent)).toEqual(['Project agent onlyTriage the board first.', 'Phase: ShipTag the release.']);
+  await type('What changed', 'Variants');
+  await click('Save');
+  expect(rpc.save).toHaveBeenCalledWith({ projectId: 'crumb', expected: 2, summary: 'Variants', snapshot: { ...TWO, variants: { project: 'Triage the board first.', phases: { ship: 'Tag the release.' } } } });
+});
+
+it('names the section of a secret value in a variant', async () => {
+  await render('save');
+  await click('Edit');
+  expect(document.querySelector('[data-variants]')?.hasAttribute('open')).toBe(false);
+  // Built at runtime so secret scanners don't read the fixture as a real key.
+  await type('Phase: Review', `Check it.\nKey ${['sk', 'live', 'abcdefghij1234'].join('_')}`);
+  await click('Next');
+  expect(alert()).toContain('Phase: Review section, line 2 looks like a secret value');
+});
+
+it('labels each section in a revision’s diff', async () => {
+  const variants = { ...TWO, variants: { project: 'Triage daily.', phases: { code: 'Small commits.' } } };
+  await render('save', viewOf([revision(3, 'saved', { ...TWO, variants: { project: 'Triage hourly.', phases: { code: 'Small commits.' } } }), revision(2, 'saved', variants), revision(1, 'saved', ONE)]));
+  await click('View diff');
+  expect([...document.querySelectorAll('[aria-label="Revision 3 diff"] [data-line]')].map((line) => [line.getAttribute('data-line'), line.textContent])).toEqual([
+    ['section', 'Project agent only'], ['added', '+ Triage hourly.'], ['removed', '- Triage daily.'],
+  ]);
+});
+
+it('sends a member’s variants with the proposal', async () => {
+  await render('propose');
+  rpc.propose.mockResolvedValue(ok(viewOf([revision(3, 'proposed', TWO, { baseN: 2 }), ...history.revisions])));
+  await click('Propose a change');
+  await type('Phase: Plan', 'Write the plan first.');
+  await click('Next');
+  await type('What changed', 'Plan phase');
+  await click('Propose');
+  expect(rpc.propose).toHaveBeenCalledWith({ projectId: 'crumb', summary: 'Plan phase', snapshot: { ...TWO, variants: { phases: { plan: 'Write the plan first.' } } } });
+});
+
+it('says a saved change reaches new conversations in full and running ones as a change notice', async () => {
+  await render('save');
+  expect(document.body.textContent).toContain('A saved change reaches new conversations in full, and running conversations as a change notice with the revision’s diff.');
+  expect(document.body.textContent).toContain('Base applies everywhere. A section applies to that kind of agent, or while the workspace is in that phase.');
+  expect(document.body.textContent).not.toContain('next turn');
 });
 
 it('rolls back by saving the old revision again', async () => {

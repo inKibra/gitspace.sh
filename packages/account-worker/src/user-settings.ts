@@ -1,5 +1,7 @@
 import { parseDocument, stringify } from 'yaml';
 import {
+  agentPreferencesError,
+  type AgentPreferences,
   extractInferenceSettings,
   inferenceCredentialPaths,
   inferenceSettingsSchema,
@@ -31,6 +33,8 @@ export class SettingsRevisionConflict extends Error {
 }
 export interface SettingsSnapshot { user: UserSettings; runtime: RuntimeConfigDocument; git: Omit<GitIdentityDocument, 'privateKey'> | null; inferenceRevision: number }
 export type SettingsWriteResult<T> = { status: 'ok'; value: T } | { status: 'conflict'; resource: 'user-settings' | 'runtime-config'; expected: number; actual: number };
+/** A save of agent preferences: written, a revision conflict, or refused for its text (`agentPreferencesError`). */
+export type AgentPreferencesWriteResult = { status: 'ok'; value: AgentPreferences } | { status: 'conflict'; resource: 'agent-preferences'; expected: number; actual: number } | { status: 'refused'; reason: string };
 /** Rows written before account machine settings existed read as their defaults. */
 function defaultSettings(machineId: string): UserSettings {
   return { version: 1, revision: 0, onboardingComplete: false, profile: { displayName: '', handle: null }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: new Date(0).toISOString(), updatedBy: machineId };
@@ -66,6 +70,7 @@ function parseOmp(content: string): { config: Record<string, unknown>; settings:
 interface StoredSettingsRow { [key: string]: SqlStorageValue; revision: number; settings_json: string; updated_at: string; updated_by: string }
 interface StoredOmpRow { [key: string]: SqlStorageValue; generation: number; content: string; checksum: string; updated_at: string; updated_by: string }
 interface StoredGitIdentityRow { [key: string]: SqlStorageValue; generation: number; private_key: string; public_key: string; fingerprint: string; updated_at: string; updated_by: string }
+interface StoredAgentPreferencesRow { [key: string]: SqlStorageValue; text: string; revision: number; updated_at: string; updated_by: string }
 interface InferenceMigrationRow extends Record<string, SqlStorageValue> {
   state: 'blocked' | 'prepared' | 'complete';
   prepared_generation: number | null;
@@ -104,6 +109,10 @@ export class UserSettingsDO extends BudgetedDurableObject {
         );
         CREATE TABLE IF NOT EXISTS inference_settings_revision (
           id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_preferences (
+          id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, revision INTEGER NOT NULL,
+          updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
         );
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
@@ -288,6 +297,27 @@ export class UserSettingsDO extends BudgetedDurableObject {
     this.changes.wake();
     this.ctx.waitUntil(this.broadcast({ type: 'settings.changed', userRevision: this.get(machineId).revision, runtimeGeneration: this.getRuntime().generation }));
     return { status: 'ok', value };
+  }
+  /** The principal's personal agent preferences; revision 0 with empty text before the first save. */
+  getAgentPreferences(): AgentPreferences {
+    const row = this.ctx.storage.sql.exec<StoredAgentPreferencesRow>('SELECT text, revision, updated_at, updated_by FROM agent_preferences WHERE id = 1').toArray()[0];
+    return row ? { text: row.text, revision: row.revision, updatedAt: row.updated_at, updatedBy: row.updated_by } : { text: '', revision: 0, updatedAt: null, updatedBy: null };
+  }
+  /** Saves `text` as revision `expectedRevision + 1` when `expectedRevision` is the current one. */
+  setAgentPreferences(deviceId: string, input: { expectedRevision: number; text: string }): AgentPreferencesWriteResult {
+    const reason = agentPreferencesError(input.text);
+    if (reason !== null) return { status: 'refused', reason };
+    const result = this.ctx.storage.transactionSync((): AgentPreferencesWriteResult => {
+      const current = this.getAgentPreferences();
+      if (input.expectedRevision !== current.revision) return { status: 'conflict', resource: 'agent-preferences', expected: input.expectedRevision, actual: current.revision };
+      const value = { text: input.text, revision: current.revision + 1, updatedAt: new Date().toISOString(), updatedBy: deviceId };
+      this.ctx.storage.sql.exec(`INSERT INTO agent_preferences(id, text, revision, updated_at, updated_by) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET text = excluded.text, revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, value.text, value.revision, value.updatedAt, value.updatedBy);
+      this.changes.mark('settings');
+      return { status: 'ok', value };
+    });
+    if (result.status === 'ok') this.changes.wake();
+    return result;
   }
   snapshot(): SettingsSnapshot {
     const identity = this.getGitIdentity();

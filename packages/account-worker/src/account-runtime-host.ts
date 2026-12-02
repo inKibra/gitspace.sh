@@ -132,7 +132,7 @@ export async function createAccountWorkspaceRuntime(
     console.warn(JSON.stringify({ event: change.state === 'degraded' ? 'instructions_degraded' : 'instructions_recovered', workspaceId: identity.workspaceId, ...change }));
     if (!change.notify || !runtime) return;
     const text = change.state === 'degraded'
-      ? `This workspace's instructions could not be refreshed from its repository (${change.failure}). The agent uses the copy loaded at ${new Date(change.loadedAt).toISOString().slice(11, 16)} UTC until they can be read again.`
+      ? `This workspace's instructions could not be refreshed from its repository (${change.failure}). New conversations' instructions and skill:// reads use the copy loaded at ${new Date(change.loadedAt).toISOString().slice(11, 16)} UTC until they can be read again.`
       : 'This workspace\'s instructions are current again.';
     waitUntil('instructions notice', runtime.notice(text, undefined, 'Repository').catch((error: unknown) => console.error('Instructions notice was not added', { workspaceId: identity.workspaceId, error })));
   } });

@@ -25,6 +25,7 @@ interface Env {
   STORAGE_MIGRATION: DurableObjectNamespace<import('./src/index').StorageMigrationDO>;
   GHOSTS: DurableObjectNamespace<import('./src/index').GhostDO>;
   AUDIT_LOG: DurableObjectNamespace<import('./src/index').AccountAuditDO>;
+  ASSISTANT_THREADS: DurableObjectNamespace<import('./src/index').AssistantThreadDO>;
   DATA: R2Bucket;
   BLOBS: R2Bucket;
   ARTIFACTS: Artifacts;

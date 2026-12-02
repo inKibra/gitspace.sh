@@ -101,6 +101,8 @@ const DIRECT_ACTIONS = {
   /** A person linked a Slack user to themselves, or unlinked one: `slackUserId`, its `name` and the Slack `team`. */
   'slack.link': 'resource',
   'slack.unlink': 'resource',
+  /** Personal agent preferences saved: `revision` and `bytes` (UTF-8 length), never the text. */
+  'settings.agent.set': 'setting',
 } as const satisfies Readonly<Record<string, AuditGroup>>;
 export type DirectAuditAction = keyof typeof DIRECT_ACTIONS;
 
@@ -165,6 +167,8 @@ export const PROCEDURE_AUDIT = {
   'settings.runtime.get': null,
   'settings.runtime.set': resource,
   'settings.state': null,
+  'settings.agent.get': null,
+  'settings.agent.set': handler('setting'),
   'inference.list': null,
   'inference.create': resource,
   'inference.update': resource,
@@ -674,6 +678,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'secret.sponsor.deny': said = `Denied ${possessive(subject)} use of ${text(detail, 'name')} in ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'slack.link': said = `Linked Slack user @${text(detail, 'name')} in ${text(detail, 'team')} to themselves`; break;
     case 'slack.unlink': said = `Unlinked Slack user @${text(detail, 'name')} in ${text(detail, 'team')}`; break;
+    case 'settings.agent.set': said = `Saved agent preferences, revision ${text(detail, 'revision')} (${text(detail, 'bytes')} bytes)`; break;
     case 'handle.claim': said = text(detail, 'via') === 'created' ? `Created ${text(detail, 'workspace') || 'a workspace'} and holds its handle` : `Claimed the handle of ${text(detail, 'workspace') || 'a workspace'}`; break;
     case 'workspace.handle.claim': said = 'Claimed the handle of a workspace'; break;
     case 'handle.release': said = `Let go of ${possessive(subject)} handle of ${text(detail, 'workspace') || 'a workspace'}: removed from ${text(detail, 'removedFrom') === 'account' ? 'the team' : 'its project'}`; break;

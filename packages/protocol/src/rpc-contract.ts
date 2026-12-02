@@ -145,7 +145,7 @@ export const rpcErrors = defineErrors('gitspace', {
     httpStatus: 409,
   },
   settingsConflict: {
-    data: wire.object({ resource: wire.enum(['user-settings', 'runtime-config', 'inference-profile', 'inference-assignment']), expected: wire.number, actual: wire.number }),
+    data: wire.object({ resource: wire.enum(['user-settings', 'runtime-config', 'inference-profile', 'inference-assignment', 'agent-preferences']), expected: wire.number, actual: wire.number }),
     httpStatus: 409,
   },
   spaceGenerationConflict: {
@@ -1018,6 +1018,21 @@ export const reserveUserHandleContract = gitspaceRpc
   .procedure()
   .input(wire.object({ expectedRevision: wire.number, handle: wire.string }))
   .output(UserSettingsViewCodec)
+  .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** A principal's personal agent preferences: `revision` 0 and empty `text` before the first save. */
+export const AgentPreferencesCodec = wire.object({ text: wire.string, revision: wire.number, updatedAt: wire.nullable(wire.string), updatedBy: wire.nullable(wire.string) });
+export const getAgentPreferencesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(AgentPreferencesCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const setAgentPreferencesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ expectedRevision: wire.number, text: wire.string }))
+  .output(AgentPreferencesCodec)
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -3813,6 +3828,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     reserveHandle: reserveUserHandleContract,
     runtime: { get: getRuntimeSettingsContract, set: setRuntimeSettingContract },
     state: settingsStateContract,
+    agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
   },
   inference: { list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract },
   speech: { clip: speechClipContract },

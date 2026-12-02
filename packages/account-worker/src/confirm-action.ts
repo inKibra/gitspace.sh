@@ -6,6 +6,7 @@ import { accountObject } from './account-objects.js';
 import { answerConfirmedCall } from './account-cloud-rpc.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, withDeviceAuthority } from './device-authority.js';
 import { acrossRelease } from './release-worker.js';
+import { slackDeviceUser } from './slack-app.js';
 
 /**
  * The confirmation page's API (`CONFIRM_API_PATH`, TEAMS-DESIGN §8): a signed-in GitSpace browser of the person a
@@ -65,6 +66,10 @@ export async function serveConfirmation(request: Request, env: Env): Promise<Res
       const response = await answerConfirmedCall(env, env.ACCOUNT_ID, taken.value);
       const text = await response.text();
       result = await vault.settleConfirmation(page.id, { ...outcomeOf(response.status, text), answer: { status: response.status, body: text, contentType: response.headers.get('content-type') ?? 'application/json' } });
+      // A Slack user cannot send the call again to read its answer: the outcome is sent to them.
+      if (slackDeviceUser(taken.value.deviceId) !== null) {
+        await vault.slackConfirmationSettled(page.id).catch((error: unknown) => console.error(JSON.stringify({ event: 'slack_confirmation_notice_failed', id: page.id, message: error instanceof Error ? error.message : String(error) })));
+      }
     }
   }
   if (result.status === 'error') {

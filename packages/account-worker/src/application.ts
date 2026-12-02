@@ -112,7 +112,7 @@ import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp
 import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
-import { SLACK_TABLES, SlackApp, slackRoute, type SlackPost } from './slack-app.js';
+import { SLACK_TABLES, SlackApp, escaped, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
   InspectorStateError,
@@ -2364,6 +2364,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.confirmations.cancel(id, principalId, Date.now());
   }
 
+  /** Tells the Slack user a confirmation the assistant asked for them (`slackDeviceId`) how its confirmed run ended, in
+   * their direct messages with the bot; nothing for a confirmation another client asked for, or one still running. */
+  async slackConfirmationSettled(id: string): Promise<void> {
+    const settled = this.confirmations.settled(id, Date.now());
+    const user = settled === null ? null : slackDeviceUser(settled.viaDevice);
+    if (settled === null || user === null) return;
+    const { view } = settled;
+    if (view.state !== 'done' && view.state !== 'failed') return;
+    await this.slack.notify(user.slackUserId, view.state === 'done' ? `Done: ${escaped(view.change)}.` : `${escaped(view.change)} failed: ${escaped(view.outcome ?? 'The change failed')}`);
+  }
+
   passkeySignInOptions(input: unknown) {
     return this.passkeys.signInOptions(passkeySignInOptionsRequestSchema.parse(input));
   }
@@ -3270,7 +3281,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   verifySlackEvent(body: Uint8Array<ArrayBuffer>, timestamp: string, signature: string) { return this.slack.verifyEvent(body, timestamp, signature); }
   /** Who a Slack user who mentioned the bot is in GitSpace, or the one-time link to offer them. */
   slackAsker(teamId: string, slackUserId: string) { return this.slack.asker(teamId, slackUserId); }
+  /** The active person who linked Slack user `slackUserId` to themselves, with their account role; null for an email match. */
+  slackLinkedPerson(teamId: string, slackUserId: string) { return this.slack.linkedPerson(teamId, slackUserId); }
   slackReply(input: { channel: string; user: string; threadTs: string | null; text: string }) { return this.slack.reply(input); }
+  /** The projects whose updates a Slack channel receives (the assistant's channel default). */
+  slackChannelProjects(channelId: string) { return this.slack.channelProjects(channelId); }
   slackLinkOffer(token: string) { return this.slack.linkOffer(token); }
   confirmSlackLink(principalId: string, token: string) { return this.slack.confirmLink(principalId, token); }
   slackLinks(principalId: string) { return this.slack.links(principalId); }

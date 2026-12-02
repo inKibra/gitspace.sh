@@ -77,13 +77,25 @@ const UserInfoSchema = z.object({ user: z.object({
 }) });
 const AccountRoleSchema = z.enum(['owner', 'admin', 'member']);
 
-/** Who a Slack user who mentioned the bot is: a person of the team (`viewer`), or someone GitSpace does not know, sent
- * `linkUrl` (one use, SLACK_LINK_TTL_MS) with the verified email Slack reported for them, if any. `foreign`: a delivery
- * from a Slack workspace the app is not installed in. */
+/** Who a Slack user who mentioned the bot is: a person of the team (`viewer`), mapped `by` a link that person confirmed
+ * in GitSpace or by the email Slack confirmed, or someone GitSpace does not know, sent `linkUrl` (one use,
+ * SLACK_LINK_TTL_MS) with the verified email Slack reported for them, if any. `foreign`: a delivery from a Slack
+ * workspace the app is not installed in. */
 export type SlackAsker =
-  | { status: 'mapped'; viewer: ProjectViewer }
+  | { status: 'mapped'; viewer: ProjectViewer; by: 'link' | 'email' }
   | { status: 'unmapped'; email: string | null; linkUrl: string }
   | { status: 'foreign' };
+
+/** The device id the assistant's calls for Slack user `slackUserId` of team `teamId` run under: no grant holds it. */
+export function slackDeviceId(teamId: string, slackUserId: string): string {
+  return `slack:${teamId}:${slackUserId}`;
+}
+
+/** The Slack team and user a `slackDeviceId` names; null for any other device id. */
+export function slackDeviceUser(deviceId: string): { teamId: string; slackUserId: string } | null {
+  const match = /^slack:([A-Z0-9]+):([A-Z0-9]+)$/u.exec(deviceId);
+  return match?.[1] === undefined || match[2] === undefined ? null : { teamId: match[1], slackUserId: match[2] };
+}
 
 /** One post: what happened, in a project. Each kind names only GitSpace's records, never message text. */
 export type SlackPost =
@@ -263,6 +275,12 @@ export class SlackApp {
     return this.state();
   }
 
+  /** The projects whose updates `channelId` receives; none when it is not one of the app's channels. */
+  channelProjects(channelId: string): string[] {
+    const row = this.vault.sql.exec<{ projects_json: string }>('SELECT projects_json FROM slack_channels WHERE channel_id = ?', channelId).toArray()[0];
+    return row === undefined ? [] : ProjectsSchema.parse(JSON.parse(row.projects_json));
+  }
+
   /** Posts `post` to every channel subscribed to its project and kind; returns how many took it. A channel Slack
    * refuses is logged and skipped. */
   async post(post: SlackPost): Promise<number> {
@@ -298,17 +316,17 @@ export class SlackApp {
     return Math.abs(Date.now() - Number(timestamp) * 1000) > SLACK_EVENT_WINDOW_MS ? 'stale' : 'ok';
   }
 
-  /** Who the Slack user `slackUserId` of `teamId` is: the active person who linked them, else the active person whose
-   * email is the one Slack confirmed for them, else no one, with a new one-time link to offer them. */
+  /** Who the Slack user `slackUserId` of `teamId` is: the active person who linked them (`by: 'link'`), else the active
+   * person whose email is the one Slack confirmed for them (`by: 'email'`), else no one, with a new one-time link to
+   * offer them. */
   async asker(teamId: string, slackUserId: string): Promise<SlackAsker> {
     const row = this.row();
     if (!row?.team_id || row.team_id !== teamId) return { status: 'foreign' };
-    const linked = this.vault.sql.exec<{ principal_id: string }>('SELECT principal_id FROM slack_links WHERE slack_user_id = ? AND team_id = ?', slackUserId, teamId).toArray()[0];
-    const byLink = linked === undefined ? null : this.activePerson('principal_id = ?', linked.principal_id);
-    if (byLink) return { status: 'mapped', viewer: byLink };
+    const byLink = this.linkedPerson(teamId, slackUserId);
+    if (byLink) return { status: 'mapped', viewer: byLink, by: 'link' };
     const user = await this.slackUser(row, slackUserId);
     const byEmail = user.email === null ? null : this.activePerson('lower(email) = ?', user.email);
-    if (byEmail) return { status: 'mapped', viewer: byEmail };
+    if (byEmail) return { status: 'mapped', viewer: byEmail, by: 'email' };
     const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const now = Date.now();
     this.vault.sql.exec('DELETE FROM slack_link_offers WHERE expires_at <= ?', now);
@@ -317,6 +335,21 @@ export class SlackApp {
     linkUrl.searchParams.set('page', 'profile');
     linkUrl.searchParams.set(SLACK_LINK_PARAM, token);
     return { status: 'unmapped', email: user.email, linkUrl: linkUrl.href };
+  }
+
+  /** The active person who linked the Slack user `slackUserId` of the installed team `teamId` to themselves, by a link
+   * they confirmed in GitSpace; null for an email match, an unlinked user or another team. Reads Slack nothing. */
+  linkedPerson(teamId: string, slackUserId: string): ProjectViewer | null {
+    if (this.row()?.team_id !== teamId) return null;
+    const linked = this.vault.sql.exec<{ principal_id: string }>('SELECT principal_id FROM slack_links WHERE slack_user_id = ? AND team_id = ?', slackUserId, teamId).toArray()[0];
+    return linked === undefined ? null : this.activePerson('principal_id = ?', linked.principal_id);
+  }
+
+  /** Sends `user` `text` in their direct messages with the bot. */
+  async notify(user: string, text: string): Promise<void> {
+    const token = await this.botToken();
+    if (token === null) throw new Error('Install the Slack app first');
+    await slackCall('chat.postMessage', `Bearer ${token}`, { channel: user, text }, AnswerSchema);
   }
 
   /** Answers `user` in `channel`, under `threadTs` when given, with a message only they see. */

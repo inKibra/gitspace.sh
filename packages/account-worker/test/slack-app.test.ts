@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
+import { assistantThread } from '../src/assistant-thread.js';
 import { SLACK_TABLES } from '../src/slack-app.js';
 import { network } from './network.js';
 
@@ -249,9 +250,11 @@ async function deliver(payload: unknown, options: { at?: number; secret?: string
     'content-type': 'application/json', 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature, ...(options.retry ? { 'x-slack-retry-num': '1' } : {}),
   } });
 }
-/** `user` mentions @GitSpace in #kitchen-dev. */
-const mention = (user: string, text: string, options: { at?: number; secret?: string; retry?: boolean } = {}) =>
-  deliver({ type: 'event_callback', team_id: 'T0CRUMB', event: { type: 'app_mention', user, channel: 'C0KITCHEN', text: `<@U0GITSPACE> ${text}`, ts: '1764590000.000100' } }, options);
+/** `user` mentions @GitSpace in #kitchen-dev, in message `ts`, under `threadTs` when given. */
+const mention = (user: string, text: string, options: { at?: number; secret?: string; retry?: boolean; ts?: string; threadTs?: string } = {}) =>
+  deliver({ type: 'event_callback', team_id: 'T0CRUMB', event: {
+    type: 'app_mention', user, channel: 'C0KITCHEN', text: `<@U0GITSPACE> ${text}`, ts: options.ts ?? '1764590000.000100', ...(options.threadTs === undefined ? {} : { thread_ts: options.threadTs }),
+  } }, options);
 
 const DecisionSchema = z.object({ questions: z.record(z.string(), z.object({ criteria: z.record(z.string(), z.unknown()) })) });
 /** The decision a model request carries, wherever its text sits in the request. */
@@ -472,5 +475,126 @@ describe('@GitSpace answers (K2)', () => {
       const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'slack_%' ORDER BY name").toArray().map((row) => row.name);
       expect(tables).toEqual(['slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_states', 'slack_users']);
     });
+  });
+});
+
+/** Maya, a Member of Crumb and Ledger, matched by her confirmed email as U0MAYA, and the worktrees each project
+ * publishes (in this order), by name. */
+async function mayaIn(names: { crumb: readonly string[]; ledger: readonly string[] }): Promise<{ maya: string; ids: { crumb: string; ledger: string }; crumb: Map<string, string>; ledger: Map<string, string>; seen: SlackSeen }> {
+  const ids = await projects();
+  const maya = `p-maya-${crypto.randomUUID()}`;
+  const email = `maya-${crypto.randomUUID()}@crumb.example`;
+  await runInDurableObject(vault(), (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, email) VALUES (?, 'person', 'Maya', ?, 'member', 'active', ?)", maya, Date.now(), email);
+  });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  const published = new Map<string, Map<string, string>>();
+  for (const projectId of [ids.crumb, ids.ledger]) {
+    await index.putProjectMember({ projectId, principalId: maya, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    const publication = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).directoryPublication();
+    if (!publication) throw new Error('The project published no directory entry');
+    const at = new Date().toISOString();
+    const workspaces = (projectId === ids.crumb ? names.crumb : names.ledger).map((name) => cloudWorkspaceDefinitionSchema.parse({
+      id: `w-${name}-${crypto.randomUUID()}`, projectId, kind: 'worktree', name, branch: name, phase: 'code', sourceKind: 'base', sourceRef: 'main', lifecycle: 'active',
+      goalId: null, revision: 1, archivedAt: null, createdAt: at, updatedAt: at,
+    }));
+    await index.publishDirectory({ ...publication, cursor: publication.cursor + 1, workspaces });
+    published.set(projectId, new Map(workspaces.map((workspace) => [workspace.name, workspace.id])));
+  }
+  const seen = slackApi(200, { U0MAYA: { name: 'maya', email, confirmed: true } });
+  await install();
+  return { maya, ids, crumb: published.get(ids.crumb) ?? new Map(), ledger: published.get(ids.ledger) ?? new Map(), seen };
+}
+
+/** The workspaces one model request offered, in order. */
+function offeredWorkspaces(body: string): unknown[] {
+  return Object.values(decisionIn(JSON.parse(body))?.questions.workspace?.criteria ?? {});
+}
+
+describe('@GitSpace finds what a question is about (A2)', () => {
+  const ovens = Array.from({ length: 45 }, (_, index) => `ws-${index + 1}`);
+
+  it('names a workspace beyond the 40th exactly with no model request, and an empty question makes none', async () => {
+    const { seen } = await mayaIn({ crumb: ovens, ledger: [] });
+    const bodies = await teamModel('overview');
+    await mention('U0MAYA', 'WS 45', { ts: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('*Crumb* · ws-45: Code, idle');
+    await mention('U0MAYA', '', { ts: '100.2' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[1]?.text).toBe('Nothing is waiting on you in GitSpace.');
+    expect(bodies).toEqual([]);
+  });
+
+  it('offers the workspaces the asker holds first, even when they are later in directory order', async () => {
+    const { maya, crumb, seen } = await mayaIn({ crumb: ovens, ledger: [] });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).claimHandle({ workspaceId: crumb.get('ws-45') ?? '', principalId: maya, via: 'claim' });
+    const bodies = await teamModel('workspace');
+    await mention('U0MAYA', 'anything new with the oven timer?', { ts: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(bodies).toHaveLength(1);
+    const offer = offeredWorkspaces(bodies[0] ?? '{}');
+    expect(offer.slice(0, 2)).toEqual(['Workspace ws-45 in project Crumb', 'Workspace ws-1 in project Crumb']);
+    expect(offer).toHaveLength(41);
+  });
+
+  it('resolves a name two projects share by the one the asker holds, then the channel’s project, then the model', async () => {
+    const { maya, ids, ledger, seen } = await mayaIn({ crumb: ['oven'], ledger: ['oven'] });
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.claimHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya, via: 'claim' });
+    const bodies = await teamModel('workspace');
+    await mention('U0MAYA', 'oven', { ts: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('*Ledger* · oven: Code, idle');
+
+    await index.releaseHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya });
+    await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
+    await mention('U0MAYA', 'oven', { ts: '100.2' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[1]?.text).toBe('*Crumb* · oven: Code, idle');
+    expect(bodies).toEqual([]);
+
+    await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
+    await mention('U0MAYA', 'oven', { ts: '100.3' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
+    expect(bodies).toHaveLength(1);
+    expect(offeredWorkspaces(bodies[0] ?? '{}')).toEqual(['Workspace oven in project Crumb', 'Workspace oven in project Ledger', 'None of the offered workspaces.']);
+  });
+
+  it('takes the subject of a channel that posts one project, and none from a channel that posts two', async () => {
+    const { ids, seen } = await mayaIn({ crumb: ['oven'], ledger: ['ledger-close'] });
+    await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
+    await teamModel('project');
+    await mention('U0MAYA', 'how is the project going?', { ts: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('• *Crumb* · oven: Code, idle');
+
+    await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
+    await mention('U0MAYA', 'how is the project going?', { ts: '100.2' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Code, idle)\n• *Ledger*: ledger-close (Code, idle)');
+  });
+
+  it('keeps a thread’s subject for its follow-ups over the channel’s project, and stores no question', async () => {
+    const { maya, ids, seen } = await mayaIn({ crumb: ['oven'], ledger: ['ledger-close'] });
+    await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
+    await mention('U0MAYA', 'ledger-close', { ts: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    const bodies = await teamModel('workspace');
+    await mention('U0MAYA', 'and how is it going now?', { ts: '100.2', threadTs: '100.1' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[1]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    expect(bodies).toHaveLength(1);
+    // A new thread in the channel starts from the channel's project.
+    await mention('U0MAYA', 'and how is it going now?', { ts: '100.3' });
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.replies[2]?.text).toBe('• *Crumb* · oven: Code, idle');
+
+    const thread = await assistantThread(env, { surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
+    const stored = await runInDurableObject(thread, (_instance, state) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'assistant_%'").toArray()
+      .map((table) => state.storage.sql.exec(`SELECT * FROM ${table.name}`).toArray())));
+    expect(stored).toContain('ledger-close-');
+    expect(stored).not.toContain('going now');
   });
 });

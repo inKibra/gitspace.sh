@@ -496,9 +496,11 @@ const RETIRE_LIFECYCLE = `UPDATE ${ENVIRONMENT_REVISION_STATE} SET lifecycle_ret
 /** A revision write's result: the revision it wrote, or why it wrote nothing. */
 export type EnvironmentRevisionChange = { revision: EnvironmentRevision } | { refused: string };
 
-/** `snapshot` when it is valid and may be saved or proposed over `current` (`snapshotError`), else why not. */
+/** `snapshot` when it is valid and may be saved or proposed over `current` (`snapshotError`), else why not. A snapshot
+ * without `variants` (a page from before variants, or the import) keeps `current`'s; an empty `variants` clears them. */
 function checkedSnapshot(snapshot: EnvironmentSnapshot, current: EnvironmentRevision | null): { snapshot: EnvironmentSnapshot } | { refused: string } {
-  const parsed = EnvironmentSnapshotSchema.safeParse(snapshot);
+  const kept = snapshot.variants === undefined && current?.snapshot.variants ? { ...snapshot, variants: current.snapshot.variants } : snapshot;
+  const parsed = EnvironmentSnapshotSchema.safeParse(kept);
   if (!parsed.success) return { refused: parsed.error.issues[0]?.message ?? 'The Environment snapshot is not valid' };
   const problem = snapshotError(parsed.data, current?.snapshot ?? null);
   return problem === null ? { snapshot: parsed.data } : { refused: problem };
