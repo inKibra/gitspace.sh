@@ -90,6 +90,22 @@ describe('auditSentence', () => {
       { actor: 'release-bot (sponsored by Theo Park) via Claude Code', text: 'machine.sleep' }],
     ['agent preferences saved, with the revision and length and never the text', { actor: 'maya', action: 'settings.agent.set', subject: null, detail: { revision: '3', bytes: '120' } },
       { actor: 'Maya Chen', text: 'Saved agent preferences, revision 3 (120 bytes)' }],
+    ['a project script approved with a passkey, revoking the old version', { actor: 'theo', action: 'script.approve', subject: null, projectId: 'crumb', confirmedWith: 'cred-1', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', scope: 'project', revokedOld: ['1'] } },
+      { actor: 'Theo Park', text: 'Approved script seed-staging-db v2 for Crumb · revoked v1 · confirmed with Theo Park’s passkey' }],
+    ['a script approved for a person only', { actor: 'maya', action: 'script.approve', subject: null, projectId: 'crumb', detail: { script: 'export-frames', scriptId: 's-2', n: '1', scope: 'personal', for: 'maya', revokedOld: [] } },
+      { actor: 'Maya Chen', text: 'Approved script export-frames v1 for Maya Chen only in Crumb' }],
+    ['a script forwarded', { actor: 'maya', action: 'script.forward', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', scope: 'team', to: ['theo', 'rina'] } },
+      { actor: 'Maya Chen', text: 'Forwarded script seed-staging-db v2 to Theo Park, Rina Ortiz to approve for the team in Crumb' }],
+    ['a script declined', { actor: 'theo', action: 'script.decline', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '3', reason: 'Seeds production' } },
+      { actor: 'Theo Park', text: 'Declined script seed-staging-db v3: Seeds production in Crumb' }],
+    ['changes asked for', { actor: 'theo', action: 'script.changes', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', n: '3', note: 'Pin the region' } },
+      { actor: 'Theo Park', text: 'Asked for changes to script seed-staging-db v3: Pin the region' }],
+    ['a script edited', { actor: 'theo', action: 'script.edit', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', n: '4' } },
+      { actor: 'Theo Park', text: 'Edited script seed-staging-db as v4' }],
+    ['a whole script revoked with a passkey', { actor: 'theo', action: 'script.revoke', subject: null, confirmedWith: 'cred-1', detail: { script: 'seed-staging-db', scriptId: 's-1', revoked: ['2'], reason: 'Replaced' } },
+      { actor: 'Theo Park', text: 'Revoked script seed-staging-db: Replaced · confirmed with Theo Park’s passkey' }],
+    ['one script version revoked', { actor: 'theo', action: 'script.revoke', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', revoked: ['1'], n: '1' } },
+      { actor: 'Theo Park', text: 'Revoked script seed-staging-db v1' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);
@@ -100,6 +116,12 @@ describe('auditSentence', () => {
     for (const action of actions) {
       expect(auditGroup(action)).toBe('bot');
     }
+  });
+
+  it('files every approved-script decision under approvals', () => {
+    const actions: readonly AuditAction[] = ['script.submit', 'script.approve', 'script.decline', 'script.changes', 'script.forward', 'script.edit', 'script.revoke'];
+    for (const action of actions) expect(auditGroup(action)).toBe('approval');
+    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke', 'scripts.edit'] as const) expect(PROCEDURE_AUDIT[path]).toEqual({ group: 'approval', writer: 'handler' });
   });
 
   it('takes the project from a team change’s detail', () => {

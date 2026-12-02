@@ -10,7 +10,7 @@ import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, settingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
@@ -208,7 +208,8 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
 
 /** The account's own rows: a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
- * object the storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
+ * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an object the
+ * storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
@@ -262,6 +263,21 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('passkeys'))}>Open them</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'environment') {
+    const { environment, since } = item.item;
+    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={ClipboardCheck} tone={badgeColors.blue} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Revision {environment.n}: {environment.summary}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · Environment proposal</span> · {environment.by.name} proposed it against {environment.baseN === null ? 'no saved revision' : `revision ${environment.baseN}`} · {environment.sections.length ? `changes ${environment.sections.join(', ')}` : 'changes nothing'}</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(environmentRevisionUrl(item.projectId, environment.n))}>Review</Button>
       </div>
     </Held></ColumnCard>;
   }

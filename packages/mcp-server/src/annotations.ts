@@ -132,6 +132,15 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "machine.profiles.list": { "readOnlyHint": true, "openWorldHint": false },
   "machine.profiles.save": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "machine.profiles.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "scripts.list": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.get": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.approvers": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.approve": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "scripts.decline": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "scripts.requestChanges": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "scripts.forward": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "scripts.revoke": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "scripts.edit": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "devices.list": {
     "readOnlyHint": true,
     "openWorldHint": false

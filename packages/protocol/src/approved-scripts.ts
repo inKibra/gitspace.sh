@@ -3,7 +3,7 @@
 // profile). An approval covers the body and the manifest (Q-V1). Pure data and functions: the library store, the run
 // path and the approval card all use them.
 import { z } from 'zod';
-import { accountRoleName } from './teams.js';
+import { accountRoleName, whyAccount, type AccountRole, type ProjectAction } from './teams.js';
 import { rolesLine, secretRefusal, type SecretActor, type SecretNames, type SecretRule, type SecretSubject } from './secret-rules.js';
 
 /** The longest script body, in bytes. */
@@ -278,3 +278,145 @@ export function approverSecretRefusal(input: {
   }
   return null;
 }
+
+// ── Who decides ──
+
+/** How wide a scope reaches: a script approved for a scope may be promoted to a wider one only (Q-V5). */
+const SCOPE_WIDTH: Readonly<Record<ScriptScopeKind, number>> = { personal: 0, project: 1, team: 2 };
+/** Whether `next` reaches further than `current`. */
+export function widerScope(next: ScriptScopeKind, current: ScriptScopeKind): boolean {
+  return SCOPE_WIDTH[next] > SCOPE_WIDTH[current];
+}
+
+/** Someone deciding a version, as the cloud resolved them in its submitting project. `projectActions`: their project
+ * role's actions there, null when not a member. `personalFor`: whose library "For me" puts it in, the decider's own
+ * while they hold the submitting workspace or a bot's they sponsor while it holds it (Q-V7); null when neither. */
+export interface ScriptDecider {
+  readonly principalId: string;
+  readonly kind: 'person' | 'bot';
+  readonly accountRole: AccountRole | null;
+  readonly projectActions: readonly ProjectAction[] | null;
+  readonly personalFor: string | null;
+}
+
+/** Why `decider`'s roles don't let them decide a version for `scope`, or null (the mock's sentences). For me: a holder
+ * of the submitting workspace, or a bot holder's sponsor. For the project: who edits its settings (its Leads), and
+ * Owners and Admins in every project (`account.instructions`, Q-V6). For the team: Owners and Admins. Bots never. */
+export function scopeRoleRefusal(decider: ScriptDecider, scope: ScriptScopeKind, projectName: string): string | null {
+  if (decider.kind === 'bot') return 'Bots never approve scripts';
+  if (scope === 'personal') return decider.personalFor !== null ? null : 'Only a holder of the workspace, or a bot holder’s sponsor, approves a script for themselves';
+  if (scope === 'project') {
+    if (decider.projectActions?.includes('project.settings') || whyAccount(decider.accountRole, 'account.instructions') === null) return null;
+    return `Only ${projectName}’s Leads, and Owners and Admins, approve for the project`;
+  }
+  return whyAccount(decider.accountRole, 'account.credentials') === null ? null : 'Only Owners and Admins approve for the team';
+}
+
+/** Why `decider` may not revoke or edit a script in `scope`, or null: a personal one is its owner's, or a bot owner's
+ * sponsor's (`sponsor`); a project or team one is its scope's deciders'. `owner`: the personal owner's name. */
+export function revokeRefusal(input: {
+  readonly decider: ScriptDecider;
+  readonly scope: ScriptScope;
+  readonly sponsor: string | null;
+  readonly owner: string;
+  readonly projectName: string;
+}): string | null {
+  const { decider, scope } = input;
+  if (decider.kind === 'bot') return 'Bots never approve scripts';
+  if (scope.kind === 'personal') {
+    return scope.principalId === decider.principalId || input.sponsor === decider.principalId ? null : `Only ${input.owner} revokes or edits their own script`;
+  }
+  return scopeRoleRefusal({ ...decider, personalFor: null }, scope.kind, input.projectName);
+}
+
+/** "for the team", "for Crumb", "for Sam only". */
+export function scopePhrase(scope: ScriptScope, names: Pick<SecretNames, 'person' | 'project'>): string {
+  if (scope.kind === 'team') return 'for the team';
+  if (scope.kind === 'project') return `for ${names.project(scope.projectId)}`;
+  return `for ${names.person(scope.principalId)} only`;
+}
+
+// ── The library as procedures read it ──
+
+/** A forward of a pending version to someone who could approve it: to whom, by whom, when (ISO). */
+export const ScriptForwardSchema = z.object({ to: z.string(), by: z.string(), at: z.string() }).strict();
+export const ScriptVersionViewSchema = z.object({
+  n: z.number().int().positive(),
+  state: z.enum(SCRIPT_VERSION_STATES),
+  contentHash: z.string(),
+  versionHash: z.string(),
+  body: z.string(),
+  manifest: ScriptManifestSchema,
+  /** The scope it was submitted or forwarded for. */
+  requestedScope: z.enum(SCRIPT_SCOPES),
+  submittedBy: z.string(),
+  submittedVia: z.string().nullable(),
+  projectId: z.string(),
+  workspaceId: z.string().nullable(),
+  conversationId: z.string().nullable(),
+  submittedAt: z.string(),
+  forwardedTo: z.array(ScriptForwardSchema),
+  decidedBy: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+  /** A decline's reason, a request for changes, or why a promotion closed it. */
+  note: z.string().nullable(),
+}).strict();
+export type ScriptVersionView = z.infer<typeof ScriptVersionViewSchema>;
+/** A script in the library: `scopeId` is '' for the team's, the project id, or the principal id of a personal one.
+ * Versions newest first. */
+export const ApprovedScriptViewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  scope: z.enum(SCRIPT_SCOPES),
+  scopeId: z.string(),
+  createdBy: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().nullable(),
+  revokedBy: z.string().nullable(),
+  revokeReason: z.string().nullable(),
+  versions: z.array(ScriptVersionViewSchema),
+}).strict();
+export type ApprovedScriptView = z.infer<typeof ApprovedScriptViewSchema>;
+
+/** The scope a stored script is in. */
+export function scopeOfView(script: Pick<ApprovedScriptView, 'scope' | 'scopeId'>): ScriptScope {
+  if (script.scope === 'team') return { kind: 'team' };
+  return script.scope === 'project' ? { kind: 'project', projectId: script.scopeId } : { kind: 'personal', principalId: script.scopeId };
+}
+
+/** A stored script as the pure model reads it. */
+export function scriptOfView(script: ApprovedScriptView): ApprovedScript {
+  return {
+    id: script.id, name: script.name, scope: scopeOfView(script), revoked: script.revokedAt !== null,
+    versions: script.versions.map((version) => ({ n: version.n, state: version.state, contentHash: version.contentHash, versionHash: version.versionHash })),
+  };
+}
+
+/** A script's name, unique in its scope: lowercase words joined by hyphens. */
+export const ScriptNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u, 'A script’s name is up to 64 lowercase letters, digits and hyphens');
+export const SCRIPT_DESCRIPTION_MAX = 500;
+export const SCRIPT_NOTE_MAX = 500;
+export const SCRIPT_FORWARD_MAX = 16;
+const note = z.string().trim().min(1).max(SCRIPT_NOTE_MAX);
+/** The script a decision names and the scope it decides for; `projectId`: the submitting project, which a project-scope
+ * decision names so its policy reads the decider's role there. */
+const scriptTarget = {
+  scriptId: z.string().min(1).max(64),
+  scope: z.enum(SCRIPT_SCOPES),
+  projectId: z.string().min(1).max(128).optional(),
+};
+const versionTarget = { ...scriptTarget, n: z.number().int().positive() };
+/** Approve version `n` (its `versionHash` as the card showed it) for `scope`; `revokeOld` revokes the earlier approved
+ * versions of the script it lands in. */
+export const ApproveScriptInputSchema = z.object({ ...versionTarget, versionHash: z.string().min(1).max(80), revokeOld: z.boolean() }).strict();
+export const DeclineScriptInputSchema = z.object({ ...versionTarget, reason: note }).strict();
+export const RequestScriptChangesInputSchema = z.object({ ...versionTarget, note }).strict();
+export const ForwardScriptInputSchema = z.object({ ...versionTarget, to: z.array(z.string().min(1)).min(1).max(SCRIPT_FORWARD_MAX) }).strict();
+export const ScriptApproversInputSchema = z.object(versionTarget).strict();
+/** Revoke version `n`, or the whole script when absent. `scope`: the script's own. */
+export const RevokeScriptInputSchema = z.object({ ...scriptTarget, n: z.number().int().positive().optional(), reason: note.optional() }).strict();
+/** A person's edit: a new body for the newest version; secrets, inputs and the rest stay. `scope`: the script's own. */
+export const EditScriptInputSchema = z.object({ ...scriptTarget, body: ScriptDeclarationSchema.shape.body }).strict();
+/** Someone who could approve a version for a scope. */
+export const ScriptApproverSchema = z.object({ principalId: z.string(), name: z.string() }).strict();

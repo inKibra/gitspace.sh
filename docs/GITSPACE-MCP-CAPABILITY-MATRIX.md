@@ -190,6 +190,15 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `machine.profiles.list` | `rpc.read` | T | - | - | F | Tool | The team's machine profile library (versions newest first, each with checks, setup, teardown and a content hash) and each machine's readiness for a profile's current version, from checks runs in workspaces of projects whose revision names it. Anyone in the account. |
 | `machine.profiles.save` | `fleet.control` | F | F | T | F | Tool | Creates a profile or saves a new version (`expected`: the current version n). New content gets a new hash and clears the profile's readiness; equal content only renames. No secret values. Setup runs only as a hash-approved `machine/prepare` execution, as today. Owners and Admins only. |
 | `machine.profiles.remove` | `fleet.control` | F | T | F | F | Tool | Removes a profile, its versions and readiness; a revision naming it keeps the id and its workspaces stop running its checks and setup. Owners and Admins only. |
+| `scripts.list` | `rpc.read` | T | - | - | F | Tool | The approved scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), their own and their bots' (every bot's for Owners and Admins), each with its versions, bodies, hashes and manifests. |
+| `scripts.get` | `rpc.read` | T | - | - | F | Tool | One approved script the caller sees, by id. |
+| `scripts.approvers` | `rpc.read` | T | - | - | F | Tool | Who could approve a version for a scope: their role decides it and they may use every secret it needs in its submitting project. Bots never. |
+| `scripts.approve` | `rpc.write` + `operator.decide` | F | T | F | F | Tool | Approves a version for a scope (`SCRIPT_SCOPE_POLICY`: team Owners and Admins; a project's Leads, and Owners and Admins; personal a holder or a bot holder's sponsor); refuses a decider a needed secret's rule refuses, naming it; spends a `script.approve` step-up; `revokeOld` revokes earlier approved versions. Audited `script.approve`. |
+| `scripts.decline` | `rpc.write` + `operator.decide` | F | T | F | F | Tool | Declines a pending version with a reason, by the scope's deciders. Audited `script.decline`. |
+| `scripts.requestChanges` | `rpc.write` + `operator.decide` | F | T | F | F | Tool | Sends a pending version back with a note, by the scope's deciders. Audited `script.changes`. |
+| `scripts.forward` | `rpc.write` + `operator.decide` | F | F | F | F | Tool | Forwards a pending version to approvers of a scope, by a holder of the submitting workspace or a decider a secret refuses. Audited `script.forward`. |
+| `scripts.revoke` | `rpc.write` + `operator.decide` | F | T | F | F | Tool | Revokes a version, or the whole script (pending versions declined); spends a `script.revoke` step-up. Audited `script.revoke`. |
+| `scripts.edit` | `rpc.write` | F | F | F | F | Tool | Replaces the newest version's body: a pending version in place, else a new pending version while the approved one stays. Audited `script.edit`. |
 
 ### settings
 

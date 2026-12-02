@@ -274,6 +274,63 @@ function cloudCopy(projectId: string, files: Readonly<Record<string, string>>) {
   return { repository, opened };
 }
 
+const EnvironmentRows = z.object({ status: z.literal('ok'), value: z.object({ items: z.array(z.object({ kind: z.string() }).passthrough()) }) });
+const EnvironmentRow = z.object({
+  kind: z.literal('environment'), projectId: z.string(),
+  environment: z.object({ n: z.number(), baseN: z.number().nullable(), summary: z.string(), by: z.object({ principalId: z.string(), name: z.string() }), sections: z.array(z.string()) }),
+});
+/** The Environment proposal rows of `projectId` in `caller`'s Needs you. */
+const proposalRows = async (caller: Caller, projectId: string) => {
+  const { text } = await call(caller, 'needsYou.list', {});
+  const parsed = EnvironmentRows.safeParse(parse(text));
+  if (!parsed.success) throw new Error(`needsYou.list: ${text}`);
+  return parsed.data.value.items.flatMap((item) => {
+    const row = EnvironmentRow.safeParse(item);
+    return row.success && row.data.projectId === projectId ? [row.data.environment] : [];
+  });
+};
+
+describe('Environment proposals in Needs you', () => {
+  it('raise a row for the Leads and an Admin outside the project, not an Engineer, naming the proposer, base and sections', async () => {
+    const { projectId } = await project();
+    const [lead, admin, engineer, viewer] = await Promise.all([person(projectId, 'lead'), person(projectId, null, 'admin'), person(projectId, 'engineer'), person(projectId, 'viewer')]);
+    await view(lead, 'environment.revisions.save', { projectId, expected: null, snapshot: snapshot('# Crumb'), summary: 'Base' });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: { instructions: '# Crumb\nTests: bun test.', profiles: [], browser: { origins: ['example.com'] } }, summary: 'Tests' });
+    const row = { n: 2, baseN: 1, summary: 'Tests', by: { principalId: viewer.principalId, name: viewer.principalId }, sections: ['Base', 'Browser origins'] };
+    expect(await proposalRows(lead, projectId)).toEqual([row]);
+    expect(await proposalRows(admin, projectId)).toEqual([row]);
+    expect(await proposalRows(engineer, projectId)).toEqual([]);
+    expect(await proposalRows(viewer, projectId)).toEqual([]);
+  });
+
+  it('resolve the row when the proposal is approved or declined, and keep one that no longer applies until it is declined', async () => {
+    const { projectId } = await project();
+    const [lead, viewer] = await Promise.all([person(projectId, 'lead'), person(projectId, 'viewer')]);
+    await view(lead, 'environment.revisions.save', { projectId, expected: null, snapshot: snapshot('# Crumb\nTests: bun test.\nDeploy: Fridays.'), summary: 'Base' });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb\nTests: bun run test.\nDeploy: Fridays.'), summary: 'Tests' });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb\nTests: bun test.\nDeploy: Mondays.'), summary: 'Deploy' });
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb\nTests: bun test.\nDeploy: Fridays.\nLint: biome.'), summary: 'Lint' });
+    expect((await proposalRows(lead, projectId)).map((row) => row.n)).toEqual([2, 3, 4]);
+
+    await view(lead, 'environment.revisions.approve', { projectId, n: 2 });
+    expect((await proposalRows(lead, projectId)).map((row) => row.n)).toEqual([3, 4]);
+    await view(lead, 'environment.revisions.save', { projectId, expected: 2, snapshot: snapshot('# Crumb\nTests: bun run test.\nDeploy: Tuesdays.'), summary: 'Lead edit' });
+    expect((await call(lead, 'environment.revisions.approve', { projectId, n: 3 })).text).toContain('no longer applies');
+    expect((await proposalRows(lead, projectId)).map((row) => row.n)).toEqual([3, 4]);
+    await view(lead, 'environment.revisions.decline', { projectId, n: 3, reason: 'Deploys moved to Tuesdays' });
+    expect((await proposalRows(lead, projectId)).map((row) => row.n)).toEqual([4]);
+  });
+
+  it('resolve the rows of a deleted project', async () => {
+    const { projectId, authority } = await project();
+    const [lead, admin, viewer] = await Promise.all([person(projectId, 'lead'), person(projectId, null, 'admin'), person(projectId, 'viewer')]);
+    await view(viewer, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb'), summary: 'First' });
+    expect((await proposalRows(lead, projectId)).map((row) => row.n)).toEqual([1]);
+    await authority.deleteProject((await authority.getProject())!.revision);
+    expect(await proposalRows(admin, projectId)).toEqual([]);
+  });
+});
+
 const riverbend: ProjectRepository = { id: 'origin', url: 'https://github.com/acme/riverbend', path: 'riverbend', baseBranch: 'main' };
 const northwind: ProjectRepository = { id: 'lib', url: 'https://github.com/acme/northwind', path: 'northwind', baseBranch: 'main' };
 

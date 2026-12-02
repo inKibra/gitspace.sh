@@ -3,6 +3,7 @@
 // in a cleared shell (`shell`). Each value is checked against its secret's rule as it reads at delivery
 // (`ProjectSecretsDO.materialize`, `shellValues`), and each one delivered writes a `secret.use` row naming its channel,
 // never its value.
+import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { HANDLE_ENFORCED_PEOPLE } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { DeliveredSecret, DeliveryUse, SecretUser } from './project-secrets.js';
@@ -13,7 +14,11 @@ import type { DeliveredSecret, DeliveryUse, SecretUser } from './project-secrets
  * `HANDLE_ENFORCED_PEOPLE` active people (bots don't count), so a solo account's person counts as holding
  * (TEAMS-DESIGN §6). */
 export async function secretUser(env: Env, accountId: string, input: { principalId: string; projectId: string; workspaceId: string | null }): Promise<SecretUser> {
-  const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
+  return secretUserAmong(env, accountId, await accountObject(env.CREDENTIALS, accountId).teamPeople(), input);
+}
+
+/** `secretUser` with the account's people already read, for checking several principals at once. */
+export async function secretUserAmong(env: Env, accountId: string, people: readonly PersonView[], input: { principalId: string; projectId: string; workspaceId: string | null }): Promise<SecretUser> {
   const user = people.find((candidate) => candidate.principalId === input.principalId && candidate.status === 'active');
   const accountRole = user?.accountRole ?? null;
   const reach = await accountObject(env.USER_PROJECTS, accountId).secretReach({ ...input, accountRole });

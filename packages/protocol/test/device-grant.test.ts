@@ -19,6 +19,9 @@ import {
   scopeAllowsWorkspace,
   deviceScopeSchema,
   deviceCanAdminister,
+  passkeyCeremonyPurposeSchema,
+  requiresOperatorDecision,
+  stepUpActionSchema,
   type DeviceCapability,
   type DeviceGrantRecord,
   type DeviceScope,
@@ -95,6 +98,14 @@ describe('device grants', () => {
     expect(requiredCapability('machine.destroy', 'mutation')).toBe('fleet.control');
     expect(requiredCapability('terminals.events', 'subscription')).toBe('rpc.read');
     expect(requiredCapability('devices.revoke', 'mutation')).toBe('devices.manage');
+  });
+
+  it('spends a script approval’s or revoke’s own passkey purpose, and makes every script decision the person’s', () => {
+    expect(stepUpActionSchema.parse({ purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'project'] })).toEqual({ purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'project'] });
+    expect(passkeyCeremonyPurposeSchema.safeParse('script.revoke').success).toBe(true);
+    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke']) expect(requiresOperatorDecision(path)).toBe(true);
+    for (const path of ['scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.edit']) expect(requiresOperatorDecision(path)).toBe(false);
+    expect(requiredCapability('scripts.approve', 'mutation')).toBe('rpc.write');
   });
 
   it('confines scoped grants to their project or workspace', () => {

@@ -1,0 +1,363 @@
+// The approved-script library (TEAMS-DESIGN §14, approvals map §3a), held in `ProjectSecretsDO` beside the secrets its
+// versions use, so a decision's secret check and a run's delivery are each one call into one object. A script is a
+// name in one scope (the team's, a project's, a principal's own) with numbered versions; each decision re-reads the
+// version in the transaction that writes it.
+import {
+  ApprovedScriptViewSchema, ScriptForwardSchema, ScriptManifestSchema, SCRIPT_SCOPES, SCRIPT_VERSION_STATES, resolveByName, revokeRefusal,
+  scopeChangeRefusal, scopeOfView, scopePhrase, scopeRoleRefusal, scriptOfView, widerScope,
+  type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptScope,
+  type ScriptScopeKind, type ScriptVersionView,
+} from '@gitspace/protocol/approved-scripts';
+import { z } from 'zod';
+
+interface ScriptRow extends Record<string, SqlStorageValue> {
+  id: string; name: string; description: string; scope: string; scope_id: string; created_by: string; created_at: number;
+  revoked_at: number | null; revoked_by: string | null; revoke_reason: string | null;
+}
+interface VersionRow extends Record<string, SqlStorageValue> {
+  script_id: string; n: number; content_hash: string; version_hash: string; body: string; manifest_json: string; state: string;
+  requested_scope: string; submitted_by: string; submitted_via: string | null; project_id: string; workspace_id: string | null;
+  conversation_id: string | null; submitted_at: number; forwarded_to_json: string | null; decided_by: string | null;
+  decided_at: number | null; note: string | null; confirmed_with: string | null;
+}
+
+const scopeSchema = z.enum(SCRIPT_SCOPES);
+const stateSchema = z.enum(SCRIPT_VERSION_STATES);
+const forwardsSchema = z.array(ScriptForwardSchema);
+const iso = (at: number | null): string | null => at === null ? null : new Date(at).toISOString();
+
+/** Why the secrets a version needs refuse a decider, naming the first, or null; bound to that decider by the caller. */
+export type ScriptSecretRefusal = (secrets: readonly string[], projectId: string, workspaceId: string | null) => string | null;
+
+/** A version as submitted: its content, hashes and where it came from. */
+export interface ScriptSubmission {
+  readonly name: string;
+  readonly description: string;
+  readonly body: string;
+  readonly manifest: ScriptManifest;
+  readonly contentHash: string;
+  readonly versionHash: string;
+  readonly scope: ScriptScopeKind;
+  readonly submittedBy: string;
+  readonly submittedVia: string | null;
+  readonly projectId: string;
+  readonly workspaceId: string | null;
+  readonly conversationId: string | null;
+}
+
+/** A decision's common input: the script, version and scope it names, and who decides, resolved in the version's
+ * project (`projectName`). `projectId`: the project a project-scope decision names, which must be the version's. */
+export interface ScriptDecision {
+  readonly scriptId: string;
+  readonly n: number;
+  readonly scope: ScriptScopeKind;
+  readonly projectId?: string;
+  readonly decider: ScriptDecider;
+  readonly projectName: string;
+}
+
+export class ScriptLibrary {
+  constructor(private readonly storage: Pick<DurableObjectStorage, 'sql' | 'transactionSync'>) {
+    storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS approved_scripts(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('team', 'project', 'personal')), scope_id TEXT NOT NULL,
+        created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+        revoked_at INTEGER, revoked_by TEXT, revoke_reason TEXT,
+        UNIQUE(scope, scope_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS approved_script_versions(
+        script_id TEXT NOT NULL, n INTEGER NOT NULL, content_hash TEXT NOT NULL, version_hash TEXT NOT NULL, body TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'declined', 'changes', 'revoked')),
+        requested_scope TEXT NOT NULL CHECK (requested_scope IN ('team', 'project', 'personal')),
+        submitted_by TEXT NOT NULL, submitted_via TEXT, project_id TEXT NOT NULL, workspace_id TEXT, conversation_id TEXT,
+        submitted_at INTEGER NOT NULL, forwarded_to_json TEXT,
+        decided_by TEXT, decided_at INTEGER, note TEXT, confirmed_with TEXT,
+        PRIMARY KEY(script_id, n)
+      );
+    `);
+  }
+
+  /** One script with its versions, newest first; null when there is none by that id. */
+  get(scriptId: string): ApprovedScriptView | null {
+    const row = this.scriptRow(scriptId);
+    return row === undefined ? null : this.viewOf(row);
+  }
+
+  /** The scripts `visible` reaches: every team script, those of `projects` (every project's when null) and the personal
+   * libraries of `principals`. */
+  list(visible: { readonly projects: readonly string[] | null; readonly principals: readonly string[] }): ApprovedScriptView[] {
+    return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts ORDER BY name, scope, scope_id').toArray()
+      .filter((row) => row.scope === 'team'
+        || (row.scope === 'project' && (visible.projects === null || visible.projects.includes(row.scope_id)))
+        || (row.scope === 'personal' && visible.principals.includes(row.scope_id)))
+      .map((row) => this.viewOf(row));
+  }
+
+  /** The script `name` resolves to for a run in `context`, personal → project → team, and its version (Q-V8, Q-V12). */
+  resolve(context: ScriptRunContext, request: { readonly name: string; readonly scope?: ScriptScopeKind; readonly version?: number }): ScriptResolution {
+    const rows = this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE name = ?', request.name).toArray();
+    return resolveByName(rows.map((row) => scriptOfView(this.viewOf(row))), context, request);
+  }
+
+  /** Saves a submitted version as pending in its requested scope's script (a personal one is the submitter's own):
+   * a version still pending is replaced in place, otherwise it is the next. A version equal to an approved one is not
+   * saved: the answer names it. A revoked script of that name takes it as a new version. */
+  submit(input: ScriptSubmission, now = Date.now()): { readonly scriptId: string; readonly n: number; readonly state: 'pending' | 'approved' } {
+    const scopeId = input.scope === 'team' ? '' : input.scope === 'project' ? input.projectId : input.submittedBy;
+    return this.storage.transactionSync(() => {
+      const existing = this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE scope = ? AND scope_id = ? AND name = ?', input.scope, scopeId, input.name).toArray()[0];
+      const scriptId = existing?.id ?? crypto.randomUUID();
+      if (existing === undefined) {
+        this.storage.sql.exec('INSERT INTO approved_scripts(id, name, description, scope, scope_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          scriptId, input.name, input.description, input.scope, scopeId, input.submittedBy, now);
+      } else {
+        const same = this.versionRows(scriptId).find((row) => row.state === 'approved' && row.version_hash === input.versionHash);
+        if (same !== undefined) return { scriptId, n: same.n, state: 'approved' };
+        this.storage.sql.exec('UPDATE approved_scripts SET description = ?, revoked_at = NULL, revoked_by = NULL, revoke_reason = NULL WHERE id = ?', input.description, scriptId);
+      }
+      const newest = this.versionRows(scriptId)[0];
+      const n = newest?.state === 'pending' ? newest.n : (newest?.n ?? 0) + 1;
+      this.storage.sql.exec('DELETE FROM approved_script_versions WHERE script_id = ? AND n = ?', scriptId, n);
+      this.storage.sql.exec(`
+        INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+          submitted_via, project_id, workspace_id, conversation_id, submitted_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
+      `, scriptId, n, input.contentHash, input.versionHash, input.body, JSON.stringify(input.manifest), input.scope, input.submittedBy,
+      input.submittedVia, input.projectId, input.workspaceId, input.conversationId, now);
+      return { scriptId, n, state: 'pending' };
+    });
+  }
+
+  /** Approves version `n` for `scope` in one transaction: it must still be pending (or approved, to promote it) with the
+   * hash the decider reviewed, their role must decide that scope, and they must be able to use every secret it needs
+   * (`secretRefusal`). Where it lands: its own script while the scope is unchanged, or while no version was ever
+   * approved (the first approver picks the scope); else a wider scope's script of the same name, a promotion that keeps
+   * the old one, closing the version there when it was pending (Q-V5). `revokeOld` revokes the earlier approved
+   * versions of the script it lands in. */
+  approve(input: ScriptDecision & {
+    readonly versionHash: string;
+    readonly revokeOld: boolean;
+    readonly confirmedWith: string | null;
+    readonly secretRefusal: ScriptSecretRefusal;
+  }, now = Date.now()): { readonly script: ApprovedScriptView; readonly n: number; readonly revokedOld: readonly number[] } {
+    return this.storage.transactionSync(() => {
+      const { script, version } = this.decidable(input);
+      if (version.version_hash !== input.versionHash) throw new Error(`${script.name} v${version.n} changed since it was reviewed: review it again`);
+      if (version.state !== 'pending' && version.state !== 'approved') throw new Error(`${script.name} v${version.n} is ${version.state}, not waiting for approval`);
+      const refused = scopeRoleRefusal(input.decider, input.scope, input.projectName)
+        ?? input.secretRefusal(ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, version.project_id, version.workspace_id);
+      if (refused !== null) throw new Error(refused);
+      const scopeId = input.scope === 'team' ? '' : input.scope === 'project' ? version.project_id : input.decider.personalFor ?? '';
+      const current = this.viewOf(script);
+      const sameScope = script.scope === input.scope && script.scope_id === scopeId;
+      if (sameScope && version.state === 'approved') throw new Error(`${script.name} v${version.n} is already approved ${this.phrase(script, input.projectName)}`);
+      const fixed = current.versions.some((entry) => entry.state === 'approved' || entry.state === 'revoked');
+      const other = sameScope ? undefined : this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE scope = ? AND scope_id = ? AND name = ?', input.scope, scopeId, script.name).toArray()[0];
+      let target = script;
+      let n = version.n;
+      if (!sameScope && !fixed && other === undefined) {
+        this.storage.sql.exec('UPDATE approved_scripts SET scope = ?, scope_id = ? WHERE id = ?', input.scope, scopeId, script.id);
+        target = { ...script, scope: input.scope, scope_id: scopeId };
+      } else if (!sameScope) {
+        if (fixed && !widerScope(input.scope, scopeSchema.parse(script.scope))) {
+          throw new Error(scopeChangeRefusal(scriptOfView(current), scopeOfView({ scope: input.scope, scopeId })) ?? `${script.name} can’t move there`);
+        }
+        target = other ?? this.insertScript({ name: script.name, description: script.description, scope: input.scope, scopeId, createdBy: input.decider.principalId, now });
+        n = (this.versionRows(target.id)[0]?.n ?? 0) + 1;
+        this.storage.sql.exec(`
+          INSERT INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+            submitted_via, project_id, workspace_id, conversation_id, submitted_at, forwarded_to_json)
+          SELECT ?, ?, content_hash, version_hash, body, manifest_json, 'pending', ?, submitted_by, submitted_via, project_id, workspace_id,
+            conversation_id, submitted_at, forwarded_to_json FROM approved_script_versions WHERE script_id = ? AND n = ?
+        `, target.id, n, input.scope, script.id, version.n);
+        if (version.state === 'pending') {
+          this.storage.sql.exec("UPDATE approved_script_versions SET state = 'declined', decided_by = ?, decided_at = ?, note = ? WHERE script_id = ? AND n = ?",
+            input.decider.principalId, now, `Approved ${this.phrase(target, input.projectName)} instead, as v${n}`, script.id, version.n);
+        }
+        this.storage.sql.exec('UPDATE approved_scripts SET revoked_at = NULL, revoked_by = NULL, revoke_reason = NULL WHERE id = ?', target.id);
+      }
+      this.storage.sql.exec("UPDATE approved_script_versions SET state = 'approved', decided_by = ?, decided_at = ?, note = NULL, confirmed_with = ? WHERE script_id = ? AND n = ?",
+        input.decider.principalId, now, input.confirmedWith, target.id, n);
+      const revokedOld = input.revokeOld
+        ? this.storage.sql.exec<{ n: number }>("UPDATE approved_script_versions SET state = 'revoked', decided_by = ?, decided_at = ? WHERE script_id = ? AND state = 'approved' AND n < ? RETURNING n",
+          input.decider.principalId, now, target.id, n).toArray().map((row) => row.n).sort((a, b) => a - b)
+        : [];
+      return { script: this.viewOf(this.requireScript(target.id)), n, revokedOld };
+    });
+  }
+
+  /** Declines a pending version with a reason, or sends it back for changes with a note; the decider's role must decide
+   * `scope`. Neither needs the secrets. */
+  close(input: ScriptDecision & { readonly state: 'declined' | 'changes'; readonly note: string }, now = Date.now()): ApprovedScriptView {
+    return this.storage.transactionSync(() => {
+      const { script, version } = this.decidable(input);
+      if (version.state !== 'pending') throw new Error(`${script.name} v${version.n} is ${version.state}, not waiting for a decision`);
+      const refused = scopeRoleRefusal(input.decider, input.scope, input.projectName);
+      if (refused !== null) throw new Error(refused);
+      this.storage.sql.exec('UPDATE approved_script_versions SET state = ?, decided_by = ?, decided_at = ?, note = ? WHERE script_id = ? AND n = ?',
+        input.state, input.decider.principalId, now, input.note, script.id, version.n);
+      return this.viewOf(this.requireScript(script.id));
+    });
+  }
+
+  /** Of `candidates`, the principals who could approve version `n` for `scope`: their role decides it and every secret
+   * it needs passes them. */
+  approvers(input: { readonly scriptId: string; readonly n: number; readonly scope: ScriptScopeKind; readonly projectName: string; readonly candidates: readonly { readonly decider: ScriptDecider; readonly secretRefusal: ScriptSecretRefusal }[] }): string[] {
+    const script = this.requireScript(input.scriptId);
+    const version = this.requireVersion(script, input.n);
+    const secrets = ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets;
+    return input.candidates.filter(({ decider, secretRefusal }) => scopeRoleRefusal(decider, input.scope, input.projectName) === null
+      && secretRefusal(secrets, version.project_id, version.workspace_id) === null).map(({ decider }) => decider.principalId);
+  }
+
+  /** Forwards pending version `n` to `to` for `scope` (TEAMS-DESIGN §14): by someone whose role decides that scope but
+   * whom one of its secrets refuses (`secretRefusal`), or by a holder of the submitting workspace (`holds`). Everyone in
+   * `to` must be among `approvers`. The version is then requested for `scope`. */
+  forward(input: ScriptDecision & {
+    readonly holds: boolean;
+    readonly secretRefusal: ScriptSecretRefusal;
+    readonly approvers: readonly string[];
+    readonly to: readonly string[];
+    readonly name: (principalId: string) => string;
+  }, now = Date.now()): ApprovedScriptView {
+    return this.storage.transactionSync(() => {
+      const { script, version } = this.decidable(input);
+      if (version.state !== 'pending') throw new Error(`${script.name} v${version.n} is ${version.state}, not waiting for a decision`);
+      const byRole = scopeRoleRefusal(input.decider, input.scope, input.projectName) === null
+        && input.secretRefusal(ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, version.project_id, version.workspace_id) !== null;
+      if (!input.holds && !byRole) throw new Error('Only a holder of the workspace, or someone whose role decides this scope but who can’t use one of its secrets, forwards a script');
+      const phrase = scopePhrase(scopeOfView({ scope: input.scope, scopeId: input.scope === 'team' ? '' : input.scope === 'project' ? version.project_id : input.decider.personalFor ?? input.decider.principalId }), { person: input.name, project: () => input.projectName });
+      const outside = input.to.find((principalId) => !input.approvers.includes(principalId));
+      if (outside !== undefined) throw new Error(`${input.name(outside)} can’t approve ${script.name} v${version.n} ${phrase}`);
+      const forwards = [...forwardsSchema.parse(JSON.parse(version.forwarded_to_json ?? '[]')), ...input.to.map((to) => ({ to, by: input.decider.principalId, at: new Date(now).toISOString() }))];
+      this.storage.sql.exec('UPDATE approved_script_versions SET requested_scope = ?, forwarded_to_json = ? WHERE script_id = ? AND n = ?',
+        input.scope, JSON.stringify(forwards), script.id, version.n);
+      return this.viewOf(this.requireScript(script.id));
+    });
+  }
+
+  /** Revokes version `n`, which must be approved, or the whole script: its approved versions are revoked and its
+   * pending ones declined. `scope` must be the script's own; `revokeRefusal` decides who may. Running runs finish; a
+   * run's secrets are checked against the version again when it pulls them. */
+  revoke(input: Omit<ScriptDecision, 'n'> & { readonly n?: number; readonly sponsor: string | null; readonly owner: string; readonly reason: string | null }, now = Date.now()): { readonly script: ApprovedScriptView; readonly revoked: readonly number[] } {
+    return this.storage.transactionSync(() => {
+      const script = this.ownScript(input);
+      if (script.revoked_at !== null) throw new Error(`${script.name} is already revoked`);
+      const refused = revokeRefusal({ decider: input.decider, scope: this.scopeOf(script), sponsor: input.sponsor, owner: input.owner, projectName: input.projectName });
+      if (refused !== null) throw new Error(refused);
+      const by = input.decider.principalId;
+      if (input.n !== undefined) {
+        const version = this.requireVersion(script, input.n);
+        if (version.state !== 'approved') throw new Error(`${script.name} v${version.n} is ${version.state}, not approved`);
+        this.storage.sql.exec("UPDATE approved_script_versions SET state = 'revoked', decided_by = ?, decided_at = ?, note = ? WHERE script_id = ? AND n = ?", by, now, input.reason, script.id, version.n);
+        return { script: this.viewOf(this.requireScript(script.id)), revoked: [version.n] };
+      }
+      const revoked = this.storage.sql.exec<{ n: number }>("UPDATE approved_script_versions SET state = 'revoked', decided_by = ?, decided_at = ?, note = ? WHERE script_id = ? AND state = 'approved' RETURNING n",
+        by, now, input.reason, script.id).toArray().map((row) => row.n).sort((a, b) => a - b);
+      this.storage.sql.exec("UPDATE approved_script_versions SET state = 'declined', decided_by = ?, decided_at = ?, note = ? WHERE script_id = ? AND state = 'pending'",
+        by, now, `Revoked with the script${input.reason === null ? '' : `: ${input.reason}`}`, script.id);
+      this.storage.sql.exec('UPDATE approved_scripts SET revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE id = ?', now, by, input.reason, script.id);
+      return { script: this.viewOf(this.requireScript(script.id)), revoked };
+    });
+  }
+
+  /** A person's edit of the newest version's body, its hashes computed against `base` (that version's number) by the
+   * caller: a pending newest version is replaced in place, else the edit is the next version, pending; the manifest
+   * stays. An edit equal to an approved version is refused, naming it. `scope` must be the script's own;
+   * `revokeRefusal` decides who may. */
+  edit(input: Omit<ScriptDecision, 'n'> & {
+    readonly base: number;
+    readonly body: string;
+    readonly contentHash: string;
+    readonly versionHash: string;
+    readonly sponsor: string | null;
+    readonly owner: string;
+  }, now = Date.now()): { readonly script: ApprovedScriptView; readonly n: number } {
+    return this.storage.transactionSync(() => {
+      const script = this.ownScript(input);
+      if (script.revoked_at !== null) throw new Error(`${script.name} is revoked: submit it again instead`);
+      const refused = revokeRefusal({ decider: input.decider, scope: this.scopeOf(script), sponsor: input.sponsor, owner: input.owner, projectName: input.projectName });
+      if (refused !== null) throw new Error(refused);
+      const versions = this.versionRows(script.id);
+      const newest = versions[0];
+      if (newest === undefined || newest.n !== input.base) throw new Error(`${script.name} has a newer version since it was opened: open it again`);
+      const same = versions.find((row) => row.state === 'approved' && row.version_hash === input.versionHash);
+      if (same !== undefined) throw new Error(`${script.name} is already approved as v${same.n}`);
+      const n = newest.state === 'pending' ? newest.n : newest.n + 1;
+      this.storage.sql.exec(`
+        INSERT OR REPLACE INTO approved_script_versions(script_id, n, content_hash, version_hash, body, manifest_json, state, requested_scope, submitted_by,
+          submitted_via, project_id, workspace_id, conversation_id, submitted_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, ?, ?)
+      `, script.id, n, input.contentHash, input.versionHash, input.body, newest.manifest_json, script.scope, input.decider.principalId,
+      newest.project_id, newest.workspace_id, newest.conversation_id, now);
+      return { script: this.viewOf(this.requireScript(script.id)), n };
+    });
+  }
+
+  /** The script and version a decision names, once a project-scope decision names the version's own project. */
+  private decidable(input: { readonly scriptId: string; readonly n: number; readonly scope: ScriptScopeKind; readonly projectId?: string }): { script: ScriptRow; version: VersionRow } {
+    const script = this.requireScript(input.scriptId);
+    if (script.revoked_at !== null) throw new Error(`${script.name} is revoked`);
+    const version = this.requireVersion(script, input.n);
+    if (input.scope === 'project' && input.projectId !== version.project_id) throw new Error(`${script.name} v${version.n} was submitted in another project: name that project to decide it for the project`);
+    return { script, version };
+  }
+
+  /** The script a revoke or edit names, once `scope` (and a project's id) is the script's own. */
+  private ownScript(input: { readonly scriptId: string; readonly scope: ScriptScopeKind; readonly projectId?: string }): ScriptRow {
+    const script = this.requireScript(input.scriptId);
+    if (script.scope !== input.scope || (script.scope === 'project' && input.projectId !== script.scope_id)) {
+      throw new Error(`${script.name} is ${script.scope === 'team' ? 'the team’s' : script.scope === 'project' ? 'a project’s' : 'a personal'} script: name its own scope${script.scope === 'project' ? ' and project' : ''}`);
+    }
+    return script;
+  }
+
+  private phrase(script: Pick<ScriptRow, 'scope' | 'scope_id'>, projectName: string): string {
+    return scopePhrase(this.scopeOf(script), { person: (principalId) => principalId, project: () => projectName });
+  }
+  private scopeOf(script: Pick<ScriptRow, 'scope' | 'scope_id'>): ScriptScope {
+    return scopeOfView({ scope: scopeSchema.parse(script.scope), scopeId: script.scope_id });
+  }
+
+  private insertScript(input: { name: string; description: string; scope: ScriptScopeKind; scopeId: string; createdBy: string; now: number }): ScriptRow {
+    return this.storage.sql.exec<ScriptRow>('INSERT INTO approved_scripts(id, name, description, scope, scope_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *',
+      crypto.randomUUID(), input.name, input.description, input.scope, input.scopeId, input.createdBy, input.now).one();
+  }
+
+  private scriptRow(scriptId: string): ScriptRow | undefined {
+    return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE id = ?', scriptId).toArray()[0];
+  }
+
+  private requireScript(scriptId: string): ScriptRow {
+    const row = this.scriptRow(scriptId);
+    if (row === undefined) throw new Error('No approved script has that id');
+    return row;
+  }
+
+  private requireVersion(script: ScriptRow, n: number): VersionRow {
+    const row = this.storage.sql.exec<VersionRow>('SELECT * FROM approved_script_versions WHERE script_id = ? AND n = ?', script.id, n).toArray()[0];
+    if (row === undefined) throw new Error(`${script.name} has no v${n}`);
+    return row;
+  }
+
+  /** A script's versions, newest first. */
+  private versionRows(scriptId: string): VersionRow[] {
+    return this.storage.sql.exec<VersionRow>('SELECT * FROM approved_script_versions WHERE script_id = ? ORDER BY n DESC', scriptId).toArray();
+  }
+
+  private viewOf(row: ScriptRow): ApprovedScriptView {
+    return ApprovedScriptViewSchema.parse({
+      id: row.id, name: row.name, description: row.description, scope: scopeSchema.parse(row.scope), scopeId: row.scope_id, createdBy: row.created_by,
+      createdAt: new Date(row.created_at).toISOString(), revokedAt: iso(row.revoked_at), revokedBy: row.revoked_by, revokeReason: row.revoke_reason,
+      versions: this.versionRows(row.id).map((version): ScriptVersionView => ({
+        n: version.n, state: stateSchema.parse(version.state), contentHash: version.content_hash, versionHash: version.version_hash, body: version.body,
+        manifest: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)), requestedScope: scopeSchema.parse(version.requested_scope),
+        submittedBy: version.submitted_by, submittedVia: version.submitted_via, projectId: version.project_id, workspaceId: version.workspace_id,
+        conversationId: version.conversation_id, submittedAt: new Date(version.submitted_at).toISOString(),
+        forwardedTo: forwardsSchema.parse(JSON.parse(version.forwarded_to_json ?? '[]')), decidedBy: version.decided_by, decidedAt: iso(version.decided_at), note: version.note,
+      })),
+    });
+  }
+}

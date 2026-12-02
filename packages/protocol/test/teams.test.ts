@@ -121,6 +121,22 @@ describe('project roles', () => {
     expect(procedurePolicyFor('secrets.list', { projectId: 'crumb' })).toBe(PROCEDURE_POLICY['secrets.list']);
   });
 
+  it('a script decision, revoke or edit takes its input scope’s policy: Owners and Admins for the team, a project’s Leads and every project’s Owners and Admins, anyone for a personal library', () => {
+    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.revoke', 'scripts.edit'] as const) {
+      expect(procedurePolicyFor(path, { scriptId: 's', scope: 'team' }), path).toEqual({ account: 'account.credentials' });
+      expect(procedurePolicyFor(path, { scriptId: 's', scope: 'project', projectId: 'crumb' }), path).toEqual({ project: 'project.settings', team: 'account.instructions' });
+      expect(procedurePolicyFor(path, { scriptId: 's', scope: 'personal' }), path).toEqual({});
+      // An input naming no scope gets the strictest.
+      expect(procedurePolicyFor(path, {}), path).toEqual({ account: 'account.credentials' });
+    }
+    const project = { scriptId: 's', scope: 'project', projectId: 'crumb' };
+    expect(projectActionsFor('scripts.approve', project)).toEqual(['project.settings']);
+    // An Engineer approves environment requests, never project scripts; an Admin outside the project reaches it.
+    expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', 'project.settings')).not.toBeNull();
+    expect([teamReaches('scripts.approve', project, 'admin'), teamReaches('scripts.approve', project, 'member')]).toEqual([true, false]);
+    for (const path of ['scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.forward'] as const) expect(PROCEDURE_POLICY[path]).toEqual({});
+  });
+
   it('a change to a team plugin is Owners’ and Admins’, to one’s own plugin anyone’s, and turning one on is the project’s', () => {
     const team = { scope: 'team', connectionId: 'ledger', expectedRevision: 1 };
     for (const path of ['mcp.connections.create', 'mcp.connections.update', 'mcp.connections.delete', 'mcp.connections.signIn', 'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.composio.refresh', 'mcp.composio.updateTools', 'mcp.composio.disconnect'] as const) {
@@ -229,12 +245,18 @@ describe('procedure policy', () => {
       ['secrets.asks.rule.set', { projectId: 'crumb', name: 'GITHUB_TOKEN', rule: {} }, { purpose: 'secret.rule.set', targets: ['ask', 'crumb', 'GITHUB_TOKEN'] }, 'crumb', 'Change the rule for Crumb\'s ask GITHUB_TOKEN'],
       // A new bot's proof names its handle and its sponsor.
       ['bots.create', { name: 'Release bot', handle: 'release-bot', description: '', sponsorId: 'theo', projects: [] }, { purpose: 'bot.create', targets: ['release-bot', 'theo'] }, null, 'Create the bot release-bot'],
+      // A script approval's proof names the script, version, version hash and scope; a project one names its project.
+      ['scripts.approve', { scriptId: 's-1', n: 2, versionHash: 'sha256:ab', scope: 'project', projectId: 'crumb', revokeOld: true }, { purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'project'] }, 'crumb', 'Approve version 2 of approved script s-1 for Crumb'],
+      ['scripts.approve', { scriptId: 's-1', n: 2, versionHash: 'sha256:ab', scope: 'team', projectId: 'crumb', revokeOld: false }, { purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'team'] }, null, 'Approve version 2 of approved script s-1 for the team'],
+      ['scripts.revoke', { scriptId: 's-1', scope: 'team' }, { purpose: 'script.revoke', targets: ['s-1', 'all'] }, null, 'Revoke approved script s-1'],
+      ['scripts.revoke', { scriptId: 's-1', scope: 'project', projectId: 'crumb', n: 1 }, { purpose: 'script.revoke', targets: ['s-1', '1'] }, 'crumb', 'Revoke version 1 of approved script s-1'],
     ];
     for (const [path, input, action, projectId, change] of cases) {
       const stepUp = procedureStepUp(path, input);
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
-    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual(['bots.create', 'project.archive', 'project.delete', 'project.setBaseBranch', 'secrets.asks.rule.set', 'secrets.rule.set']);
+    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual(['bots.create', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set']);
+    expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
     expect(procedureStepUp('secrets.asks.rule.set', { name: 'GITHUB_TOKEN', rule: {} })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     // A call the procedure would refuse still needs a step-up, and no proof names it.
     expect(procedureStepUp('secrets.rule.set', { scope: 'project', name: 'DEPLOY_KEY', change: { kind: 'rule' } })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });

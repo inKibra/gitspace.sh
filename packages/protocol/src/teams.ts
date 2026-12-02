@@ -405,6 +405,17 @@ export const SECRET_RULE_POLICY = {
   shellForbidden: { account: 'account.credentials' },
 } as const satisfies Readonly<Record<'team' | 'project' | 'personal', { get: ProcedurePolicy; set: ProcedurePolicy }> & { shellForbidden: ProcedurePolicy }>;
 
+/** Who decides an approved script's version, revokes and edits it, by the scope (TEAMS-DESIGN §14): for the team, Owners
+ * and Admins (`account.credentials`); for a project, its Leads (`project.settings`), and Owners and Admins in every
+ * project (`account.instructions`, Q-V6); for a person, anyone, the handler checking they hold the submitting
+ * workspace or sponsor the bot holding it (Q-V7). The `scripts.*` decisions take their policy from here by their
+ * input's `scope`; the team's when the input names none. */
+export const SCRIPT_SCOPE_POLICY = {
+  team: { account: 'account.credentials' },
+  project: instructions,
+  personal,
+} as const satisfies Readonly<Record<'team' | 'project' | 'personal', ProcedurePolicy>>;
+
 /** Every public procedure has one policy; adding a contract requires a decision here. Machines, automations and the
  * project agent reach a workspace object directly, never through this policy, so the handle does not bind them. */
 export const PROCEDURE_POLICY = {
@@ -439,6 +450,18 @@ export const PROCEDURE_POLICY = {
   'machine.profiles.list': view,
   'machine.profiles.save': resources,
   'machine.profiles.remove': resources,
+  // Approved scripts: everyone lists and reads the scripts they may see, which the handler filters, and lists who could
+  // approve a version or forwards it, which the handler checks; a decision, a revoke and an edit take the policy of the
+  // input's scope (`SCRIPT_SCOPE_POLICY`).
+  'scripts.list': personal,
+  'scripts.get': personal,
+  'scripts.approvers': personal,
+  'scripts.forward': personal,
+  'scripts.approve': SCRIPT_SCOPE_POLICY.team,
+  'scripts.decline': SCRIPT_SCOPE_POLICY.team,
+  'scripts.requestChanges': SCRIPT_SCOPE_POLICY.team,
+  'scripts.revoke': SCRIPT_SCOPE_POLICY.team,
+  'scripts.edit': SCRIPT_SCOPE_POLICY.team,
   'settings.get': personal,
   'settings.git.get': personal,
   'settings.update': personal,
@@ -839,6 +862,11 @@ const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() }
 const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
 const MachineInput = z.object({ machineId: z.string() });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
+const ScriptScopeInput = z.object({ scope: z.enum(['team', 'project', 'personal']) });
+/** The script procedures whose policy is their input scope's (`SCRIPT_SCOPE_POLICY`). */
+const SCRIPT_SCOPE_PROCEDURES: Readonly<Record<string, true>> = {
+  'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.revoke': true, 'scripts.edit': true,
+} satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 
 /** The connection procedures that change a connection, start its sign-in or test one on a machine: on the caller's own
  * (`scope: 'personal'`) they need nothing more; on the team's (`scope: 'team'`) they are Owners' and Admins'
@@ -874,6 +902,10 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
     return parsed.data.change?.kind === 'shellForbidden' ? SECRET_RULE_POLICY.shellForbidden : SECRET_RULE_POLICY[parsed.data.scope].set;
   }
   if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
+  if (Object.hasOwn(SCRIPT_SCOPE_PROCEDURES, path)) {
+    const parsed = ScriptScopeInput.safeParse(input);
+    if (parsed.success) return SCRIPT_SCOPE_POLICY[parsed.data.scope];
+  }
   if (ownMachine && ownedMachineOf(path, input) !== null) return personal;
   return PROCEDURE_POLICY[path];
 }
@@ -911,6 +943,8 @@ export const PROCEDURE_STEP_UP = {
   'secrets.rule.set': 'secret.rule.set',
   'secrets.asks.rule.set': 'secret.rule.set',
   'bots.create': 'bot.create',
+  'scripts.approve': 'script.approve',
+  'scripts.revoke': 'script.revoke',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -929,17 +963,34 @@ const StepUpSecretRuleInput = z.object({
 });
 const StepUpAskRuleInput = z.object({ projectId: z.string().min(1), name: z.string().min(1) });
 const StepUpBotInput = z.object({ handle: z.string().min(1), sponsorId: z.string().min(1) });
+const StepUpScriptApproveInput = z.object({ scriptId: z.string().min(1), n: z.number().int().positive(), versionHash: z.string().min(1), scope: z.enum(['team', 'project', 'personal']), projectId: z.string().min(1).optional() });
+const StepUpScriptRevokeInput = z.object({ scriptId: z.string().min(1), n: z.number().int().positive().optional(), projectId: z.string().min(1).optional() });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
 
 /** The step-up `path` needs for `input`, or null when it needs none. Targets: the project id (and, for a base branch,
  * the new branch); for a secret's rule `team` and its name, or `project`, the project id and its name; for the rule of
  * a project's ask `ask`, the project id and its name, so no proof for a project secret of the same name confirms it;
- * for a new bot its handle and its sponsor's principal id. Input the procedure would refuse names no target, so no
- * proof matches it. */
+ * for a new bot its handle and its sponsor's principal id; for approving a script version the script id, the version,
+ * its version hash and the scope, and for revoking one the script id and the version or `all`. Input the procedure
+ * would refuse names no target, so no proof matches it. */
 export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
   const refused: ProcedureStepUp = { action: { purpose, targets: [] }, projectId: null, change: () => path };
+  if (path === 'scripts.approve') {
+    const parsed = StepUpScriptApproveInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { scriptId, n, versionHash, scope } = parsed.data;
+    const projectId = scope === 'project' ? parsed.data.projectId ?? null : null;
+    const scoped = scope === 'team' ? () => 'the team' : scope === 'personal' ? () => 'a personal library' : (project: string) => project;
+    return { action: { purpose, targets: [scriptId, String(n), versionHash, scope] }, projectId, change: (project) => `Approve version ${n} of approved script ${scriptId} for ${scoped(project)}` };
+  }
+  if (path === 'scripts.revoke') {
+    const parsed = StepUpScriptRevokeInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { scriptId, n } = parsed.data;
+    return { action: { purpose, targets: [scriptId, n === undefined ? 'all' : String(n)] }, projectId: parsed.data.projectId ?? null, change: () => n === undefined ? `Revoke approved script ${scriptId}` : `Revoke version ${n} of approved script ${scriptId}` };
+  }
   if (path === 'bots.create') {
     const parsed = StepUpBotInput.safeParse(input);
     if (!parsed.success) return refused;

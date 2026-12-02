@@ -1,4 +1,9 @@
 import { credentialProtocolBase64 } from '@gitspace/protocol';
+import {
+  approverSecretRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables,
+  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptRunContext, type ScriptScopeKind,
+} from '@gitspace/protocol/approved-scripts';
+import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
 import {
@@ -6,6 +11,7 @@ import {
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
+import { ScriptLibrary, type ScriptDecision, type ScriptSecretRefusal } from './approved-scripts.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 // These scopes cannot be a valid project id, keeping AES-GCM team/project/personal data distinct. A team secret is
@@ -212,9 +218,29 @@ async function open(row: SecretRow, key: Uint8Array): Promise<string> {
 }
 
 
+/** Someone deciding an approved script, as the cloud resolved them in the version's project: their roles there
+ * (`decider`) and themselves as its secrets' rules read them (`user`). */
+export interface ScriptDeciderContext {
+  readonly decider: ScriptDecider;
+  readonly user: SecretUser;
+}
+/** A decision on version `n` for `scope`, by `by`; `people`: names for refusals. */
+export interface ScriptDecisionInput {
+  readonly scriptId: string;
+  readonly n: number;
+  readonly scope: ScriptScopeKind;
+  readonly projectId?: string;
+  readonly projectName: string;
+  readonly by: ScriptDeciderContext;
+  readonly people: Readonly<Record<string, string>>;
+}
+
 export class ProjectSecretsDO extends BudgetedDurableObject {
+  private readonly scripts: ScriptLibrary;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.scripts = new ScriptLibrary(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS project_secret_config (
@@ -755,6 +781,147 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       delivered.push({ name: shell.secret_name, scope: shell.secret_scope, value: await open(entry.row, key) });
     }
     return delivered;
+  }
+
+  // ── The approved-script library (TEAMS-DESIGN §14): its decisions check secrets here, as delivery does ──
+
+  /** Saves a submitted version as pending (`ScriptLibrary.submit`) once it parses, reads no variable it doesn't
+   * declare, holds no credential, and each secret it names is set for `projectId` (by the project, the team or as an
+   * ask). `projectName` names the project in a refusal. */
+  async submitScript(input: {
+    name: string; description: string; declaration: unknown; scope: ScriptScopeKind; submittedBy: string; submittedVia: string | null;
+    projectId: string; projectName: string; workspaceId: string | null; conversationId: string | null;
+  }): Promise<{ scriptId: string; n: number; state: 'pending' | 'approved' }> {
+    const projectId = validateProjectId(input.projectId);
+    const name = ScriptNameSchema.safeParse(input.name);
+    if (!name.success) throw new Error(name.error.issues[0]?.message ?? 'The script’s name is invalid');
+    const description = input.description.trim();
+    if (description.length === 0 || description.length > SCRIPT_DESCRIPTION_MAX) throw new Error(`Describe the script in 1–${SCRIPT_DESCRIPTION_MAX} characters`);
+    const declaration = this.scriptDeclaration(input.declaration);
+    const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null).length === 0 && this.askRule(projectId, secret) === null);
+    if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    return this.scripts.submit({
+      name: name.data, description, body: declaration.body, manifest: declaration.manifest, contentHash, versionHash, scope: input.scope,
+      submittedBy: input.submittedBy, submittedVia: input.submittedVia, projectId, workspaceId: input.workspaceId, conversationId: input.conversationId,
+    });
+  }
+
+  script(scriptId: string): ApprovedScriptView | null {
+    return this.scripts.get(scriptId);
+  }
+
+  /** The scripts `visible` reaches (`ScriptLibrary.list`). */
+  scriptList(visible: { projects: readonly string[] | null; principals: readonly string[] }): ApprovedScriptView[] {
+    return this.scripts.list(visible);
+  }
+
+  /** The script and version `name` resolves to for a run in `context` (`ScriptLibrary.resolve`). */
+  resolveScript(context: ScriptRunContext, request: { name: string; scope?: ScriptScopeKind; version?: number }): ScriptResolution {
+    return this.scripts.resolve(context, request);
+  }
+
+  /** Approves a version (`ScriptLibrary.approve`), each secret it needs checked against `by` under its rule as it reads
+   * now in the version's project (`approverSecretRefusal`). */
+  approveScript(input: ScriptDecisionInput & { versionHash: string; revokeOld: boolean; confirmedWith: string | null }): { script: ApprovedScriptView; n: number; revokedOld: readonly number[] } {
+    return this.scripts.approve({ ...this.decision(input), versionHash: input.versionHash, revokeOld: input.revokeOld, confirmedWith: input.confirmedWith, secretRefusal: this.approverRefusal(input.by.user, input.people) });
+  }
+
+  /** Declines a version, or sends it back for changes (`ScriptLibrary.close`). */
+  closeScript(input: ScriptDecisionInput & { state: 'declined' | 'changes'; note: string }): ApprovedScriptView {
+    return this.scripts.close({ ...this.decision(input), state: input.state, note: input.note });
+  }
+
+  /** Of `candidates`, who could approve version `n` for `scope`: their role decides it and every secret it needs
+   * passes them. */
+  scriptApprovers(input: { scriptId: string; n: number; scope: ScriptScopeKind; projectName: string; candidates: readonly ScriptDeciderContext[]; people: Readonly<Record<string, string>> }): string[] {
+    return this.scripts.approvers({
+      scriptId: input.scriptId, n: input.n, scope: input.scope, projectName: input.projectName,
+      candidates: input.candidates.map((candidate) => ({ decider: candidate.decider, secretRefusal: this.approverRefusal(candidate.user, input.people) })),
+    });
+  }
+
+  /** Forwards a pending version to some of `candidates` who could approve it (`ScriptLibrary.forward`). `holds`: `by`
+   * holds the submitting workspace. */
+  forwardScript(input: ScriptDecisionInput & { holds: boolean; to: readonly string[]; candidates: readonly ScriptDeciderContext[] }): ApprovedScriptView {
+    const approvers = this.scriptApprovers({ ...input, candidates: input.candidates });
+    return this.scripts.forward({
+      ...this.decision(input), holds: input.holds, to: input.to, approvers, secretRefusal: this.approverRefusal(input.by.user, input.people),
+      name: (principalId) => input.people[principalId] ?? principalId,
+    });
+  }
+
+  /** Revokes a version, or the whole script (`ScriptLibrary.revoke`). `sponsor`: a bot owner's sponsor, for a bot's own
+   * script. */
+  revokeScript(input: Omit<ScriptDecisionInput, 'n'> & { n?: number; sponsor: string | null; reason: string | null }): { script: ApprovedScriptView; revoked: readonly number[] } {
+    const script = this.requireScript(input.scriptId);
+    return this.scripts.revoke({
+      scriptId: input.scriptId, scope: input.scope, decider: input.by.decider, projectName: input.projectName, sponsor: input.sponsor, reason: input.reason,
+      owner: input.people[script.scopeId] ?? script.scopeId,
+      ...(input.projectId === undefined ? {} : { projectId: input.projectId }), ...(input.n === undefined ? {} : { n: input.n }),
+    });
+  }
+
+  /** A person's edit of the newest version's body (`ScriptLibrary.edit`), checked as a submission is. */
+  async editScript(input: Omit<ScriptDecisionInput, 'n'> & { body: string; sponsor: string | null }): Promise<{ script: ApprovedScriptView; n: number }> {
+    const script = this.requireScript(input.scriptId);
+    const newest = script.versions[0];
+    if (newest === undefined) throw new Error(`${script.name} has no version to edit`);
+    const declaration = this.scriptDeclaration({ body: input.body, manifest: newest.manifest });
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    return this.scripts.edit({
+      scriptId: input.scriptId, scope: input.scope, decider: input.by.decider, projectName: input.projectName, sponsor: input.sponsor,
+      owner: input.people[script.scopeId] ?? script.scopeId, base: newest.n, body: declaration.body, contentHash, versionHash,
+      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    });
+  }
+
+  private requireScript(scriptId: string): ApprovedScriptView {
+    const script = this.scripts.get(scriptId);
+    if (script === null) throw new Error('No approved script has that id');
+    return script;
+  }
+
+  /** A declaration once it parses, reads only what it declares and holds no credential. */
+  private scriptDeclaration(raw: unknown): ScriptDeclaration {
+    const parsed = ScriptDeclarationSchema.safeParse(raw);
+    if (!parsed.success) throw new Error(`The script is invalid: ${parsed.error.issues[0]?.message ?? 'unknown field'}`);
+    const undeclared = undeclaredVariables(parsed.data);
+    if (undeclared.length > 0) throw new Error(`The script reads ${undeclared.join(', ')}, which it declares as no secret, input or prompt`);
+    if (credentialMaterial.test(parsed.data.body)) throw new Error('The script holds what looks like a credential: name it as a secret instead');
+    return parsed.data;
+  }
+
+  private decision(input: ScriptDecisionInput): ScriptDecision {
+    return {
+      scriptId: input.scriptId, n: input.n, scope: input.scope, decider: input.by.decider, projectName: input.projectName,
+      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    };
+  }
+
+  /** Why the secrets a version needs refuse `user`, as its rules read now in the version's project: the first one they
+   * couldn't use themselves, named (`approverSecretRefusal`). */
+  private approverRefusal(user: SecretUser, people: Readonly<Record<string, string>>): ScriptSecretRefusal {
+    return (secrets, projectId, workspaceId) => approverSecretRefusal({
+      secrets, decider: user.actor, projectId,
+      names: { person: (principalId) => people[principalId] ?? principalId, project: (id) => id === projectId ? user.projectName : id, projectRole: (roleId) => user.roleNames[roleId] ?? roleId },
+      view: (name) => {
+        const entry = this.effectiveRows(projectId, workspaceId, [name], user.actor.principalId)[0];
+        if (entry !== undefined && entry.scope !== 'personal') {
+          const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
+          return { secret: secretRuleSubject(target), rule: this.ruleView(target, user.roleIds).rule };
+        }
+        // A value the project asks each holder for answers to the ask's rule, whoever's value a run would use.
+        const ask = this.askRule(projectId, name);
+        return ask === null ? null : { secret: secretRuleSubject({ scope: 'project', projectId, name }), rule: ask };
+      },
+    });
+  }
+
+  /** The rule of `projectId`'s ask `name`, or null when it asks for none by that name. */
+  private askRule(projectId: string, name: string): SecretRule | null {
+    const row = this.ctx.storage.sql.exec<{ rule_json: string }>('SELECT rule_json FROM secret_asks WHERE project_id = ? AND name = ?', projectId, name).toArray()[0];
+    return row === undefined ? null : SecretRuleSchema.parse(JSON.parse(row.rule_json));
   }
 
   /** The rules effective secret `entry` answers to: a person's own value, to the project's rule for the ask and their

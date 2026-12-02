@@ -6,17 +6,24 @@ import {
   inputRefusal,
   pickVersion,
   resolveByName,
+  revokeRefusal,
   scopeChangeRefusal,
+  scopeRoleRefusal,
   scriptContentHash,
   scriptVersionHash,
   undeclaredVariables,
+  widerScope,
   type ApprovedScript,
+  type ScriptDecider,
   type ScriptDeclaration,
   type ScriptInput,
+  type ScriptScope,
+  type ScriptScopeKind,
   type ScriptSecretView,
   type ScriptVersion,
 } from '@gitspace/protocol/approved-scripts';
 import type { SecretActor, SecretNames, SecretRule } from '@gitspace/protocol/secret-rules';
+import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 
 const names: SecretNames = {
   person: (id) => ({ sam: 'Sam', theo: 'Theo', maya: 'Maya', 'deps-bot': 'Deps bot' }[id] ?? id),
@@ -181,5 +188,31 @@ describe('approverSecretRefusal', () => {
 
   it('refuses a secret that isn’t set', () => {
     expect(refusal(actor('theo', 'lead'), ['MISSING'])).toBe('MISSING isn’t set for Crumb, so nobody can approve a script that uses it');
+  });
+});
+
+describe('who decides a scope', () => {
+  const decider = (change: Partial<ScriptDecider> = {}): ScriptDecider => ({ principalId: 'sam', kind: 'person', accountRole: 'member', projectActions: null, personalFor: null, ...change });
+  it('lets a holder decide for themselves, a project’s Leads and every Owner and Admin for the project, Owners and Admins for the team, and no bot', () => {
+    const cases: ReadonlyArray<readonly [string, ScriptDecider, ScriptScopeKind, string | null]> = [
+      ['a holder for themselves', decider({ personalFor: 'sam' }), 'personal', null],
+      ['a non-holder for themselves', decider(), 'personal', 'Only a holder of the workspace, or a bot holder’s sponsor, approves a script for themselves'],
+      ['a Lead for the project', decider({ projectActions: [...DEFAULT_PROJECT_ROLES.lead.allowed] }), 'project', null],
+      ['an Engineer for the project', decider({ projectActions: [...DEFAULT_PROJECT_ROLES.engineer.allowed] }), 'project', 'Only Crumb’s Leads, and Owners and Admins, approve for the project'],
+      ['an Admin outside the project for it', decider({ accountRole: 'admin' }), 'project', null],
+      ['a Lead for the team', decider({ projectActions: [...DEFAULT_PROJECT_ROLES.lead.allowed] }), 'team', 'Only Owners and Admins approve for the team'],
+      ['an Admin for the team', decider({ accountRole: 'admin' }), 'team', null],
+      ['a bot', decider({ kind: 'bot', personalFor: 'sam', accountRole: 'admin' }), 'team', 'Bots never approve scripts'],
+    ];
+    for (const [name, who, scope, expected] of cases) expect([name, scopeRoleRefusal(who, scope, 'Crumb')]).toEqual([name, expected]);
+  });
+  it('lets a personal script’s owner or their bot’s sponsor revoke it, and a scope’s deciders the rest', () => {
+    const scope: ScriptScope = { kind: 'personal', principalId: 'release-bot' };
+    expect(revokeRefusal({ decider: decider({ principalId: 'theo' }), scope, sponsor: 'theo', owner: 'release-bot', projectName: 'Crumb' })).toBeNull();
+    expect(revokeRefusal({ decider: decider({ accountRole: 'admin' }), scope, sponsor: 'theo', owner: 'release-bot', projectName: 'Crumb' })).toBe('Only release-bot revokes or edits their own script');
+    expect(revokeRefusal({ decider: decider(), scope: { kind: 'team' }, sponsor: null, owner: '', projectName: 'Crumb' })).toBe('Only Owners and Admins approve for the team');
+  });
+  it('promotes only to a wider scope', () => {
+    expect([widerScope('team', 'project'), widerScope('project', 'personal'), widerScope('personal', 'project'), widerScope('project', 'project')]).toEqual([true, true, false, false]);
   });
 });

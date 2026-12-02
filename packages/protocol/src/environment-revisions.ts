@@ -307,6 +307,23 @@ export function revisionDiff(before: EnvironmentSnapshot | undefined, after: Env
   return [...text, ...rest];
 }
 
+/** The sections `after` changes against `before` (an absent `before` is the empty Environment), in page order: each
+ * Instructions section by its label, then `Machine profiles`, `Browser origins`, `Signed callers` and `Command
+ * environment`. */
+export function changedSections(before: EnvironmentSnapshot | undefined, after: EnvironmentSnapshot): string[] {
+  const was = before ?? EMPTY_ENVIRONMENT_SNAPSHOT;
+  const lists: [string, readonly string[], readonly string[]][] = [
+    ['Machine profiles', was.profiles, after.profiles],
+    ['Browser origins', was.browser.origins, after.browser.origins],
+    ['Signed callers', signedCallerLines(was), signedCallerLines(after)],
+  ];
+  return [
+    ...INSTRUCTION_SLOTS.filter((slot) => slotText(was, slot) !== slotText(after, slot)).map((slot) => INSTRUCTION_SLOT_LABEL[slot]),
+    ...lists.filter(([, a, b]) => a.length !== b.length || a.some((item) => !b.includes(item))).map(([label]) => label),
+    ...(JSON.stringify(was.terminal ?? null) === JSON.stringify(after.terminal ?? null) ? [] : ['Command environment']),
+  ];
+}
+
 /** Values that look like a credential; every member reads the Instructions. */
 const SECRET_VALUE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|sk_(?:live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{20,}|figd_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/u;
 

@@ -70,8 +70,8 @@ export const NEW_BOT_PARAM = 'new-bot';
 /** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
  * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub:
  * `github` and `message`, its callbacks' outcome. Git identity: `github-sign-in`, a GitHub sign-in to finish, and
- * `github` and `message`. */
-const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in'] as const;
+ * `github` and `message`. Project Environment: `revision`, whose diff it opens with. */
+const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision'] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
@@ -202,6 +202,19 @@ export function projectSettingsUrl(projectId: string, page: ProjectSettingsPageI
   url.searchParams.set('project', projectId);
   url.searchParams.set(SETTINGS_PAGE_PARAM, page);
   return url;
+}
+
+/** `projectId`'s Environment page, opened on revision `n`'s diff. */
+export function environmentRevisionUrl(projectId: string, n: number): URL {
+  const url = projectSettingsUrl(projectId, 'environment');
+  url.searchParams.set('revision', String(n));
+  return url;
+}
+
+/** The revision whose diff the Environment page at `url` opens with; null for none. */
+export function environmentRevisionFromUrl(url: URL): number | null {
+  const n = Number(url.searchParams.get('revision'));
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 /** Plugins → Browsers, where Chromes are paired and approved per project; `pairFor` opens the pairing dialog with

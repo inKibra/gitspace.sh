@@ -26,6 +26,10 @@ import { DRIVE_FILE_MAX_BYTES } from './artifact-storage.js';
 import { AUDIT_GROUPS } from './audit.js';
 import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
 import {
+  ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
+  RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema,
+} from './approved-scripts.js';
+import {
   AUTOMATION_AUTHOR_EVENTS,
   AUTOMATION_MODES,
   AutomationAuthorsCodec,
@@ -1124,6 +1128,30 @@ export const saveMachineProfileContract = gitspaceRpc.procedure().input(runtimeW
 /** Removes a profile, its versions and its readiness; a revision naming it no longer finds it. */
 export const removeMachineProfileContract = gitspaceRpc.procedure().input(wire.object({ id: wire.string }))
   .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
+// Approved scripts (TEAMS-DESIGN §14). Each answers with the script as it reads after the call, or the scripts.
+const ApprovedScriptCodec = runtimeWire(ApprovedScriptViewSchema, 'gitspace/approved-script/v1');
+/** The approved scripts the caller may see: the team's, those of projects they are in (every project's for Owners and
+ * Admins), their own and the bots' they manage. */
+export const listApprovedScriptsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(runtimeWire(z.array(ApprovedScriptViewSchema), 'gitspace/approved-scripts/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const getApprovedScriptContract = gitspaceRpc.procedure().input(wire.object({ scriptId: wire.string }))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Who could approve a version for a scope: their role decides it and they may use every secret it needs. */
+export const scriptApproversContract = gitspaceRpc.procedure().input(runtimeWire(ScriptApproversInputSchema, 'gitspace/script-approvers-input/v1'))
+  .output(runtimeWire(z.array(ScriptApproverSchema), 'gitspace/script-approvers/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const approveScriptContract = gitspaceRpc.procedure().input(runtimeWire(ApproveScriptInputSchema, 'gitspace/script-approve/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const declineScriptContract = gitspaceRpc.procedure().input(runtimeWire(DeclineScriptInputSchema, 'gitspace/script-decline/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const requestScriptChangesContract = gitspaceRpc.procedure().input(runtimeWire(RequestScriptChangesInputSchema, 'gitspace/script-request-changes/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const forwardScriptContract = gitspaceRpc.procedure().input(runtimeWire(ForwardScriptInputSchema, 'gitspace/script-forward/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const revokeScriptContract = gitspaceRpc.procedure().input(runtimeWire(RevokeScriptInputSchema, 'gitspace/script-revoke/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const editScriptContract = gitspaceRpc.procedure().input(runtimeWire(EditScriptInputSchema, 'gitspace/script-edit/v1'))
+  .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 export const getGitIdentityContract = gitspaceRpc
   .procedure()
@@ -2319,7 +2347,10 @@ export const listPrincipalNoticesContract = gitspaceRpc
  * `api-clients`: the account's working legacy API clients, each with the person it acts as, are revoked at `revokesAt`,
  * 30 days after the account first ran the release that stopped minting them; raised at 23 days for the Owners and
  * Admins, and resolved when none is left. `slack-update`: the team's Slack app was installed from an older manifest
- * and its install lacks the assistant's `scopes`; for the Owners and Admins, resolved when a reinstall grants them. */
+ * and its install lacks the assistant's `scopes`; for the Owners and Admins, resolved when a reinstall grants them.
+ * `environment`: project `projectId`'s Environment proposal, revision `n`, is open; `by` proposed it against revision
+ * `baseN` (null: none was saved), and it changes `sections`. It is for the project's Leads and the Owners and Admins,
+ * and resolves when it is approved or declined, or the project is deleted. */
 export const NeedsYouItemCodec = wire.union([
   wire.object({
     id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
@@ -2342,6 +2373,10 @@ export const NeedsYouItemCodec = wire.union([
   wire.object({
     id: wire.string, kind: wire.literal('slack-update'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
     slackUpdate: wire.object({ scopes: wire.array(wire.string) }),
+  }),
+  wire.object({
+    id: wire.string, kind: wire.literal('environment'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    environment: wire.object({ n: wire.integer({ min: 1 }), baseN: wire.nullable(wire.integer({ min: 1 })), summary: wire.string, by: wire.object({ principalId: wire.string, name: wire.string }), sections: wire.array(wire.string) }),
   }),
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
@@ -3861,6 +3896,17 @@ export const gitspaceContract = gitspaceRpc.contract({
     setOwner: setMachineOwnerContract,
     image: { list: listCloudImagesContract, set: setCloudImageContract, retry: retryCloudImageContract, cancel: cancelCloudImageContract, recover: recoverCloudImageContract, defaults: { get: getCloudImageDefaultContract, set: setCloudImageDefaultContract } },
     profiles: { list: listMachineProfilesContract, save: saveMachineProfileContract, remove: removeMachineProfileContract },
+  },
+  scripts: {
+    list: listApprovedScriptsContract,
+    get: getApprovedScriptContract,
+    approvers: scriptApproversContract,
+    approve: approveScriptContract,
+    decline: declineScriptContract,
+    requestChanges: requestScriptChangesContract,
+    forward: forwardScriptContract,
+    revoke: revokeScriptContract,
+    edit: editScriptContract,
   },
   settings: {
     get: getUserSettingsContract,

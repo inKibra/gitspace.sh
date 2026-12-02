@@ -489,6 +489,10 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'machine-profile.approve',
   /** Approve a profile version on one's own machine; targets: the machine id, the profile id, the version's hash. */
   'machine-profile.machine',
+  /** Approve an approved-script version for a scope; targets: the script id, the version, its version hash, the scope. */
+  'script.approve',
+  /** Revoke an approved script, or one version; targets: the script id, the version or `all`. */
+  'script.revoke',
 ]);
 export type PasskeyCeremonyPurpose = z.infer<typeof passkeyCeremonyPurposeSchema>;
 export type StepUpPurpose = Exclude<PasskeyCeremonyPurpose, 'passkey.register'>;
@@ -655,6 +659,8 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,
   'storageIncidents.resume': true, 'storageIncidents.pause': true, 'storageIncidents.inspect': true,
   'chatter.fileIssue': true,
+  // Approved scripts: a decision is the person's, never the assistant's Do it, which shows a title and not the script.
+  'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.forward': true, 'scripts.revoke': true,
 };
 export const OPERATOR_SESSION_COMMANDS = [
   'answerAsk', 'stageAnswer', 'browserEverything', 'browserTakeOver', 'browserResume', 'browserTabGroup', 'browserShareCreate', 'browserShareConnect',

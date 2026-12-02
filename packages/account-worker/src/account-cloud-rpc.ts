@@ -41,6 +41,7 @@ import { speechCloudProcedures } from './speech.js';
 import { personalProviderCloudProcedures, providerCloudProcedures } from './account-provider-rpc.js';
 import { githubCloudProcedures } from './account-github-rpc.js';
 import { machineProfileCloudProcedures } from './account-machine-profiles-rpc.js';
+import { scriptCloudProcedures } from './account-scripts-rpc.js';
 import { slackCloudProcedures } from './account-slack-rpc.js';
 import { assistantCloudProcedures } from './account-assistant-rpc.js';
 import { storageIncidentProcedures } from './storage-quarantine.js';
@@ -530,6 +531,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, principalId: 
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation),
     ...needsYouCloudProcedures(env, userId, viewer),
+    scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
     storageIncidents: storageIncidentProcedures(env),
     github: githubCloudProcedures(env, principalId),

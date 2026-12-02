@@ -91,6 +91,16 @@ const DIRECT_ACTIONS = {
   'machine-profile.team-approve': 'setting',
   'machine-profile.machine-approve': 'setting',
   'machine-profile.machine-decline': 'setting',
+  /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,
+   * `personal`) with `for` the principal of a personal library, `revokedOld` the versions an approval revoked, `to`
+   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. */
+  'script.submit': 'approval',
+  'script.approve': 'approval',
+  'script.decline': 'approval',
+  'script.changes': 'approval',
+  'script.forward': 'approval',
+  'script.edit': 'approval',
+  'script.revoke': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -168,6 +178,16 @@ export const PROCEDURE_AUDIT = {
   'machine.profiles.list': null,
   'machine.profiles.save': resource,
   'machine.profiles.remove': resource,
+  // Approved scripts: each decision writes its own `script.*` row, naming the script and the passkey that confirmed it.
+  'scripts.list': null,
+  'scripts.get': null,
+  'scripts.approvers': null,
+  'scripts.approve': handler('approval'),
+  'scripts.decline': handler('approval'),
+  'scripts.requestChanges': handler('approval'),
+  'scripts.forward': handler('approval'),
+  'scripts.revoke': handler('approval'),
+  'scripts.edit': handler('approval'),
   'settings.get': null,
   'settings.git.get': null,
   'settings.update': unrecorded('A person’s own preferences'),
@@ -673,6 +693,22 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'machine-profile.team-approve': said = `Approved machine profile ${text(detail, 'profile')} version ${text(detail, 'n')} for team machines`; break;
     case 'machine-profile.machine-approve': said = `Approved machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}`; break;
     case 'machine-profile.machine-decline': said = `Declined machine profile ${text(detail, 'profile')} on ${text(detail, 'machine')}: ${text(detail, 'reason')}`; break;
+    case 'script.submit': case 'script.approve': case 'script.forward': {
+      const scope = text(detail, 'scope');
+      const phrase = scope === 'team' ? 'for the team' : scope === 'personal' ? `for ${names.person(text(detail, 'for'))} only` : `for ${project ?? ''}`;
+      const versions = Array.isArray(detail.revokedOld) ? detail.revokedOld : [];
+      const to = (Array.isArray(detail.to) ? detail.to : []).map((principalId: string) => names.person(principalId));
+      const named = `script ${text(detail, 'script')} v${text(detail, 'n')}`;
+      said = entry.action === 'script.submit' ? `Asked to approve ${named} ${phrase}`
+        : entry.action === 'script.forward' ? `Forwarded ${named} to ${to.join(', ')} to approve ${phrase}`
+          : `Approved ${named} ${phrase}${versions.length > 0 ? ` · revoked ${versions.map((n: string) => `v${n}`).join(', ')}` : ''}`;
+      namesProject = scope === 'project';
+      break;
+    }
+    case 'script.decline': said = `Declined script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
+    case 'script.changes': said = `Asked for changes to script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'note')}`; break;
+    case 'script.edit': said = `Edited script ${text(detail, 'script')} as v${text(detail, 'n')}`; break;
+    case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
     case 'bot.create': {
       const projects = projectsOf(detail.projects);
       said = `Created ${subject} (sponsored by ${names.person(text(detail, 'sponsor'))})${projects.map((entry) => ` · ${entry}`).join('')}`;

@@ -102,7 +102,7 @@ function PickProfilesDialog({ projectId, projectName, current, library, propose,
   };
   const options = [...library.map((profile) => ({ id: profile.id, label: profile.name })), ...current.snapshot.profiles.filter((id) => !library.some((profile) => profile.id === id)).map((id) => ({ id, label: `${id} (not in the library)` }))];
   return <FlowDialog id="pick-machine-profiles" title={`Machine profiles for ${projectName}`} done={made !== null} onClose={onClose}
-    description={made !== null ? undefined : propose ? `A proposal: a Lead, Owner or Admin approves it in Environment. Revision ${current.n} stays current until then.` : `Saving makes the next revision current; revision ${current.n} stays in the history.`}
+    description={made !== null ? undefined : propose ? `A proposal: it goes to the Needs you of the project’s Leads and the team’s Owners and Admins, and one of them approves it in Environment. Revision ${current.n} stays current until then.` : `Saving makes the next revision current; revision ${current.n} stays in the history.`}
     footer={made !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <>
       <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{verb}</Button>

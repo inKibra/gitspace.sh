@@ -51,7 +51,7 @@ import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspac
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
 import type { WorkspaceServiceUrl } from './workspace-service-urls.js';
-import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
+import { EMPTY_ENVIRONMENT_SNAPSHOT, EnvironmentImportSchema, EnvironmentImportStateSchema, EnvironmentRevisionSchema, EnvironmentSnapshotSchema, changedSections, proposalStale, rebase, snapshotError, type EnvironmentRevision, type EnvironmentRevisionsView, type EnvironmentSnapshot, type EnvironmentVariants } from '@gitspace/protocol/environment-revisions';
 import type { EnvironmentImportRead } from './environment-import.js';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
@@ -2665,7 +2665,10 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     await this.clearHostedPointers(null);
     // Revoke canonical authority first: interrupted cleanup can only retain an
     // assignment that blocks profile deletion, never authorize a deleted project.
-    await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).removeProjectInference(deleted.id);
+    const vault = accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID);
+    await vault.removeProjectInference(deleted.id);
+    // Its revisions are gone, so its open proposals' Needs-you rows resolve.
+    await acrossRelease(() => vault.resolveEnvironmentProposals({ projectId: deleted.id, by: `project:${deleted.id}`, resolution: 'project deleted' }));
     return deleted;
   }
 
@@ -3268,25 +3271,44 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     });
   }
 
-  /** Proposes `snapshot` against the current revision, under the next number. */
-  proposeEnvironmentRevision(input: { snapshot: EnvironmentSnapshot; summary: string; by: string; via: string | null }): EnvironmentRevisionChange {
+  /** Proposes `snapshot` against the current revision, under the next number, and raises its Needs-you row. */
+  async proposeEnvironmentRevision(input: { snapshot: EnvironmentSnapshot; summary: string; by: string; via: string | null }): Promise<EnvironmentRevisionChange> {
     const { current } = this.environmentRevisions();
     const checked = checkedSnapshot(input.snapshot, current);
     if ('refused' in checked) return checked;
-    return { revision: this.ctx.storage.transactionSync(() => {
+    const revision = this.ctx.storage.transactionSync(() => {
       const n = this.nextEnvironmentRevision();
       this.ctx.storage.sql.exec(
         "INSERT INTO environment_revisions(n,state,base_n,snapshot_json,summary,by_principal,via,at,source) VALUES(?,'proposed',?,?,?,?,?,?,'member')",
         n, current?.n ?? null, JSON.stringify(checked.snapshot), input.summary, input.by, input.via, Date.now(),
       );
       return this.environmentRevision(n)!;
-    }) };
+    });
+    await this.proposalToNeedsYou({ raise: revision });
+    return { revision };
+  }
+
+  /** Tells the vault's Needs you about proposal `n`: `raise` opens its row (who proposed it, against which revision,
+   * the sections it changes), `resolve` closes it as `by`. The vault is called after the write; a failed call is only
+   * logged, so it never fails the decision. */
+  private async proposalToNeedsYou(change: { raise: EnvironmentRevision } | { resolve: number; by: string; resolution: string }): Promise<void> {
+    const vault = accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID);
+    try {
+      const projectId = this.requireProject().id;
+      if ('raise' in change) {
+        const { n, baseN, summary, by, snapshot } = change.raise;
+        const base = baseN === null ? undefined : this.environmentRevision(baseN)?.snapshot;
+        await acrossRelease(() => vault.raiseEnvironmentProposal({ projectId, environment: { n, baseN, summary, by, sections: changedSections(base, snapshot) } }));
+      } else await acrossRelease(() => vault.resolveAttention({ subjectKey: `environment:${projectId}:${change.resolve}`, by: change.by, resolution: change.resolution }));
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'needs_you_report_failed', proposal: 'raise' in change ? change.raise.n : change.resolve, message: error instanceof Error ? error.message : String(error) }));
+    }
   }
 
   /** Approves proposal `n`: its change, re-applied to the current revision when one was saved after it was proposed,
    * becomes current. It keeps its number when that is above the current one, else takes the next. Deciding an
-   * import's proposal ends the import. */
-  approveEnvironmentRevision(n: number, by: string): EnvironmentRevisionChange {
+   * import's proposal ends the import. Its Needs-you row resolves. */
+  async approveEnvironmentRevision(n: number, by: string): Promise<EnvironmentRevisionChange> {
     const proposal = this.environmentRevision(n);
     if (proposal?.state !== 'proposed') return { refused: `Revision ${n} is not an open proposal` };
     const { current } = this.environmentRevisions();
@@ -3298,7 +3320,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       snapshot = rebased;
     }
     const at = Date.now();
-    return { revision: this.ctx.storage.transactionSync(() => {
+    const revision = this.ctx.storage.transactionSync(() => {
       const number = n > (current?.n ?? 0) ? n : this.nextEnvironmentRevision();
       this.ctx.storage.sql.exec(
         "UPDATE environment_revisions SET n=?,state='saved',snapshot_json=?,decided_by=?,decided_at=? WHERE n=?",
@@ -3307,27 +3329,33 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       if (proposal.source === 'import') this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='done' WHERE id=1`);
       this.ctx.storage.sql.exec(RETIRE_LIFECYCLE, at);
       return this.environmentRevision(number)!;
-    }) };
+    });
+    await this.proposalToNeedsYou({ resolve: n, by, resolution: 'approved' });
+    return { revision };
   }
 
-  /** Declines proposal `n`, with the reason its proposer reads. Deciding an import's proposal ends the import. */
-  declineEnvironmentRevision(n: number, by: string, reason: string): EnvironmentRevisionChange {
+  /** Declines proposal `n`, with the reason its proposer reads. Deciding an import's proposal ends the import. Its
+   * Needs-you row resolves. */
+  async declineEnvironmentRevision(n: number, by: string, reason: string): Promise<EnvironmentRevisionChange> {
     const proposal = this.environmentRevision(n);
     if (proposal?.state !== 'proposed') return { refused: `Revision ${n} is not an open proposal` };
     if (!reason.trim()) return { refused: 'Say why, so the proposer knows what to change' };
-    return { revision: this.ctx.storage.transactionSync(() => {
+    const revision = this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("UPDATE environment_revisions SET state='declined',decided_by=?,decided_at=?,decline_reason=? WHERE n=?", by, Date.now(), reason.trim(), n);
       if (proposal.source === 'import') this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='done' WHERE id=1`);
       return this.environmentRevision(n)!;
-    }) };
+    });
+    await this.proposalToNeedsYou({ resolve: n, by, resolution: 'declined' });
+    return { revision };
   }
 
-  /** Proposes what an import read. `once`, the automatic import, proposes only while the import is pending. No import
-   * runs while an import's proposal is open. Reading nothing records `nothing-found` and proposes nothing (`proposed:
-   * null`, as does `once` after the first); a proposal records `proposed`, and deciding it records `done`. */
-  proposeEnvironmentImport(input: { read: EnvironmentImportRead; once: boolean; by: string; via: string | null }): EnvironmentRevisionChange | { proposed: null } {
+  /** Proposes what an import read, and raises the proposal's Needs-you row. `once`, the automatic import, proposes only
+   * while the import is pending. No import runs while an import's proposal is open. Reading nothing records
+   * `nothing-found` and proposes nothing (`proposed: null`, as does `once` after the first); a proposal records
+   * `proposed`, and deciding it records `done`. */
+  async proposeEnvironmentImport(input: { read: EnvironmentImportRead; once: boolean; by: string; via: string | null }): Promise<EnvironmentRevisionChange | { proposed: null }> {
     const { read } = input;
-    return this.ctx.storage.transactionSync(() => {
+    const change = this.ctx.storage.transactionSync((): EnvironmentRevisionChange | { proposed: null } => {
       const { import_state: state } = this.ctx.storage.sql.exec<{ import_state: string }>(`SELECT import_state FROM ${ENVIRONMENT_REVISION_STATE} WHERE id=1`).one();
       if (input.once && state !== 'pending') return { proposed: null };
       const open = this.ctx.storage.sql.exec<{ n: number }>("SELECT n FROM environment_revisions WHERE state='proposed' AND source='import'").toArray()[0];
@@ -3348,6 +3376,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='proposed',imported_commit=?,imported_at=? WHERE id=1`, read.imported.commit, at);
       return { revision: this.environmentRevision(n)! };
     });
+    if ('revision' in change) await this.proposalToNeedsYou({ raise: change.revision });
+    return change;
   }
 
   private nextEnvironmentRevision(): number {

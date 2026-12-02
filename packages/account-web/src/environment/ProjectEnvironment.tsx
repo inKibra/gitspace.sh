@@ -15,6 +15,7 @@ import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
+import { environmentRevisionFromUrl } from '../routes.js';
 import { whyAccount, type AccountRole, type ProjectAction } from '@gitspace/protocol/teams';
 
 /** What the viewer may do: `save` (a Lead's Project settings, or an Owner or Admin), `propose` (another role in the
@@ -169,6 +170,8 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
   };
   useEffect(() => {
     setView(null);
+    const linked = environmentRevisionFromUrl(new URL(window.location.href));
+    setDialog(linked === null ? null : { kind: 'revision', n: linked });
     void load();
     void rpcClient.projects.members.list({ projectId }).then((result) => {
       if (result.status === 'ok') setNames(new Map(result.value.map((member) => [member.principalId, member.displayName?.trim() || member.principalId])));
@@ -193,7 +196,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
       {view === null ? error ? null : <Hint>Loading revisions…</Hint> : <>
         <Note>Revisions are kept here. Once one is saved, workspaces take its browser origins, command environment, machine profiles and signed callers; until then they read those from the repository, as Workspace setup below shows.</Note>
         {importError ? <FlowError>The import from the repository did not run: {importError}</FlowError> : null}
-        {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : `A Lead, Owner or Admin approves it in Environment.`}`}>
+        {proposals.length ? <Section title="Proposals" description={`Changes proposed against a saved revision. ${access === 'save' ? 'Each is in your Needs you until it is decided. Approving one makes it current, re-applied to the current revision when a newer one was saved since.' : 'A Lead, Owner or Admin approves it here; it is in their Needs you until then.'}`}>
           <Rows label="Proposals">{proposals.map((proposal, index) => <Row key={proposal.n} index={index} title={<span data-proposal={proposal.n}>Revision {proposal.n}: {proposal.summary}</span>}
             description={`Proposed by ${nameOf(proposal.by)} · ${new Date(proposal.at).toLocaleString()} · against ${proposal.baseN === null ? 'no saved revision' : `revision ${proposal.baseN}`}${proposalStale(proposal, current?.n ?? null) ? ` · revision ${current?.n} was saved since` : ''}`}>
             <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'revision', n: proposal.n })}>View diff</Button>
@@ -286,7 +289,7 @@ function EditDialog({ projectId, projectName, current, propose, onSaved, onClose
   };
   const title = propose ? `Propose a change to ${projectName}’s environment` : current ? `Edit ${projectName}’s environment` : `${projectName}’s first environment revision`;
   return <FlowDialog id="edit-environment" wide title={title} steps={['Write', propose ? 'Propose' : 'Save']} step={step} done={made !== null} onClose={onClose}
-    description={made !== null ? undefined : propose ? `Your role here doesn’t change Project settings, so this is a proposal: a Lead, Owner or Admin approves it in Environment. ${current ? `Revision ${current.n} stays current until then.` : ''}` : current ? `Saving makes the next revision current; revision ${current.n} stays in the history and Roll back can return to it.` : 'Saving starts the history at revision 1.'}
+    description={made !== null ? undefined : propose ? `Your role here doesn’t change Project settings, so this is a proposal: it goes to the Needs you of the project’s Leads and the team’s Owners and Admins, and one of them approves it in Environment. ${current ? `Revision ${current.n} stays current until then.` : ''}` : current ? `Saving makes the next revision current; revision ${current.n} stays in the history and Roll back can return to it.` : 'Saving starts the history at revision 1.'}
     footer={made !== null ? <Button variant="primary" onClick={onClose}>Done</Button> : <>
       {step > 0 ? <Button variant="ghost" disabled={busy} onClick={() => { setError(null); setStep(0); }}>Back</Button> : <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>}
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void advance()}>{step === 0 ? 'Next' : verb}</Button>

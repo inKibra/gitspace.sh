@@ -314,6 +314,21 @@ it('shows the Slack app update an Owner or Admin is sent in every project’s sc
   expect(new URLSearchParams(window.location.search).get('page')).toBe('plugins');
 });
 
+it('shows an Environment proposal in its project’s scope, naming the proposer, base and sections, and Review opens its diff', () => {
+  const row = { id: 'row-8', kind: 'environment' as const, projectId: 'crumb', since: minutesAgo(20), updatedAt: minutesAgo(20), count: 1,
+    environment: { n: 4, baseN: 3, summary: 'Tests use bun run test', by: { principalId: 'p-theo', name: 'Theo' }, sections: ['Base', 'Browser origins'] } };
+  const value = sources([], { needsYou: { items: [row], notices: [] } });
+  render(value, <AccountRows scope={null} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-8"]')?.textContent;
+  expect(card).toContain('Revision 4: Tests use bun run test');
+  expect(card).toContain('Crumb · Environment proposal · Theo proposed it against revision 3 · changes Base, Browser origins');
+  expect(inboxCount(value, new Set(['crumb']), () => false, NOW)).toBe(1);
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
+  act(() => button('Review').click());
+  const opened = new URLSearchParams(window.location.search);
+  expect([opened.get('project'), opened.get('page'), opened.get('revision')]).toEqual(['crumb', 'environment', '4']);
+});
+
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
   const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
   const value = sources([], { needsYou: { items: [], notices: [notice] } });
