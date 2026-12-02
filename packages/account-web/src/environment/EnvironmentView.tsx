@@ -31,22 +31,24 @@ function Section({ title, label, action, children }: { title: ReactNode; label: 
 function ScriptRow({ script, phase, machineId, busy, onApprove, onRevoke, onOpenScript, onOpenLog, onRunPhase }: { script: EnvironmentScript; phase: EnvironmentStep['phase']; machineId: string | null } & Pick<EnvironmentViewProps, 'busy' | 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
   const run = script.lastRun;
   return <li aria-label={`Script ${script.label}`} className="flex min-h-10 flex-wrap items-center gap-2 text-caption">
-    <StatusDot color={script.approval.approved ? RUN_DOT[run.status] : 'orange'} pulse={run.status === 'running'} />
+    <StatusDot color={script.profile || script.approval.approved ? RUN_DOT[run.status] : 'orange'} pulse={run.status === 'running'} />
     <Button variant="ghost" size="compact" className="min-w-0 flex-1 justify-start font-mono" onClick={() => onOpenScript(script.id)}><span className="truncate">{script.label}</span></Button>
     {script.interactive ? <Badge className="shrink-0" size="compact" color="amber">Interactive</Badge> : null}
-    {!script.approval.approved
+    {script.profile ? <Badge className="shrink-0" size="compact" color="gray">Machine profile</Badge> : null}
+    {!script.profile && !script.approval.approved
       ? <><Badge size="compact" color="amber">Needs approval</Badge><Button variant="secondary" size="compact" disabled={busy} onClick={() => onApprove(script.id)}>Review & approve</Button></>
       : <>
         {run.status === 'succeeded' || run.status === 'failed' ? <span className={`max-w-40 truncate tabular-nums ${run.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{run.detail}</span> : script.interactive && run.status === 'never' ? null : <span className="shrink-0 text-muted-foreground">{RUN_TEXT[run.status]}</span>}
         {script.interactive && run.status !== 'running' ? <Button variant="secondary" size="compact" leadingIcon={TerminalIcon} disabled={busy || !machineId} onClick={() => { if (machineId) onRunPhase(machineId, phase, { interactive: true, rerun: true }); }}>Run in terminal</Button> : null}
         {run.status !== 'never' ? <Button variant="ghost" size="compact" onClick={() => onOpenLog(run.runId, { id: script.id, label: script.label })}>Log</Button> : null}
-        <Button variant="ghost" size="compact" disabled={busy} onClick={() => onRevoke(script.id)}>Revoke</Button>
+        {/* A machine profile's checks and setup are approved per version in Settings › Machine profiles. */}
+        {script.profile ? null : <Button variant="ghost" size="compact" disabled={busy} onClick={() => onRevoke(script.id)}>Revoke</Button>}
       </>}
   </li>;
 }
 
 function StepBlock({ step, machineId, busy, onRetire, ...actions }: { step: EnvironmentStep; machineId: string | null; busy: boolean; onRetire(): void } & Pick<EnvironmentViewProps, 'onApprove' | 'onRevoke' | 'onOpenScript' | 'onOpenLog' | 'onRunPhase'>) {
-  const needsApproval = step.scripts.some(script => !script.approval.approved);
+  const needsApproval = step.scripts.some(script => !script.profile && !script.approval.approved);
   const ran = step.scripts.some(script => script.lastRun.status !== 'never');
   const running = step.scripts.some(script => script.lastRun.status === 'running');
   const run = (): void => {
@@ -137,7 +139,7 @@ export function EnvironmentView(props: EnvironmentViewProps) {
   const [editing, setEditing] = useState<{ name: string; value: string } | null>(null);
   const [retiring, setRetiring] = useState(false);
   const setupMachine = model.machines.find(machine => machine.id === model.setupMachineId) ?? null;
-  const approvals = model.steps.flatMap(step => step.scripts).filter(script => !script.approval.approved).length + model.browserSites.filter(site => site.state === 'needs-approval').length + model.signedCallers.filter(entry => !entry.approved).length;
+  const approvals = model.steps.flatMap(step => step.scripts).filter(script => !script.profile && !script.approval.approved).length + model.browserSites.filter(site => site.state === 'needs-approval').length + model.signedCallers.filter(entry => !entry.approved).length;
   const ready = model.machines.filter(machine => machine.ready).length;
   const scriptActions = { onApprove: props.onApprove, onRevoke: props.onRevoke, onOpenScript: props.onOpenScript, onOpenLog: props.onOpenLog, onRunPhase: props.onRunPhase };
   return <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full">

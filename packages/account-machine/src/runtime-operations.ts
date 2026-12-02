@@ -15,7 +15,7 @@ import { workspaceProcessVisible } from './workspace-process.js';
 import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
-import { runApprovedScript, type ScriptSecrets } from './approved-scripts.js';
+import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
 
 
 async function runGit(cwd: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
@@ -39,8 +39,8 @@ export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Pro
 
 /** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
  * as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of a command's cleared shells.
- * `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets }): Record<string, ExecutorOperationHandler> {
+ * `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptPrompts`: how its prompts reach a person. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptPrompts: ScriptPrompts }): Record<string, ExecutorOperationHandler> {
   // Every secret value delivered to a bash command or an approved script here (`GH_TOKEN`, a cleared shell's secrets, a
   // script run's), kept in memory: a command's result and any command's background logs are redacted for all of them
   // (`redactKnown`).
@@ -137,7 +137,7 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
         : await client.request({ op: 'logs', name, lines: args.lines, head: args.head, cursor: args.cursor }, signal);
       return [{ type: 'text', text: JSON.stringify(result, (_key, child: unknown) => typeof child === 'string' ? redactKnown(child, delivered) : child) }];
     },
-    script: (dispatch, local, signal) => runApprovedScript(dispatch, local, signal, { runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, delivered }),
+    script: (dispatch, local, signal) => runApprovedScript(dispatch, local, signal, { runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision, secrets: options.scriptSecrets, prompts: options.scriptPrompts, delivered }),
     proc: machineProcessOperation(options),
   };
 }

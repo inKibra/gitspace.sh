@@ -1,5 +1,5 @@
 import { accountObject } from './account-objects.js';
-import { RuntimeSecureInputPageRequestSchema, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputQuestion, type RuntimeSecureInputView } from '@gitspace/protocol-runtime';
+import { RuntimeSecureInputPageRequestSchema, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeScriptPromptRequest, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputQuestion, type RuntimeSecureInputView } from '@gitspace/protocol-runtime';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
 import { stepUpConfirmation } from './passkeys.js';
@@ -7,6 +7,7 @@ import { runtimeBrowserSigning, type RuntimeBrowserKeyStorage, type RuntimeBrows
 import type { ActingPerson } from './acting-person.js';
 import { acrossRelease } from './release-worker.js';
 import { recordUses, secretUser } from './secret-delivery.js';
+import { serveScriptPrompt } from './script-prompts.js';
 
 /**
  * Secure input on the account's side (docs/APERTURE-DESIGN.md §10.1). The agent's ask_secure_input records a request in
@@ -22,6 +23,9 @@ import { recordUses, secretUser } from './secret-delivery.js';
 /** A request as the vault keeps it: its workspace, conversation and question, the request as its question shows it,
  * and whether a page has used it (`used`: answered once, it takes no other answer). */
 export type SecureInputRecord = { id: string; projectId: string; workspaceId: string; conversationId: string; questionId: string; request: RuntimeSecureInputQuestion; state: 'open' | 'used' };
+/** A run's prompt request as the vault keeps it (`script-prompts.ts`): its workspace, the prompt as its page shows it,
+ * and whether a page has used it. */
+export type ScriptPromptInputRecord = { id: string; projectId: string; workspaceId: string; prompt: RuntimeScriptPromptRequest; state: 'open' | 'used' };
 
 /** The longest body the page's API reads: a value of `SECURE_INPUT_VALUE_MAX` characters and its envelope. */
 const BODY_MAX_BYTES = 32 * 1024;
@@ -68,8 +72,9 @@ export async function autofillSecret(env: Env, input: { actor: ActingPerson; pro
  * The one check a secure-input page passes before it reads or answers a request: the request is signed by a browser
  * device of this account, signed in to GitSpace in that browser, that may write; and opening or answering it carries a
  * passkey step-up (`x-gitspace-step-up`) naming the request, spent once (`CredentialVaultDO.consumeStepUp`). Declining
- * needs no step-up: it reveals and provides nothing. Answers the device, the principal it acts as, the page's request
- * and what confirmed it (`stepUpConfirmation`, null for a decline), or the refusal to send.
+ * needs no step-up: it reveals and provides nothing. A script prompt's page (`promptView`, `answer`) takes its step-up,
+ * when its kind needs one, in `serveScriptPrompt`. Answers the device, the principal it acts as, the page's request
+ * and what confirmed it (`stepUpConfirmation`, null for a decline or a prompt's request), or the refusal to send.
  */
 export async function secureInputAuthorized(env: Env, request: Request, body: Uint8Array): Promise<{ deviceId: string; principalId: string; page: RuntimeSecureInputPageRequest; confirmedWith: string | null } | Response> {
   const url = new URL(request.url);
@@ -85,7 +90,7 @@ export async function secureInputAuthorized(env: Env, request: Request, body: Ui
   const parsed = RuntimeSecureInputPageRequestSchema.safeParse(raw);
   if (!parsed.success) return failure(400, 'SECURE_INPUT_INVALID', 'Invalid secure-input request');
   const page = parsed.data;
-  if (page.op === 'decline') return { deviceId, principalId, page, confirmedWith: null };
+  if (page.op === 'decline' || page.op === 'promptView' || page.op === 'answer') return { deviceId, principalId, page, confirmedWith: null };
   const stepped = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).consumeStepUp({
     deviceId, action: { purpose: page.op === 'view' ? 'secure-input.open' : 'secure-input.answer', targets: [page.id] }, proof: request.headers.get(STEP_UP_HEADER),
   });
@@ -143,7 +148,7 @@ const REFUSED: Record<'unknown' | 'expired' | 'used' | 'closed', { status: numbe
  * (a typed value, saved in the vault for the origin when `save`, and as the person's own value for an ask of the
  * workspace's project when `saveAs`), `useSaved` (a value saved for that origin and kind) and `decline` answer it,
  * once: a used, expired or closed request takes no answer, and a leaked link alone reads nothing. Every answer is
- * audited; no answer, error or log carries the value.
+ * audited; no answer, error or log carries the value. A script prompt's request is served by `serveScriptPrompt`.
  */
 export async function serveSecureInput(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST' || request.headers.get('origin') !== new URL(env.ACCOUNT_URL).origin) return failure(403, 'ORIGIN_REJECTED', 'Account origin required');
@@ -156,6 +161,9 @@ export async function serveSecureInput(request: Request, env: Env): Promise<Resp
   const { page } = signedIn;
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const secrets = accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID);
+  const prompt = await acrossRelease(() => vault.scriptPromptRequest(page.id));
+  if (prompt) return serveScriptPrompt(env, request, signedIn, prompt);
+  if (page.op === 'promptView' || page.op === 'answer') return failure(400, 'SECURE_INPUT_KIND', 'This request is not a script’s prompt');
   const record = await vault.secureInputRequest(page.id);
   if (!record) return failure(REFUSED.unknown.status, REFUSED.unknown.code, REFUSED.unknown.message);
   const identity = { projectId: record.projectId, workspaceId: record.workspaceId };

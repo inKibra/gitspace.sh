@@ -229,18 +229,49 @@ describe('workspace environment', () => {
     const p = await project();
     const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
     const name = `Web ${crypto.randomUUID().slice(0, 8)}`;
-    const saved = await catalog.saveMachineProfile({ name, summary: '', image: null, note: '', checks: [{ label: 'bun', command: `bun --version # ${name}`, install: '' }], setup: '', teardown: '' }, 'p-ada');
+    const saved = await catalog.saveMachineProfile({ name, summary: '', image: null, note: '', checks: [{ label: 'bun', command: `bun --version # ${name}`, install: '' }], setup: '', teardown: '' }, 'p-ada', 'p-ada');
+    await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
     await p.authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Project', profiles: [saved.id], browser: { origins: [] } }, summary: 'Web', by: 'lead', via: null });
     const [check] = await applyMachineProfiles([], await catalog.projectMachineProfiles([saved.id]));
     if (!check) throw new Error('The profile has no check');
     await p.mutate('workspace', { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions: [check] });
-    await p.mutate('workspace', { op: 'approval', scope: 'project', executionHash: check.hash, approved: true }, human);
     const readiness = async () => (await catalog.machineProfiles()).readiness.find((entry) => entry.profileId === saved.id && entry.machineId === 'machine-a');
     await p.mutate('workspace', { op: 'claim', runId: 'checks', phase: 'checks', profile: 'base', executionHashes: [check.hash], generation: 1, rerun: false });
     await vi.waitFor(async () => expect(await readiness()).toMatchObject({ state: 'running', versionHash: saved.versions[0]!.hash }));
     await p.mutate('workspace', { op: 'finish', runId: 'checks', status: 'failed', exitCode: 1, results: [{ id: check.id, exitCode: 127, output: 'bun: not found' }], output: '', bindings: {} });
     await vi.waitFor(async () => expect(await readiness()).toMatchObject({ state: 'missing', missing: ['bun'] }));
     expect(await catalog.readyMachines([saved.id])).toEqual({ [saved.id]: [] });
+  });
+
+  it('a team machine refuses a profile version\'s setup until it is approved for team machines, even with a project hash approval, and a new version asks again', async () => {
+    const p = await project();
+    const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+    await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    const name = `Ios ${crypto.randomUUID().slice(0, 8)}`;
+    const content = (setup: string) => ({ name, summary: '', image: null, note: '', checks: [{ label: 'xcode', command: `xcodebuild -version # ${name}`, install: '' }], setup, teardown: '' });
+    const saved = await catalog.saveMachineProfile(content('echo one\n'), 'p-lead');
+    await p.authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Project', profiles: [saved.id], browser: { origins: [] } }, summary: 'iOS', by: 'lead', via: null });
+    const setupOf = async () => {
+      const executions = await applyMachineProfiles([], await catalog.projectMachineProfiles([saved.id]));
+      const setup = executions.find((execution) => execution.phase === 'machine/prepare');
+      if (!setup) throw new Error('The profile has no setup');
+      await p.mutate('workspace', { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions });
+      await p.mutate('workspace', { op: 'approval', scope: 'project', executionHash: setup.hash, approved: true }, human);
+      return setup;
+    };
+    const claim = (runId: string, hash: string) => p.mutate('workspace', { op: 'claim', runId, phase: 'machine/prepare', profile: 'base', executionHashes: [hash], generation: 1, rerun: true });
+    const v1 = await setupOf();
+    await expect(claim('unapproved', v1.hash)).rejects.toMatchObject({ code: 'ApprovalRequired' });
+    await catalog.approveMachineProfileForTeam(saved.id, saved.versions[0]!.hash, 'p-admin');
+    expect((await claim('approved', v1.hash)).claim).toMatchObject({ runId: 'approved', status: 'claimed' });
+    // A personal machine is not approved by the team approval.
+    await catalog.setMachineOwner('machine-a', 'p-ada');
+    await expect(claim('personal', v1.hash)).rejects.toMatchObject({ code: 'ApprovalRequired' });
+    await catalog.setMachineOwner('machine-a', null);
+    // A new version needs approval again.
+    await catalog.saveMachineProfile({ ...content('echo two\n'), id: saved.id, expected: 1 }, 'p-lead');
+    const v2 = await setupOf();
+    await expect(claim('new-version', v2.hash)).rejects.toMatchObject({ code: 'ApprovalRequired' });
   });
 
   it('once the project\'s first revision retires its lifecycle, a run of the repository\'s phases is refused except where the workspace holds recorded resources', async () => {

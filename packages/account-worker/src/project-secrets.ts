@@ -3,18 +3,18 @@ import {
   approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
   scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
   type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptScopeKind, type ScriptSecretView,
+  type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView,
 } from '@gitspace/protocol/approved-scripts';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
-import type { AccountSecretMetadata, AskedSecretState, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
+import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
 import {
-  legacyRule, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
+  botSecretSubject, legacyRule, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
-import { ScriptLibrary, type ScriptDecision, type ScriptSecretRefusal } from './approved-scripts.js';
+import { ScriptLibrary, type ScriptDecision, type ScriptPromptRecord, type ScriptSecretRefusal } from './approved-scripts.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 // These scopes cannot be a valid project id, keeping AES-GCM team/project/personal data distinct. A team secret is
@@ -115,11 +115,22 @@ function shellOf(row: ShellRow): SecretShell {
   };
 }
 
-/** One effective secret: a team or project secret, or the person's own value for a project's ask with the project's
- * rule that bounds it and their narrowing of it. A personal row's `project_id` is its sealing scope. */
+/** One effective secret: a team or project secret, or a principal's own: a person's value for a project's ask (`bound`:
+ * the project's rule for it, `narrowed`: theirs) or a bot's own secret (`bound`: its rule). `subject`: the secret its
+ * rules are read for. A personal row's `project_id` is its sealing scope. */
 type EffectiveRow =
   | { readonly scope: 'team' | 'project'; readonly row: SecretRow }
-  | { readonly scope: 'personal'; readonly row: SecretRow; readonly bound: SecretRule; readonly narrowed: SecretRule | null };
+  | { readonly scope: 'personal'; readonly row: SecretRow; readonly bound: SecretRule; readonly narrowed: SecretRule | null; readonly subject: SecretSubject };
+
+/** A bot's own secret as stored: a `secrets` row with what it unlocks. */
+interface BotSecretRow extends SecretRow {
+  description: string | null;
+}
+
+/** The bot whose own secrets reach `user`'s work, first by name: the user, when they are a bot. */
+function ownBot(user: SecretUser | null): string | null {
+  return user?.actor.kind === 'bot' ? user.actor.principalId : null;
+}
 
 interface AskRow extends Record<string, SqlStorageValue> {
   project_id: string;
@@ -277,8 +288,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
           PRIMARY KEY(name, project_id)
         );
         -- Team, project and personal secrets (TEAMS-DESIGN §12). \`scope_id\`: '' for the team's, the project id for a
-        -- project's, the principal id for a person's. A person's saved site login names its \`site\` (an origin) and the
-        -- \`site_kind\` of field it fills; other rows have neither.
+        -- project's, the principal id for a person's or a bot's. A person's saved site login names its \`site\` (an
+        -- origin) and the \`site_kind\` of field it fills; other rows have neither. A personal row with no site is a
+        -- bot's own secret (TEAMS-DESIGN §10), with what it unlocks in \`description\`, a column added below.
         CREATE TABLE IF NOT EXISTS secrets (
           scope TEXT NOT NULL CHECK (scope IN ('team', 'project', 'personal')),
           scope_id TEXT NOT NULL,
@@ -346,6 +358,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       `);
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_secret_config)').toArray().some((column) => column.name === 'secrets_moved_at')) {
         this.ctx.storage.sql.exec('ALTER TABLE project_secret_config ADD COLUMN secrets_moved_at TEXT');
+      }
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(secrets)').toArray().some((column) => column.name === 'description')) {
+        this.ctx.storage.sql.exec('ALTER TABLE secrets ADD COLUMN description TEXT');
       }
       await this.moveToSecrets();
     });
@@ -649,12 +664,57 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       .map((row) => ({ name: row.name, description: row.description, filled: row.revision !== null }));
   }
 
+  /** `bot`'s own secrets (TEAMS-DESIGN §10), each with what it unlocks and its rule (stored, else a bot's starting
+   * rule: only while holding, only to approved scripts); never a value. */
+  listBotSecrets(botInput: string): BotSecret[] {
+    const bot = validateOwner(botInput);
+    return this.botSecretRows(bot, []).map((row) => this.botSecretOf(bot, row));
+  }
+
+  /** Adds `bot`'s own secret `name` with what it unlocks, or replaces its value and what it unlocks, keeping its rule. */
+  async putBotSecret(input: { bot: string; name: string; description: string; value: string; updatedBy: string }): Promise<BotSecret> {
+    const bot = validateOwner(input.bot);
+    const name = validateSecretName(input.name);
+    const description = input.description.trim();
+    if (!description || description.length > 500) throw new Error(`Say what ${name} unlocks, in up to 500 characters`);
+    if (this.secretRow('personal', bot, name) !== undefined && this.botSecretRows(bot, [name]).length === 0) throw new Error(`${name} is a saved site login, not a secret`);
+    await this.putSecret({ scope: 'personal', scopeId: bot, name, value: input.value, updatedBy: input.updatedBy, site: null, description });
+    return this.botSecret(bot, name);
+  }
+
+  /** Deletes `bot`'s own secret `name` and its rule. */
+  deleteBotSecret(botInput: string, nameInput: string): boolean {
+    const bot = validateOwner(botInput);
+    const name = validateSecretName(nameInput);
+    return this.ctx.storage.transactionSync(() => {
+      const deleted = this.ctx.storage.sql.exec("DELETE FROM secrets WHERE scope = 'personal' AND scope_id = ? AND name = ? AND site IS NULL RETURNING name", bot, name).toArray().length > 0;
+      if (deleted) this.ctx.storage.sql.exec("DELETE FROM secret_rules WHERE scope = 'personal' AND scope_id = ? AND name = ?", bot, name);
+      return deleted;
+    });
+  }
+
+  /** Sets the rule of `bot`'s own secret `name` once it parses and a bot's secret may have it (`ruleRefusal`: never a
+   * cleared shell). It names no roles: only the bot uses it. */
+  setBotSecretRule(input: { bot: string; name: string; rule: unknown; updatedBy: string }): BotSecret {
+    const bot = validateOwner(input.bot);
+    const name = validateSecretName(input.name);
+    if (this.botSecretRows(bot, [name]).length === 0) throw new Error(`No secret ${name} is the bot’s own`);
+    const parsed = SecretRuleSchema.safeParse(input.rule);
+    if (!parsed.success) throw new Error(`The rule for ${name} is invalid: ${parsed.error.issues[0]?.message ?? 'unknown field'}`);
+    if (parsed.data.accountRoles.length > 0 || parsed.data.projectRoles.length > 0) throw new Error(`${name} is the bot’s own: only the bot uses it, so its rule names no roles`);
+    const subject = botSecretSubject(bot, name);
+    const refused = ruleRefusal(subject, parsed.data);
+    if (refused !== null) throw new Error(refused);
+    this.writeRule(subject, parsed.data, input.updatedBy);
+    return this.botSecret(bot, name);
+  }
+
   /** The secrets that reach `projectId`'s `workspaceId` (null: its project space). With `user`, only those whose rule
    * lets that person's scripts use them there while holding it, their own values for its asks first: what they would
    * see delivered. */
   listEffective(projectIdInput: string, workspaceId: string | null, user: SecretUser | null): EffectiveSecretMetadata[] {
     const projectId = validateProjectId(projectIdInput);
-    const rows = this.effectiveRows(projectId, workspaceId, [], user?.actor.principalId ?? null);
+    const rows = this.effectiveRows(projectId, workspaceId, [], user?.actor.principalId ?? null, ownBot(user));
     const listed = user === null ? rows : rows.filter((entry) => this.refusal(entry, projectId, workspaceId, { ...user, actor: { ...user.actor, holding: true } }, { channel: 'script' }) === null);
     return listed.map(({ scope, row }) => ({
       projectId,
@@ -667,16 +727,18 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** The values of `names` (every effective secret when empty) that reach `projectId`'s `workspaceId` (null: its project
-   * space), delivered to `user` through `input.channel`: their own value for a project's ask while they hold the
-   * workspace, else the project's, else the team's. Each is checked against its rule as it reads now (`secretRefusal`);
-   * one refusal refuses the delivery, naming why. A name with no secret is left out. */
+   * space), delivered to `user` through `input.channel`: a bot's own secret of that name when `user` is the bot and
+   * names it, else their own value for a project's ask while they hold the workspace, else the project's, else the
+   * team's. Each is checked against its rule as it reads now (`secretRefusal`); one refusal refuses the delivery,
+   * naming why. A name with no secret is left out. */
   async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser } & DeliveryUse): Promise<DeliveredSecret[]> {
     const projectId = validateProjectId(input.projectId);
     const names = [...new Set(input.names.map(validateSecretName))];
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
     const { actor } = input.user;
-    const rows = this.effectiveRows(projectId, input.workspaceId, names, actor.holding ? actor.principalId : null);
+    // A bot's own secret reaches only work that names it, so one waiting for its sponsor never refuses the rest.
+    const rows = this.effectiveRows(projectId, input.workspaceId, names, actor.holding ? actor.principalId : null, names.length > 0 ? ownBot(input.user) : null);
     for (const entry of rows) {
       const refused = this.refusal(entry, projectId, input.workspaceId, input.user, input);
       if (refused !== null) throw new Error(refused);
@@ -695,7 +757,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const { actor } = input.user;
     if (!actor.holding) throw new Error('A cleared shell opens only in a workspace you hold: claim it first');
     const place = input.workspaceId === projectId ? null : input.workspaceId;
-    const rows = this.effectiveRows(projectId, place, names, actor.principalId);
+    const rows = this.effectiveRows(projectId, place, names, actor.principalId, null);
     for (const name of names) {
       const entry = rows.find((candidate) => candidate.row.name === name);
       if (!entry) throw new Error(`No secret ${name} reaches this workspace`);
@@ -726,7 +788,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const projectId = validateProjectId(projectIdInput);
     if (!user.actor.holding) return [];
     const place = workspaceId === projectId ? null : workspaceId;
-    return this.effectiveRows(projectId, place, [], user.actor.principalId).flatMap((entry) => {
+    return this.effectiveRows(projectId, place, [], user.actor.principalId, null).flatMap((entry) => {
       if (this.refusal(entry, projectId, place, user, { channel: 'shell', minutes: 1 }) !== null) return [];
       const minutes = Math.min(...this.rulesOf(entry, projectId, user).map((rule) => rule.delivery.kind === 'shell' ? rule.delivery.minutes : 0));
       return [{ name: entry.row.name, scope: entry.scope, minutes }];
@@ -777,7 +839,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const key = credentialProtocolBase64.decode(config.vault_key);
     const delivered: DeliveredSecret[] = [];
     for (const shell of shells) {
-      const entry = this.effectiveRows(projectId, place, [shell.secret_name], user.actor.principalId).find((candidate) => candidate.scope === shell.secret_scope);
+      const entry = this.effectiveRows(projectId, place, [shell.secret_name], user.actor.principalId, null).find((candidate) => candidate.scope === shell.secret_scope);
       if (!entry) throw new Error(`${shell.secret_name} no longer reaches this workspace as the ${shell.secret_scope === 'personal' ? 'personal' : shell.secret_scope} secret its cleared shell opened`);
       const refused = this.refusal(entry, projectId, place, user, { channel: 'shell', minutes: shell.minutes });
       if (refused !== null) throw new Error(refused);
@@ -801,7 +863,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const description = input.description.trim();
     if (description.length === 0 || description.length > SCRIPT_DESCRIPTION_MAX) throw new Error(`Describe the script in 1–${SCRIPT_DESCRIPTION_MAX} characters`);
     const declaration = this.scriptDeclaration(input.declaration);
-    const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null).length === 0 && this.askRule(projectId, secret) === null);
+    // A bot submitting may name its own secrets; a person has none of that kind.
+    const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null, input.submittedBy).length === 0 && this.askRule(projectId, secret) === null);
     if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
     const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
     return this.scripts.submit({
@@ -825,19 +888,18 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** Records a run of the version `resolveScript` picked, sent as `attemptId` to `machineId` (`ScriptLibrary.startRun`),
-   * once it is still approved and its script not revoked, it asks no person anything while it runs (prompts are not
-   * relayed yet), `inputs` fit what it declares (`inputRefusal`), and a version that uses secrets has a person to use
-   * them as (`principalId`; null for a turn no person started and no automation enabler, Q-V16). Answers the run with
-   * the body to send. */
+   * once it is still approved and its script not revoked, `inputs` fit what it declares (`inputRefusal`), and a version
+   * that uses secrets has a person to use them as (`principalId`; null for a turn no person started and no automation
+   * enabler, Q-V16). Answers the run with the body to send and the prompts it declares (whose machine must relay them,
+   * `SCRIPT_PROMPTS_FEATURE`, which the caller checks). */
   startScriptRun(input: {
     scriptId: string; n: number; inputs: Readonly<Record<string, string>>; attemptId: string; projectId: string; workspaceId: string;
     principalId: string | null; machineId: string;
-  }): { run: ScriptRunView; name: string; body: string } {
+  }): { run: ScriptRunView; name: string; body: string; prompts: ScriptPrompt[] } {
     const script = this.requireScript(input.scriptId);
     const version = script.versions.find((entry) => entry.n === input.n);
     if (script.revokedAt !== null) throw new Error(`${script.name} was revoked`);
     if (version === undefined || version.state !== 'approved') throw new Error(`${script.name} v${input.n} isn’t approved`);
-    if (version.manifest.prompts.length > 0) throw new Error(`${script.name} v${version.n} asks a person while it runs, which GitSpace can’t relay to a run yet`);
     const refused = inputRefusal(version.manifest.inputs, input.inputs);
     if (refused !== null) throw new Error(`${script.name} v${version.n} did not run: ${refused}`);
     if (input.principalId === null && version.manifest.secrets.length > 0) {
@@ -847,12 +909,32 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       scriptId: script.id, n: version.n, contentHash: version.contentHash, projectId: validateProjectId(input.projectId), workspaceId: input.workspaceId,
       attemptId: input.attemptId, principalId: input.principalId ?? SYSTEM_ACTOR, machineId: input.machineId, inputs: input.inputs,
     });
-    return { run, name: script.name, body: version.body };
+    return { run, name: script.name, body: version.body, prompts: version.manifest.prompts };
   }
 
   /** Ends run `runId` with its machine's exit code, or as failed (`ScriptLibrary.endRun`). */
   endScriptRun(runId: string, exitCode: number | null): ScriptRunView | null {
     return this.scripts.endRun(runId, exitCode);
+  }
+
+  /** Step `step` of run `runId` asks a declared prompt, pausing the run (`ScriptLibrary.askPrompt`). */
+  askScriptPrompt(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; step: number; name: string; requestId: string; token: string }): ScriptPromptRecord {
+    return this.scripts.askPrompt(input);
+  }
+
+  /** Step `step` of run `runId`, or null (`ScriptLibrary.prompt`). */
+  scriptPrompt(runId: string, step: number): ScriptPromptRecord | null {
+    return this.scripts.prompt(runId, step);
+  }
+
+  /** Settles an open step of a run's prompts (`ScriptLibrary.settlePrompt`); null when it was not open. */
+  settleScriptPrompt(input: { runId: string; step: number; state: 'answered' | 'done' | 'declined' | 'expired'; by: string | null; reason: string | null }): ScriptPromptRecord | null {
+    return this.scripts.settlePrompt(input);
+  }
+
+  /** Closes an ended run's open prompt steps (`ScriptLibrary.closePrompts`). */
+  closeScriptPrompts(runId: string): ScriptPromptRecord[] {
+    return this.scripts.closePrompts(runId);
   }
 
   /** A script's runs in `projects` (every project's when null), newest first, at most `limit`: its usage history. */
@@ -1008,7 +1090,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** Secret `name` as a version submitted in `projectId`'s `workspaceId` resolves it for `user`: a team or project
    * secret's own rule, or the project's ask's rule, whoever's value a run would use; null when nothing has that name. */
   private scriptSecretView(user: SecretUser, projectId: string, workspaceId: string | null, name: string): ScriptSecretView | null {
-    const entry = this.effectiveRows(projectId, workspaceId, [name], user.actor.principalId)[0];
+    const entry = this.effectiveRows(projectId, workspaceId, [name], user.actor.principalId, null)[0];
     if (entry !== undefined && entry.scope !== 'personal') {
       const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
       return { secret: secretRuleSubject(target), rule: this.ruleView(target, user.roleIds).rule };
@@ -1041,14 +1123,15 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** Why `user` may not have effective secret `entry` through `use`'s channel, under its rule as it reads now, or null.
-   * A person's own value answers to the project's rule for the ask and to their narrowing of it. */
+   * A person's own value answers to the project's rule for the ask and to their narrowing of it; a bot's own secret to
+   * its own rule, which only the bot passes. */
   private refusal(entry: EffectiveRow, projectId: string, workspaceId: string | null, user: SecretUser, use: DeliveryUse): string | null {
     const { name } = entry.row;
-    const target: SecretRuleTarget = entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name };
+    const subject = entry.scope === 'personal' ? entry.subject : secretRuleSubject(entry.scope === 'team' ? { scope: 'team', name } : { scope: 'project', projectId, name });
     const place = workspaceId === null ? 'base' : 'workspace';
     for (const rule of this.rulesOf(entry, projectId, user)) {
       const refused = secretRefusal({
-        secret: secretRuleSubject(target),
+        secret: subject,
         rule,
         actor: user.actor,
         use: use.channel === 'script' ? { channel: 'script', projectId, place, sponsorApproved: false }
@@ -1113,7 +1196,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
 
   /** Sets or replaces a secret's value, sealed under its scope at its next revision. Nothing runs between reading the
    * revision and the write, which `blockConcurrencyWhile` keeps alone. */
-  private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null }): Promise<SecretRow> {
+  private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null; description?: string }): Promise<SecretRow> {
     const value = validateSecretValue(input.value);
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
@@ -1122,11 +1205,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       const revision = (this.secretRow(input.scope, input.scopeId, input.name)?.revision ?? 0) + 1;
       const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), sealedUnder, input.name, revision);
       return this.ctx.storage.sql.exec<SecretRow>(`
-        INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
-          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, description = excluded.description
         RETURNING ${SECRET_COLUMNS}
-      `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy).one();
+      `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy, input.description ?? null).one();
     });
   }
 
@@ -1204,9 +1287,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     };
   }
 
-  /** The secrets reaching the place by name, in precedence: `owner`'s own value for the project's ask (null: no
-   * person's), then the project's secret, then a team secret whose rule names the project for that place. */
-  private effectiveRows(projectId: string, workspaceId: string | null, names: string[], owner: string | null): EffectiveRow[] {
+  /** The secrets reaching the place by name, in precedence: `bot`'s own secret (null: no bot's), then `owner`'s own
+   * value for the project's ask (null: no person's), then the project's secret, then a team secret whose rule names the
+   * project for that place. */
+  private effectiveRows(projectId: string, workspaceId: string | null, names: string[], owner: string | null, bot: string | null): EffectiveRow[] {
     if (workspaceId !== null && (typeof workspaceId !== 'string' || workspaceId.length === 0)) throw new Error('Secret resolution requires a workspace id or null');
     const place = workspaceId === null ? 'base' : 'workspaces';
     const project = this.scopeRows('project', projectId, names);
@@ -1218,10 +1302,14 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
     const shared = [...project.map((row): EffectiveRow => ({ scope: 'project', row })), ...team.map((row): EffectiveRow => ({ scope: 'team', row }))];
     const byName = (left: EffectiveRow, right: EffectiveRow) => left.row.name < right.row.name ? -1 : left.row.name > right.row.name ? 1 : 0;
-    if (owner === null) return shared.sort(byName);
+    if (owner === null && bot === null) return shared.sort(byName);
+    const botOwn = bot === null ? [] : this.botSecretRows(bot, names).map((row): EffectiveRow => {
+      const subject = botSecretSubject(bot, row.name);
+      return { scope: 'personal', row, bound: this.storedRule(subject) ?? startingRule(subject, true), narrowed: null, subject };
+    });
     const wanted = new Set(names);
     const sealedUnder = `${PERSONAL_SECRET_SCOPE}${owner}:${projectId}`;
-    const personal = this.ctx.storage.sql.exec<PersonalValueRow>(`
+    const asked = owner === null ? [] : this.ctx.storage.sql.exec<PersonalValueRow>(`
       SELECT value.name, value.sealed_value, value.revision, value.updated_at, value.rule_json, ask.rule_json AS bound_json
       FROM personal_secrets AS value JOIN secret_asks AS ask ON ask.project_id = value.project_id AND ask.name = value.name
       WHERE value.project_id = ? AND value.owner_principal = ?
@@ -1230,9 +1318,32 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       row: { project_id: sealedUnder, name: row.name, sealed_value: row.sealed_value, revision: row.revision, updated_at: row.updated_at, updated_by: owner },
       bound: SecretRuleSchema.parse(JSON.parse(row.bound_json)),
       narrowed: row.rule_json === null ? null : SecretRuleSchema.parse(JSON.parse(row.rule_json)),
+      subject: secretRuleSubject({ scope: 'project', projectId, name: row.name }),
     }));
+    const botNames = new Set(botOwn.map((entry) => entry.row.name));
+    const personal = [...botOwn, ...asked.filter((entry) => !botNames.has(entry.row.name))];
     const own = new Set(personal.map((entry) => entry.row.name));
     return [...personal, ...shared.filter((entry) => !own.has(entry.row.name))].sort(byName);
+  }
+
+  /** `bot`'s own secrets by name, all of them when `names` is empty: its personal rows with no site. */
+  private botSecretRows(bot: string, names: readonly string[]): BotSecretRow[] {
+    const selection = names.length > 0 ? ` AND name IN (${names.map(() => '?').join(', ')})` : '';
+    return this.ctx.storage.sql.exec<BotSecretRow>(`SELECT ${SECRET_COLUMNS}, description FROM secrets WHERE scope = 'personal' AND scope_id = ? AND site IS NULL${selection} ORDER BY name`, bot, ...names).toArray();
+  }
+
+  private botSecretOf(bot: string, row: BotSecretRow): BotSecret {
+    const subject = botSecretSubject(bot, row.name);
+    return {
+      name: row.name, description: row.description ?? '', revision: row.revision, updatedAt: row.updated_at, updatedBy: row.updated_by,
+      rule: this.storedRule(subject) ?? startingRule(subject, true),
+    };
+  }
+
+  private botSecret(bot: string, name: string): BotSecret {
+    const row = this.botSecretRows(bot, [name])[0];
+    if (!row) throw new Error(`No secret ${name} is the bot’s own`);
+    return this.botSecretOf(bot, row);
   }
 
   /** A scope's secrets by name, all of them when `names` is empty. */

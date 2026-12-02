@@ -5,7 +5,8 @@ import { RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeProcessExitedInpu
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAssignmentsInputSchema, RuntimeAttachmentReadyInputSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeRetiredCheckoutsInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeGitHubTokenInputSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpTestInputSchema, RuntimeOriginAccessInputSchema, RuntimeRepositoryCredentialsInputSchema, RuntimeScriptPromptInputSchema, type RuntimeRepositoryCredentialsInput } from '@gitspace/protocol-runtime/machine-controls';
+import { askScriptPrompt, endScriptPromptStep } from './script-prompts.js';
 import { GitHubRepositoryNameSchema, githubRepositoryOf, type GitHubAttemptToken, type GitHubRepositoryToken, type MachineOriginAccess } from '@gitspace/protocol/github';
 import { projectRepositories } from '@gitspace/protocol';
 import { ArtifactsCodeStore, ArtifactsNotFoundSchema, projectCode } from '@gitspace/runtime-workspace-do';
@@ -226,6 +227,21 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
     if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input));
     return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId });
+  }
+  if (operation === 'runtime.script.prompt') {
+    // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this
+    // machine's current checkout; the run's version must declare the prompt (`askScriptPrompt`).
+    const input = RuntimeScriptPromptInputSchema.parse(payload);
+    if (input.machineId !== machine) throw new Error('Script prompt target does not match the authenticated machine');
+    const access = await requireWorkspaceAccess(env, userId, input, false);
+    const attachment = (await access.authority.runtimeAttachmentRecords(input))
+      .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
+    if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
+    const lease = { projectId: input.projectId, workspaceId: input.workspaceId, machineId: input.machineId, attachmentId: input.attachmentId, generation: input.generation, attemptId: input.attemptId };
+    const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(lease));
+    if (input.event === 'ask') await askScriptPrompt(env, { ...lease, runId: sent.runId, step: input.step, name: input.name, link: input.link, token: input.token });
+    else await endScriptPromptStep(env, { runId: sent.runId, step: input.step, event: input.event });
+    return null;
   }
   if (operation === 'runtime.mcp.call') {
     // A call to an MCP server this machine hosts (TEAMS-DESIGN §13): only the machine the workspace sent it to claims

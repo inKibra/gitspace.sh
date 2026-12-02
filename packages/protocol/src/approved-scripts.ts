@@ -234,6 +234,18 @@ export function inputRefusal(inputs: readonly ScriptInput[], values: Readonly<Re
   return null;
 }
 
+/** The answer a link prompt sends back once the person finished on its page. */
+export const SCRIPT_PROMPT_LINK_DONE = 'done';
+/** Why `value` doesn't answer `prompt`, or null when it does: a code or password must match its pattern (any text when
+ * it has none), a choice must be one of its choices, and a link prompt takes only `SCRIPT_PROMPT_LINK_DONE`. Never
+ * quotes the value. */
+export function promptAnswerRefusal(prompt: ScriptPrompt, value: string): string | null {
+  if (prompt.kind === 'choice') return prompt.choices.includes(value) ? null : `${prompt.name} must be one of ${prompt.choices.join(', ')}`;
+  if (prompt.kind === 'link') return value === SCRIPT_PROMPT_LINK_DONE ? null : `${prompt.name} is answered by finishing on its page`;
+  if (value.length === 0) return `${prompt.name} is required`;
+  return prompt.pattern === undefined || anchored(prompt.pattern).test(value) ? null : `${prompt.name} doesn’t have the form it asks for`;
+}
+
 // ── Who may approve, by secret ──
 
 /** A secret as the deciding project resolves it: its rule, and a bot's own secret's sponsor. Null: nothing by that name. */
@@ -450,9 +462,9 @@ export type ScriptReview = z.infer<typeof ScriptReviewSchema>;
 
 // ── Runs ──
 
-/** A run's state. Runs by name today are `running`, then `ended` with an exit code or `failed` (refused on the machine,
- * or cut off); `waiting-sponsor`, `paused` and `refused` are for a bot's sponsor's approval and a person's answer to a
- * prompt, which runs don't wait for yet. */
+/** A run's state: `running`, `paused` while a prompt waits for a person's answer (ENVIRONMENT-DESIGN §5), then `ended`
+ * with an exit code or `failed` (refused on the machine, cut off, or a prompt declined or unanswered in time).
+ * `waiting-sponsor` and `refused` are for a bot's sponsor's approval, which runs don't wait for yet. */
 export const SCRIPT_RUN_STATES = ['waiting-sponsor', 'running', 'paused', 'ended', 'failed', 'refused'] as const;
 /** One run of an approved version, for its usage history: who ran it (the person a turn acted as, an automation's
  * enabler, or `system`), where, which version, its typed inputs (never a secret) and how it ended. Times are ISO. */

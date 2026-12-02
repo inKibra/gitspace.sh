@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeLifecycleApprovalAnswer, type RuntimeSyncRequestInput, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime';
-import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
+import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, PROFILE_EXECUTION_PREFIX, executionHash, isLifecycleRunActive, latestExecutionRun, lifecycleExecutionOutcome, lifecyclePhaseRetired, parseServiceIngressContent, projectEnvironmentState, type BrowserSiteLevel, type LifecycleRunPhase } from '@gitspace/protocol-environment';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -116,7 +116,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   };
   const script = (item: typeof remote.executions[number]): EnvironmentScript => {
     const approval = remote.lifecycle.approvals.find(entry => entry.executionHash === item.hash && entry.scope === item.approval);
-    return { id: item.id, label: item.label, interactive: item.interactive ?? false, approval: approval ? { approved: true, by: approval.approvedBy, at: approval.approvedAt } : { approved: false }, lastRun: lastRun(item.hash, item.id) };
+    return { id: item.id, label: item.label, interactive: item.interactive ?? false, approval: approval ? { approved: true, by: approval.approvedBy, at: approval.approvedAt } : { approved: false }, profile: item.id.startsWith(PROFILE_EXECUTION_PREFIX), lastRun: lastRun(item.hash, item.id) };
   };
   const machines = attached.map((machine): EnvironmentMachine => {
     const fleet = directory?.find(entry => entry.id === machine.id);

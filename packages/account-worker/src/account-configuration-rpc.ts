@@ -16,6 +16,10 @@ import {
   setPersonalSecretContract,
   deletePersonalSecretContract,
   setPersonalSecretRuleContract,
+  listBotSecretsContract,
+  setBotSecretContract,
+  deleteBotSecretContract,
+  setBotSecretRuleContract,
   listSecretAsksContract,
   setSecretAskContract,
   deleteSecretAskContract,
@@ -315,6 +319,41 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return ok(await acrossRelease(() => secrets.setPersonalRule({ ...input, owner: principalId, projectName: access.project, roleNames })));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'setPersonalSecretRule', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  // A bot's own secrets (TEAMS-DESIGN §10): each `secrets.bot.*` call runs as the bot, under "Settings for" its
+  // sponsor's, an Owner's or an Admin's (`BOT_MANAGED_PROCEDURES`); a person has none here.
+  const asBot = async (): Promise<string> => {
+    const caller = (await vault.teamPeople()).find((entry) => entry.principalId === principalId);
+    if (caller?.kind !== 'bot') throw new Error('Only a bot has its own secrets here: open its settings with Settings for. Your own values are under My secrets');
+    return principalId;
+  };
+  const listBotSecrets = server.implement(listBotSecretsContract).handler(async ({ errors }) => {
+    try {
+      const bot = await asBot(); return ok(await acrossRelease(() => secrets.listBotSecrets(bot)));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'listBotSecrets', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setBotSecret = server.implement(setBotSecretContract).handler(async ({ input, errors }) => {
+    try {
+      const bot = await asBot(); return ok(await acrossRelease(() => secrets.putBotSecret({ ...input, bot, updatedBy: bot })));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setBotSecret', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const deleteBotSecret = server.implement(deleteBotSecretContract).handler(async ({ input, errors }) => {
+    try {
+      const bot = await asBot(); return ok({ deleted: await acrossRelease(() => secrets.deleteBotSecret(bot, input.name)) });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'deleteBotSecret', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setBotSecretRule = server.implement(setBotSecretRuleContract).handler(async ({ input, errors }) => {
+    try {
+      const bot = await asBot(); return ok(await acrossRelease(() => secrets.setBotSecretRule({ ...input, bot, updatedBy: bot })));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'setBotSecretRule', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const listSecretAsks = server.implement(listSecretAsksContract).handler(async ({ input, errors }) => {
@@ -866,6 +905,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret },
       rule: { get: getSecretRule, set: setSecretRule },
       personal: { list: listPersonalSecrets, set: setPersonalSecret, delete: deletePersonalSecret, rule: { set: setPersonalSecretRule } },
+      bot: { list: listBotSecrets, set: setBotSecret, delete: deleteBotSecret, rule: { set: setBotSecretRule } },
       asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk, rule: { set: setSecretAskRule } },
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },

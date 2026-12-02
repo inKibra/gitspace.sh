@@ -16,6 +16,8 @@ export const SECURE_INPUT_TTL_MS = 15 * 60_000;
 export const SECURE_INPUT_ID = /^[A-Za-z0-9_-]{43}$/u;
 /** The secure-input page: `/secure-input/<id>` on the account's origin. */
 export const SECURE_INPUT_PAGE = /^\/secure-input\/([A-Za-z0-9_-]{43})$/u;
+/** An approved script's prompt page: `/secure-input/<id>/prompt` on the account's origin. */
+export const SCRIPT_PROMPT_PAGE = /^\/secure-input\/([A-Za-z0-9_-]{43})\/prompt$/u;
 /** The page's API: device-signed POSTs from a signed-in GitSpace browser (`RuntimeSecureInputPageRequestSchema`). */
 export const SECURE_INPUT_API_PATH = '/api/secure-input';
 /** The longest value a request takes. */
@@ -99,12 +101,15 @@ export const SECURE_INPUT_CHOICES = { decline: 'Decline' } as const;
 
 /** What the page sends: read the request (`view`), fill a typed value (`submit`; `save` seals it in the vault for the
  * origin too; `saveAs` also stores it as the person's own value for that ask of the project, one of the view's `asks`;
- * absent from pages older than it), fill a value saved for the origin (`useSaved`), or decline. */
+ * absent from pages older than it), fill a value saved for the origin (`useSaved`), or decline. A script's prompt page
+ * reads its prompt (`promptView`) and sends the person's answer (`answer`), or declines. */
 export const RuntimeSecureInputPageRequestSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('view'), id: z.string().regex(SECURE_INPUT_ID) }),
   z.strictObject({ op: z.literal('submit'), id: z.string().regex(SECURE_INPUT_ID), value: z.string().min(1).max(SECURE_INPUT_VALUE_MAX), save: z.boolean(), saveAs: SecretNameSchema.nullable().optional() }),
   z.strictObject({ op: z.literal('useSaved'), id: z.string().regex(SECURE_INPUT_ID), credentialId: z.string().uuid() }),
   z.strictObject({ op: z.literal('decline'), id: z.string().regex(SECURE_INPUT_ID) }),
+  z.strictObject({ op: z.literal('promptView'), id: z.string().regex(SECURE_INPUT_ID) }),
+  z.strictObject({ op: z.literal('answer'), id: z.string().regex(SECURE_INPUT_ID), value: z.string().min(1).max(SECURE_INPUT_VALUE_MAX) }),
 ]);
 export type RuntimeSecureInputPageRequest = z.infer<typeof RuntimeSecureInputPageRequestSchema>;
 
@@ -132,3 +137,41 @@ export type RuntimeSecureInputOutcome = z.infer<typeof RuntimeSecureInputOutcome
 /** What a browser answers a fill: done, or refused with why (the tab is gone, shows another origin, has no such field). */
 export const RuntimeSecureFillResultSchema = z.union([z.strictObject({ filled: z.literal(true) }), z.strictObject({ refused: z.string().min(1).max(500) })]);
 export type RuntimeSecureFillResult = z.infer<typeof RuntimeSecureFillResultSchema>;
+
+// ── An approved script's prompts (ENVIRONMENT-DESIGN §5) ──
+
+/** What a script's prompt asks for: a one-time code, a password, one of `choices`, or that the person finish on a page
+ * (`link`). */
+export const RuntimeScriptPromptKindSchema = z.enum(['code', 'password', 'choice', 'link']);
+export type RuntimeScriptPromptKind = z.infer<typeof RuntimeScriptPromptKindSchema>;
+/** The page a link prompt sends the person to, as the script's command printed it, and the code it shows, if any. */
+export const RuntimeScriptPromptLinkSchema = z.strictObject({ url: z.url().max(2048), code: z.string().min(1).max(64).nullable() });
+export type RuntimeScriptPromptLink = z.infer<typeof RuntimeScriptPromptLinkSchema>;
+/** A prompt as its page shows it: the name the script asks by, its label, its kind, and a choice prompt's choices. */
+export const RuntimeScriptPromptShownSchema = z.strictObject({
+  name: z.string().min(1).max(128), label: z.string().min(1).max(200), kind: RuntimeScriptPromptKindSchema, choices: z.array(z.string().min(1).max(256)).max(8),
+});
+/** A prompt's request as the account keeps it in the vault: the run and step it waits in, the script and version, the
+ * workspace's name, the machine it runs on (its id and name), the prompt, a link prompt's page, who may answer it
+ * (`recipients`, read when it was asked), its page (`url`) and until when. */
+export const RuntimeScriptPromptRequestSchema = z.strictObject({
+  requestId: z.string().regex(SECURE_INPUT_ID), url: z.url(), runId: z.string().min(1).max(64), step: z.number().int().nonnegative(),
+  script: z.string().min(1).max(64), n: z.number().int().positive(), workspace: z.string().max(256), machineId: z.string().min(1), machine: z.string().max(256),
+  prompt: RuntimeScriptPromptShownSchema, link: RuntimeScriptPromptLinkSchema.nullable(), recipients: z.array(z.string().min(1)).max(500),
+  askedAt: z.iso.datetime(), expiresAt: z.iso.datetime(),
+});
+export type RuntimeScriptPromptRequest = z.infer<typeof RuntimeScriptPromptRequestSchema>;
+/** A prompt as its page shows it (`promptView`). `state` as a secure-input view's; `passkey`: answering takes a
+ * `secure-input.answer` step-up (code and password prompts). */
+export const RuntimeScriptPromptViewSchema = z.strictObject({
+  id: z.string().regex(SECURE_INPUT_ID), state: z.enum(['open', 'used', 'expired', 'closed']), workspace: z.string().max(256), script: z.string(), n: z.number().int().positive(),
+  machine: z.string().max(256), prompt: RuntimeScriptPromptShownSchema, link: RuntimeScriptPromptLinkSchema.nullable(), passkey: z.boolean(), expiresAt: z.iso.datetime(),
+});
+export type RuntimeScriptPromptView = z.infer<typeof RuntimeScriptPromptViewSchema>;
+/** What an answer or decline on a prompt's page did: the answer went to the script (`sent`), or the prompt was declined
+ * with why. Never the value. */
+export const RuntimeScriptPromptOutcomeSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('sent') }),
+  z.strictObject({ outcome: z.literal('declined'), reason: z.string().min(1).max(500) }),
+]);
+export type RuntimeScriptPromptOutcome = z.infer<typeof RuntimeScriptPromptOutcomeSchema>;

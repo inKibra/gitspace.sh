@@ -162,8 +162,9 @@ export class SpaceEnvironmentStore {
   }
 
   /** `ended`: the runs this mutation ended. `retiredBindings`: the bindings a successful cloud/destroy cleared. `pin`: the
-   * workspace state a run this mutation claims is recorded at; null where the workspace has no cloud copy. */
-  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment, pin: WorkspaceStatePin | null): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
+   * workspace state a run this mutation claims is recorded at; null where the workspace has no cloud copy.
+   * `profileApprovals`: the machine profile executions the claiming machine may run. */
+  mutate(projectId: string, spaceId: string, input: LifecycleMutation, actor: LifecycleActor, shared: SharedEnvironment, pin: WorkspaceStatePin | null, profileApprovals: Readonly<Record<string, true>> = {}): { state: LifecycleState; shared: SharedEnvironmentChange | null; ended: LifecycleRun[]; retiredBindings?: Record<string, string> } {
     const ended: LifecycleRun[] = [];
     let retiredBindings: Record<string, string> | undefined;
     const result = this.storage.transactionSync(() => {
@@ -171,7 +172,7 @@ export class SpaceEnvironmentStore {
         .toArray().map((row) => ({ run: LifecycleRunSchema.parse(JSON.parse(row.data)), scope: row.scope }));
       const stored = this.stored(projectId, spaceId, shared);
       const current = availableState(stored);
-      const transition = transitionLifecycle({ state: current, runs, actor, now: new Date().toISOString() }, input);
+      const transition = transitionLifecycle({ state: current, runs, actor, now: new Date().toISOString(), profileApprovals }, input);
       if (!transition.changed) return { state: transition.state, shared: null };
       const { state, record, log } = transition;
       retiredBindings = transition.retiredBindings;

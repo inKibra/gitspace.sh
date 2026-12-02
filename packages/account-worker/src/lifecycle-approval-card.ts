@@ -1,4 +1,4 @@
-import { environmentExecutionViews, executionHash, type LifecycleState } from '@gitspace/protocol-environment';
+import { PROFILE_EXECUTION_PREFIX, environmentExecutionViews, executionHash, type LifecycleState } from '@gitspace/protocol-environment';
 import { RuntimeEnvironmentArgumentsSchema, RuntimeLifecycleApprovalAnswerSchema, type RuntimeLifecycleApprovalQuestion, type RuntimeLifecycleApprovalRequest, type RuntimeLifecycleApprovalScript } from '@gitspace/protocol-runtime';
 import type { ArtifactsRepositoryReader } from '@gitspace/runtime-workspace-do';
 
@@ -7,7 +7,8 @@ const HISTORY_DEPTH = 50;
 
 /**
  * The card an agent's `environment` runPhase or runChecks call waits on: the executions it would run (the machine plans
- * the same ones: the phase's scripts, interactive ones skipped, or the profile's checks) that no approval names. Null
+ * the same ones: the phase's scripts, interactive ones skipped, or the checks) that no approval names. A machine
+ * profile's checks and setup are approved per profile version (Settings › Machine profiles), never here. Null
  * when every one is approved or the call runs nothing. A script's `previous` is the newest earlier version of its file
  * that is approved: first from the scripts of cards a person approved (`cards`), then from the working copy's history
  * (`history`, newest commit first). Its `approvedBy` is the principal `approver` folds the approval's stored ID to.
@@ -28,7 +29,7 @@ export async function lifecycleApprovalRequest(input: {
   const searchHistory = input.history ? historySearch(input.history, approvedBy) : null;
   const scripts: RuntimeLifecycleApprovalScript[] = [];
   for (const execution of environmentExecutionViews(input.state)) {
-    if (execution.kind === 'ingress' || execution.approval !== null) continue;
+    if (execution.kind === 'ingress' || execution.approval !== null || execution.id.startsWith(PROFILE_EXECUTION_PREFIX)) continue;
     if (phase === 'checks' ? execution.kind !== 'check' : execution.kind !== 'script' || execution.phase !== phase || execution.interactive === true) continue;
     const script: RuntimeLifecycleApprovalScript = { hash: execution.hash, kind: execution.kind, label: execution.label, phase: execution.phase, fileName: execution.fileName, content: execution.content, previous: null };
     if (execution.phase !== null && execution.fileName !== null) {

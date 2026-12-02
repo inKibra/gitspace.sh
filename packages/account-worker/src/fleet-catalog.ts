@@ -16,7 +16,7 @@ import { DirectoryPublisher, type DirectoryPublication } from './account-directo
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
-import type { MachineProfile, MachineProfileReadiness, MachineProfilesView, ProjectMachineProfile } from '@gitspace/protocol-environment';
+import type { MachineProfile, MachineProfileDecisionInput, MachineProfileReadiness, MachineProfilesView, ProfileApproverRole, ProfileDecider, ProfileMachine, ProfileProposalView, ProjectMachineProfile } from '@gitspace/protocol-environment';
 export type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 
 /** Cloud machines one account may hold at once; provisioning and stopped ones still count. */
@@ -879,18 +879,48 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return removed;
   }
 
-  /** The team's machine profile library and each machine's readiness for it. */
+  /** The team's machine profile library, each machine's readiness for it, team approvals and proposals. */
   machineProfiles(): MachineProfilesView {
     return this.profiles.view();
   }
 
-  /** A new profile, or a new version of one (`machine-profiles.ts`). */
-  saveMachineProfile(input: unknown, by: string): Promise<MachineProfile> {
-    return this.profiles.save(input, by);
+  /** A new profile, or a new version of one (`machine-profiles.ts`); `approvedBy`: the Owner or Admin whose save
+   * approves the version for team machines. */
+  saveMachineProfile(input: unknown, by: string, approvedBy: string | null = null): Promise<MachineProfile> {
+    return this.profiles.save(input, by, approvedBy);
   }
 
-  removeMachineProfile(id: string): boolean {
+  /** The ids of the open proposals removed with the profile, or null when there was no such profile. */
+  removeMachineProfile(id: string): string[] | null {
     return this.profiles.remove(id);
+  }
+
+  approveMachineProfileForTeam(id: string, hash: string, by: string): MachineProfile {
+    return this.profiles.approveForTeam(id, hash, by);
+  }
+
+  proposeMachineProfile(input: unknown, by: string): Promise<ProfileProposalView> {
+    return this.profiles.propose(input, by);
+  }
+
+  machineProfileProposal(id: string): ProfileProposalView | null {
+    return this.profiles.proposal(id);
+  }
+
+  approveMachineProfileProposal(input: { proposalId: string; hash: string; against: number | null; decider: { principalId: string; accountRole: ProfileApproverRole } }): { proposal: ProfileProposalView; profile: MachineProfile } {
+    return this.profiles.approveProposal(input);
+  }
+
+  declineMachineProfileProposal(input: { proposalId: string; reason: string; decider: { principalId: string; accountRole: ProfileApproverRole } }): ProfileProposalView {
+    return this.profiles.declineProposal(input);
+  }
+
+  /** The execution hashes of the profiles among `ids` that `machineId` may claim (`LifecycleTransitionFacts.
+   * profileApprovals`); none for a machine the fleet lacks. */
+  async machineProfileApprovals(machineId: string, ids: readonly string[]): Promise<Record<string, true>> {
+    const machine = this.storedMachine(machineId);
+    if (!machine) return {};
+    return this.profiles.profileApprovals({ id: machineId, owner: machine.owner ?? null }, ids);
   }
 
   /** The current versions of the library profiles among `ids` (a project's revision's). */
@@ -902,9 +932,27 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     this.profiles.record(machineId, entries);
   }
 
-  /** For each library profile among `ids`, the machines ready for its current version. */
+  /** For each library profile among `ids`, the machines ready for its current version and approved for it there. */
   readyMachines(ids: readonly string[]): Record<string, string[]> {
-    return this.profiles.readyMachines(ids);
+    return this.profiles.readyMachines(ids, (machineId) => ({ id: machineId, owner: this.storedMachine(machineId)?.owner ?? null }));
+  }
+
+  /** Records `decider`'s decision on machine `input.machineId` (`machine-profiles.ts` `decide`); refused for a machine
+   * the fleet lacks. Answers the profile's name, the machine's label and owner, and the decision. */
+  decideMachineProfile(input: MachineProfileDecisionInput, decider: ProfileDecider): { profile: string; profileId: string; n: number; machine: ProfileMachine; label: string } {
+    const stored = this.storedMachine(input.machineId);
+    if (!stored) throw new Error(`No machine is named ${input.machineId}`);
+    const machine = { id: input.machineId, owner: stored.owner ?? null };
+    const { profile } = this.profiles.decide(machine, input, decider);
+    return { profile: profile.name, profileId: profile.id, n: profile.versions[0]?.n ?? 0, machine, label: stored.label };
+  }
+
+  /** The decisions `machineId`'s owner owes for the profiles among `ids` (Q-F2), with the machine's label; none for a
+   * team machine or one the fleet lacks. */
+  machineProfileAsks(machineId: string, ids: readonly string[]): Array<{ machineId: string; machine: string; profileId: string; name: string; n: number; hash: string; owner: string }> {
+    const stored = this.storedMachine(machineId);
+    if (!stored) return [];
+    return this.profiles.asks({ id: machineId, owner: stored.owner ?? null }, ids).map((ask) => ({ machineId, machine: stored.label, ...ask }));
   }
 
   wasMachineDestroyed(machineId: string): boolean {

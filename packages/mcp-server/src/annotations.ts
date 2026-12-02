@@ -132,6 +132,11 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "machine.profiles.list": { "readOnlyHint": true, "openWorldHint": false },
   "machine.profiles.save": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "machine.profiles.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "machine.profiles.propose": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "machine.profiles.approve": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "machine.profiles.decline": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "machine.profiles.approveForTeam": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "machine.profiles.machineDecision": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "scripts.list": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.get": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.approvers": { "readOnlyHint": true, "openWorldHint": false },
@@ -445,6 +450,28 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": false
   },
   "secrets.personal.rule.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.bot.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.bot.set": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "secrets.bot.delete": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.bot.rule.set": {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,

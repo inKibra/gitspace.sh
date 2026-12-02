@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSecureInputPageRequestSchema, SECURE_INPUT_API_PATH, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputView } from '@gitspace/protocol-runtime/secure-input';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RuntimeSecureInputPageRequestSchema, SECURE_INPUT_API_PATH, type RuntimeScriptPromptOutcome, type RuntimeScriptPromptView, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputView } from '@gitspace/protocol-runtime/secure-input';
 import { STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import type { StepUp } from './passkeys.js';
-import { SecureInputPage } from './SecureInputPage.js';
+import { ScriptPromptPage, SecureInputPage } from './SecureInputPage.js';
 
 // The page's signed fetch, answered by each test: `view` for op view, `answer` for submit, useSaved and decline.
 const api = vi.hoisted(() => ({ handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); } }));
@@ -250,4 +250,78 @@ it('a step-up the account refuses on open says why and fetches a fresh challenge
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('This account has no passkey yet. Enroll one under Settings → Connections → Passkeys first, or confirm with your recovery key.');
   expect(stepUps.requested).toEqual([{ purpose: 'secure-input.open', targets: [id] }, { purpose: 'secure-input.open', targets: [id] }]);
   expect(field()).not.toBeNull();
+});
+
+describe('a script’s prompt page', () => {
+  let prompt: RuntimeScriptPromptView;
+  let sent: Promise<RuntimeScriptPromptOutcome>;
+  const shown = (kind: RuntimeScriptPromptView['prompt']['kind'], label: string, choices: string[] = []): RuntimeScriptPromptView => ({
+    id, state: 'open', workspace: 'checkout-fix', script: 'deploy-preview', n: 2, machine: 'Studio desktop', prompt: { name: 'ANSWER', label, kind, choices },
+    link: null, passkey: kind === 'code' || kind === 'password', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+  });
+  beforeEach(() => {
+    sent = Promise.resolve({ outcome: 'sent' });
+    api.handle = async (_input, init) => {
+      const request = RuntimeSecureInputPageRequestSchema.parse(JSON.parse(String(init?.body)));
+      requests.push(request);
+      proofs.push(new Headers(init?.headers).get(STEP_UP_HEADER));
+      return Response.json({ status: 'ok', value: request.op === 'promptView' ? prompt : await sent });
+    };
+  });
+  async function open() {
+    await act(async () => root.render(<ScriptPromptPage id={id} />));
+    await settle();
+  }
+
+  it('a code is typed masked and sent to the script with a passkey; the field is cleared and the page says where it went', async () => {
+    prompt = shown('code', 'Code from your authenticator');
+    await open();
+    expect(requests).toEqual([{ op: 'promptView', id }]);
+    expect(container.querySelector('[data-script-prompt-label]')?.textContent).toBe('Code from your authenticator');
+    expect(container.textContent).toContain('Scriptdeploy-preview v2');
+    expect(container.textContent).toContain('Runs onStudio desktop');
+    expect(container.textContent).toContain('the agent never sees it');
+    expect(field()?.type).toBe('password');
+    expect(field()?.getAttribute('autocomplete')).toBe('one-time-code');
+    expect(stepUps.requested).toEqual([{ purpose: 'secure-input.answer', targets: [id] }]);
+    await type('424242');
+    await click('Send to the script');
+    expect(requests.at(-1)).toEqual({ op: 'answer', id, value: '424242' });
+    expect(proofs.at(-1)).toBe('secure-input.answer:passkey');
+    expect(field()).toBeNull();
+    expect(container.querySelector('[data-script-prompt-outcome="sent"]')?.textContent).toBe('Sent to the script.');
+  });
+
+  it('a choice is one tap with no passkey; Decline stops the script', async () => {
+    prompt = shown('choice', 'Which preview?', ['staging', 'preview']);
+    await open();
+    expect(stepUps.requested).toEqual([]);
+    await click('preview');
+    expect(requests.at(-1)).toEqual({ op: 'answer', id, value: 'preview' });
+    expect(proofs.at(-1)).toBeNull();
+    await act(async () => root.render(<></>));
+    sent = Promise.resolve({ outcome: 'declined', reason: 'declined by Rina' });
+    await open();
+    await click('Decline');
+    expect(requests.at(-1)).toEqual({ op: 'decline', id });
+    expect(container.querySelector('[data-script-prompt-outcome="declined"]')?.textContent).toBe('Declined (declined by Rina). The script stops.');
+  });
+
+  it('a link prompt shows the page and code its command printed, and is finished with no passkey', async () => {
+    prompt = { ...shown('link', 'Sign in to the registry'), link: { url: 'https://registry.example/device', code: 'WDJB-MJHT' } };
+    await open();
+    expect(container.querySelector<HTMLAnchorElement>('[data-script-prompt-link]')?.href).toBe('https://registry.example/device');
+    expect(container.querySelector('[data-script-prompt-code]')?.textContent).toBe('WDJB-MJHT');
+    expect(stepUps.requested).toEqual([]);
+    await click('I finished signing in');
+    expect(requests.at(-1)).toEqual({ op: 'answer', id, value: 'done' });
+    expect(proofs.at(-1)).toBeNull();
+  });
+
+  it('a prompt that is no longer open says why and takes nothing', async () => {
+    prompt = { ...shown('password', 'Registry password'), state: 'used' };
+    await open();
+    expect(container.textContent).toContain('This prompt was already answered.');
+    expect(field()).toBeNull();
+  });
 });

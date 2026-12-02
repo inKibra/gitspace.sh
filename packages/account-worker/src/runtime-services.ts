@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { APPROVE, REJECT, type AskAnswerSource } from '@gitspace/blocks';
 import { canonicalJson, isToolResultReference, parseToolResultReference, RuntimeDispatchSelectionSchema, RuntimeIdentitySchema, RuntimeJsonSchema, RuntimeToolDispatchSchema, RuntimeToolResultRequestSchema, RuntimeToolResultSchema, type RuntimeAttachment, type RuntimeSnapshot, type RuntimeToolResult, type RuntimeToolDispatch, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
 import { LifecycleMutationSchema, approvedBrowserSites, lifecyclePhaseRetired, projectEnvironmentState, retiredLifecyclePhaseError, type LifecycleRun } from '@gitspace/protocol-environment';
-import { lifecycleRetired } from './machine-profiles.js';
+import { askMachineProfileDecisions, lifecycleRetired } from './machine-profiles.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
 import type { DocumentMarkdown } from './document-markdown.js';
@@ -57,7 +57,8 @@ import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } f
 import { autofillSecret } from './secure-input.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { closeScriptPrompts } from './script-prompts.js';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
@@ -438,6 +439,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       }
     }
     const machine = chosen;
+    // Placing on a personal machine asks its owner to decide the project's profiles still undecided there (Q-F2).
+    ctx.waitUntil(askMachineProfileDecisions(env, identity.projectId, machine.id).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'machine_profile_ask_failed', machineId: machine.id, message: error instanceof Error ? error.message : String(error) }));
+    }));
     if (machine.agentsMayAttach === false) {
       const questionId = await runtime.harness.commit(async tx => {
         const pending = (await tx.doc(QuestionsDoc)).items.find(item => item.conversationId === conversationId && questionState(item) === 'open' && item.id.startsWith(`machine-attach:${machine.id}:`));
@@ -970,10 +975,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   /**
    * `script run` (approvals map §4f): resolves `name` for this run (the acting person's own while they hold the
    * workspace, then the project's, then the team's; the newest approved version unless one is named), on a machine that
-   * runs approved scripts (`APPROVED_SCRIPTS_FEATURE`) and is ready for the version's profile. `ProjectSecretsDO`
-   * checks its inputs and records the run, which is sent with the approved body and content hash; the machine pulls its
-   * secrets by the attempt (`runtime.script.secrets`) as the run's person: the turn's, or for an automation's turn the
-   * person who enabled it (Q-V16). The run ends with the machine's exit code, and `script.run` is audited.
+   * runs approved scripts (`APPROVED_SCRIPTS_FEATURE`), relays prompts when the version declares any
+   * (`SCRIPT_PROMPTS_FEATURE`) and is ready for the version's profile. `ProjectSecretsDO` checks its inputs and records
+   * the run, which is sent with the approved body, content hash and declared prompts; the machine pulls its secrets by
+   * the attempt (`runtime.script.secrets`) as the run's person: the turn's, or for an automation's turn the person who
+   * enabled it (Q-V16). The run pauses while a prompt waits for a person (`script-prompts.ts`). It ends with the
+   * machine's exit code, any prompt still open is closed, and `script.run` is audited.
    */
   async function scriptRun(input: Invocation, args: Extract<RuntimeScriptArguments, { method: 'run' }>): Promise<RuntimeToolResult> {
     const actor = await actingFor(ctx.storage, input.conversationId);
@@ -985,15 +992,20 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }));
     if (!resolved.ok) throw new Error(resolved.reason);
     const [script, workspace] = await Promise.all([acrossRelease(() => library.script(resolved.script.id)), acrossRelease(() => authority().getWorkspace(identity.workspaceId))]);
-    const profile = script?.versions.find(version => version.n === resolved.version.n)?.manifest.profile ?? null;
-    // With no machine named, a ready one that runs approved scripts (and is ready for the version's profile) first.
+    const manifest = script?.versions.find(version => version.n === resolved.version.n)?.manifest;
+    const profile = manifest?.profile ?? null;
+    const asks = (manifest?.prompts.length ?? 0) > 0;
+    // With no machine named, a ready one that runs approved scripts (relays prompts, when the version asks any, and is
+    // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
-    const preferred = args.on === undefined ? await selections.find({ on: { needs: [APPROVED_SCRIPTS_FEATURE], ...(profile === null ? {} : { profile }) } }) : null;
+    const needs = asks ? [APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE] : [APPROVED_SCRIPTS_FEATURE];
+    const preferred = args.on === undefined ? await selections.find({ on: { needs, ...(profile === null ? {} : { profile }) } }) : null;
     if (preferred === null) await requireMachine(input, selection);
     const selected = preferred ?? await selections.cache(selection);
     const fleet = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
     const label = (await fleet.listMachines()).find(machine => machine.id === selected.machineId)?.label ?? selected.machineId;
     if (!selected.capabilities.includes(APPROVED_SCRIPTS_FEATURE)) throw new Error(`${label} needs a machine release to run approved scripts: update GitSpace on it, then run ${args.name} again`);
+    if (asks && !selected.capabilities.includes(SCRIPT_PROMPTS_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that ask a person while they run: update GitSpace on it, then run ${args.name} again`);
     if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
       throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
     }
@@ -1002,12 +1014,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       workspaceId: identity.workspaceId, principalId: person, machineId: selected.machineId,
     }));
     const { run } = started;
+    const prompts = started.prompts.map(prompt => ({ name: prompt.name, kind: prompt.kind }));
     const result = await executeMachine({
       ...input, tool: 'script', replay: 'unsafe',
-      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }) }),
+      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }) }),
     }, undefined, person);
     const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
     const exit = result.status === 'completed' ? /^Exit code: (-?\d+)$/mu.exec(text)?.[1] ?? null : null;
+    if (prompts.length > 0) await closeScriptPrompts(env, run.runId);
     const ended = await acrossRelease(() => library.endScriptRun(run.runId, exit === null ? null : Number(exit)));
     if (ended !== null) {
       await appendAuditBestEffort(env, {
@@ -1015,7 +1029,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         via: actor.via ?? `${actor.system ? 'automation' : 'agent'} in ${workspace?.name ?? identity.workspaceId}`, viaDevice: actor.deviceId,
         detail: {
           script: started.name, scriptId: run.scriptId, n: String(run.n), runId: run.runId, machine: label, inputs: Object.entries(run.inputs).map(([name, value]) => `${name}=${value}`),
-          ...(exit !== null ? { exit } : { failed: result.status === 'failed' ? result.error.message : text }),
+          ...(ended.exitCode !== null ? { exit: String(ended.exitCode) } : { failed: result.status === 'failed' ? result.error.message : text }),
         },
       });
     }

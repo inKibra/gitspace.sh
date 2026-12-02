@@ -10,7 +10,7 @@ import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputS
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema, RuntimeServiceResultSchema } from '@gitspace/protocol-runtime/services';
 import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema } from '@gitspace/protocol-runtime/tool-arguments';
-import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, MachineProfilesViewSchema, MachineProfileWriteSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
+import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, MachineProfileDecisionInputSchema, MachineProfilesViewSchema, MachineProfileSaveSchema, ProfileProposalInputSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
 import {
   AgentHealthStateSchema, AgentLifecycleStateSchema, AgentSessionRenderStateSchema, SessionActivitySchema,
   type AgentHealthState, type AgentLifecycleState, type AgentSessionRenderState, type SessionActivity,
@@ -456,6 +456,13 @@ export const PersonalSecretCodec = wire.object({
   narrowed: wire.nullable(SecretRuleCodec),
 });
 export type PersonalSecret = InputOf<typeof PersonalSecretCodec>;
+/** One of a bot's own secrets (`secrets.bot.*`, TEAMS-DESIGN §10): its name, what it unlocks, its value's metadata
+ * (never the value) and its rule. */
+export const BotSecretCodec = wire.object({
+  name: wire.string, description: wire.string, revision: wire.number, updatedAt: wire.string, updatedBy: wire.string,
+  rule: SecretRuleCodec,
+});
+export type BotSecret = InputOf<typeof BotSecretCodec>;
 /** A cleared shell open in a workspace (TEAMS-DESIGN §12): whose (`principalId`, and their name), the secret it holds
  * (its name and whose it is), and when it opened and closes. */
 export const OpenSecretShellCodec = wire.object({
@@ -1118,15 +1125,38 @@ export const setMachineOwnerContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-const MachineProfilesViewCodec = runtimeWire(MachineProfilesViewSchema, 'gitspace/machine-profiles/v1');
-/** The team's machine profile library, each profile's versions newest first, and each machine's readiness. */
+const MachineProfilesViewCodec = runtimeWire(MachineProfilesViewSchema, 'gitspace/machine-profiles/v3');
+/** The team's machine profile library, each profile's versions newest first, each machine's readiness, the version of
+ * each profile approved for team machines and the proposals, newest first. */
 export const listMachineProfilesContract = gitspaceRpc.procedure().input(wire.object({}))
   .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
-/** Creates a profile (no `id`) or saves a new version of one; answers with the library. */
-export const saveMachineProfileContract = gitspaceRpc.procedure().input(runtimeWire(MachineProfileWriteSchema, 'gitspace/machine-profile-write/v1'))
+/** Creates a profile (no `id`) or saves a new version of one, and approves the saved version for team machines with
+ * the caller's passkey (`hash`: its content's `machineProfileHash`); answers with the library. */
+export const saveMachineProfileContract = gitspaceRpc.procedure().input(runtimeWire(MachineProfileSaveSchema, 'gitspace/machine-profile-save/v1'))
   .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
-/** Removes a profile, its versions and its readiness; a revision naming it no longer finds it. */
+/** Removes a profile, its versions, readiness, team approval and proposals; a revision naming it no longer finds it. */
 export const removeMachineProfileContract = gitspaceRpc.procedure().input(wire.object({ id: wire.string }))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** A Lead proposes a new profile, or a new version of one written against version `base`. */
+export const proposeMachineProfileContract = gitspaceRpc.procedure().input(runtimeWire(ProfileProposalInputSchema, 'gitspace/machine-profile-proposal/v1'))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Approves an open proposal with a passkey: its content (`hash`) is saved as the next version, by its proposer, and
+ * approved for team machines. `against`: the profile's current version the approver reviewed it against (null: a new
+ * profile, or one with no version). */
+export const approveMachineProfileProposalContract = gitspaceRpc.procedure()
+  .input(wire.object({ proposalId: wire.string, hash: wire.string, against: wire.nullable(wire.integer({ min: 1 })) }))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Declines an open proposal, with a reason its proposer is told. */
+export const declineMachineProfileProposalContract = gitspaceRpc.procedure().input(wire.object({ proposalId: wire.string, reason: wire.string }))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Approves version `hash` of profile `id`, its current version, for team machines with a passkey: a version saved
+ * before saves approved it. */
+export const approveMachineProfileForTeamContract = gitspaceRpc.procedure().input(wire.object({ id: wire.string, hash: wire.string }))
+  .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
+/** Records a decision on one machine for a profile's current version (`hash`): its owner approves (with a passkey) or
+ * declines on a personal machine; an Owner or Admin declines on any machine, and lifts a decline on a team machine. */
+export const decideMachineProfileOnMachineContract = gitspaceRpc.procedure().input(runtimeWire(MachineProfileDecisionInputSchema, 'gitspace/machine-profile-decision/v1'))
   .output(MachineProfilesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 // Approved scripts (TEAMS-DESIGN §14). Each answers with the script as it reads after the call, or the scripts.
@@ -1220,6 +1250,18 @@ export const deletePersonalSecretContract = gitspaceRpc.procedure().input(wire.o
 /** Narrows the project's rule for the caller's own value (`rule`), or returns it to the project's rule (null). */
 export const setPersonalSecretRuleContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, rule: wire.nullable(SecretRuleCodec) }))
   .output(PersonalSecretCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** A bot's own secrets, called for the bot under "Settings for" (`?as=<bot>`); a person has none here. */
+export const listBotSecretsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(BotSecretCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Adds a bot's secret with what it unlocks, or replaces its value (and what it unlocks); the value is never returned. */
+export const setBotSecretContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string, description: wire.string, value: wire.string }))
+  .output(BotSecretCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const deleteBotSecretContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string }))
+  .output(wire.object({ deleted: wire.boolean })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Sets the rule of a bot's secret: whether only while the bot holds the workspace, and its delivery (approved scripts,
+ * or once its sponsor approves each use). */
+export const setBotSecretRuleContract = gitspaceRpc.procedure().input(wire.object({ name: wire.string, rule: SecretRuleCodec }))
+  .output(BotSecretCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const listSecretAsksContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
   .output(wire.array(SecretAskCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 /** Adds an ask, or changes its description. */
@@ -2333,6 +2375,8 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('handle.released'), workspace: noticeWorkspace }),
   wire.object({ ...noticeBase, kind: wire.literal('note.dismissed'), workspace: noticeWorkspace, excerpt: wire.string }),
   wire.object({ ...noticeBase, kind: wire.literal('bot.sponsored'), bot: wire.object({ principalId: wire.string, name: wire.string, handle: wire.string }) }),
+  /** The reader's machine profile proposal was declined: the profile's `name` and the `reason`. */
+  wire.object({ ...noticeBase, kind: wire.literal('machine-profile.declined'), profile: wire.object({ name: wire.string, reason: wire.string }) }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
 export const listPrincipalNoticesContract = gitspaceRpc
@@ -2389,6 +2433,30 @@ export const NeedsYouItemCodec = wire.union([
     script: wire.object({
       scriptId: wire.string, n: wire.integer({ min: 1 }), name: wire.string, description: wire.string, scope: wire.enum(['personal', 'project', 'team']),
       workspaceId: wire.nullable(wire.string), by: wire.object({ principalId: wire.string, name: wire.string }), forwarded: wire.boolean, refusal: wire.nullable(wire.string),
+    }),
+  }),
+  /** A Lead's machine profile proposal is open: a new profile (`profileId` null) or a new version of one against
+   * version `base`. For the Owners and Admins, resolved when one approves or declines it, or the profile is removed. */
+  wire.object({
+    id: wire.string, kind: wire.literal('machine-profile'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    proposal: wire.object({ proposalId: wire.string, profileId: wire.nullable(wire.string), name: wire.string, base: wire.nullable(wire.integer({ min: 1 })), note: wire.string, by: wire.object({ principalId: wire.string, name: wire.string }) }),
+  }),
+  /** A profile a project needs waits for the viewer's decision on their machine `machineId` (Q-F2): version `n`
+   * (`hash`) of `name`, raised when a workspace first placed or ran setup there. For the machine's owner only,
+   * resolved when someone decides there or the profile or machine is removed. */
+  wire.object({
+    id: wire.string, kind: wire.literal('profile-machine'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    profileMachine: wire.object({ machineId: wire.string, machine: wire.string, profileId: wire.string, name: wire.string, n: wire.integer({ min: 1 }), hash: wire.string }),
+  }),
+  /** An approved script's run asks the viewer (ENVIRONMENT-DESIGN §5): prompt `prompt` (its `label` and `kind`) of
+   * `script` v`n`, run `runId`, step `step`, in workspace `workspace`, answered on its secure-input page `url` until
+   * `expiresAt`. For the workspace's holders (a bot's sponsor in its place) or the project's members, as the prompt
+   * says; resolved when it is answered, declined or expires, or the run ends. */
+  wire.object({
+    id: wire.string, kind: wire.literal('script-prompt'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    scriptPrompt: wire.object({
+      runId: wire.string, step: wire.integer({ min: 0 }), script: wire.string, n: wire.integer({ min: 1 }), prompt: wire.string, label: wire.string,
+      kind: wire.enum(['code', 'password', 'choice', 'link']), workspaceId: wire.string, workspace: wire.string, url: wire.string, expiresAt: wire.string,
     }),
   }),
 ]);
@@ -3908,7 +3976,11 @@ export const gitspaceContract = gitspaceRpc.contract({
     remove: removeMachineContract,
     setOwner: setMachineOwnerContract,
     image: { list: listCloudImagesContract, set: setCloudImageContract, retry: retryCloudImageContract, cancel: cancelCloudImageContract, recover: recoverCloudImageContract, defaults: { get: getCloudImageDefaultContract, set: setCloudImageDefaultContract } },
-    profiles: { list: listMachineProfilesContract, save: saveMachineProfileContract, remove: removeMachineProfileContract },
+    profiles: {
+      list: listMachineProfilesContract, save: saveMachineProfileContract, remove: removeMachineProfileContract,
+      propose: proposeMachineProfileContract, approve: approveMachineProfileProposalContract, decline: declineMachineProfileProposalContract, approveForTeam: approveMachineProfileForTeamContract,
+      machineDecision: decideMachineProfileOnMachineContract,
+    },
   },
   scripts: {
     list: listApprovedScriptsContract,
@@ -3974,6 +4046,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
     rule: { get: getSecretRuleContract, set: setSecretRuleContract },
     personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract } },
+    bot: { list: listBotSecretsContract, set: setBotSecretContract, delete: deleteBotSecretContract, rule: { set: setBotSecretRuleContract } },
     asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract } },
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },

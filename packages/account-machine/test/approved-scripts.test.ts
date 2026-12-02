@@ -1,13 +1,15 @@
-// Approvals map V5 on the machine: a `script` dispatch runs only the approved body, in the session's working directory,
-// from a run directory outside the working copy, with its typed inputs and its run's secrets in that one process.
+// Approvals map V5 and V6 on the machine: a `script` dispatch runs only the approved body, in the session's working
+// directory, from a run directory outside the working copy, with its typed inputs and its run's secrets in that one
+// process; it asks a person only the prompts its version declares, and an answer reaches only the asking command.
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
-import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptInput } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
+import { ScriptInputInbox, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
 import { machineOperationalTools } from '../src/runtime-operations.js';
 
 function git(cwd: string, ...args: string[]): void {
@@ -16,19 +18,45 @@ function git(cwd: string, ...args: string[]): void {
 }
 const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
 
+/** What the fake account answers a step a run asks: an answer for the step (`{ value }` or `{ declined }`), or null to
+ * leave it unanswered. */
+type Answering = (event: ScriptPromptEvent) => RuntimeScriptInput['answer'] | null;
+
 /** A checkout with a `sub` folder, the machine's operations whose script secrets answer `secrets` and record each pull,
- * and `send(tool, attemptId, args)` dispatching one operation to it. */
-async function machine(secrets: Record<string, string>) {
+ * whose prompts are told to the fake account (`reported`, tokens left out) and answered by `answering` through
+ * `/runtime/script-input` as the relay carries it (each push's status in `pushes`), and `send(tool, attemptId, args)`
+ * dispatching one operation to it. A step waits `ttlMs` for its answer. */
+async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000) {
   const root = mkdtempSync(join(tmpdir(), 'approved-script-'));
   const repo = join(root, 'repo');
   git(root, 'init', '-q', '-b', 'main', repo);
   mkdirSync(join(repo, 'sub'));
   const pulled: string[] = [];
+  const reported: object[] = [];
+  const pushes: number[] = [];
+  const inbox = new ScriptInputInbox();
+  const push = async (body: object) => {
+    const response = await serveScriptInput(new Request('http://machine/runtime/script-input', { method: 'POST', body: JSON.stringify(body) }), inbox);
+    pushes.push(response.status);
+  };
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
     get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
     // The account's answer for the run's attempt.
     async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
+    scriptPrompts: {
+      inbox, ttlMs,
+      async report(_attachment, _attemptId, event) {
+        if (event.event !== 'ask') { reported.push(event); return; }
+        const { token, ...shown } = event;
+        reported.push(shown);
+        const answer = answering(event);
+        if (answer === null) return;
+        // A body with another token is dropped; the account's, carrying the step's token, reaches the step (which waits
+        // from before it was reported).
+        void push({ runId: 'run-1', step: event.step, token: 'x'.repeat(43), answer }).then(() => push({ runId: 'run-1', step: event.step, token, answer }));
+      },
+    },
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
@@ -46,11 +74,11 @@ async function machine(secrets: Record<string, string>) {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
   };
-  return { repo, pulled, send, close };
+  return { repo, pulled, reported, pushes, send, close };
 }
 
-const run = async (body: string, inputs: Record<string, string> = {}, contentHash?: string) => ({
-  runId: 'run-1', scriptId: 'script-1', name: 'seed-staging-db', n: 2, contentHash: contentHash ?? await scriptContentHash(body), body, inputs, cwd: 'sub',
+const run = async (body: string, inputs: Record<string, string> = {}, contentHash?: string, prompts?: ReadonlyArray<{ name: string; kind: string }>) => ({
+  runId: 'run-1', scriptId: 'script-1', name: 'seed-staging-db', n: 2, contentHash: contentHash ?? await scriptContentHash(body), body, inputs, cwd: 'sub', ...(prompts === undefined ? {} : { prompts }),
 });
 
 test('a run gets its secrets and inputs in its own process only, in the session’s directory, from a run directory outside the working copy, its output redacted', async () => {
@@ -85,4 +113,54 @@ test('a body that differs from the approved version’s hash is refused before i
     expect(m.pulled).toEqual([]);
     expect(existsSync(join(m.repo, 'sub', 'ran-anyway'))).toBe(false);
   } finally { await m.close(); }
+}, 30_000);
+
+test('a declared prompt’s answer reaches only the command that asked: `$(gitspace prompt OTP)` gets it, the run’s output never shows it; an undeclared prompt and any other gitspace command are refused', async () => {
+  const code = `code-${randomUUID()}`;
+  const m = await machine({}, event => event.event === 'ask' && event.name === 'OTP' ? { value: code } : null);
+  try {
+    const body = [
+      'V=$(gitspace prompt OTP)',
+      'echo "sha=$(printf %s "$V" | sha256sum | cut -c1-16)"',
+      'echo "echoed=$V"',
+      'gitspace prompt OTHER; echo "other-exit=$?"',
+      'echo "https://example.test/device" | gitspace prompt-link OTP; echo "wrong-way-exit=$?"',
+      'gitspace login; echo "cli-exit=$?"',
+    ].join('\n');
+    const output = await m.send('script', 'attempt-prompt', await run(body, {}, undefined, [{ name: 'OTP', kind: 'code' }]));
+    expect(output).toContain(`sha=${createHash('sha256').update(code).digest('hex').slice(0, 16)}`);
+    expect(output).toContain('echoed=[redacted]');
+    expect(output).not.toContain(code);
+    expect(output).toContain('OTHER is not a prompt seed-staging-db v2 declares, so GitSpace won’t ask it');
+    expect(output).toContain('other-exit=2');
+    expect(output).toContain('OTP is asked with gitspace prompt OTP');
+    expect(output).toContain(SCRIPT_SHIM_REFUSAL);
+    expect(output).toContain('cli-exit=2');
+    // Only the declared prompt reached the account; an answer with another token was dropped.
+    expect(m.reported).toEqual([{ event: 'ask', step: 0, name: 'OTP', link: null }]);
+    expect(m.pushes).toEqual([409, 200]);
+  } finally { await m.close(); }
+}, 30_000);
+
+test('a link prompt asks with the page and code its command printed, and finishes when the command ends', async () => {
+  const m = await machine({});
+  try {
+    const body = 'printf "Open https://example.test/device and enter code ABCD-1234\\n" | gitspace prompt-link LOGIN; echo "link-exit=$?"';
+    const output = await m.send('script', 'attempt-link', await run(body, {}, undefined, [{ name: 'LOGIN', kind: 'link' }]));
+    expect(output).toContain('link-exit=0');
+    expect(m.reported).toEqual([{ event: 'ask', step: 0, name: 'LOGIN', link: { url: 'https://example.test/device', code: 'ABCD-1234' } }, { event: 'done', step: 0 }]);
+  } finally { await m.close(); }
+}, 30_000);
+
+test('a declined prompt stops the run with why; an unanswered one reaches its deadline, is reported expired and stops the run', async () => {
+  const declined = await machine({}, () => ({ declined: 'declined by Theo Park' }));
+  const body = 'V=$(gitspace prompt OTP) || exit 3\necho "finished=$V"';
+  try {
+    await expect(declined.send('script', 'attempt-declined', await run(body, {}, undefined, [{ name: 'OTP', kind: 'code' }]))).rejects.toThrow('seed-staging-db v2 stopped: OTP: declined by Theo Park');
+  } finally { await declined.close(); }
+  const unanswered = await machine({}, () => null, 300);
+  try {
+    await expect(unanswered.send('script', 'attempt-expired', await run(body, {}, undefined, [{ name: 'OTP', kind: 'password' }]))).rejects.toThrow('seed-staging-db v2 stopped: nobody answered OTP in time');
+    expect(unanswered.reported).toEqual([{ event: 'ask', step: 0, name: 'OTP', link: null }, { event: 'expired', step: 0 }]);
+  } finally { await unanswered.close(); }
 }, 30_000);

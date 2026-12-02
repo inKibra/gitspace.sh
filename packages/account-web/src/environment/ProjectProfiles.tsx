@@ -1,12 +1,15 @@
 // Project settings › Environment › Machine profiles: the library profiles the current revision names, with each
-// machine's readiness for its current version, and the picker that saves (or, for a member without Project settings,
-// proposes) a revision naming other profiles. Run setup and Run checks run the profile's setup or checks in the
-// project's base space on that machine, through today's lifecycle runs and hash approvals.
+// machine's readiness for its current version and whether that version is approved there (for team machines, by the
+// machine's owner, or declined there, and by whom and why), its open proposals and latest decision, and the picker
+// that saves (or, for a member without Project settings, proposes) a revision naming other profiles. Run setup and Run
+// checks run the profile's setup or checks in the project's base space on that machine, through today's lifecycle
+// runs; a machine claims them only for a version approved there, so they are offered only there.
 import { Button } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
-import type { MachineProfile, MachineProfileReadiness, MachineProfilesView } from '@gitspace/protocol-environment';
+import type { MachineProfile, MachineProfileReadiness, MachineProfilesView, ProfileProposalView } from '@gitspace/protocol-environment';
 import type { EnvironmentRevision, EnvironmentRevisionsView } from '@gitspace/protocol/environment-revisions';
 import { rpcClient } from '../rpc-client.js';
+import { profileOnMachine, profileStateText, type DecisionMachine } from '../settings/machine-profile-decisions.js';
 import { ChipPicker, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from '../settings/team-kit.js';
 import type { EnvironmentAccess } from './ProjectEnvironment.js';
 
@@ -18,19 +21,33 @@ export function readinessText(readiness: MachineProfileReadiness | undefined): s
   return `Missing ${readiness.missing.join(', ')}`;
 }
 
+/** A profile's proposals in a line: how many wait for an Owner or Admin, and the latest decision; null with none.
+ * `proposals` are newest first, as the library lists them. */
+function proposalLine(proposals: readonly ProfileProposalView[]): string | null {
+  const waiting = proposals.filter((proposal) => proposal.status === 'open').length;
+  const decided = proposals.find((proposal) => proposal.status !== 'open');
+  const parts = [
+    waiting === 0 ? null : waiting === 1 ? '1 proposed version waits for approval' : `${waiting} proposed versions wait for approval`,
+    decided?.status === 'approved' ? 'Latest proposal approved' : decided?.status === 'declined' ? `Latest proposal declined: ${decided.reason}` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 export function ProjectProfiles({ projectId, projectName, current, access, onSaved }: {
   projectId: string; projectName: string; current: EnvironmentRevision; access: EnvironmentAccess; onSaved(view: EnvironmentRevisionsView): void;
 }) {
   const [library, setLibrary] = useState<MachineProfilesView | null>(null);
-  const [machines, setMachines] = useState<ReadonlyArray<{ id: string; label: string; state: string }>>([]);
+  const [machines, setMachines] = useState<ReadonlyArray<DecisionMachine & { state: string }>>([]);
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [ran, setRan] = useState<string | null>(null);
   const load = async (): Promise<void> => {
-    const [profiles, fleet] = await Promise.all([rpcClient.machine.profiles.list({}), rpcClient.machines({})]);
+    const [profiles, fleet, people] = await Promise.all([rpcClient.machine.profiles.list({}), rpcClient.machines({}), rpcClient.people.list({})]);
     if (profiles.status === 'error') { setError(refusalOf(profiles.error, 'Read the machine profiles')); return; }
     setLibrary(profiles.value);
-    if (fleet.status === 'ok') setMachines(fleet.value.map(({ id, label, state }) => ({ id, label, state })));
+    if (fleet.status === 'ok') setMachines(fleet.value.map(({ id, label, state, owner }) => ({ id, label, state, owner: owner ?? null })));
+    if (people.status === 'ok') setNames(new Map(people.value.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])));
     setError(null);
   };
   useEffect(() => { void load(); }, [projectId]);
@@ -46,7 +63,7 @@ export function ProjectProfiles({ projectId, projectName, current, access, onSav
   };
   const named = current.snapshot.profiles;
   return <Section title="Machine profiles" readOnly={access === 'read' ? `Only members of ${projectName} propose changes; its Leads and the team’s Owners and Admins save them.` : null}
-    description="What a machine needs for this project's work, from the team's library. Their checks and setup scripts replace the repository's: a workspace runs each profile's checks when a machine attaches, and placement prefers machines whose checks of the current version passed. Setup runs only once its content is approved, as today."
+    description="What a machine needs for this project's work, from the team's library. Their checks and setup scripts replace the repository's: a workspace runs each profile's checks when a machine attaches, and placement prefers machines whose checks of the current version passed where it is approved. A team machine runs a profile's checks and setup only for the version approved for team machines in Settings › Machine profiles; a personal machine only for the version its owner approved in Settings › Machines; no machine runs a profile declined there."
     actions={access === 'read' ? undefined : <Button variant="secondary" size="compact" disabled={library === null} onClick={() => setPicking(true)}>{access === 'save' ? 'Edit profiles' : 'Propose profiles'}</Button>}>
     {error ? <FlowError>{error}</FlowError> : null}
     {ran ? <Hint>{ran}</Hint> : null}
@@ -56,16 +73,26 @@ export function ProjectProfiles({ projectId, projectName, current, access, onSav
           const profile = library.profiles.find((entry) => entry.id === id);
           const version = profile?.versions[0];
           const readiness = library.readiness.filter((entry) => entry.profileId === id && entry.versionHash === version?.hash);
-          const ready = readiness.filter((entry) => entry.state === 'ready').map((entry) => machines.find((machine) => machine.id === entry.machineId)?.label ?? entry.machineId);
+          // Ready: its checks of the current version passed there, and the version is approved there.
+          const ready = profile ? readiness.filter((entry) => entry.state === 'ready').flatMap((entry) => {
+            const machine = machines.find((item) => item.id === entry.machineId);
+            return machine && profileOnMachine(library, machine, profile).state === 'approved' ? [machine.label] : [];
+          }) : [];
           return <Row key={id} index={index}
-            title={<span data-profile={id} className="flex flex-wrap items-center gap-2">{profile?.name ?? id}{version ? <Pill>Version {version.n}</Pill> : <Pill tone="amber">Not in the library</Pill>}</span>}
-            description={profile ? `${profile.summary ? `${profile.summary} · ` : ''}${ready.length ? `Ready on ${ready.join(', ')}` : 'No machine is ready'}` : 'The library has no profile with this id; workspaces run nothing for it.'}
+            title={<span data-profile={id} className="flex flex-wrap items-center gap-2">{profile?.name ?? id}{version ? <Pill>Version {version.n}</Pill> : <Pill tone="amber">Not in the library</Pill>}
+              {version ? library.teamApprovals.some((approval) => approval.profileId === id && approval.hash === version.hash) ? <Pill tone="blue">Approved for team machines</Pill> : <Pill tone="amber">Not approved for team machines</Pill> : null}</span>}
+            description={profile ? [
+              profile.summary || null, ready.length ? `Ready on ${ready.join(', ')}` : 'No machine is ready',
+              proposalLine(library.proposals.filter((proposal) => proposal.input.profileId === id)),
+            ].filter(Boolean).join(' · ') : 'The library has no profile with this id; workspaces run nothing for it.'}
             extra={profile && machines.length ? <ul aria-label={`${profile.name} on each machine`} className="flex flex-col gap-1.5">{machines.map((machine) => {
               const entry = readiness.find((item) => item.machineId === machine.id);
-              return <li key={machine.id} data-machine={machine.id} className="flex flex-wrap items-center gap-2 text-caption">
+              const { state, decision } = profileOnMachine(library, machine, profile);
+              return <li key={machine.id} data-machine={machine.id} data-state={state} className="flex flex-wrap items-center gap-2 text-caption">
                 <span className="font-medium text-foreground">{machine.label}</span>
-                <Pill tone={entry?.state === 'ready' ? 'blue' : entry?.state === 'missing' ? 'amber' : 'gray'}>{readinessText(entry)}</Pill>
-                {entry?.state !== 'ready' && machine.state === 'online' ? <>
+                <Pill tone={state !== 'approved' ? 'gray' : entry?.state === 'ready' ? 'blue' : entry?.state === 'missing' ? 'amber' : 'gray'}>{state === 'approved' ? readinessText(entry) : state === 'declined' ? 'Declined' : 'Not approved'}</Pill>
+                {state === 'approved' ? null : <span className="text-muted-foreground">{profileStateText(state, decision, machine, (principalId) => names.get(principalId) ?? principalId)}</span>}
+                {state === 'approved' && entry?.state !== 'ready' && machine.state === 'online' ? <>
                   <Button variant="ghost" size="compact" onClick={() => void run(machine.id, machine.label, 'setup')}>Run setup</Button>
                   <Button variant="ghost" size="compact" onClick={() => void run(machine.id, machine.label, 'checks')}>Run checks</Button>
                 </> : null}

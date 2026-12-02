@@ -6,7 +6,7 @@ import {
   ApprovedScriptViewSchema, ScriptForwardSchema, ScriptManifestSchema, ScriptRunViewSchema, SCRIPT_RUN_STATES, SCRIPT_SCOPES, SCRIPT_VERSION_STATES, resolveByName,
   revokeRefusal, scopeChangeRefusal, scopeOfView, scopePhrase, scopeRoleRefusal, scriptOfView, widerScope,
   type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptScopeKind, type ScriptVersionView,
+  type ScriptPrompt, type ScriptScopeKind, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
 import { z } from 'zod';
 
@@ -24,6 +24,27 @@ interface RunRow extends Record<string, SqlStorageValue> {
   id: string; script_id: string; n: number; content_hash: string; project_id: string; workspace_id: string; attempt_id: string;
   principal_id: string; machine_id: string | null; inputs_json: string; state: string; exit_code: number | null; started_at: number;
   ended_at: number | null;
+}
+interface PromptRow extends Record<string, SqlStorageValue> {
+  run_id: string; step: number; name: string; state: string; token: string; request_id: string; asked_at: number;
+  answered_by: string | null; answered_at: number | null; reason: string | null;
+}
+/** How a run's prompt stands: `open` waits for a person; `answered` went back to the run; `declined` and `expired`
+ * (nobody answered in time) ended the run; `done` a link prompt's command finished; `ended` the run ended first. */
+export const SCRIPT_PROMPT_STATES = ['open', 'answered', 'declined', 'expired', 'done', 'ended'] as const;
+/** Step `step` of a run's prompts as the account keeps it: the run, its script and version, the prompt it asks, its
+ * secure-input request, how it stands and, once answered or declined, by whom and why. Never the answer. */
+export interface ScriptPromptRecord {
+  readonly run: ScriptRunView;
+  readonly script: string;
+  readonly step: number;
+  readonly prompt: ScriptPrompt;
+  readonly requestId: string;
+  readonly token: string;
+  readonly state: typeof SCRIPT_PROMPT_STATES[number];
+  readonly askedAt: number;
+  readonly answeredBy: string | null;
+  readonly reason: string | null;
 }
 
 const scopeSchema = z.enum(SCRIPT_SCOPES);
@@ -89,6 +110,15 @@ export class ScriptLibrary {
         exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS approved_script_runs_by_script ON approved_script_runs(script_id, started_at);
+      -- A run's prompts (ENVIRONMENT-DESIGN §5): who answered and when, never the answer. token: what the machine's
+      -- run takes an answer with, which only this account and that machine hold.
+      CREATE TABLE IF NOT EXISTS approved_script_prompts(
+        run_id TEXT NOT NULL, step INTEGER NOT NULL, name TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'declined', 'expired', 'done', 'ended')),
+        token TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, asked_at INTEGER NOT NULL,
+        answered_by TEXT, answered_at INTEGER, reason TEXT,
+        PRIMARY KEY(run_id, step)
+      );
     `);
   }
 
@@ -134,11 +164,72 @@ export class ScriptLibrary {
     return this.runView(this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE attempt_id = ?', input.attemptId).one());
   }
 
-  /** Ends a running run: `ended` with the exit code its machine reported, or `failed` (null: refused there, or cut off). */
+  /** Ends a running or paused run: `ended` with the exit code its machine reported, or `failed` (null: refused there,
+   * or cut off; or one of its prompts was declined or not answered in time, whatever the exit code). */
   endRun(runId: string, exitCode: number | null, now = Date.now()): ScriptRunView | null {
-    const row = this.storage.sql.exec<RunRow>("UPDATE approved_script_runs SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state = 'running' RETURNING *",
-      exitCode === null ? 'failed' : 'ended', exitCode, now, runId).toArray()[0];
+    const stopped = this.storage.sql.exec("SELECT 1 FROM approved_script_prompts WHERE run_id = ? AND state IN ('declined', 'expired')", runId).toArray().length > 0;
+    const failed = exitCode === null || stopped;
+    const row = this.storage.sql.exec<RunRow>("UPDATE approved_script_runs SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state IN ('running', 'paused') RETURNING *",
+      failed ? 'failed' : 'ended', failed ? null : exitCode, now, runId).toArray()[0];
     return row === undefined ? null : this.runView(row);
+  }
+
+  /** Step `step` of run `runId` asks prompt `name` (approvals map §4h.3): the run was sent as `attemptId` to this
+   * project's workspace and is running or paused, and its version declares `name`. Records the step open with its
+   * secure-input request and the machine's `token`, and pauses the run. Asked again (a retry), the step already
+   * recorded is answered. Throws naming what fails. */
+  askPrompt(input: { readonly runId: string; readonly attemptId: string; readonly projectId: string; readonly workspaceId: string; readonly step: number; readonly name: string; readonly requestId: string; readonly token: string }, now = Date.now()): ScriptPromptRecord {
+    return this.storage.transactionSync(() => {
+      const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', input.runId).toArray()[0];
+      if (run === undefined || run.attempt_id !== input.attemptId || run.project_id !== input.projectId || run.workspace_id !== input.workspaceId) throw new Error('This command was not sent as that approved script run');
+      const script = this.requireScript(run.script_id);
+      if (run.state !== 'running' && run.state !== 'paused') throw new Error(`${script.name}’s run ${run.id} is ${run.state}`);
+      const manifest = ScriptManifestSchema.parse(JSON.parse(this.requireVersion(script, run.n).manifest_json));
+      if (!manifest.prompts.some((prompt) => prompt.name === input.name)) throw new Error(`${input.name} is not a prompt ${script.name} v${run.n} declares`);
+      this.storage.sql.exec(`
+        INSERT INTO approved_script_prompts(run_id, step, name, state, token, request_id, asked_at) VALUES (?, ?, ?, 'open', ?, ?, ?)
+        ON CONFLICT(run_id, step) DO NOTHING
+      `, input.runId, input.step, input.name, input.token, input.requestId, now);
+      this.storage.sql.exec("UPDATE approved_script_runs SET state = 'paused' WHERE id = ? AND state = 'running'", input.runId);
+      const record = this.prompt(input.runId, input.step);
+      if (record === null || record.prompt.name !== input.name) throw new Error(`Step ${input.step} of run ${input.runId} already asked another prompt`);
+      return record;
+    });
+  }
+
+  /** Step `step` of run `runId`, or null when it asked nothing. */
+  prompt(runId: string, step: number): ScriptPromptRecord | null {
+    const row = this.storage.sql.exec<PromptRow>('SELECT * FROM approved_script_prompts WHERE run_id = ? AND step = ?', runId, step).toArray()[0];
+    if (row === undefined) return null;
+    const run = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', runId).one();
+    const script = this.requireScript(run.script_id);
+    const prompt = ScriptManifestSchema.parse(JSON.parse(this.requireVersion(script, run.n).manifest_json)).prompts.find((entry) => entry.name === row.name);
+    if (prompt === undefined) throw new Error(`${row.name} is not a prompt ${script.name} v${run.n} declares`);
+    return {
+      run: this.runView(run), script: script.name, step: row.step, prompt, requestId: row.request_id, token: row.token,
+      state: z.enum(SCRIPT_PROMPT_STATES).parse(row.state), askedAt: row.asked_at, answeredBy: row.answered_by, reason: row.reason,
+    };
+  }
+
+  /** Settles open step `step` of run `runId`: `answered` (by `by`) or `done` resumes the run unless another step is
+   * open; `declined` (by `by`, with `reason`) and `expired` leave it paused until its machine reports it ended. The
+   * step settled, or null when it was not open. */
+  settlePrompt(input: { readonly runId: string; readonly step: number; readonly state: 'answered' | 'done' | 'declined' | 'expired'; readonly by: string | null; readonly reason: string | null }, now = Date.now()): ScriptPromptRecord | null {
+    return this.storage.transactionSync(() => {
+      const settled = this.storage.sql.exec("UPDATE approved_script_prompts SET state = ?, answered_by = ?, answered_at = ?, reason = ? WHERE run_id = ? AND step = ? AND state = 'open'",
+        input.state, input.by, now, input.reason, input.runId, input.step).rowsWritten === 1;
+      if (!settled) return null;
+      if ((input.state === 'answered' || input.state === 'done') && this.storage.sql.exec("SELECT 1 FROM approved_script_prompts WHERE run_id = ? AND state = 'open'", input.runId).toArray().length === 0) {
+        this.storage.sql.exec("UPDATE approved_script_runs SET state = 'running' WHERE id = ? AND state = 'paused'", input.runId);
+      }
+      return this.prompt(input.runId, input.step);
+    });
+  }
+
+  /** Closes run `runId`'s open steps as `ended` (the run ended first); the steps closed. */
+  closePrompts(runId: string, now = Date.now()): ScriptPromptRecord[] {
+    const steps = this.storage.sql.exec<{ step: number }>("UPDATE approved_script_prompts SET state = 'ended', answered_at = ? WHERE run_id = ? AND state = 'open' RETURNING step", now, runId).toArray();
+    return steps.flatMap(({ step }) => this.prompt(runId, step) ?? []);
   }
 
   /** A script's runs in `projects` (every project's when null), newest first, at most `limit`. */

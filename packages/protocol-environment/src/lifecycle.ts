@@ -5,6 +5,7 @@ import {
   type LifecyclePhase, type LifecycleRun, type LifecycleRunPhase, type LifecycleState, type LifecycleRunRequest,
 } from './schema.js';
 import type { BrowserSiteLevel } from './browser-site-level.js';
+import { PROFILE_EXECUTION_PREFIX } from './machine-profiles.js';
 import { SERVICE_INGRESS_EXECUTION_ID, SIGNED_CALLERS_REVISION_COMMAND, serviceIngressContent, serviceIngressGroupsContent, type ServiceIngressGroup } from './service-ingress.js';
 
 export const LIFECYCLE_PHASES = LifecyclePhaseSchema.options;
@@ -31,6 +32,9 @@ export interface LifecycleTransitionFacts {
   runs: readonly LifecycleRunRecord[];
   actor: LifecycleActor;
   now: string;
+  /** The execution hashes of machine profile checks and setup the claiming machine may run (`profileApprovalsOn`).
+   * A claim of a profile's execution (id `profile:…`) reads only this, never `state.approvals`; absent, none. */
+  profileApprovals?: Readonly<Record<string, true>>;
 }
 
 export function assertLifecycleCommandAuthorized(phase: LifecycleRunPhase, actor: { lifecycleControl: boolean }): void {
@@ -394,7 +398,11 @@ export function transitionLifecycle(facts: LifecycleTransitionFacts, candidate: 
         return { state: { ...state, claim: { runId: run.id, status: 'existing', reason: null } }, changed: false, sharedChanged: false };
       }
       const scope = lifecycleRunScope({ ...input, executionHashes }, actor.machineId, state.spaceId);
-      if (executionHashes.some((hash) => !state.approvals.some((approval) => approval.executionHash === hash))) throw new EnvironmentError('ApprovalRequired', 'Awaiting human approval for execution content');
+      // A profile's checks and setup run where its version is approved for the machine; hash approvals do not count.
+      const fromProfile = new Map(state.executions.filter((execution) => execution.id.startsWith(PROFILE_EXECUTION_PREFIX)).map((execution) => [execution.hash, execution.label]));
+      const unapprovedProfile = executionHashes.filter((hash) => fromProfile.has(hash) && facts.profileApprovals?.[hash] !== true);
+      if (unapprovedProfile.length) throw new EnvironmentError('ApprovalRequired', `${[...new Set(unapprovedProfile.map((hash) => fromProfile.get(hash)))].join(', ')}: this machine profile version is not approved for this machine. On team machines an Owner or Admin approves it in Settings › Machine profiles`);
+      if (executionHashes.some((hash) => !fromProfile.has(hash) && !state.approvals.some((approval) => approval.executionHash === hash))) throw new EnvironmentError('ApprovalRequired', 'Awaiting human approval for execution content');
       if (input.phase === 'checks' && input.interactive) throw new EnvironmentError('InvalidConfiguration', 'Environment checks cannot run interactively');
       const deadlineAt = new Date(input.deadlineAt === undefined ? Date.parse(now) + DEFAULT_LIFECYCLE_TIMEOUT_MS : Date.parse(input.deadlineAt)).toISOString();
       if (deadlineAt <= now) throw new EnvironmentError('DeadlineExceeded', 'Lifecycle deadline has already elapsed', { deadlineAt });

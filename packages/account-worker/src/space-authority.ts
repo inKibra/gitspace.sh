@@ -17,7 +17,7 @@ import { captureReplayAskedText, withCaptureSummaries } from './browser-capture-
 import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
-import { lifecycleRetired, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
+import { askMachineProfileDecisions, lifecycleRetired, machineProfileApprovals, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
@@ -1079,7 +1079,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     try {
       // A claimed run records the workspace state it runs at.
       const pin = input.op === 'claim' ? (await this.runtimeWorkspaceStatePin(identity))?.pin ?? null : null;
-      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared(), pin);
+      // A machine claims a machine profile's checks and setup only where the version is approved for it. A personal
+      // machine's owner is asked to decide each version still undecided there (Q-F2).
+      const profileApprovals = input.op === 'claim' && actor.kind === 'machine' ? await machineProfileApprovals(this.env, identity.projectId, actor.machineId) : {};
+      if (input.op === 'claim' && actor.kind === 'machine') this.ctx.waitUntil(askMachineProfileDecisions(this.env, identity.projectId, actor.machineId).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'machine_profile_ask_failed', machineId: actor.machineId, message: error instanceof Error ? error.message : String(error) }));
+      }));
+      const result = this.environment.mutate(identity.projectId, identity.workspaceId, input, actor, await project.environmentShared(), pin, profileApprovals);
       if (result.shared) await project.applyEnvironmentShared(result.shared);
       const state = result.state;
       // A claim ends a run only by skipping it: the workspace's resources were already destroyed.

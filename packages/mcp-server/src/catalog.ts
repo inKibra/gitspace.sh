@@ -63,6 +63,7 @@ const SECRET_INPUT_FIELDS: Readonly<Record<string, string>> = {
   'secrets.put': 'value',
   'secrets.account.put': 'value',
   'secrets.personal.set': 'value',
+  'secrets.bot.set': 'value',
 };
 /** The credential values a call's input carries (`SECRET_INPUT_FIELDS`). */
 export function inputSecrets(path: string, input: unknown): string[] {
@@ -135,7 +136,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'personal.providers.list', 'personal.providers.usage', 'devices.list',
   'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'needsYou.list',
   'projects.members.list', 'projectRoles.list', 'team.domains.list', 'invites.list', 'audit.list', 'deployment.status',
-  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.asks.list', 'configuration.values.get',
+  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.bot.list', 'secrets.asks.list', 'configuration.values.get',
   'environment.state', 'environment.get', 'environment.serviceTokens', 'environment.revisions.list', 'environment.revisions.get',
   'storageIncidents.list',
   'github.state', 'github.person.get', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',

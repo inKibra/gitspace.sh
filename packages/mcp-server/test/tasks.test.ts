@@ -4,7 +4,7 @@ import { contractDigest, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { z } from 'zod';
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
-import { getWorkspaceEnvironmentContract, gitspaceContract, runtimeCancelContract, runtimeSessionContract, runtimeSnapshotContract, runtimeSubmitContract, type GitSpaceRpcContext, type WorkspaceEnvironmentView } from '@gitspace/protocol/rpc-contract';
+import { getWorkspaceEnvironmentContract, gitspaceContract, listNeedsYouContract, runtimeCancelContract, runtimeSessionContract, runtimeSnapshotContract, runtimeSubmitContract, type GitSpaceRpcContext, type NeedsYouItem, type WorkspaceEnvironmentView } from '@gitspace/protocol/rpc-contract';
 import { RuntimeSnapshotSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import type { RuntimeRun, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { createGitSpaceMcpHandler } from '../src/index.js';
@@ -96,8 +96,9 @@ interface McpEndpoint { fetch(request: Request): Promise<Response> }
 /** What the workspace's Environment panel shows: its machine's setup phases, its executions with their approvals, and
  * its browser sites. */
 interface FakeEnvironment { setup: RuntimeCacheObservation['setup']; executions: WorkspaceEnvironmentView['executions']; browserSites: WorkspaceEnvironmentView['browserSites'] }
-/** The account's runtime over a fake workspace (`workspace()`): its fetch, the RPC calls it took, and its runs. */
-interface FakeWorkspace { fetch: typeof globalThis.fetch; calls: Array<{ path: string; input: unknown }>; runs: Map<string, RuntimeRun>; environment: FakeEnvironment; move(started: string, next: Partial<RuntimeRun>): void }
+/** The account's runtime over a fake workspace (`workspace()`): its fetch, the RPC calls it took, its runs, and the
+ * caller's Needs-you rows (`needsYou`). */
+interface FakeWorkspace { fetch: typeof globalThis.fetch; calls: Array<{ path: string; input: unknown }>; runs: Map<string, RuntimeRun>; environment: FakeEnvironment; needsYou: NeedsYouItem[]; move(started: string, next: Partial<RuntimeRun>): void }
 
 /** The account's runtime procedures over a fake workspace: each input taken with a request id is one run, keyed by that
  * id, whose state a test moves the way the workspace would. Prompts and submits sent again with a taken request id add
@@ -148,14 +149,16 @@ function workspace(): FakeWorkspace {
     configuredSecrets: [], secretMetadata: [], askedSecrets: [], shells: [], shellOffers: [], values: { global: {}, project: {}, workspace: {}, effective: {} }, executions: environment.executions, browserOriginsRevision: null, lifecycleRetired: false, browserSites: environment.browserSites, runs: [],
     lifecycle: { revision: 0, projectId: 'project', spaceId: input.spaceId, bundleJson: null, selectedProfile: null, executions: [], browserOrigins: [], values: { global: {}, project: {}, workspace: {} }, approvals: [], policy: { automatic: false }, bindings: {}, provisioned: null, destroyedAt: null, runs: [], claim: null },
   }));
-  const rpc = createFetchHandler({ router: server.router({ runtime: { session, submit, cancel, snapshot }, environment: { get: environmentGet } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });
+  const needsYou: NeedsYouItem[] = [];
+  const needsYouList = server.implement(listNeedsYouContract).handler(async () => ok({ items: needsYou, notices: [] }));
+  const rpc = createFetchHandler({ router: server.router({ runtime: { session, submit, cancel, snapshot }, environment: { get: environmentGet }, needsYou: { list: needsYouList } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });
   const fetch: typeof globalThis.fetch = Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => rpc(new Request(input, init)), { preconnect: globalThis.fetch.preconnect });
   const move = (started: string, next: Partial<RuntimeRun>) => {
     const run = runs.get(started);
     if (!run) throw new Error(`No run ${started}`);
     runs.set(started, { ...run, ...next });
   };
-  return { fetch, calls, runs, environment, move };
+  return { fetch, calls, runs, environment, needsYou, move };
 }
 
 function mcp(backend: FakeWorkspace, key = keyFor('owner'), granted = capabilities): McpEndpoint {
@@ -552,6 +555,37 @@ describe('GitSpace MCP server on SDK v2', () => {
       finally { await client.close(); }
     });
   }
+
+  test('a run paused on an approved script’s prompt: a URL client gets the prompt’s secure-input page, never a form, any other client its link in the wait; another workspace’s prompt names nothing', async () => {
+    const backend = workspace();
+    const handler = mcp(backend);
+    const taskId = z.string().parse((await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'prompted', text: 'Deploy the preview' })).taskId);
+    const url = `https://account.test/secure-input/${'P'.repeat(43)}/prompt`;
+    const row = (workspaceId: string, runId: string): NeedsYouItem => ({
+      id: `row-${runId}`, kind: 'script-prompt', projectId: identity.projectId, since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1,
+      scriptPrompt: { runId, step: 0, script: 'deploy-preview', n: 1, prompt: 'OTP', label: 'Code from your authenticator', kind: 'code', workspaceId, workspace: 'Menu', url, expiresAt: new Date(Date.now() + 600_000).toISOString() },
+    });
+    backend.needsYou.push(row('another-workspace', 'run-elsewhere'));
+    const before = await tasksClient(handler, { url: {} });
+    try { expect(await getTask(before, taskId)).toMatchObject({ status: 'working', statusMessage: 'The agent is working: Read the cache code' }); }
+    finally { await before.close(); }
+    backend.needsYou.push(row(identity.workspaceId, 'run-1'));
+    const message = 'Approved script deploy-preview asks: Code from your authenticator';
+    const linked = await tasksClient(handler, { form: {}, url: {} });
+    try {
+      const waiting = await getTask(linked, taskId);
+      expect(waiting).toMatchObject({ status: 'input_required', statusMessage: message, inputRequests: { 'prompt:run-1:0': { method: 'elicitation/create', params: {
+        mode: 'url', url, message: `${message}. Only a person answers this, on its page in GitSpace; the answer goes only to the script, never to the agent or this client, and a reply here answers nothing.`,
+      } } } });
+      expect(Object.keys(z.record(z.string(), z.unknown()).parse(waiting.inputRequests))).toEqual(['prompt:run-1:0']);
+    } finally { await linked.close(); }
+    const plain = await tasksClient(handler, { form: {} });
+    try {
+      const waiting = await getTask(plain, taskId);
+      expect(waiting).toMatchObject({ status: 'working', statusMessage: `${message} (answer at ${url})` });
+      expect(waiting.inputRequests).toBeUndefined();
+    } finally { await plain.close(); }
+  });
 
   test('tasks methods from a client that did not declare Tasks are refused as a missing capability', async () => {
     const backend = workspace();

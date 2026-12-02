@@ -635,6 +635,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return inAccount && team !== undefined && whyAccount(viewer.accountRole, team) === null ? null : access.reason;
   }
 
+  /** `viewer`'s role ids across the account's projects: Lead for an Owner, who leads every project. */
+  projectRoleIds(viewer: ProjectViewer): string[] {
+    return viewer.accountRole === 'owner' ? [DEFAULT_PROJECT_ROLES.lead.id] : [...new Set(this.memberships(viewer.principalId).values())];
+  }
+
   /** The projects `viewer` sees, as `list` reads them. */
   visibleProjects(viewer: ProjectViewer, lifecycle?: 'active' | 'archived'): CloudProjectSummary[] {
     const listed = this.list(lifecycle);

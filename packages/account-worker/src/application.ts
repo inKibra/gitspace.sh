@@ -93,8 +93,8 @@ import { createManagedKey, ManagedKeySchema, mintServiceToken, sha256Hex, signMa
 import { LiveChanges } from './live-changes.js';
 import { sendSized, tenantNamespace, tenantStore, TenantObjectIntegrityError, verifying, type TenantNamespace } from './tenant-store.js';
 import { requireWorkspaceAccess } from './runtime-access.js';
-import { RuntimeIdentitySchema, RuntimeSecureInputQuestionSchema, ServiceUsageSchema } from '@gitspace/protocol-runtime';
-import type { SecureInputRecord } from './secure-input.js';
+import { RuntimeIdentitySchema, RuntimeScriptPromptRequestSchema, RuntimeSecureInputQuestionSchema, ServiceUsageSchema } from '@gitspace/protocol-runtime';
+import type { ScriptPromptInputRecord, SecureInputRecord } from './secure-input.js';
 import { migratedRoleSettings } from './inference-role-migration.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
@@ -389,6 +389,8 @@ const CREDENTIAL_SPEND_ROWS = `SELECT day, owner_principal, profile_id, model, N
 const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string(), projectId: z.string() });
 /** A `bot.sponsored` notice's detail: the bot its reader now sponsors. */
 const botNoticeDetailSchema = z.object({ bot: z.object({ principalId: z.string(), name: z.string(), handle: z.string() }) });
+/** A `machine-profile.declined` notice's detail: the profile proposed and why it was declined. */
+const profileDeclinedNoticeDetailSchema = z.object({ profile: z.object({ name: z.string(), reason: z.string() }) });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
@@ -433,6 +435,24 @@ const scriptAttentionSchema = z.object({
   workspaceId: z.string().nullable(), by: z.string(),
 });
 export type ScriptAttention = z.infer<typeof scriptAttentionSchema>;
+/** An open machine profile proposal (approvals map §4i), keyed `machine-profile:<proposal id>`: the profile it adds
+ * (`profileId` null) or versions against version `base`, its name, the proposer's note and who proposed it. For the
+ * Owners and Admins. */
+const profileProposalAttentionSchema = z.object({ proposalId: z.string(), profileId: z.string().nullable(), name: z.string(), base: z.number().int().positive().nullable(), note: z.string(), by: z.string() });
+export type ProfileProposalAttention = z.infer<typeof profileProposalAttentionSchema>;
+/** A profile version waiting for a personal machine's owner (Q-F2), keyed `profile-machine:<machine>:<profile>`: the
+ * machine (its id and label) and version `n` (`hash`) of the profile. For the owner only. */
+const profileMachineAttentionSchema = z.object({ machineId: z.string(), machine: z.string(), profileId: z.string(), name: z.string(), n: z.number().int().positive(), hash: z.string() });
+export type ProfileMachineAttention = z.infer<typeof profileMachineAttentionSchema>;
+/** A run's prompt waiting for a person (ENVIRONMENT-DESIGN §5), keyed `script-prompt:<run>:<step>`: the script and
+ * version, the prompt's name, label and kind, the workspace (its id and name), its secure-input page and until when.
+ * For the audience's `principals`: the workspace's holders (a bot's sponsor in its place) for a holder prompt, the
+ * project's members for a scope prompt, read when it was asked. Never the answer. */
+const scriptPromptAttentionSchema = z.object({
+  runId: z.string(), step: z.number().int().nonnegative(), script: z.string(), n: z.number().int().positive(), prompt: z.string(), label: z.string(),
+  kind: z.enum(['code', 'password', 'choice', 'link']), workspaceId: z.string(), workspace: z.string(), url: z.string(), expiresAt: z.string(),
+});
+export type ScriptPromptAttention = z.infer<typeof scriptPromptAttentionSchema>;
 /** A legacy API client (TEAMS-DESIGN §10): a client grant, not revoked, that no MCP connection or bot sign-in holds;
  * `principalId` is the person it acts as. */
 export interface LegacyApiClient { deviceId: string; label: string; principalId: string }
@@ -442,7 +462,10 @@ export type AttentionRecord = { id: string; subjectKey: string; since: string; u
     | { kind: 'api-clients'; apiClients: { revokesAt: number; clients: LegacyApiClient[] } }
     | { kind: 'slack-update'; slackUpdate: z.infer<typeof slackUpdateAttentionSchema> }
     | { kind: 'environment'; projectId: string; environment: EnvironmentAttention }
-    | { kind: 'script'; projectId: string; script: ScriptAttention });
+    | { kind: 'script'; projectId: string; script: ScriptAttention }
+    | { kind: 'machine-profile'; proposal: ProfileProposalAttention }
+    | { kind: 'profile-machine'; profileMachine: ProfileMachineAttention }
+    | { kind: 'script-prompt'; projectId: string; scriptPrompt: ScriptPromptAttention });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -1910,6 +1933,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.needsYouChanged();
   }
 
+  /** Tells `principalId` their machine profile proposal `name` was declined by `actor`, and why. */
+  leaveProfileDeclinedNotice(input: { principalId: string; actor: string; name: string; reason: string }): void {
+    this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'machine-profile.declined', ?, ?)",
+      input.principalId, Date.now(), input.actor, JSON.stringify(profileDeclinedNoticeDetailSchema.parse({ profile: { name: input.name, reason: input.reason } })));
+    this.needsYouChanged();
+  }
+
   /** Leaves each of `to` a handle notice from `actor`. */
   leaveHandleNotices(input: { to: readonly string[]; actor: string; notice: HandleNotice }): void {
     const at = Date.now();
@@ -1936,6 +1966,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       if (row.kind === 'provider.signin-refused') return { ...base, kind: 'provider.signin-refused', account: signInNoticeDetailSchema.parse(detail) };
       if (row.kind === 'bot.sponsored') return { ...base, kind: 'bot.sponsored', ...botNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'machine-profile.declined') return { ...base, kind: 'machine-profile.declined', ...profileDeclinedNoticeDetailSchema.parse(detail) };
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
@@ -1995,8 +2026,43 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return resolved;
   }
 
+  /** Opens the row of machine profile proposal `proposal.proposalId`, for the Owners and Admins. */
+  raiseProfileProposal(proposal: ProfileProposalAttention): void {
+    this.upsertAttention({ kind: 'machine-profile', projectId: null, subjectKey: `machine-profile:${proposal.proposalId}`, detail: profileProposalAttentionSchema.parse(proposal), audience: { staff: true, leadsOf: null, principals: [] } });
+  }
+
+  /** Opens the row asking `owner` to decide version `n` (`hash`) of profile `profileId` on their machine `machineId`
+  * (`profile-machine:<machine>:<profile>`, Q-F2), for them only. A row already open for the same version stays as it
+  * is, so repeated placements ask once. */
+  raiseProfileMachine(input: ProfileMachineAttention & { owner: string }): void {
+    const { owner, ...detail } = input;
+    const subjectKey = `profile-machine:${input.machineId}:${input.profileId}`;
+    const open = this.ctx.storage.sql.exec<{ detail_json: string }>('SELECT detail_json FROM attention WHERE subject_key = ? AND resolved_at IS NULL', subjectKey).toArray()[0];
+    if (open && profileMachineAttentionSchema.parse(JSON.parse(open.detail_json)).hash === input.hash) return;
+    this.upsertAttention({ kind: 'profile-machine', projectId: null, subjectKey, detail: profileMachineAttentionSchema.parse(detail), audience: { staff: false, leadsOf: null, principals: [owner] } });
+  }
+
+  /** Resolves the open `profile-machine` rows of `machineId` (every profile) or of `profileId` (every machine), as `by`. */
+  resolveProfileMachineRows(input: { machineId?: string; profileId?: string; by: string; resolution: string }): void {
+    const rows = this.ctx.storage.sql.exec<{ subject_key: string; detail_json: string }>("SELECT subject_key, detail_json FROM attention WHERE kind = 'profile-machine' AND resolved_at IS NULL").toArray();
+    for (const row of rows) {
+      const detail = profileMachineAttentionSchema.parse(JSON.parse(row.detail_json));
+      if ((input.machineId === undefined || detail.machineId === input.machineId) && (input.profileId === undefined || detail.profileId === input.profileId)) {
+        this.resolveAttention({ subjectKey: row.subject_key, by: input.by, resolution: input.resolution });
+      }
+    }
+  }
+
+  /** Opens the row of a run's prompt (`script-prompt:<run>:<step>`) in project `projectId`, for `recipients` only. */
+  raiseScriptPrompt(input: { projectId: string; prompt: ScriptPromptAttention; recipients: readonly string[] }): void {
+    this.upsertAttention({
+      kind: 'script-prompt', projectId: input.projectId, subjectKey: `script-prompt:${input.prompt.runId}:${input.prompt.step}`,
+      detail: scriptPromptAttentionSchema.parse(input.prompt), audience: { staff: false, leadsOf: null, principals: [...input.recipients] },
+    });
+  }
+
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema> | EnvironmentAttention | ScriptAttention | ProfileProposalAttention | ProfileMachineAttention | ScriptPromptAttention; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -2022,7 +2088,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update', 'environment', 'script', 'machine-profile', 'profile-machine', 'script-prompt') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
@@ -2030,6 +2096,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'slack-update') return { ...base, kind: 'slack-update', slackUpdate: slackUpdateAttentionSchema.parse(detail) };
       if (row.kind === 'environment') return { ...base, kind: 'environment', projectId: row.project_id ?? '', environment: environmentAttentionSchema.parse(detail) };
       if (row.kind === 'script') return { ...base, kind: 'script', projectId: row.project_id ?? '', script: scriptAttentionSchema.parse(detail) };
+      if (row.kind === 'machine-profile') return { ...base, kind: 'machine-profile', proposal: profileProposalAttentionSchema.parse(detail) };
+      if (row.kind === 'profile-machine') return { ...base, kind: 'profile-machine', profileMachine: profileMachineAttentionSchema.parse(detail) };
+      if (row.kind === 'script-prompt') return { ...base, kind: 'script-prompt', projectId: row.project_id ?? '', scriptPrompt: scriptPromptAttentionSchema.parse(detail) };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }
@@ -3209,23 +3278,42 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     );
   }
 
-  /** A secure-input request by its id, or null. */
+  /** A run's prompt request (`script-prompts.ts`), kept beside the secure-input requests with the same expiry and single
+   * use; its question is `script-prompt:<run>:<step>` and it has no conversation. */
+  scriptPromptRecord(record: Omit<ScriptPromptInputRecord, 'state'>): void {
+    this.ctx.storage.sql.exec('DELETE FROM secure_input_requests WHERE expires_at < ?', Date.now() - 86_400_000);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO secure_input_requests(id, project_id, workspace_id, conversation_id, question_id, record_json, expires_at, state) VALUES (?, ?, ?, '', ?, ?, ?, 'open')",
+      record.id, record.projectId, record.workspaceId, `script-prompt:${record.prompt.runId}:${record.prompt.step}`, JSON.stringify(record.prompt), Date.parse(record.prompt.expiresAt),
+    );
+  }
+
+  /** A secure-input request by its id, or null (also for a run's prompt request, `scriptPromptRequest`). */
   secureInputRequest(id: string): SecureInputRecord | null {
     const row = this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string; conversation_id: string; question_id: string; record_json: string; state: string }>(
       'SELECT project_id, workspace_id, conversation_id, question_id, record_json, state FROM secure_input_requests WHERE id = ?', id,
     ).toArray()[0];
-    if (!row) return null;
+    if (!row || row.question_id.startsWith('script-prompt:')) return null;
     return { id, projectId: row.project_id, workspaceId: row.workspace_id, conversationId: row.conversation_id, questionId: row.question_id, request: RuntimeSecureInputQuestionSchema.parse(JSON.parse(row.record_json)), state: row.state === 'used' ? 'used' : 'open' };
   }
 
-  /** Takes request `id` for its one answer: while open and unexpired at `now` it becomes used, by `deviceId`, and is
-   * returned; otherwise why it takes none. Single use: a second claim is refused. */
-  secureInputClaim(id: string, deviceId: string, now = Date.now()): { claimed: SecureInputRecord } | { refused: 'unknown' | 'expired' | 'used' } {
-    const record = this.secureInputRequest(id);
-    if (!record) return { refused: 'unknown' };
+  /** A run's prompt request by its id, or null. */
+  scriptPromptRequest(id: string): ScriptPromptInputRecord | null {
+    const row = this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string; question_id: string; record_json: string; state: string }>(
+      'SELECT project_id, workspace_id, question_id, record_json, state FROM secure_input_requests WHERE id = ?', id,
+    ).toArray()[0];
+    if (!row?.question_id.startsWith('script-prompt:')) return null;
+    return { id, projectId: row.project_id, workspaceId: row.workspace_id, prompt: RuntimeScriptPromptRequestSchema.parse(JSON.parse(row.record_json)), state: row.state === 'used' ? 'used' : 'open' };
+  }
+
+  /** Takes request `id` (a secure-input or prompt request) for its one answer: while open and unexpired at `now` it
+   * becomes used, by `deviceId`; otherwise why it takes none. Single use: a second claim is refused. */
+  secureInputClaim(id: string, deviceId: string, now = Date.now()): { claimed: true } | { refused: 'unknown' | 'expired' | 'used' } {
+    const row = this.ctx.storage.sql.exec<{ state: string }>('SELECT state FROM secure_input_requests WHERE id = ?', id).toArray()[0];
+    if (!row) return { refused: 'unknown' };
     const taken = this.ctx.storage.sql.exec("UPDATE secure_input_requests SET state = 'used', device_id = ?, used_at = ? WHERE id = ? AND state = 'open' AND expires_at > ?", deviceId, new Date(now).toISOString(), id, now).rowsWritten === 1;
-    if (taken) return { claimed: { ...record, state: 'used' } };
-    return { refused: record.state === 'used' ? 'used' : 'expired' };
+    if (taken) return { claimed: true };
+    return { refused: row.state === 'used' ? 'used' : 'expired' };
   }
 
   // Saved site logins live in the account's secrets (`ProjectSecretsDO`) as the owner's own secrets; `site_credentials`

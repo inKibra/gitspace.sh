@@ -75,6 +75,11 @@ export function secretRuleSubject(target: SecretRuleTarget): SecretSubject {
   return { scope: target.scope, scopeId: target.scope === 'team' ? '' : target.projectId, name: target.name, kind: 'secret' };
 }
 
+/** A bot's own secret `name` (TEAMS-DESIGN §10): personal to `bot`, a token its turns' scripts get. */
+export function botSecretSubject(bot: string, name: string): SecretSubject {
+  return { scope: 'personal', scopeId: bot, name, kind: 'token', ownerKind: 'bot' };
+}
+
 /** `rule` with its cleared shell forbidden or allowed again: forbidding a secret delivered in a shell moves it to
  * approved scripts only; allowing it changes no delivery. */
 export function withShellForbidden(rule: SecretRule, forbidden: boolean): SecretRule {
@@ -278,7 +283,7 @@ export function secretRefusal(input: {
   if (rule.whileHolding && !actor.holding) return `${secret.name}’s rule allows it only while holding the workspace, and ${who === 'You' ? 'you don’t' : `${who} doesn’t`} hold it`;
   if (use.channel === 'connection') return null;
   if (use.channel === 'script') {
-    if (rule.delivery.kind === 'sponsor' && !use.sponsorApproved) return `${secret.name} reaches a script only once its sponsor approves this use with a passkey`;
+    if (rule.delivery.kind === 'sponsor' && !use.sponsorApproved) return `${secret.name} waits for its sponsor’s approval of this use`;
     return null;
   }
   if (secret.kind === 'value') return `${secret.name} is plain env, not a secret: it isn’t ${use.channel === 'shell' ? 'opened in a shell' : 'filled by the browser'}`;

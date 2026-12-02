@@ -44,7 +44,8 @@ describe('machine profile library', () => {
 
   it('a new version changes the hash and clears readiness of the old one; the same content saves no version', async () => {
     const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
-    const first = await catalog.saveMachineProfile(web, 'p-ada');
+    // Saved by an Admin, so the team machines here are approved for each version.
+    const first = await catalog.saveMachineProfile(web, 'p-ada', 'p-admin');
     expect(first).toMatchObject({ id: 'web', createdBy: 'p-ada', versions: [{ n: 1, by: 'p-ada', note: 'First version' }] });
     const v1 = first.versions[0]!.hash;
     await catalog.recordProfileReadiness('machine-a', [{ profileId: 'web', versionHash: v1, state: 'ready', missing: [] }]);
@@ -53,7 +54,7 @@ describe('machine profile library', () => {
     // A name change with the same content is not a version.
     expect((await catalog.saveMachineProfile({ ...web, id: 'web', expected: 1, name: 'Web app' }, 'p-ada')).versions).toHaveLength(1);
     expect(await catalog.readyMachines(['web'])).toEqual({ web: ['machine-a'] });
-    const second = await catalog.saveMachineProfile({ ...web, id: 'web', expected: 1, setup: 'mise use -g bun@1.3\n', note: 'bun 1.3' }, 'p-bo');
+    const second = await catalog.saveMachineProfile({ ...web, id: 'web', expected: 1, setup: 'mise use -g bun@1.3\n', note: 'bun 1.3' }, 'p-bo', 'p-admin');
     expect(second.versions.map((version) => version.n)).toEqual([2, 1]);
     expect(second.versions[0]!.hash).not.toBe(v1);
     expect((await catalog.machineProfiles()).readiness).toEqual([]);
@@ -65,8 +66,8 @@ describe('machine profile library', () => {
     expect(await catalog.readyMachines(['web'])).toEqual({ web: ['machine-a'] });
     // A stale editor is refused rather than overwriting version 2.
     await expect(Promise.resolve(catalog.saveMachineProfile({ ...web, id: 'web', expected: 1, setup: 'true\n' }, 'p-ada'))).rejects.toThrow('Version 2 of Web was saved since you opened it');
-    expect(await catalog.removeMachineProfile('web')).toBe(true);
-    expect(await catalog.machineProfiles()).toEqual({ profiles: [], readiness: [] });
+    expect(await catalog.removeMachineProfile('web')).toEqual([]);
+    expect(await catalog.machineProfiles()).toEqual({ profiles: [], readiness: [], teamApprovals: [], proposals: [], decisions: [] });
     expect(await catalog.readyMachines(['web'])).toEqual({});
   });
 
@@ -74,10 +75,37 @@ describe('machine profile library', () => {
     const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
     await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
     await runInDurableObject(catalog, (_instance, state) => {
-      for (const table of ['machine_profiles', 'machine_profile_versions', 'machine_profile_readiness']) state.storage.sql.exec(`DROP TABLE ${table}`);
+      for (const table of ['machine_profiles', 'machine_profile_versions', 'machine_profile_readiness', 'machine_profile_team_approvals', 'machine_profile_proposals']) state.storage.sql.exec(`DROP TABLE ${table}`);
       new FleetCatalogDO(state, env);
     });
     expect(await catalog.listMachines()).toEqual([expect.objectContaining({ id: 'machine-a' })]);
-    expect(await catalog.machineProfiles()).toEqual({ profiles: [], readiness: [] });
+    expect(await catalog.machineProfiles()).toEqual({ profiles: [], readiness: [], teamApprovals: [], proposals: [], decisions: [] });
+  });
+
+  it('a fleet catalog holding the library before approvals starts: its profiles have no team approval and no proposals', async () => {
+    const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
+    await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    await catalog.saveMachineProfile(web, 'p-ada');
+    await runInDurableObject(catalog, (_instance, state) => {
+      for (const table of ['machine_profile_team_approvals', 'machine_profile_proposals']) state.storage.sql.exec(`DROP TABLE ${table}`);
+      new FleetCatalogDO(state, env);
+    });
+    expect(await catalog.machineProfiles()).toMatchObject({ profiles: [{ id: 'web' }], teamApprovals: [], proposals: [] });
+    // A version saved before approvals runs nowhere until an Owner or Admin approves it for team machines.
+    expect(await catalog.machineProfileApprovals('machine-a', ['web'])).toEqual({});
+  });
+
+  it('a fleet catalog holding the F1 tables starts: no machine decided anything, so a personal machine waits for its owner', async () => {
+    const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
+    await catalog.putMachine({ id: 'machine-a', label: 'Desktop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    await catalog.setMachineOwner('machine-a', 'p-ada');
+    await catalog.saveMachineProfile(web, 'p-ada', env.ACCOUNT_ID);
+    await runInDurableObject(catalog, (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE machine_profile_decisions');
+      new FleetCatalogDO(state, env);
+    });
+    expect(await catalog.machineProfiles()).toMatchObject({ profiles: [{ id: 'web' }], teamApprovals: [{ profileId: 'web' }], decisions: [] });
+    expect(await catalog.machineProfileApprovals('machine-a', ['web'])).toEqual({});
+    expect(await catalog.machineProfileAsks('machine-a', ['web'])).toEqual([expect.objectContaining({ profileId: 'web', owner: 'p-ada', n: 1 })]);
   });
 });

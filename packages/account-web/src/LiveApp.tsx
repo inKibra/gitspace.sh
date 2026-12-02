@@ -21,6 +21,7 @@ import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSectio
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
 import { ComposioSettings, OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage } from './settings/pages.js';
+import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
@@ -39,8 +40,8 @@ import type { StackRestack } from '@gitspace/protocol-workspace';
 import { accountHandleFromUrl, browserInvitationStatus, canConnectBrowser, cancelBrowserInvitation, createBrowserInvitation, enrollmentTokenForLocation, joinTokenFromLocation, prepareBrowserInvitation, recoverAccountBrowser } from './browser-enrollment.js';
 import { AccountConnectPage, JoinTeamPage } from './AccountConnectPage.js';
 import { ServiceAccessApproval } from './ServiceAccessApproval.js';
-import { SecureInputPage } from './SecureInputPage.js';
-import { SECURE_INPUT_PAGE } from '@gitspace/protocol-runtime/secure-input';
+import { ScriptPromptPage, SecureInputPage } from './SecureInputPage.js';
+import { SCRIPT_PROMPT_PAGE, SECURE_INPUT_PAGE } from '@gitspace/protocol-runtime/secure-input';
 import { ConfirmPage } from './ConfirmPage.js';
 import { CONFIRM_PAGE } from '@gitspace/protocol/confirmations';
 import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
@@ -53,6 +54,7 @@ import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPa
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
 import { MachinesPage } from './MachinesPage.js';
+import { MachineProfileDecisions } from './settings/machine-profile-decisions.js';
 import { BrowsersPage } from './BrowsersPage.js';
 import { USAGE_PAGE_DAYS, UsagePage, type ProfileUsage } from './UsagePage.js';
 import { accountBrowserStatus } from './browser-relay-client.js';
@@ -1536,6 +1538,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
     secrets: <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={scoped} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
       access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
+      scripts={<ProjectScriptsSection projectId={projectId} projectName={name} />}
       setup={outside ? <p className="text-caption text-muted-foreground">Join {name} to see its Workspace setup.</p>
         : <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
     automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
@@ -1689,7 +1692,7 @@ function AccountMachines() {
   });
   return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
-    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} />;
+    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} decisions={<MachineProfileDecisions />} />;
 }
 
 /** The Browsers page: the relay's paired Chromes and open cloud browsers, read on open and again every
@@ -1848,6 +1851,8 @@ export function LiveApp() {
   if (window.location.pathname === MCP_OAUTH_CONSENT_PAGE) return <DeviceGate><OAuthConsentPage requestId={new URLSearchParams(window.location.search).get('request') ?? ''} projects={oauthConsentProjects} /></DeviceGate>;
   const secureInput = SECURE_INPUT_PAGE.exec(window.location.pathname)?.[1];
   if (secureInput) return <DeviceGate><SecureInputPage id={secureInput} /></DeviceGate>;
+  const scriptPrompt = SCRIPT_PROMPT_PAGE.exec(window.location.pathname)?.[1];
+  if (scriptPrompt) return <DeviceGate><ScriptPromptPage id={scriptPrompt} /></DeviceGate>;
   const confirmation = CONFIRM_PAGE.exec(window.location.pathname)?.[1];
   if (confirmation) return <DeviceGate><ConfirmPage id={confirmation} /></DeviceGate>;
   const approval = scriptApprovalFromPath(window.location.pathname);

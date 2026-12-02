@@ -319,9 +319,14 @@ export const MCP_MACHINE_ENV_FEATURE = 'mcp-machine-env';
  * attempt (`runtime.script.secrets`) into that one process, and redacts them from its output. The cloud runs approved
  * scripts only on a machine that reports it. */
 export const APPROVED_SCRIPTS_FEATURE = 'approved-scripts';
+/** The feature of a machine that lets an approved script ask a person while it runs (ENVIRONMENT-DESIGN §5): the run
+ * gets a `gitspace` command first on its `PATH` that only asks the prompts its version declares, over a private socket,
+ * and the account's answer comes back through the relay (`/runtime/script-input`) to that one process. The cloud runs a
+ * version that declares prompts only on a machine that reports it. */
+export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE];
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

@@ -34,8 +34,9 @@ import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deplo
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
 import { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { z } from 'zod';
-import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema } from '@gitspace/protocol-runtime/machine-controls';
+import { RuntimeDispatchSecretsInputSchema, RuntimeDispatchSecretsSchema, RuntimeMcpHostCallInputSchema, RuntimeMcpHostCallSchema, RuntimeMcpTestCallSchema, RuntimeMcpTestInputSchema, RuntimeScriptPromptInputSchema } from '@gitspace/protocol-runtime/machine-controls';
 import { hostMcpCall, testMcpCall } from './local-mcp.js';
+import { ScriptInputInbox, serveScriptInput } from './approved-scripts.js';
 import { createMachineExecutor, type MachineExecutorRuntime, type WorkspaceIdentity } from './runtime-executor.js';
 import { machineOperationalTools } from './runtime-operations.js';
 import { driveTransferOperation } from './drive-transfer.js';
@@ -332,6 +333,8 @@ export async function startMachineRuntime() {
     preparingReplacement = false;
     return { prepared: false, machineId };
   };
+  // The account's answers to approved script runs' prompts (`/runtime/script-input`), for the runs waiting here.
+  const scriptInbox = new ScriptInputInbox();
   const rpcHandler = createSignedRpcHandler({
     handler: rpc.handler,
     lookupDevice: (deviceId) => devices.lookup(deviceId),
@@ -362,6 +365,7 @@ export async function startMachineRuntime() {
         if (preparingReplacement) return Response.json({ error: 'Machine is prepared for provider replacement' }, { status: 503 });
         return testMcpCall(request, { machineId: mcp.machineId, claim: input => cloudRuntime.call('runtime.mcp.test', RuntimeMcpTestInputSchema.parse(input), RuntimeMcpTestCallSchema) });
       }
+      if (new URL(request.url).pathname === '/runtime/script-input') return serveScriptInput(request, scriptInbox);
       if (service) return service;
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return null;
@@ -423,7 +427,8 @@ export async function startMachineRuntime() {
     operations: {
       ...machineOperationalTools({ environments, services: serviceManager, reportProcessExit: async input => { await cloudRuntime.call('runtime.process.exited', input, z.null()); }, authority, environmentRevision: projectId => authority.environmentRevision(projectId), mcp, gitRemote, originEnvironment: (checkout, target) => gitIdentity.originEnvironment(checkout, target), commitHooks, github,
         shells: (attachment, attemptId) => cloudRuntime.call('runtime.dispatch.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
-        scriptSecrets: (attachment, attemptId) => cloudRuntime.call('runtime.script.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema) }),
+        scriptSecrets: (attachment, attemptId) => cloudRuntime.call('runtime.script.secrets', RuntimeDispatchSecretsInputSchema.parse({ ...attachment, attemptId }), RuntimeDispatchSecretsSchema),
+        scriptPrompts: { inbox: scriptInbox, report: async (attachment, attemptId, event) => { await cloudRuntime.call('runtime.script.prompt', RuntimeScriptPromptInputSchema.parse({ ...attachment, attemptId, ...event }), z.null()); } } }),
       drive_transfer: driveTransferOperation({ blobs: checkpointBlobs, accountId: controlOptions.userId }),
     },
     storeImage: machineImageStore({ blobs: checkpointBlobs, accountId: controlOptions.userId }),

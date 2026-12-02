@@ -122,6 +122,10 @@ export const controlOperationSchema = z.enum([
    *  a dispatch the workspace sent this machine's attachment, while the version is approved and the run's person may use
    *  each secret. `credential.access`. */
   'runtime.script.secrets',
+  /** An approved script run's prompt, by the attempt its `script` dispatch was sent as (`RuntimeScriptPromptInputSchema`):
+   *  asked only for a prompt its version declares, by a dispatch the workspace sent this machine's attachment.
+   *  `space.control`. */
+  'runtime.script.prompt',
   /** A call to an MCP server pinned to this machine, by its id (`RuntimeMcpHostCallInputSchema`): answered once, only
    *  to the machine the workspace sent it to. `space.control`. */
   'runtime.mcp.call',

@@ -355,6 +355,91 @@ describe('ProjectSecretsDO', () => {
     });
   });
 
+  describe('a bot’s own secrets', () => {
+    const BOT = 'b-release';
+    const NAME = 'NPM_PUBLISH_TOKEN';
+    const bot = (holding: boolean) => person({ principalId: BOT, kind: 'bot', accountRole: 'member', projectRole: 'engineer', holding });
+    /** Its rule with no holding needed and delivery `kind`. */
+    const always = (delivery: { kind: 'scripts' } | { kind: 'sponsor' } | { kind: 'shell'; minutes: number } = { kind: 'scripts' }) =>
+      ({ accountRoles: [], projectRoles: [], whileHolding: false, delivery, shellForbidden: false });
+    async function withBotSecret(instance: ProjectSecretsDO): Promise<void> {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(7)) });
+      await instance.putBotSecret({ bot: BOT, name: 'npm_publish_token', description: 'npm publish for @crumbco packages', value: 'bot-own-value', updatedBy: BOT });
+    }
+
+    it('starts on approved scripts while holding, may wait for its sponsor, and never takes a shell or roles', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await withBotSecret(instance);
+        expect(instance.listBotSecrets(BOT)).toEqual([{
+          name: NAME, description: 'npm publish for @crumbco packages', revision: 1, updatedAt: expect.any(String), updatedBy: BOT,
+          rule: { ...always(), whileHolding: true },
+        }]);
+        expect(JSON.stringify(instance.listBotSecrets(BOT))).not.toContain('bot-own-value');
+        expect(instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'sponsor' }), updatedBy: BOT }).rule.delivery).toEqual({ kind: 'sponsor' });
+        expect(() => instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'shell', minutes: 5 }), updatedBy: BOT })).toThrow(`A bot has no passkey, so ${NAME} never opens in a cleared shell`);
+        expect(() => instance.setBotSecretRule({ bot: BOT, name: NAME, rule: { ...always(), accountRoles: ['member'] }, updatedBy: BOT })).toThrow('its rule names no roles');
+        const replaced = await instance.putBotSecret({ bot: BOT, name: NAME, description: 'npm publish', value: 'bot-next-value', updatedBy: BOT });
+        expect(replaced).toMatchObject({ revision: 2, description: 'npm publish', rule: { delivery: { kind: 'sponsor' } } });
+        expect(instance.listBotSecrets('p-sponsor')).toEqual([]);
+        expect(instance.deleteBotSecret(BOT, NAME)).toBe(true);
+        expect(instance.listBotSecrets(BOT)).toEqual([]);
+      });
+    });
+
+    it('gives a bot turn’s command its own secret under an “always” rule, before the project’s of that name', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await withBotSecret(instance);
+        await instance.put({ projectId: 'project-a', name: NAME, value: 'project-value', updatedBy: 'p-lead' });
+        await expect(delivered(instance, 'project-a', [NAME], 'workspace-a', bot(false))).rejects.toThrow('only while holding the workspace');
+        instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always(), updatedBy: BOT });
+        expect(await instance.materialize({ projectId: 'project-a', names: [NAME], workspaceId: 'workspace-a', user: bot(false), channel: 'script' }))
+          .toEqual([{ name: NAME, scope: 'personal', value: 'bot-own-value' }]);
+        expect(instance.listEffective('project-a', 'workspace-a', bot(false))).toMatchObject([{ name: NAME, source: 'personal', updatedBy: BOT }]);
+      });
+    });
+
+    it('refuses a secret waiting for its sponsor, saying so, and still delivers the rest', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await withBotSecret(instance);
+        await instance.put({ projectId: 'project-a', name: 'REGISTRY', value: 'registry-value', updatedBy: 'p-lead' });
+        instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always({ kind: 'sponsor' }), updatedBy: BOT });
+        await expect(delivered(instance, 'project-a', [NAME, 'REGISTRY'], 'workspace-a', bot(true))).rejects.toThrow(`${NAME} waits for its sponsor’s approval of this use`);
+        expect(await delivered(instance, 'project-a', [], 'workspace-a', bot(true))).toEqual({ REGISTRY: 'registry-value' });
+        expect(instance.listEffective('project-a', 'workspace-a', bot(true)).map((secret) => secret.name)).toEqual(['REGISTRY']);
+      });
+    });
+
+    it('never reaches its sponsor’s own turns', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        await withBotSecret(instance);
+        instance.setBotSecretRule({ bot: BOT, name: NAME, rule: always(), updatedBy: BOT });
+        const sponsor = person({ principalId: 'p-sponsor', accountRole: 'admin', holding: true });
+        expect(await delivered(instance, 'project-a', [NAME], 'workspace-a', sponsor)).toEqual({});
+        expect(instance.listEffective('project-a', 'workspace-a', sponsor)).toEqual([]);
+        await instance.put({ projectId: 'project-a', name: NAME, value: 'project-value', updatedBy: 'p-lead' });
+        expect(await delivered(instance, 'project-a', [NAME], 'workspace-a', sponsor)).toEqual({ [NAME]: 'project-value' });
+      });
+    });
+
+    it('starts an object whose secrets table has no column for what a bot’s secret unlocks', async () => {
+      const seeded = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(seeded, async (instance: ProjectSecretsDO, state) => {
+        instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(7)) });
+        await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'p-lead' });
+        state.storage.sql.exec('ALTER TABLE secrets DROP COLUMN description');
+      });
+      await runInDurableObject(seeded, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+      const stub = env.PROJECT_SECRETS.get(seeded.id);
+      expect(await delivered(stub, 'project-a', [], null)).toEqual({ LOCAL: 'local-value' });
+      await stub.putBotSecret({ bot: BOT, name: NAME, description: 'npm publish', value: 'bot-own-value', updatedBy: BOT });
+      expect((await stub.listBotSecrets(BOT)).map((secret) => [secret.name, secret.description])).toEqual([[NAME, 'npm publish']]);
+    });
+  });
+
   describe('the one-time move into one secrets table', () => {
     const KEY = new Uint8Array(32).fill(5);
     const AT = '2026-10-01T09:00:00.000Z';

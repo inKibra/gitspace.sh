@@ -314,6 +314,13 @@ export function dispatchRuntimeMcpTest(env: Env, input: { machineId: string; bod
   return dispatchThroughRelay(env, input.machineId, '/runtime/mcp/test', {}, input.body, input.signal);
 }
 
+/** An answer to an approved script run's prompt, to the machine running it (`SCRIPT_PROMPTS_FEATURE`): `body`
+ * (`RuntimeScriptInputSchema`) carries the step's token, which the machine checks before it hands the answer to the
+ * one process that asked. */
+export function dispatchRuntimeScriptInput(env: Env, input: { machineId: string; body: string; signal: AbortSignal }): Promise<Response> {
+  return dispatchThroughRelay(env, input.machineId, '/runtime/script-input', {}, input.body, input.signal);
+}
+
 async function dispatchThroughRelay(env: Env, machineId: string, path: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {
   const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);
   if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') throw new ExecutorNotConnected(machineId);

@@ -1,8 +1,8 @@
 // "Settings for" a bot (TEAMS-DESIGN §10, step 10 B3): an Owner or Admin switches Settings to a bot they manage and
-// sees its own pages, the viewer's own pages that a bot has too: Profile, Git identity, Defaults, Inference,
-// Approved scripts and Sign-ins (in place of Passkeys and devices and MCP clients, since a bot has no passkey and acts
-// only over MCP). Every call for the bot goes through `botRpcClient` (`?as=<bot>`), which the cloud answers as the
-// bot; renaming it, reading its projects and its approved scripts are the viewer's own calls about it (the viewer's
+// sees its own pages, the viewer's own pages that a bot has too: Profile, Git identity, Defaults, Inference, its
+// secrets, Approved scripts and Sign-ins (in place of Passkeys and devices and MCP clients, since a bot has no passkey
+// and acts only over MCP). Every call for the bot goes through `botRpcClient` (`?as=<bot>`), which the cloud answers as
+// the bot; renaming it, reading its projects and its approved scripts are the viewer's own calls about it (the viewer's
 // `scripts.list` holds the scripts of the bots they sponsor, and every bot's for Owners and Admins).
 import type { UserSettings } from '@gitspace/protocol';
 import type { GitHubPerson } from '@gitspace/protocol/github';
@@ -16,6 +16,7 @@ import { formatRelativeTime } from '../relative-time.js';
 import type { SettingsPageId } from '../routes.js';
 import { botRpcClient, rpcClient } from '../rpc-client.js';
 import { PrincipalScriptsPage } from './approved-scripts.js';
+import { BotSecretsPage, botSecretsApi } from './bot-secrets.js';
 import { BotSignIns } from './bot-signins.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { AgentPreferencesEditor, agentPreferencesApi } from './agent-preferences.js';
@@ -31,11 +32,12 @@ export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   defaults: (name) => ({ label: 'Defaults', description: `What a new run ${name} starts begins with.` }),
   agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. An agent gets them as a message on the turns ${name} starts. Plain text, never a secret value.` }),
   'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
+  'my-secrets': (name) => ({ label: `${name}’s secrets`, description: `${name}’s own secrets: only turns ${name} starts use them, under each one’s rule.` }),
   'my-scripts': (name) => ({ label: 'Approved scripts', description: `Scripts approved For ${name}: only ${name}’s agents run them, while it holds the workspace. Its sponsor revokes and edits them.` }),
   passkeys: (name) => ({ label: 'Sign-ins', description: `How ${name} signs in over MCP: connected apps and client secrets, each with its slice of ${name}’s projects and capabilities.` }),
 };
 /** The bot's nav, in order: Sign-ins last. */
-export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'my-scripts', 'passkeys'];
+export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'my-secrets', 'my-scripts', 'passkeys'];
 
 /** The bot page `page` opens: MCP clients are part of Sign-ins, and a page a bot lacks opens its Profile. */
 export function botPageOf(page: SettingsPageId): SettingsPageId {
@@ -66,10 +68,12 @@ export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { 
   const name = personName(bot);
   const client = useMemo(() => botRpcClient(bot.principalId), [bot.principalId]);
   const preferences = useMemo(() => agentPreferencesApi(client), [client]);
+  const secrets = useMemo(() => botSecretsApi(client), [client]);
   const info = (BOT_PAGES[page] ?? BOT_PAGES.profile)?.(name);
   const body: ReactNode = page === 'git' || page === 'defaults' ? <BotSettingsForm key={page} client={client} page={page} bot={bot} machines={machines} />
     : page === 'agent' ? <AgentPreferencesEditor key={bot.principalId} api={preferences} owner={name} />
     : page === 'my-inference' ? <MyInferenceSettings client={client} bot />
+    : page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
     : page === 'my-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
     : page === 'passkeys' ? <BotSignIns bot={bot} projects={projects} />
     : <BotProfile bot={bot} onChanged={onChanged} />;

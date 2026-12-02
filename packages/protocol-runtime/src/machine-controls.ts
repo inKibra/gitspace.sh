@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RuntimeIdentitySchema, RuntimeProjectIdSchema, RuntimeWorkspaceIdSchema, RuntimeMachineIdSchema, RuntimeCacheObservationSchema, RuntimeAttachmentFailureSchema } from './base.js';
 import { RuntimeExecutionObservationSchema } from './scheduling.js';
+import { RuntimeScriptPromptLinkSchema } from './secure-input.js';
 
 export const RuntimeAttachmentLeaseSchema = RuntimeIdentitySchema.extend({ attachmentId: z.string().min(1), generation: z.number().int().nonnegative(), machineId: RuntimeMachineIdSchema });
 /** `failure: null` clears the recorded failure; omitting it keeps it. */
@@ -36,6 +37,26 @@ export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.exte
  * (`RuntimeDispatchSecretsSchema`) maps each secret's name to its value. */
 export const RuntimeDispatchSecretsInputSchema = RuntimeAttachmentLeaseSchema.extend({ attemptId: z.string().min(1) });
 export const RuntimeDispatchSecretsSchema = z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/u), z.string());
+/** An approved script run's prompt (`runtime.script.prompt`, ENVIRONMENT-DESIGN §5), by the attempt its `script`
+ * dispatch was sent as: step `step` of the run asks `name` (`ask`, with a link prompt's page and the `token` the
+ * account's answer must carry back), or that step ended on the machine: nobody answered in time (`expired`) or a link
+ * prompt's command finished (`done`). Answered with null. */
+export const RuntimeScriptPromptInputSchema = z.discriminatedUnion('event', [
+  RuntimeDispatchSecretsInputSchema.extend({
+    event: z.literal('ask'), step: z.number().int().nonnegative(), name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/u),
+    link: RuntimeScriptPromptLinkSchema.nullable(), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  }).strict(),
+  RuntimeDispatchSecretsInputSchema.extend({ event: z.enum(['expired', 'done']), step: z.number().int().nonnegative() }).strict(),
+]);
+export type RuntimeScriptPromptInput = z.infer<typeof RuntimeScriptPromptInputSchema>;
+/** An answer to a run's prompt as the relay carries it to the machine's `/runtime/script-input`: the run and step, the
+ * token the machine gave when it asked (which only the account holds), and the person's answer or why it was declined.
+ * The machine hands an answer to the one process that asked, and drops a body whose token isn't the step's. */
+export const RuntimeScriptInputSchema = z.strictObject({
+  runId: z.string().min(1).max(64), step: z.number().int().nonnegative(), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  answer: z.union([z.strictObject({ value: z.string().min(1).max(4096) }), z.strictObject({ declined: z.string().min(1).max(500) })]),
+});
+export type RuntimeScriptInput = z.infer<typeof RuntimeScriptInputSchema>;
 /** A call to an MCP server pinned to a machine, as the relay carries it to that machine's `/runtime/mcp`: only its id.
  * The machine claims the call by it (`runtime.mcp.call`, `RuntimeMcpHostCallInputSchema`) from the account, which
  * answers it once, to that machine, while the workspace waits on it. */

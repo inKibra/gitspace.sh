@@ -250,13 +250,25 @@ describe('procedure policy', () => {
       ['scripts.approve', { scriptId: 's-1', n: 2, versionHash: 'sha256:ab', scope: 'team', projectId: 'crumb', revokeOld: false }, { purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'team'] }, null, 'Approve version 2 of approved script s-1 for the team'],
       ['scripts.revoke', { scriptId: 's-1', scope: 'team' }, { purpose: 'script.revoke', targets: ['s-1', 'all'] }, null, 'Revoke approved script s-1'],
       ['scripts.revoke', { scriptId: 's-1', scope: 'project', projectId: 'crumb', n: 1 }, { purpose: 'script.revoke', targets: ['s-1', '1'] }, 'crumb', 'Revoke version 1 of approved script s-1'],
+      ['machine.profiles.save', { name: 'Web', hash: 'sha256:cd' }, { purpose: 'machine-profile.approve', targets: ['profile', 'new:Web', 'sha256:cd'] }, null, 'Save machine profile Web and approve it for team machines'],
+      ['machine.profiles.save', { id: 'web', name: 'Web', hash: 'sha256:cd' }, { purpose: 'machine-profile.approve', targets: ['profile', 'web', 'sha256:cd'] }, null, 'Save machine profile Web and approve it for team machines'],
+      ['machine.profiles.approve', { proposalId: 'p-1', hash: 'sha256:cd', against: 2 }, { purpose: 'machine-profile.approve', targets: ['proposal', 'p-1', 'sha256:cd'] }, null, 'Approve machine profile proposal p-1 for team machines'],
+      ['machine.profiles.approveForTeam', { id: 'web', hash: 'sha256:cd' }, { purpose: 'machine-profile.approve', targets: ['profile', 'web', 'sha256:cd'] }, null, 'Approve machine profile web for team machines'],
+      // An approval on one machine names the machine, the profile and the version.
+      ['machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'approved' }, { purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', 'sha256:cd'] }, null, 'Approve machine profile web on machine ada-mac'],
     ];
     for (const [path, input, action, projectId, change] of cases) {
       const stepUp = procedureStepUp(path, input);
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
-    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual(['bots.create', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set']);
+    expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
+      'bots.create', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+    ]);
     expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
+    expect(procedureStepUp('machine.profiles.decline', { proposalId: 'p-1', reason: 'no' })).toBeNull();
+    // A decline on a machine takes no passkey.
+    expect(procedureStepUp('machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'declined', reason: 'not on my Mac' })).toBeNull();
+    expect(procedureStepUp('machine.profiles.propose', { profileId: null, base: null, name: 'Web' })).toBeNull();
     expect(procedureStepUp('secrets.asks.rule.set', { name: 'GITHUB_TOKEN', rule: {} })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });
     // A call the procedure would refuse still needs a step-up, and no proof names it.
     expect(procedureStepUp('secrets.rule.set', { scope: 'project', name: 'DEPLOY_KEY', change: { kind: 'rule' } })?.action).toEqual({ purpose: 'secret.rule.set', targets: [] });

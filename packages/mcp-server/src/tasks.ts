@@ -50,6 +50,10 @@ const EnvironmentReadSchema = z.object({ result: z.object({
   executions: z.array(z.object({ kind: z.string(), label: z.string(), phase: z.string().nullable(), fileName: z.string().nullable(), approval: z.string().nullable() })),
   browserSites: z.array(z.object({ pattern: z.string(), state: z.string() })),
 }) });
+/** The part of the caller's Needs you that names approved scripts' prompts waiting for their answer. */
+const NeedsYouReadSchema = z.object({ result: z.object({
+  items: z.array(z.looseObject({ kind: z.string(), scriptPrompt: z.object({ runId: z.string(), step: z.number(), script: z.string(), label: z.string(), workspaceId: z.string(), url: z.string() }).optional() })),
+}) });
 /** The form a plain question asks through: one of its choices, or a written answer. */
 const AnswerSchema = z.object({ choice: z.string().optional(), answer: z.string().optional() });
 /** `tasks/update` params as the handler sees them: the SDK lifts `inputResponses` out into `ctx.mcpReq.inputResponses`. */
@@ -181,19 +185,30 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
     if (sites.length > 0) waits.push({ key: 'browser-sites', message: `Approve ${sites.join(', ')} in Environment` });
     return waits;
   }
+  /** The prompts of approved script runs in this workspace waiting for this caller's answer (their Needs-you rows), each
+   * with its secure-input page. A read this caller's grant refuses, or that fails, names none. */
+  async function promptWaits(handle: Handle, signal: AbortSignal): Promise<Array<{ key: string; message: string; url: string }>> {
+    const read = await options.execute('needsYou.list', {}, signal).then(value => NeedsYouReadSchema.safeParse(value).data, () => undefined);
+    return read?.result.items.flatMap(item => item.kind === 'script-prompt' && item.scriptPrompt?.workspaceId === handle.workspaceId
+      ? [{ key: `prompt:${item.scriptPrompt.runId}:${item.scriptPrompt.step}`, message: `Approved script ${item.scriptPrompt.script} asks: ${item.scriptPrompt.label}`, url: item.scriptPrompt.url }] : []) ?? [];
+  }
   /** The `DetailedTask` for `handle`'s run (GITSPACE-MCP-CAPABILITY-MATRIX.md, MCP Tasks). */
   async function detailed(taskId: string, handle: Handle, ctx: ServerContext): Promise<DetailedTaskV2> {
     const { value, run, working } = await readRun(handle, ctx.mcpReq.signal);
     const task = { taskId, createdAt: handle.createdAt, lastUpdatedAt: new Date().toISOString(), ttlMs: TASK_TTL_MS, pollIntervalMs: POLL_WORKING_MS };
     switch (run.state) {
       case 'queued': case 'running': {
-        const waits = await environmentWaits(handle, ctx.mcpReq.signal);
-        if (waits.length === 0) return { ...task, status: 'working', statusMessage: run.state === 'queued' ? 'Queued: the agent takes it when the conversation\'s current turn ends.' : working ? `The agent is working: ${working}` : 'The agent is working.' };
-        // A person approves these in the Environment panel; a client gets only its link, and nothing it answers approves.
-        const statusMessage = waits.map(wait => wait.message).join('; ');
-        if (!elicitationModes(ctx).url) return { ...task, pollIntervalMs: POLL_PERSON_MS, status: 'working', statusMessage };
+        const [waits, prompts] = await Promise.all([environmentWaits(handle, ctx.mcpReq.signal), promptWaits(handle, ctx.mcpReq.signal)]);
+        if (waits.length === 0 && prompts.length === 0) return { ...task, status: 'working', statusMessage: run.state === 'queued' ? 'Queued: the agent takes it when the conversation\'s current turn ends.' : working ? `The agent is working: ${working}` : 'The agent is working.' };
+        // A person approves these in the Environment panel, and answers a script's prompt on its secure-input page; a
+        // client gets only their links, and nothing it answers approves or answers anything.
+        const statusMessage = [...prompts, ...waits].map(wait => wait.message).join('; ');
+        if (!elicitationModes(ctx).url) return { ...task, pollIntervalMs: POLL_PERSON_MS, status: 'working', statusMessage: [...prompts.map(prompt => `${prompt.message} (answer at ${prompt.url})`), ...waits.map(wait => wait.message)].join('; ') };
         const page = workspacePage(handle, { panel: 'environment' });
-        return { ...task, pollIntervalMs: POLL_PERSON_MS, status: 'input_required', statusMessage, inputRequests: Object.fromEntries(waits.map(wait => [wait.key, elicitUrl(`${wait.message}. Only a person approves this, in the workspace's Environment panel in GitSpace; a reply here decides nothing.`, page)])) };
+        return { ...task, pollIntervalMs: POLL_PERSON_MS, status: 'input_required', statusMessage, inputRequests: Object.fromEntries([
+          ...prompts.map(prompt => [prompt.key, elicitUrl(`${prompt.message}. Only a person answers this, on its page in GitSpace; the answer goes only to the script, never to the agent or this client, and a reply here answers nothing.`, prompt.url)]),
+          ...waits.map(wait => [wait.key, elicitUrl(`${wait.message}. Only a person approves this, in the workspace's Environment panel in GitSpace; a reply here decides nothing.`, page)]),
+        ]) };
       }
       case 'waiting': {
         const question = run.question;

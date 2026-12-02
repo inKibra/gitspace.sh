@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { cloudWorkspaceDefinitionSchema, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { applyMachineProfiles, executionHash, machineProfileHash, profileReadinessOfRun, serviceIngressContent, serviceIngressGroupsContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type ProjectMachineProfile, type ServiceIngressGroup } from '@gitspace/protocol-environment';
+import { applyMachineProfiles, executionHash, machineProfileHash, profileApprovalsOn, profileReadinessOfRun, serviceIngressContent, serviceIngressGroupsContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type MachineProfileDecision, type ProfileTeamApproval, type ProjectMachineProfile, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { WorkspaceEnvironmentManager, type EnvironmentLifecycleRunner } from '../src/workspace-environment.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
@@ -22,6 +22,11 @@ class Ledger implements EnvironmentLifecycleAuthority {
   /** The project's revision's machine profiles; null: the project has no revision. */
   profiles: ProjectMachineProfile[] | null = null;
   async machineProfiles() { return structuredClone(this.profiles); }
+  /** `machine-a`'s owner (null: a team machine), its decisions and the team approvals, from which the cloud derives
+   * the profile executions a claim may run (`profileApprovalsOn`). */
+  owner: string | null = null;
+  decisions: MachineProfileDecision[] = [];
+  teamApprovals: ProfileTeamApproval[] = [];
   /** The project's revision's Signed callers; null: the project has no revision. */
   revisionSignedCallers: ServiceIngressGroup[] | null = null;
   async signedCallers() { return structuredClone(this.revisionSignedCallers); }
@@ -52,7 +57,8 @@ class Ledger implements EnvironmentLifecycleAuthority {
     }
     // The account gateway authenticates attachment admission before forwarding a cache claim.
     const actor: LifecycleActor = { actorId: 'machine-a', machineId: 'machine-a', kind: 'machine', lifecycleControl: false, ...(input.op === 'claim' && input.attachment ? { attachment: input.attachment } : {}) };
-    const transition = transitionLifecycle({ state: this.state, runs: [...this.records.values()], actor, now: new Date().toISOString() }, input);
+    const profileApprovals = input.op === 'claim' ? await profileApprovalsOn({ id: 'machine-a', owner: this.owner }, this.profiles ?? [], this.decisions, this.teamApprovals) : {};
+    const transition = transitionLifecycle({ state: this.state, runs: [...this.records.values()], actor, now: new Date().toISOString(), profileApprovals }, input);
     if (transition.record) this.records.set(transition.record.run.id, transition.record);
     Object.assign(this.state, transition.state);
     if (this.state.bindings.resourceId) this.bindingWritten.resolve();
@@ -129,6 +135,11 @@ async function approveActive(manager: WorkspaceEnvironmentManager, ledger: Ledge
   ledger.state.approvals = (await manager.view('workspace-a')).executions.map((execution) => ({
     scope: 'workspace', executionHash: execution.hash, approvedBy: 'human-browser', approvedAt: new Date().toISOString(),
   }));
+}
+
+/** Each profile's current version approved for team machines by an Admin. */
+function teamApprovalsOf(profiles: readonly ProjectMachineProfile[]): ProfileTeamApproval[] {
+  return profiles.map((profile) => ({ profileId: profile.id, hash: profile.hash, by: 'p-admin', at: 1 }));
 }
 
 describe('WorkspaceEnvironmentManager', () => {
@@ -336,6 +347,8 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
       const web = { checks: [{ label: 'Tool', command: 'true', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
       ledger.retiredAt = 1;
       ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }];
+      ledger.teamApprovals = teamApprovalsOf(ledger.profiles);
+      // This ledger records no executions, so its claim reads the scripts' hash approvals.
       for (const execution of await applyMachineProfiles([], ledger.profiles)) ledger.state.approvals.push({ scope: 'workspace', executionHash: execution.hash, approvedBy: 'human-browser', approvedAt: new Date().toISOString() });
     });
     expect(prepared.steps).toEqual([{ phase: 'machine/prepare', state: 'succeeded' }, { phase: 'checks', state: 'succeeded' }]);
@@ -356,6 +369,8 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
     const ios = { checks: [{ label: 'Simulator', command: 'exit 3', install: 'Install the simulator runtime' }], setup: '', teardown: '' };
     context.ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }, { id: 'ios', name: 'iOS', hash: await machineProfileHash(ios), ...ios }];
+    // A team machine runs the versions approved for team machines.
+    context.ledger.teamApprovals = teamApprovalsOf(context.ledger.profiles);
     await approveActive(context.manager, context.ledger);
     const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project-a', workspaceId: 'workspace-a', attachmentId: 'cache', machineId: 'machine-a', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
     await context.manager.prepareAttachment({ attachment, rootPath: context.checkout, executionSecret: 'secret', prerequisitesComplete: false }, new AbortController().signal);
@@ -374,6 +389,23 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     ]);
     // Run from the machine's own checkout too, the setup runs from the content the cloud sent: no file holds it.
     rmSync(join(context.checkout, 'tool-installed'));
+    await context.manager.runPhase('workspace-a', 'machine/prepare', true);
+    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
+  });
+
+  it('runs a profile\'s setup on a personal machine only once its owner approved that version there', async () => {
+    const context = fixture('printf repository > repository-setup.txt\n', 'machine/prepare');
+    const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+    const profile = { id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web };
+    context.ledger.profiles = [profile];
+    context.ledger.owner = 'p-ada';
+    // Approved for team machines and by the project's hash approvals, but undecided on Ada's machine: refused.
+    context.ledger.teamApprovals = teamApprovalsOf([profile]);
+    await approveActive(context.manager, context.ledger);
+    await expect(context.manager.runPhase('workspace-a', 'machine/prepare', true)).rejects.toThrow();
+    expect(existsSync(join(context.checkout, 'tool-installed'))).toBe(false);
+    // Ada approves this version on her machine: its setup runs.
+    context.ledger.decisions = [{ machineId: 'machine-a', profileId: 'web', decision: 'approved', hash: profile.hash, by: 'p-ada', at: 1 }];
     await context.manager.runPhase('workspace-a', 'machine/prepare', true);
     expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
   });

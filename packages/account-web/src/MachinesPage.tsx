@@ -2,7 +2,7 @@ import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protoco
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { shortSha } from './release.js';
@@ -29,6 +29,8 @@ export interface MachinesPageProps {
   error: string | null;
   onOpenWorkspace(projectId: string, workspaceId: string | null): void;
   onConfigure(): void;
+  /** The machine profiles waiting for the viewer's decision on their machines and each machine's state for them. */
+  decisions?: ReactNode;
 }
 
 function releaseText(deployment: DeploymentStatusView | null, machineId: string): { text: string; failed: boolean } {
@@ -42,7 +44,7 @@ function releaseText(deployment: DeploymentStatusView | null, machineId: string)
 
 /** The account's machines as a live page: each machine's state, release, the workspaces placed on it and the MCP
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
-export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure }: MachinesPageProps): ReactElement {
+export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
   const runs = (machineId: string) => placements.filter((placement) => placement.holderId === machineId).map((placement) => ({
     projectId: placement.projectId,
@@ -96,6 +98,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
               </Card>;
             })}
           </div>
+          {decisions ? <div className="pt-6">{decisions}</div> : null}
         </>}
   </PageCanvas>;
 }

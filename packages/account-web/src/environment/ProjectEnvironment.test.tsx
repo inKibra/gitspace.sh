@@ -9,13 +9,14 @@ import type { ProjectMembersApi } from '../settings/members.js';
 import { ProjectSettingsPage } from '../settings/project.js';
 import { environmentAccess, ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
-const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), machines: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
+const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), machines: vi.fn(), people: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
     environment: { revisions: { list: rpc.list, save: rpc.save, rollBack: rpc.rollBack, propose: rpc.propose, approve: rpc.approve, decline: rpc.decline, import: rpc.import, reimport: rpc.reimport }, runPhase: rpc.runPhase, runChecks: rpc.runChecks },
     projects: { members: { list: rpc.members } },
     machine: { profiles: { list: rpc.profiles } },
     machines: rpc.machines,
+    people: { list: rpc.people },
   },
 }));
 
@@ -41,8 +42,9 @@ beforeEach(() => {
   root = createRoot(container);
   for (const mock of Object.values(rpc)) mock.mockReset();
   rpc.members.mockResolvedValue(ok([{ principalId: 'maya', displayName: 'Maya Chen' }, { principalId: 'theo', displayName: 'Theo Park' }]));
-  rpc.profiles.mockResolvedValue(ok({ profiles: [], readiness: [] }));
+  rpc.profiles.mockResolvedValue(ok({ profiles: [], readiness: [], teamApprovals: [], proposals: [], decisions: [] }));
   rpc.machines.mockResolvedValue(ok([]));
+  rpc.people.mockResolvedValue(ok([{ principalId: 'maya', displayName: 'Maya Chen' }, { principalId: 'ada', displayName: 'Ada Lovelace' }]));
 });
 afterEach(async () => {
   await act(() => root.unmount());
@@ -75,7 +77,7 @@ const alert = () => document.body.querySelector('[data-flow-error]')?.textConten
 const diffLines = (kind: 'added' | 'removed') => [...document.body.querySelectorAll(`[data-diff] [data-line="${kind}"]`)].map((line) => line.textContent);
 async function render(access: EnvironmentAccess, view: EnvironmentRevisionsView = history) {
   rpc.list.mockResolvedValue(ok(view));
-  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access={access} setup={<p data-setup="">Base space setup</p>} />));
+  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access={access} scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
   await settle();
 }
 
@@ -267,7 +269,7 @@ it('needs a reason to decline a proposal', async () => {
 
 it('keeps Workspace setup when the revisions can’t be read', async () => {
   rpc.list.mockResolvedValue({ status: 'error', error: rpcErrors.operationFailed({ operation: 'list environment revisions', message: 'Unknown procedure' }) });
-  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access="save" setup={<p data-setup="">Base space setup</p>} />));
+  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access="save" scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
   await settle();
   expect(alert()).toBeTruthy();
   expect(document.querySelector('[data-setup]')).not.toBeNull();
@@ -347,12 +349,19 @@ const LIBRARY = {
     // Readiness of the old version counts for nothing.
     { machineId: 'laptop', profileId: 'web', versionHash: `sha256:${'a'.repeat(64)}`, state: 'ready', missing: [], checkedAt: 1 },
   ],
+  teamApprovals: [{ profileId: 'web', hash: WEB_V2, by: 'maya', at: 2 }],
+  proposals: [],
+  // Maya declined Web on the team's runner; Ada has not decided on her own Mac.
+  decisions: [{ machineId: 'runner', profileId: 'web', decision: 'declined', hash: WEB_V2, reason: 'Linux runner', by: 'maya', at: 3 }],
 };
 const withWeb = viewOf([revision(2, 'saved', { ...TWO, profiles: ['web'] }), revision(1, 'saved', ONE)]);
 
-it('lists the revision\'s machine profiles with each machine\'s readiness for the current version, and runs setup on a machine missing it', async () => {
+it('lists the revision\'s machine profiles with each machine\'s readiness and approval for the current version, and runs setup on a machine missing it', async () => {
   rpc.profiles.mockResolvedValue(ok(LIBRARY));
-  rpc.machines.mockResolvedValue(ok([{ id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'box', label: 'Linux box', state: 'online' }, { id: 'laptop', label: 'Laptop', state: 'online' }]));
+  rpc.machines.mockResolvedValue(ok([
+    { id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'box', label: 'Linux box', state: 'online' }, { id: 'laptop', label: 'Laptop', state: 'online' },
+    { id: 'runner', label: 'Runner', state: 'online' }, { id: 'ada-mac', label: 'Ada’s Mac', state: 'online', owner: 'ada' },
+  ]));
   rpc.runPhase.mockResolvedValue(ok({}));
   await render('save', withWeb);
   expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Version 2');
@@ -360,6 +369,10 @@ it('lists the revision\'s machine profiles with each machine\'s readiness for th
   expect(document.querySelector('[data-machine="box"]')?.textContent).toContain('Missing bun');
   expect(document.querySelector('[data-machine="laptop"]')?.textContent).toContain('Not checked');
   expect(document.querySelector('[data-machine="mini"]')?.textContent).not.toContain('Run setup');
+  // A declined or undecided machine says why, and offers no setup: its claim would be refused.
+  expect(document.querySelector('[data-machine="runner"]')?.textContent).toContain('Declined by Maya Chen: Linux runner');
+  expect(document.querySelector('[data-machine="ada-mac"]')?.textContent).toContain('Waits for Ada Lovelace to approve it here');
+  for (const id of ['runner', 'ada-mac']) expect(document.querySelector(`[data-machine="${id}"]`)?.querySelector('button')).toBeNull();
   const setup = document.querySelector('[data-machine="box"]')?.querySelector('button');
   if (!setup) throw new Error('No Run setup on the machine missing bun');
   await act(async () => setup.click());
@@ -399,7 +412,7 @@ it('opens Environment with Edit for an Admin who isn’t a member of the project
   rpc.list.mockResolvedValue(ok(history));
   rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', snapshot('# Crumb, by an Admin')), ...history.revisions])));
   const api: ProjectMembersApi = { members: vi.fn(), people: vi.fn(), roles: vi.fn(), add: vi.fn(), setRole: vi.fn(), remove: vi.fn(), join: vi.fn() };
-  const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
+  const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} scripts={<p data-scripts="">Approved scripts</p>} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
   await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" operations={[]} machines={[]}
     surfaces={{ plugins: null, secrets: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
     joinable={[{ projectId: 'crumb', name: 'Crumb', memberCount: 3 }]} onOpen={vi.fn()} onBack={vi.fn()} />));

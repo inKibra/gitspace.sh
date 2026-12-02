@@ -1,7 +1,8 @@
 // Machine profiles (docs/ENVIRONMENT-DESIGN.md §4): the team's library of what a machine must have for a kind of work,
 // each a numbered series of versions of checks, a setup script and a teardown script. A project's current saved
 // Environment revision names the profiles its work needs. A version's checks and setup become lifecycle executions
-// here, for the cloud and every machine alike, so their hashes (and today's hash approvals) are the same everywhere.
+// here, for the cloud and every machine alike, so their hashes are the same everywhere; a machine runs them only while
+// the version is approved for it (`machine-profile-approvals.ts`).
 import { z } from 'zod';
 import { credentialMaterial, executionHash, type LifecycleExecution, type LifecycleRun } from './schema.js';
 
@@ -46,8 +47,6 @@ export const MachineProfileReadinessSchema = z.object({
   state: z.enum(['ready', 'missing', 'running']), missing: z.array(z.string()), checkedAt: z.number().int(),
 }).strict();
 export type MachineProfileReadiness = z.infer<typeof MachineProfileReadinessSchema>;
-export const MachineProfilesViewSchema = z.object({ profiles: z.array(MachineProfileSchema), readiness: z.array(MachineProfileReadinessSchema) }).strict();
-export type MachineProfilesView = z.infer<typeof MachineProfilesViewSchema>;
 /** A new profile (`id` absent) or a new version of profile `id`, refused when its current version is no longer
  * `expected`. Content equal to the current version's changes only the name, summary and image. */
 export const MachineProfileWriteSchema = MachineProfileContentSchema.extend({
@@ -55,6 +54,10 @@ export const MachineProfileWriteSchema = MachineProfileContentSchema.extend({
   name: z.string().trim().min(1).max(80), summary: z.string().trim().max(200), image: z.string().trim().max(200).nullable(), note: z.string().trim().max(200),
 }).strict();
 export type MachineProfileWrite = z.infer<typeof MachineProfileWriteSchema>;
+/** A save by an Owner or Admin, which also approves the version for team machines: `hash` is `machineProfileHash` of
+ * its content, which their passkey confirms. */
+export const MachineProfileSaveSchema = MachineProfileWriteSchema.extend({ hash: versionHashSchema }).strict();
+export type MachineProfileSave = z.infer<typeof MachineProfileSaveSchema>;
 /** A profile's current version as a machine runs it (`project.environment.profiles`). */
 export const ProjectMachineProfileSchema = MachineProfileContentSchema.extend({ id: MachineProfileIdSchema, name: z.string(), hash: versionHashSchema }).strict();
 export type ProjectMachineProfile = z.infer<typeof ProjectMachineProfileSchema>;

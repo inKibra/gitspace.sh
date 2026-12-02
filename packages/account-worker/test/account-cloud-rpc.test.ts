@@ -11,7 +11,7 @@ import { workspaceStatusMessageSchema } from '@gitspace/protocol/account-directo
 import { createGitSpaceClient } from '@gitspace/protocol/client';
 import { spaceCheckpointManifestKey, spaceGitCheckpointRef, spaceOmpCheckpointKey, type SpaceCheckpointManifest, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import type { ProviderView, ReleaseArtifact } from '@gitspace/protocol';
-import { SIGNED_CALLERS_REVISION_COMMAND, executionHash, loadEnvironmentBundle, serviceIngressContent, type LifecycleRun } from '@gitspace/protocol-environment';
+import { SIGNED_CALLERS_REVISION_COMMAND, executionHash, loadEnvironmentBundle, machineProfileHash, serviceIngressContent, type LifecycleRun } from '@gitspace/protocol-environment';
 import { gitspaceContract, projectOriginBranchesContract, rpcErrors, UserSettingsViewCodec, type GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
 import { decodeTranscriptChunks, type TranscriptChunk, type TranscriptEvent } from '@gitspace/protocol/transcript';
@@ -2080,9 +2080,15 @@ describe('the account policy by account role', () => {
     const admin = await person('admin');
     const member = await person('member');
     const name = `Web ${crypto.randomUUID().slice(0, 8)}`;
-    const profile = { name, summary: 'bun', image: null, note: '', checks: [{ label: 'bun', command: 'bun --version', install: 'curl -fsSL https://bun.sh/install | bash' }], setup: '', teardown: '' };
+    const content = { checks: [{ label: 'bun', command: 'bun --version', install: 'curl -fsSL https://bun.sh/install | bash' }], setup: '', teardown: '' };
+    const profile = { name, summary: 'bun', image: null, note: '', ...content, hash: await machineProfileHash(content) };
     expect(await call(member, 'machine.profiles.save', profile)).toEqual(refusal('Your account role (Member) can\'t manage team machines and browsers'));
-    const saved = parse((await call(admin, 'machine.profiles.save', profile)).text);
+    // An Admin's save approves the version for team machines, with their passkey.
+    const request = admin.request(single('machine.profiles.save', profile));
+    const view = await passkeyChallenge({ deviceId: admin.deviceId, key: admin.signingPrivateKey }, 'machine-profile.approve', ['profile', `new:${name}`, profile.hash]);
+    if (!view.required) throw new Error('Step-up expected');
+    request.headers.set(STEP_UP_HEADER, encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } }));
+    const saved = parse(await (await SELF.fetch(request)).text());
     expect(saved).toMatchObject({ status: 'ok' });
     const created = z.object({ value: z.object({ profiles: z.array(z.object({ id: z.string(), name: z.string() })) }) }).parse(saved).value.profiles.find((entry) => entry.name === name);
     if (!created) throw new Error('The Admin\'s profile was not saved');

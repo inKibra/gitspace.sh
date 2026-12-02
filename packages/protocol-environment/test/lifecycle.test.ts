@@ -4,6 +4,7 @@ import {
   isLifecycleRunActive, lifecycleRunOutcome, lifecycleExecutionOutcome, LifecycleLogReader, type LifecycleActor, type LifecycleMutation,
   type LifecycleRunRecord, type LifecycleState, type LifecycleTransition,
   isInteractiveLifecycleScript, assertLifecycleRequestIdentity, parseLifecycleRunRequest, workspaceLifecycleRetired, lifecyclePhaseRetired, LIFECYCLE_PHASES,
+  deriveProfileExecutions, machineProfileHash, profileApprovalsOn, teamApprovalOfSave, type ProjectMachineProfile,
 } from '../src/index.js';
 
 const machine: LifecycleActor = { actorId: 'machine-a', machineId: 'machine-a', kind: 'machine', lifecycleControl: false };
@@ -237,5 +238,35 @@ describe('retired lifecycle', () => {
   it('keeps only the phases machine profiles supply', () => {
     expect((['checks', ...LIFECYCLE_PHASES] as const).filter((phase) => !lifecyclePhaseRetired(phase, true))).toEqual(['checks', 'machine/prepare']);
     expect((['checks', ...LIFECYCLE_PHASES] as const).every((phase) => !lifecyclePhaseRetired(phase, false))).toBe(true);
+  });
+});
+
+describe('machine profile claim gate', () => {
+  const teamMachine = { id: 'machine-a', owner: null };
+  const web = async (setup: string): Promise<ProjectMachineProfile> => {
+    const content = { checks: [{ label: 'bun', command: 'bun --version', install: '' }], setup, teardown: '' };
+    return { id: 'web', name: 'Web', ...content, hash: await machineProfileHash(content) };
+  };
+  const claimSetup = async (profile: ProjectMachineProfile, profileApprovals: Readonly<Record<string, true>> | undefined) => {
+    const executions = await deriveProfileExecutions(profile);
+    const setup = executions.find((execution) => execution.phase === 'machine/prepare')!;
+    let state = emptyLifecycleState('project', 'workspace');
+    const browser: LifecycleActor = { actorId: 'browser', machineId: 'browser', kind: 'browser', lifecycleControl: true };
+    state = transitionLifecycle({ state, runs: [], actor: machine, now: '2026-09-01T00:00:00.000Z' }, { op: 'configure', bundleJson: JSON.stringify({ version: 1, profiles: { base: {} } }), executions }).state;
+    // A project hash approval of the very same setup content.
+    state = transitionLifecycle({ state, runs: [], actor: browser, now: '2026-09-01T00:00:00.000Z' }, { op: 'approval', scope: 'project', executionHash: setup.hash, approved: true }).state;
+    return transitionLifecycle({ state, runs: [], actor: machine, now: '2026-09-01T00:00:00.000Z', ...(profileApprovals ? { profileApprovals } : {}) }, claim('setup', { executionHashes: [setup.hash] }));
+  };
+  it('claims a profile setup on a team machine with the team approval and refuses it without, even with a project hash approval', async () => {
+    const v1 = await web('echo one\n');
+    await expect(claimSetup(v1, undefined)).rejects.toMatchObject({ code: 'ApprovalRequired' });
+    await expect(claimSetup(v1, await profileApprovalsOn(teamMachine, [v1], [], []))).rejects.toMatchObject({ code: 'ApprovalRequired' });
+    const approval = teamApprovalOfSave('web', v1.hash, 'admin', 1);
+    expect((await claimSetup(v1, await profileApprovalsOn(teamMachine, [v1], [], [approval]))).state.claim?.status).toBe('claimed');
+    // A new version needs approval again.
+    const v2 = await web('echo two\n');
+    await expect(claimSetup(v2, await profileApprovalsOn(teamMachine, [v2], [], [approval]))).rejects.toMatchObject({ code: 'ApprovalRequired' });
+    // A personal machine is not approved by the team approval.
+    await expect(claimSetup(v1, await profileApprovalsOn({ id: 'machine-a', owner: 'ada' }, [v1], [], [approval]))).rejects.toMatchObject({ code: 'ApprovalRequired' });
   });
 });

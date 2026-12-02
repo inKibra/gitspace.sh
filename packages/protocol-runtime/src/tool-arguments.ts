@@ -376,7 +376,8 @@ export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema
 /** A `script` dispatch to a machine (`APPROVED_SCRIPTS_FEATURE`): the run's id and the approved version's name, number,
  * content hash and body, which the machine hashes again before running, and its typed input values; `on` names the
  * machine it was sent to. Secrets are never in it: the machine pulls them by the dispatch's attempt
- * (`runtime.script.secrets`). */
+ * (`runtime.script.secrets`). `prompts`: the names and kinds of the prompts the version declares, sent only to a
+ * machine that relays them (`SCRIPT_PROMPTS_FEATURE`); its `gitspace prompt` asks only these. */
 export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
   runId: z.string().min(1).max(64),
   scriptId: z.string().min(1).max(64),
@@ -386,6 +387,7 @@ export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSche
   body: z.string().min(1),
   inputs: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/u), z.string()),
   cwd: path.optional(),
+  prompts: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), kind: z.enum(['code', 'password', 'choice', 'link']) })).min(1).max(16).optional(),
 }).strict();
 export type RuntimeScriptDispatchArguments = z.infer<typeof RuntimeScriptDispatchArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git

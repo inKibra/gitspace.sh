@@ -61,6 +61,7 @@ import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
 import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
+import { MachineProfileDecisions } from './settings/machine-profile-decisions.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useViewer } from './SynchronizationProvider.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
@@ -1133,6 +1134,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
         {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving account image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
       </Panel>
       : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
+    <MachineProfileDecisions />
   </>;
 }
 export function HostnameSettings({ settings }: Pick<SettingsPageProps, 'settings'>) {

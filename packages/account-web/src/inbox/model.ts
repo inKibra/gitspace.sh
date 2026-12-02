@@ -33,7 +33,10 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; `api-clients`: the
  * legacy API clients revoked soon, about no project; `slack-update`: the team's Slack app to update and reinstall,
  * about no project; `environment`: an Environment proposal to decide; `script`: an approved-script version to decide or
- * forwarded to the viewer; the server has already chosen who sees it). An alert whose newest
+ * forwarded to the viewer; `machine-profile`: a Lead's machine profile proposal to decide, about no project;
+ * `profile-machine`: a profile version to decide on the viewer's own machine, about no project;
+ * `script-prompt`: a running approved script asks the viewer something on its prompt page; the server
+ * has already chosen who sees it). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
@@ -43,7 +46,10 @@ export type AccountItem =
   | { key: string; kind: 'api-clients'; projectId: null; item: Extract<NeedsYouItem, { kind: 'api-clients' }>; stale: false }
   | { key: string; kind: 'slack-update'; projectId: null; item: Extract<NeedsYouItem, { kind: 'slack-update' }>; stale: false }
   | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
-  | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false };
+  | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false }
+  | { key: string; kind: 'machine-profile'; projectId: null; item: Extract<NeedsYouItem, { kind: 'machine-profile' }>; stale: false }
+  | { key: string; kind: 'profile-machine'; projectId: null; item: Extract<NeedsYouItem, { kind: 'profile-machine' }>; stale: false }
+  | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -190,9 +196,12 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     ? [{ key: `needs-you:${item.id}`, kind: 'bot', projectId: null, item, stale: false }]
     : item.kind === 'api-clients' ? [{ key: `needs-you:${item.id}`, kind: 'api-clients', projectId: null, item, stale: false }]
     : item.kind === 'slack-update' ? [{ key: `needs-you:${item.id}`, kind: 'slack-update', projectId: null, item, stale: false }]
+    : item.kind === 'machine-profile' ? [{ key: `needs-you:${item.id}`, kind: 'machine-profile', projectId: null, item, stale: false }]
+    : item.kind === 'profile-machine' ? [{ key: `needs-you:${item.id}`, kind: 'profile-machine', projectId: null, item, stale: false }]
     : !inScope(scope, item.projectId) ? []
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script' ? [{ key: `needs-you:${item.id}`, kind: 'script', projectId: item.projectId, item, stale: false }]
+    : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }

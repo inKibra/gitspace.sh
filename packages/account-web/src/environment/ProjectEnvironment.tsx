@@ -13,7 +13,6 @@ import {
 } from '@gitspace/protocol/environment-revisions';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { rpcClient } from '../rpc-client.js';
-import { ProjectScriptsSection } from '../settings/approved-scripts.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from '../settings/team-kit.js';
 import { ProjectProfiles } from './ProjectProfiles.js';
 import { environmentRevisionFromUrl } from '../routes.js';
@@ -150,8 +149,8 @@ function snapshotOf(form: { instructions: string; variants: Readonly<Record<Vari
   return { error: `${field}: ${issue?.message ?? 'not valid'}` };
 }
 
-/** Project settings › Environment. `setup` is the project's Workspace setup view. */
-export function ProjectEnvironment({ projectId, projectName, access, setup }: { projectId: string; projectName: string; access: EnvironmentAccess; setup: ReactNode }) {
+/** Project settings › Environment. `scripts` is the project's Approved scripts section; `setup` its Workspace setup view. */
+export function ProjectEnvironment({ projectId, projectName, access, scripts, setup }: { projectId: string; projectName: string; access: EnvironmentAccess; scripts: ReactNode; setup: ReactNode }) {
   const [view, setView] = useState<EnvironmentRevisionsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
@@ -234,7 +233,7 @@ export function ProjectEnvironment({ projectId, projectName, access, setup }: { 
           </Row>)}</Rows>
         </Section> : null}
       </>}
-      <ProjectScriptsSection projectId={projectId} projectName={projectName} />
+      {scripts}
       <Section title="Workspace setup" description={`What ${projectName}’s base space runs and opens today: machines, services, scripts and browser sites.`}>{setup}</Section>
     </div>
     {view && dialog?.kind === 'edit' && access !== 'read' ? <EditDialog projectId={projectId} projectName={projectName} current={current} propose={access === 'propose'} onSaved={setView} onClose={closed} /> : null}

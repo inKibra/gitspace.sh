@@ -104,6 +104,10 @@ const DIRECT_ACTIONS = {
   'script.edit': 'approval',
   'script.revoke': 'approval',
   'script.run': 'approval',
+  /** A person answered (`script.prompt.answer`) or declined (`script.prompt.decline`) a run's prompt
+   * (ENVIRONMENT-DESIGN §5): `script`, `n`, `runId`, `prompt` its name and `kind`; never the answer. */
+  'script.prompt.answer': 'approval',
+  'script.prompt.decline': 'approval',
   /** A bot created, its profile edited, its sponsor changed (reassigned or taken over), or its sign-ins blocked when its
    * sponsor left or lost Admin. */
   'bot.create': 'bot',
@@ -178,9 +182,17 @@ export const PROCEDURE_AUDIT = {
   'machine.image.recover': resource,
   'machine.image.defaults.get': null,
   'machine.image.defaults.set': resource,
+  // Machine profiles: a save, a proposal and each decision write their own `machine-profile.*` row, naming the profile
+  // and the passkey that confirmed an approval; removing one is the RPC layer's row. A personal machine's owner's own
+  // decision on it writes none.
   'machine.profiles.list': null,
-  'machine.profiles.save': resource,
+  'machine.profiles.save': handler('setting'),
   'machine.profiles.remove': resource,
+  'machine.profiles.propose': handler('setting'),
+  'machine.profiles.approve': handler('setting'),
+  'machine.profiles.decline': handler('setting'),
+  'machine.profiles.approveForTeam': handler('setting'),
+  'machine.profiles.machineDecision': handler('setting'),
   // Approved scripts: each decision writes its own `script.*` row, naming the script and the passkey that confirmed it.
   'scripts.list': null,
   'scripts.get': null,
@@ -284,6 +296,10 @@ export const PROCEDURE_AUDIT = {
   'secrets.personal.set': resource,
   'secrets.personal.delete': resource,
   'secrets.personal.rule.set': resource,
+  'secrets.bot.list': null,
+  'secrets.bot.set': resource,
+  'secrets.bot.delete': resource,
+  'secrets.bot.rule.set': resource,
   'secrets.asks.list': null,
   'secrets.asks.set': resource,
   'secrets.asks.delete': resource,
@@ -713,6 +729,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'script.changes': said = `Asked for changes to script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'note')}`; break;
     case 'script.edit': said = `Edited script ${text(detail, 'script')} as v${text(detail, 'n')}`; break;
     case 'script.revoke': said = `Revoked script ${text(detail, 'script')}${text(detail, 'n') ? ` v${text(detail, 'n')}` : ''}${text(detail, 'reason') ? `: ${text(detail, 'reason')}` : ''}`; break;
+    case 'script.prompt.answer': said = `Answered ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')} · answer not shown`; break;
+    case 'script.prompt.decline': said = `Declined ${text(detail, 'prompt')} for script ${text(detail, 'script')} v${text(detail, 'n')}`; break;
     case 'script.run': {
       const inputs = Array.isArray(detail.inputs) ? detail.inputs : [];
       said = `Ran script ${text(detail, 'script')} v${text(detail, 'n')} on ${text(detail, 'machine')}${inputs.length > 0 ? ` with ${inputs.join(', ')}` : ''}`

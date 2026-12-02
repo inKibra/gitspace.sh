@@ -1,5 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
-import { signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
+import { credentialProtocolBase64, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { BOT_SUBSCRIPTION_REFUSAL } from '@gitspace/protocol/bots';
 import { BOT_ACT_PARAM, procedureStepUp } from '@gitspace/protocol/teams';
 import { HttpResponse, http } from 'msw';
@@ -7,6 +7,7 @@ import { parse, stringify } from 'devalue';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
+import { deliverSecrets, type SecretDeliveryInput } from '../src/secret-delivery.js';
 import { actAs } from './principals.js';
 import { browser, recoveryProof, vault, type TestBrowser } from './fixtures/passkeys.js';
 import { network } from './network.js';
@@ -126,5 +127,27 @@ describe('acting for a bot', () => {
     const Rows = z.object({ entries: z.array(z.object({ action: z.string(), actorId: z.string().nullable(), via: z.string().nullable(), text: z.string() }).loose()) });
     const rows = Rows.parse(await value(owner, 'audit.list', { filter: { actor: bot } })).entries.filter((row) => row.action === 'settings.agent.set');
     expect(rows).toEqual([expect.objectContaining({ actorId: bot, via: `${sponsor.principalId} for Release bot`, text: `Saved agent preferences, revision 1 (${text.length} bytes)` })]);
+  });
+
+  it('lets the sponsor set the bot’s own secret as the bot, refuses a Member and a person’s own call, and delivers it to the bot’s turns only', async () => {
+    const [owner, sponsor, member] = await Promise.all([caller('owner'), caller('admin'), caller('member')]);
+    const bot = await releaseBot(owner, sponsor.principalId);
+    await env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(8)) });
+    const secret = ['bot', 'own', crypto.randomUUID()].join('-');
+    expect(await value(sponsor, 'secrets.bot.set', { name: 'NPM_PUBLISH_TOKEN', description: 'npm publish for @crumbco packages', value: secret }, bot))
+      .toMatchObject({ name: 'NPM_PUBLISH_TOKEN', revision: 1, rule: { whileHolding: true, delivery: { kind: 'scripts' } } });
+    expect(await call(member, 'secrets.bot.set', { name: 'NPM_PUBLISH_TOKEN', description: 'Overwrite', value: 'member-value' }, bot))
+      .toMatchObject({ status: 403, text: expect.stringContaining('Owners and Admins manage Release bot') });
+    expect(parse((await call(sponsor, 'secrets.bot.list', {})).text)).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('Only a bot has its own secrets here') } } });
+    const always = { accountRoles: [], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
+    expect(await value(sponsor, 'secrets.bot.rule.set', { name: 'NPM_PUBLISH_TOKEN', rule: always }, bot)).toMatchObject({ rule: always });
+    expect(await value(owner, 'secrets.bot.list', {}, bot)).toEqual([expect.objectContaining({ name: 'NPM_PUBLISH_TOKEN', description: 'npm publish for @crumbco packages', rule: always })]);
+
+    // A command of a turn the bot started gets it; one of its sponsor's own turns doesn't.
+    const use = (principalId: string): SecretDeliveryInput => ({
+      principalId, actor: { principalId, via: null, deviceId: null }, projectId: 'project-a', workspaceId: 'workspace-a', names: ['NPM_PUBLISH_TOKEN'], purpose: 'publish', channel: 'script',
+    });
+    expect(await deliverSecrets(env, env.ACCOUNT_ID, use(bot))).toEqual({ NPM_PUBLISH_TOKEN: secret });
+    expect(await deliverSecrets(env, env.ACCOUNT_ID, use(sponsor.principalId))).toEqual({});
   });
 });

@@ -16,7 +16,10 @@ export interface EnvironmentScript {
   label: string;
   /** Prompts for input, so it runs only in a terminal on the machine. */
   interactive: boolean;
+  /** Hash approvals: not read for a machine profile's checks and setup (`profile`), which run on a machine only for the
+   * version approved for it in Settings › Machine profiles. */
   approval: { approved: true; by: string; at: string } | { approved: false };
+  profile: boolean;
   lastRun: ScriptRun;
 }
 

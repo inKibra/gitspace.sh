@@ -145,6 +145,7 @@ export function noticeTitle(notice: PrincipalNotice): string {
     case 'handle.released': return `${notice.actor} let go of your handle of ${notice.workspace.name}`;
     case 'note.dismissed': return `Dismissed by ${notice.actor}: your note in ${notice.workspace.name}, “${notice.excerpt}”`;
     case 'bot.sponsored': return `${notice.actor} made you the sponsor of ${notice.bot.name} (${notice.bot.handle}): your name goes on what it does`;
+    case 'machine-profile.declined': return `${notice.actor} declined your proposed machine profile ${notice.profile.name}: “${notice.profile.reason}”`;
   }
 }
 

@@ -11,6 +11,7 @@ import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
 import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, settingsUrl } from '../routes.js';
+import { profileDecisionUrl } from '../settings/machine-profile-decisions.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
@@ -267,6 +268,37 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
+  if (item.kind === 'machine-profile') {
+    const { proposal, since } = item.item;
+    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Server01} tone={badgeColors.blue} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{proposal.profileId === null ? `New machine profile ${proposal.name}` : `New version of ${proposal.name}`}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · machine profile proposal</span> · {proposal.by.name} proposed it{proposal.base === null ? '' : ` against version ${proposal.base}`}{proposal.note ? ` · ${proposal.note}` : ''}</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('machine-profiles'))}>Review</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'profile-machine') {
+    const { profileMachine: ask, since } = item.item;
+    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Server01} tone={badgeColors.blue} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Approve {ask.name} on {ask.machine}?</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · your machine</span> · a workspace needs version {ask.n} of the {ask.name} profile on {ask.machine}; its checks and setup run there only once you approve this version</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="ghost" size="compact" onClick={() => navigateProductUrl(profileDecisionUrl(ask.machineId, ask.profileId, 'declined'))}>Decline</Button>
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(profileDecisionUrl(ask.machineId, ask.profileId, 'approved'))}>Approve on {ask.machine}</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
   if (item.kind === 'environment') {
     const { environment, since } = item.item;
     return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
@@ -298,6 +330,23 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         {workspaceId ? <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button> : null}
         <Button variant="primary" size="compact" onClick={() => window.location.assign(scriptApprovalUrl(script.scriptId, script.n))}>Review</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
+  if (item.kind === 'script-prompt') {
+    const { scriptPrompt: prompt, since } = item.item;
+    const asks = prompt.kind === 'code' ? 'a code' : prompt.kind === 'password' ? 'a password' : prompt.kind === 'choice' ? 'a choice' : 'a finished sign-in';
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={Code02} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground"><span className="font-mono">{prompt.script}</span> asks: {prompt.label}</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {prompt.workspace}</span> · approved script v{prompt.n} is paused until someone gives it {asks} · the answer goes only to the script</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, prompt.workspaceId)}>Open workspace</Button>
+        <Button variant="primary" size="compact" onClick={() => window.location.assign(prompt.url)}>Answer</Button>
       </div>
     </Held></ColumnCard>;
   }

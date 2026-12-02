@@ -26,10 +26,11 @@ async function select(on: unknown, lifecycle: LifecycleState = emptyLifecycleSta
   });
 }
 
+/** A library profile saved and approved for team machines by an Admin. */
 async function libraryProfile(name: string): Promise<{ id: string; hash: string }> {
   const saved = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).saveMachineProfile({
     name, summary: '', image: null, note: '', checks: [{ label: 'bun', command: `bun --version # ${name}`, install: '' }], setup: '', teardown: '',
-  }, 'p-ada');
+  }, 'p-ada', 'p-admin');
   return { id: saved.id, hash: saved.versions[0]!.hash };
 }
 
@@ -44,6 +45,18 @@ describe('placement by machine profile', () => {
     const other = await libraryProfile(`iOS ${crypto.randomUUID().slice(0, 8)}`);
     expect(await select({ profile: other.id })).toBeNull();
     expect(await select(undefined)).toBe('machine-b');
+  });
+
+  it('a machine declined for the profile is not chosen, though its checks passed', async () => {
+    const profile = await libraryProfile(`Mac ${crypto.randomUUID().slice(0, 8)}`);
+    const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+    for (const id of ['machine-a', 'machine-b']) {
+      await catalog.putMachine({ id, label: id, state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+      await catalog.recordProfileReadiness(id, [{ profileId: profile.id, versionHash: profile.hash, state: 'ready', missing: [] }]);
+    }
+    expect(await select({ profile: profile.id })).toBe('machine-b');
+    await catalog.decideMachineProfile({ machineId: 'machine-b', profileId: profile.id, hash: profile.hash, decision: 'declined', reason: 'no room' }, { principalId: 'p-admin', accountRole: 'admin' });
+    expect(await select({ profile: profile.id })).toBe('machine-a');
   });
 
   it('a name the library lacks is an environment profile: machines with succeeded setup runs for it', async () => {

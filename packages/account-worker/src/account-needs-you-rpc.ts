@@ -65,10 +65,16 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       const { by, ...environment } = row.environment;
       return { id, kind: 'environment', projectId: row.projectId, since, updatedAt, count, environment: { ...environment, by: { principalId: by, name: names.get(by) ?? by } } };
     }
+    if (row.kind === 'machine-profile') {
+      const { by, ...proposal } = row.proposal;
+      return { id, kind: 'machine-profile', since, updatedAt, count, proposal: { ...proposal, by: { principalId: by, name: names.get(by) ?? by } } };
+    }
+    if (row.kind === 'profile-machine') return { id, kind: 'profile-machine', since, updatedAt, count, profileMachine: row.profileMachine };
     if (row.kind === 'script') {
       const { by, ...script } = row.script;
       return { id, kind: 'script', projectId: row.projectId, since, updatedAt, count, script: { ...script, by: { principalId: by, name: names.get(by) ?? by }, forwarded: row.audience.principals.includes(viewer.principalId), refusal: scriptRefusal.get(row.id) ?? null } };
     }
+    if (row.kind === 'script-prompt') return { id, kind: 'script-prompt', projectId: row.projectId, since, updatedAt, count, scriptPrompt: row.scriptPrompt };
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });

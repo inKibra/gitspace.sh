@@ -484,8 +484,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'bot.client-secret',
   /** A sponsor approves one use of their bot's own secret, for one run; target: the sponsor request id. */
   'secret.sponsor.approve',
-  /** Approve a Lead's machine profile proposal, or save a profile version, for team machines; targets: the proposal or
-   * profile id, the version's content hash. */
+  /** Approve a Lead's machine profile proposal, or save or approve a profile version, for team machines; targets:
+   * `proposal` and the proposal id, or `profile` and the profile id (`new:<name>` for a new one), then the version's
+   * content hash. */
   'machine-profile.approve',
   /** Approve a profile version on one's own machine; targets: the machine id, the profile id, the version's hash. */
   'machine-profile.machine',
@@ -661,6 +662,9 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'chatter.fileIssue': true,
   // Approved scripts: a decision is the person's, never the assistant's Do it, which shows a title and not the script.
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.forward': true, 'scripts.revoke': true,
+  // Machine profiles: approving one for team machines or on a machine lets its setup run there; declining a Lead's
+  // proposal is told to them, and declining on a machine keeps its setup off it.
+  'machine.profiles.approve': true, 'machine.profiles.decline': true, 'machine.profiles.approveForTeam': true, 'machine.profiles.machineDecision': true,
 };
 export const OPERATOR_SESSION_COMMANDS = [
   'answerAsk', 'stageAnswer', 'browserEverything', 'browserTakeOver', 'browserResume', 'browserTabGroup', 'browserShareCreate', 'browserShareConnect',

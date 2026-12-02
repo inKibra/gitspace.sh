@@ -3,7 +3,9 @@
 // or declines each profile on their machine; an Admin may decline on any machine. A machine runs a profile version's
 // setup only while that version is approved for it. Pure state and decisions; the account worker stores them.
 import { z } from 'zod';
-import { MachineProfileContentSchema, MachineProfileIdSchema } from './machine-profiles.js';
+import {
+  MachineProfileContentSchema, MachineProfileIdSchema, MachineProfileReadinessSchema, MachineProfileSchema, deriveProfileExecutions, type ProjectMachineProfile,
+} from './machine-profiles.js';
 
 const versionHashSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 /** The account roles that decide here, as `protocol`'s `AccountRole` names them. */
@@ -118,4 +120,36 @@ export function profileProposalStale(proposal: ProfileProposal, current: number 
 /** The team approval an approved proposal (or an Owner or Admin's own save) gives the version it saved (Q-F1). */
 export function teamApprovalOfSave(profileId: string, hash: string, by: string, at: number): ProfileTeamApproval {
   return ProfileTeamApprovalSchema.parse({ profileId, hash, by, at });
+}
+
+/** A proposal as the library lists it, with `hash`, the `machineProfileHash` of its content, which an approval's
+ * passkey confirms. */
+export const ProfileProposalViewSchema = ProfileProposalSchema.and(z.object({ hash: versionHashSchema }));
+export type ProfileProposalView = z.infer<typeof ProfileProposalViewSchema>;
+/** The library: its profiles, each machine's readiness, the version of each profile approved for team machines (a
+ * profile with none is absent), the proposals, newest first, and the latest decision per machine and profile. */
+export const MachineProfilesViewSchema = z.object({
+  profiles: z.array(MachineProfileSchema), readiness: z.array(MachineProfileReadinessSchema),
+  teamApprovals: z.array(ProfileTeamApprovalSchema), proposals: z.array(ProfileProposalViewSchema), decisions: z.array(MachineProfileDecisionSchema),
+}).strict();
+export type MachineProfilesView = z.infer<typeof MachineProfilesViewSchema>;
+
+/** A decision on one machine as its caller sends it: `hash`, the profile's current version, which an approval approves
+ * and a passkey confirms; a decline gives a reason, which an approval has none of. */
+export const MachineProfileDecisionInputSchema = z.object({
+  machineId: z.string().min(1), profileId: MachineProfileIdSchema, hash: versionHashSchema, decision: z.enum(['approved', 'declined']),
+  reason: z.string().trim().min(1).max(MACHINE_DECLINE_REASON_MAX).optional(),
+}).strict().refine((input) => (input.decision === 'declined') === (input.reason !== undefined), { message: 'A decline gives a reason, and an approval none', path: ['reason'] });
+export type MachineProfileDecisionInput = z.infer<typeof MachineProfileDecisionInputSchema>;
+
+/** The execution hashes `machine` may claim among `profiles`' checks and setup (`LifecycleTransitionFacts.
+ * profileApprovals`): those of each profile whose current version `mayRunProfileSetup` approves there. */
+export async function profileApprovalsOn(machine: ProfileMachine, profiles: readonly ProjectMachineProfile[], decisions: readonly MachineProfileDecision[], teamApprovals: readonly ProfileTeamApproval[]): Promise<Record<string, true>> {
+  const approved: Record<string, true> = {};
+  for (const profile of profiles) {
+    const team = teamApprovals.find((entry) => entry.profileId === profile.id) ?? null;
+    if (!mayRunProfileSetup(machine, profile, decisions, team)) continue;
+    for (const execution of await deriveProfileExecutions(profile)) approved[execution.hash] = true;
+  }
+  return approved;
 }
