@@ -38,18 +38,21 @@ const ChoiceSchema = z.object({ choice: z.string() });
 const AnswersSchema = z.object({ intent: z.object({ choice: z.enum(['waiting', 'workspace', 'project', 'overview', 'other']) }), workspace: ChoiceSchema.optional(), project: ChoiceSchema.optional() });
 
 /** One question: who asks (`actor`, the person `viewer` they are), their thread, the question, the one project the
- * channel posts (Slack, K1), and whether a question no fixed answer serves goes to the agent; without it the asker is
- * told what the assistant answers. */
+ * channel posts (Slack, K1), the conversation it was asked in as the surface read it (Slack; untrusted, given to the
+ * agent only and never stored), and whether a question no fixed answer serves goes to the agent; without it the asker
+ * is told what the assistant answers. */
 export interface AssistantQuestion {
   actor: AssistantActor;
   viewer: ProjectViewer;
   key: AssistantThreadKey;
   question: string;
   channelProject: string | null;
+  context: string | null;
   agent: boolean;
 }
-/** The answer as the surface shows it, what the thread is now about, and the changes the agent suggested. */
-export interface AssistantReply { text: string; subject: AssistantSubject | null; suggestions: AssistantSuggested[] }
+/** The answer as the surface shows it, what the thread is now about, the changes the agent suggested, and the id the
+ * thread keeps the answer under (Share posts it). */
+export interface AssistantReply { text: string; subject: AssistantSubject | null; suggestions: AssistantSuggested[]; answerId: string }
 
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
@@ -72,26 +75,26 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   const format = key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT;
   const records = await readRecords(env, viewer);
   const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject });
-  let reply: AssistantReply;
+  let reply: Omit<AssistantReply, 'answerId'>;
   if (classified.kind === 'fixed') {
     reply = { text: classified.text, subject: classified.subject, suggestions: [] };
   } else if (!asked.agent) {
     reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [] };
   } else {
     const brief = briefing(records, classified.subject, thread.lastAnswer);
-    const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, question: asked.question, brief }));
+    const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, question: asked.question, brief, context: asked.context }));
     reply = {
       text: ran.status === 'answered' ? ran.text : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${records.answer(format).waiting()}`,
       subject: classified.subject, suggestions: ran.suggestions,
     };
   }
   const { subject } = reply;
-  await acrossRelease(async () => {
+  const answerId = await acrossRelease(async () => {
     const object = await assistantThread(env, key);
     if (subject !== null) await object.setSubject(viewer.principalId, subject);
-    await object.recordAnswer(viewer.principalId, reply.text);
+    return object.recordAnswer(viewer.principalId, reply.text);
   });
-  return reply;
+  return { ...reply, answerId };
 }
 
 /** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */

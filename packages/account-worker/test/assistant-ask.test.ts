@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { STEP_UP_CONFIRM } from '@gitspace/protocol/confirmations';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
-import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
+import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { client, project, rpc, teamModel, toolResults, type TestClient } from './assistant-fixtures.js';
 
 const AnswerSchema = z.object({
@@ -136,7 +136,7 @@ describe('assistant.ask (A11)', () => {
     // Maya's thread object answers no one else.
     await runInDurableObject(await assistantThread(env, mcpKey(maya, thread)), async (instance) => {
       expect(() => instance.calls(theo.principalId)).toThrow('This assistant thread is someone else’s');
-      await expect(instance.answer({ principalId: theo.principalId, actor: { surface: 'mcp', deviceId: theo.deviceId }, surface: 'mcp', question: 'what did Maya ask?', brief: '' })).rejects.toThrow('This assistant thread is someone else’s');
+      await expect(instance.answer({ principalId: theo.principalId, actor: { surface: 'mcp', deviceId: theo.deviceId }, surface: 'mcp', question: 'what did Maya ask?', brief: '', context: null })).rejects.toThrow('This assistant thread is someone else’s');
     });
   });
 
@@ -145,5 +145,24 @@ describe('assistant.ask (A11)', () => {
     const model = await teamModel('waiting', []);
     expect(await rpc(reader, 'assistant.ask', { question: 'anything waiting on me?' })).toMatchObject({ status: 403, body: { error: { code: 'RPC_FORBIDDEN' } } });
     expect(model).toEqual({ decisions: 0, agent: [] });
+  });
+
+  it('gives a suggested prompt to a workspace\'s main conversation its task\'s request id and reference, and refuses one to another conversation (A9)', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId);
+    const prompt = { projectId, workspaceId: 'w-slot-holds', command: { type: 'prompt', text: 'Fix the slot-hold test' } };
+    const model = await teamModel('other', [
+      () => ({ calls: [
+        { name: 'suggest_change', arguments: { tool: 'gitspace_runtime_session', arguments: { ...prompt, conversationId: 'c-side' }, why: 'A side conversation.' } },
+        { name: 'suggest_change', arguments: { tool: 'gitspace_runtime_session', arguments: prompt, why: 'It fixes the test.' } },
+      ] }),
+      () => ({ text: 'I suggested a prompt.' }),
+    ]);
+    const answered = await rpc(maya, 'assistant.ask', { question: 'get the slot-hold test fixed', thread: 'fix-tests' });
+    const { suggestions } = z.object({ status: z.literal('ok'), value: z.object({ suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), task: z.unknown() })) }) }).parse(answered.body).value;
+    expect(toolResults(model.agent[1] ?? '').join('')).toContain('The assistant sends prompts to a workspace\'s main conversation only, whose outcome it reports: suggest gitspace_runtime_session without conversationId.');
+    const nonce = await runInDurableObject(await assistantThread(env, mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions').one().nonce);
+    const requestId = `assistant:${await assistantThreadId(mcpKey(maya, 'fix-tests'))}:${nonce}`;
+    expect(suggestions).toEqual([{ tool: 'gitspace_runtime_session', arguments: { ...prompt, command: { ...prompt.command, requestId } }, task: { projectId, workspaceId: 'w-slot-holds', requestId } }]);
   });
 });

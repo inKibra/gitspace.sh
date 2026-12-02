@@ -1,8 +1,9 @@
 // The team's Slack bot (TEAMS-DESIGN §7, step 13): one Slack app per account. An Admin creates it in Slack from the
 // manifest GitSpace generates, pastes back its client id, client secret and signing secret, then installs it. Channels
 // added to it receive a fixed list of events, each a sentence GitSpace writes; no text an agent wrote is posted.
-// Mentioned, it answers the asker alone with what they can see in GitSpace: a Slack user is that person by the
-// verified email both share, or by a link the person confirmed from the reply's one-time link.
+// Mentioned, it answers the asker alone, and sent a direct message, it answers there, with what they can see in
+// GitSpace: a Slack user is that person by the verified email both share, or by a link the person confirmed from the
+// reply's one-time link.
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 
@@ -42,13 +43,27 @@ export const SlackChannelViewSchema = z.object({
 });
 export type SlackChannelView = z.infer<typeof SlackChannelViewSchema>;
 
-/** The account's Slack app. `manifestUrl` opens Slack's Create app page with GitSpace's manifest filled in. `app` is
- * null until credentials are saved; its `installation` is null until the install finishes. No secret is ever in it. */
+/** The scopes the assistant needs beyond the first app's: reading the conversation it is asked in (public and private
+ * channels, direct messages, group DMs) and seeing group DMs. An install without every one answers as before: mentions
+ * only, in fixed sentences, with no Slack messages read and no direct messages. */
+export const SLACK_ASSISTANT_SCOPES = ['channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'] as const;
+/** The events the assistant needs beyond `app_mention`: a direct message to the bot and a group DM message. */
+export const SLACK_ASSISTANT_EVENTS = ['message.im', 'message.mpim'] as const;
+
+/** The account's Slack app. `manifestUrl` opens Slack's Create app page with GitSpace's manifest filled in; `manifest`
+ * is that manifest as JSON, to paste into an existing app. `app` is null until credentials are saved; its
+ * `installation` is null until the install finishes. `scopes`: what the install granted, null until read. `update`:
+ * what an install made from an older manifest lacks (scopes, and the events the new manifest adds), null when it has
+ * every scope. No secret is ever in it. */
 export const SlackStateSchema = z.object({
   manifestUrl: z.string().url(),
+  manifest: z.string(),
   app: z.object({
     clientId: z.string(), credentialsBy: z.string(), credentialsAt: z.string(),
-    installation: z.object({ teamName: z.string(), appId: z.string(), installedBy: z.string(), installedAt: z.string() }).nullable(),
+    installation: z.object({
+      teamName: z.string(), appId: z.string(), installedBy: z.string(), installedAt: z.string(),
+      scopes: z.array(z.string()).nullable(), update: z.object({ scopes: z.array(z.string()), events: z.array(z.string()) }).nullable(),
+    }).nullable(),
   }).nullable(),
   channels: z.array(SlackChannelViewSchema),
 });

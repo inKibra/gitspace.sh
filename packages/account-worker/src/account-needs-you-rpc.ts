@@ -41,6 +41,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
       const clients = row.apiClients.clients.map((client) => ({ deviceId: client.deviceId, label: client.label, holder: { principalId: client.principalId, name: names.get(client.principalId) ?? client.principalId } }));
       return { id, kind: 'api-clients', since, updatedAt, count, apiClients: { revokesAt: new Date(row.apiClients.revokesAt).toISOString(), clients } };
     }
+    if (row.kind === 'slack-update') return { id, kind: 'slack-update', since, updatedAt, count, slackUpdate: row.slackUpdate };
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });

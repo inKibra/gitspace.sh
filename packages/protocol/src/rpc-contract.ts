@@ -1715,8 +1715,12 @@ export const slackLinkRemoveContract = gitspaceRpc
 const AssistantArgumentsSchema = z.record(z.string(), z.unknown());
 const AssistantArgumentsCodec = wire.serializable((value): value is z.infer<typeof AssistantArgumentsSchema> => AssistantArgumentsSchema.safeParse(value).success, { id: 'gitspace/assistant-arguments/v1', jsonSchema: AssistantArgumentsSchema });
 /** A change the assistant suggests and never makes: the MCP tool (`gitspace_…`) and arguments the asker may call
- * themselves, through their own connection and its policy, and why. */
-export const AssistantSuggestionCodec = wire.object({ tool: wire.string, arguments: AssistantArgumentsCodec, why: wire.string });
+ * themselves, through their own connection and its policy, and why. A prompt to a workspace names in `task` the run its
+ * call starts (the request id is in its arguments), which MCP Tasks follows. */
+export const AssistantSuggestionCodec = wire.object({
+  tool: wire.string, arguments: AssistantArgumentsCodec, why: wire.string,
+  task: wire.nullable(wire.object({ projectId: wire.string, workspaceId: wire.string, requestId: wire.string })),
+});
 /** The GitSpace assistant's answer: its text, the thread to send again to continue, what the thread is about, and the
  * changes it suggests. */
 export const AssistantAnswerCodec = wire.object({
@@ -2305,7 +2309,8 @@ export const listPrincipalNoticesContract = gitspaceRpc
  * from `expiresAt`, when its sign-ins were revoked. It is for the Owners and Admins, and resolves when one takes it over.
  * `api-clients`: the account's working legacy API clients, each with the person it acts as, are revoked at `revokesAt`,
  * 30 days after the account first ran the release that stopped minting them; raised at 23 days for the Owners and
- * Admins, and resolved when none is left. */
+ * Admins, and resolved when none is left. `slack-update`: the team's Slack app was installed from an older manifest
+ * and its install lacks the assistant's `scopes`; for the Owners and Admins, resolved when a reinstall grants them. */
 export const NeedsYouItemCodec = wire.union([
   wire.object({
     id: wire.string, kind: wire.literal('automation'), projectId: wire.string, since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
@@ -2324,6 +2329,10 @@ export const NeedsYouItemCodec = wire.union([
       revokesAt: wire.string,
       clients: wire.array(wire.object({ deviceId: wire.string, label: wire.string, holder: wire.object({ principalId: wire.string, name: wire.string }) })),
     }),
+  }),
+  wire.object({
+    id: wire.string, kind: wire.literal('slack-update'), since: wire.string, updatedAt: wire.string, count: wire.integer({ min: 1 }),
+    slackUpdate: wire.object({ scopes: wire.array(wire.string) }),
   }),
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;

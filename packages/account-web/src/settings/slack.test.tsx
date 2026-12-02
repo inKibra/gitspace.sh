@@ -14,9 +14,15 @@ vi.mock('../rpc-client.js', () => ({
 
 const MANIFEST = 'https://api.slack.com/apps?new_app=1&manifest_json=%7B%7D';
 const CREDENTIALS = { clientId: '1234567890.9876543210', clientSecret: 'a1'.repeat(16), signingSecret: 'b2'.repeat(16) };
-const empty: SlackState = { manifestUrl: MANIFEST, app: null, channels: [] };
+const MANIFEST_JSON = JSON.stringify({ display_information: { name: 'GitSpace' } }, null, 2);
+const empty: SlackState = { manifestUrl: MANIFEST, manifest: MANIFEST_JSON, app: null, channels: [] };
 const saved: SlackState = { ...empty, app: { clientId: CREDENTIALS.clientId, credentialsBy: 'Maya Chen', credentialsAt: '2026-11-01T00:00:00.000Z', installation: null } };
-const installed: SlackState = { ...empty, app: { ...saved.app!, installation: { teamName: 'Crumb & Co', appId: 'A0CRUMB', installedBy: 'Maya Chen', installedAt: '2026-11-01T00:00:00.000Z' } } };
+const ALL_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
+const installed: SlackState = { ...empty, app: { ...saved.app!, installation: { teamName: 'Crumb & Co', appId: 'A0CRUMB', installedBy: 'Maya Chen', installedAt: '2026-11-01T00:00:00.000Z', scopes: ALL_SCOPES, update: null } } };
+/** An app installed from the K2 manifest: it lacks every assistant scope. */
+const outdated: SlackState = { ...installed, app: { ...installed.app!, installation: { ...installed.app!.installation!, scopes: ALL_SCOPES.slice(0, 6), update: {
+  scopes: ['channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'], events: ['message.im', 'message.mpim'],
+} } } };
 const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'ledger', name: 'Ledger' }];
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 
@@ -114,4 +120,35 @@ it('adds a channel for the projects and posts picked, showing Slack’s refusal'
   await click(button('Done'));
   expect(document.body.querySelector('[data-slack-channel="kitchen-dev"]')).not.toBeNull();
   expect(document.body.textContent).toContain('Crumb · added by Maya Chen');
+});
+
+it('shows an install from an older manifest what it lacks, copies the new manifest and reinstalls', async () => {
+  rpc.get.mockResolvedValue(ok(outdated));
+  rpc.install.mockResolvedValue(ok({ url: 'https://slack.com/oauth/v2/authorize?state=s2' }));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  await render();
+  const update = document.body.querySelector('[data-slack-update]')?.textContent ?? '';
+  expect(update).toContain('This install lacks channels:history, groups:history, im:history, mpim:history, mpim:read.');
+  expect(update).toContain('Subscribes to message.im, message.mpim');
+  expect(document.body.textContent).not.toContain('answers mentions and direct messages');
+  await click(button('Copy manifest'));
+  expect(writeText).toHaveBeenCalledWith(MANIFEST_JSON);
+  expect(button('Copied')).toBeDefined();
+  await click(button('Reinstall'));
+  expect(rpc.install).toHaveBeenCalledWith({});
+  expect(rpc.assign).toHaveBeenCalledWith('https://slack.com/oauth/v2/authorize?state=s2');
+});
+
+it('shows no update to an install with every scope, and a Member cannot reinstall', async () => {
+  rpc.get.mockResolvedValue(ok(installed));
+  await render();
+  expect(document.body.querySelector('[data-slack-update]')).toBeNull();
+  expect(document.body.textContent).toContain('Installed in Crumb & Co by Maya Chen');
+  expect(document.body.textContent).toContain('answers mentions and direct messages');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  rpc.get.mockResolvedValue(ok(outdated));
+  await render('Your account role (Member) can\'t manage team plugins and skills');
+  expect(button('Reinstall')?.closest('[data-refused]')).not.toBeNull();
 });

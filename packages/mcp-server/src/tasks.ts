@@ -3,7 +3,8 @@ import { CallToolResultV2Schema, CancelTaskRequestV2Schema, CancelTaskResultV2Sc
 import { z } from 'zod';
 import { decodeApiKey, deviceProtocolBase64 } from '@gitspace/protocol/device-grant';
 import { RuntimeRunSchema, type RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
-import { SECURE_INPUT_CHOICES, type RuntimeSecureInputKind } from '@gitspace/protocol-runtime/secure-input';
+import { SECURE_INPUT_CHOICES } from '@gitspace/protocol-runtime/secure-input';
+import { personDecides, SECURE_INPUT_KIND_NAMES } from '@gitspace/protocol-runtime/run-wait';
 import { MCP_ELICITATION_CHOICES, RuntimeMcpElicitationContentSchema, mcpElicitationIssues, type RuntimeMcpElicitationQuestion } from '@gitspace/protocol-runtime/mcp-elicitation';
 
 /** Where a task's result names the GitSpace run it reports. */
@@ -77,25 +78,6 @@ export function elicitationModes(ctx: ServerContext): { form: boolean; url: bool
   if (!modes.success) return { form: false, url: false };
   const url = modes.data.url !== undefined;
   return { form: modes.data.form !== undefined || !url, url };
-}
-/** What a secure-input request asks for, as its elicitation and status name it. */
-const SECURE_INPUT_KIND_NAMES: Record<RuntimeSecureInputKind, string> = { password: 'password', otp: 'one-time code', text: 'text' };
-/** The wait a question puts the run in when only a person decides it, on its card in the workspace, as one line: a plan
- * or tool approval (`approval`, with `tool` for a tool's), a lifecycle approval, a take-over request. Undefined for a
- * plain question, a secure-input request and an MCP server's request, which have their own ways. */
-function personDecides(question: NonNullable<RuntimeRun['question']>): string | undefined {
-  // A prompt's first line, without a Markdown heading's marks: a plan's title, a tool approval's request.
-  const line = question.prompt.split('\n').map(text => text.replace(/^#+\s*/u, '').trim()).find(Boolean) ?? question.id;
-  switch (question.kind) {
-    case 'approval': return question.tool ? `Approve or reject in GitSpace: ${line}` : `Approve the plan: ${line}`;
-    case 'lifecycle-approval': {
-      const card = question.lifecycle;
-      if (!card) return `Approve the environment's scripts in GitSpace: ${line}`;
-      return `Approve ${card.scripts.map(script => script.fileName ?? script.label).join(', ')} to run ${card.phase === 'checks' ? 'the environment checks' : card.phase}`;
-    }
-    case 'takeover': return `Take over the browser tab: ${line}`;
-    case 'ask': case 'secure-input': case 'mcp-elicitation': return undefined;
-  }
 }
 
 export function createGitSpaceTasks(options: { key: string; capabilities: readonly string[]; execute: Execute }): GitSpaceTasks {

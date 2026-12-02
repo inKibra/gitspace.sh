@@ -8,6 +8,7 @@ import { getWorkspaceEnvironmentContract, gitspaceContract, runtimeCancelContrac
 import { RuntimeSnapshotSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import type { RuntimeRun, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { createGitSpaceMcpHandler } from '../src/index.js';
+import { RUN_META_KEY } from '../src/tasks.js';
 
 const TASKS = 'io.modelcontextprotocol/tasks';
 const keyFor = (userId: string) => encodeApiKey({
@@ -309,6 +310,21 @@ describe('GitSpace MCP server on SDK v2', () => {
       for (const started of [first, second]) {
         expect(await getTask(client, z.string().parse(started.taskId))).toMatchObject({ status: 'working', statusMessage: 'Waiting in GitSpace for a person to answer "Which cache?" (question q-cache); this client did not declare form elicitation.' });
       }
+    } finally { await client.close(); }
+  });
+
+  test('a prompt with the request id `gitspace_assistant_ask` suggested is a task following that run (A9)', async () => {
+    const backend = workspace();
+    const handler = mcp(backend);
+    const requestId = 'assistant:thread-1:nonce-1';
+    const started = await startTask(handler, 'gitspace_runtime_session', { ...identity, command: { type: 'prompt', text: 'Fix the slot-hold test', requestId } });
+    expect([...backend.runs.keys()]).toEqual([requestId]);
+    backend.move(requestId, { state: 'finished', text: 'The test passes.' });
+    const client = await tasksClient(handler);
+    try {
+      const task = await client.request({ method: 'tasks/get', params: { taskId: z.string().parse(started.taskId) } }, z.looseObject({ status: z.string(), result: z.looseObject({ _meta: z.record(z.string(), z.unknown()) }) }));
+      expect(task.status).toBe('completed');
+      expect(task.result._meta[RUN_META_KEY]).toMatchObject({ requestId, state: 'finished' });
     } finally { await client.close(); }
   });
 

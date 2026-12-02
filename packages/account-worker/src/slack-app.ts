@@ -3,14 +3,17 @@
 // vault), and installs it through Slack's OAuth v2; the callback stores the bot token, also sealed. Channels the bot is a
 // member of are added with the projects and kinds of posts they receive. Each post is a sentence written here from
 // GitSpace's own records: a phase move, a merged pull request, a failed automation run. No text an agent wrote is posted.
-// Mentioned (`/slack/events`, signed with the signing secret and refused once older than five minutes), it answers the
-// asker alone (`slack-answers.ts`). A Slack user is a person of the team by a link that person confirmed in GitSpace,
-// else by the verified email Slack reports and the person's email; anyone else is sent a one-time link to confirm.
+// Mentioned or sent a direct message (`/slack/events`, signed with the signing secret and refused once older than five
+// minutes), it answers the asker (`slack-answers.ts`). A Slack user is a person of the team by a link that person
+// confirmed in GitSpace, else by the verified email Slack reports and the person's email; anyone else is sent a one-time
+// link to confirm. An install made from an older manifest lacks SLACK_ASSISTANT_SCOPES: it is answered as before, and the
+// Owners and Admins get a Needs-you row to update the app and reinstall it.
 import { waitUntil } from 'cloudflare:workers';
 import { z } from 'zod';
 import { PHASE_LABEL, type WorkspacePhase } from '@gitspace/protocol-workspace';
+import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
-  SLACK_LINK_PARAM, SLACK_LINK_TTL_MS, SLACK_POST_KINDS, SlackChannelSetSchema, SlackCredentialsSchema, SlackPostKindSchema,
+  SLACK_ASSISTANT_EVENTS, SLACK_ASSISTANT_SCOPES, SLACK_LINK_PARAM, SLACK_LINK_TTL_MS, SLACK_POST_KINDS, SlackChannelSetSchema, SlackCredentialsSchema, SlackPostKindSchema,
   type SlackChannelView, type SlackLinkOffer, type SlackLinks, type SlackState,
 } from '@gitspace/protocol/slack';
 import type { AuditChange } from '@gitspace/protocol/audit';
@@ -20,14 +23,29 @@ import { base64url } from './github-api.js';
 import { readWebhookBody } from './github-app.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
-import { answerSlackMention, type SlackMention } from './slack-answers.js';
+import { slackInteractivity } from './slack-actions.js';
+import { answerSlackMessage, type SlackMessage } from './slack-answers.js';
 
 const SLACK_API = 'https://slack.com/api';
 const CALLBACK_PATH = '/slack/oauth/callback';
 const EVENTS_PATH = '/slack/events';
+export const INTERACTIVITY_PATH = '/slack/interactivity';
+/** Slack's limit on a button's value. */
+const ACTION_VALUE_CHARACTERS = 2_000;
 /** What the bot may do: post, see public and private channels to find one by name and whether it is a member, hear
- * when it is mentioned, and read a mentioning person's name and email to know who is asking. */
-const BOT_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email'];
+ * when it is mentioned, read a mentioning person's name and email to know who is asking, and (the assistant's scopes)
+ * read the conversation it is asked in and see group DMs. */
+const BOT_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', ...SLACK_ASSISTANT_SCOPES];
+/** The events Slack sends `/slack/events`: mentions, direct messages to the bot and group DM messages. */
+const BOT_EVENTS = ['app_mention', ...SLACK_ASSISTANT_EVENTS];
+/** How long a delivery's event id and message are remembered, so a retry or the same message's second event is not
+ * answered again. Slack retries within minutes. */
+const SEEN_TTL_MS = 60 * 60_000;
+/** Messages of the conversation read for an answer: the thread's first ones, or the latest ones before the message. */
+const CONTEXT_THREAD_MESSAGES = 30;
+const CONTEXT_RECENT_MESSAGES = 15;
+/** Characters of one Slack message given to the agent. */
+const CONTEXT_MESSAGE_CHARACTERS = 1_000;
 const STATE_TTL_MS = 15 * 60_000;
 /** `conversations.list` pages read to find a channel by name. */
 const CHANNEL_PAGES = 20;
@@ -60,12 +78,54 @@ export const SLACK_TABLES = `
   );
   -- A link a reply offered a Slack user GitSpace did not know: one use, until expires_at.
   CREATE TABLE IF NOT EXISTS slack_link_offers (token TEXT PRIMARY KEY, team_id TEXT NOT NULL, slack_user_id TEXT NOT NULL, name TEXT NOT NULL, expires_at INTEGER NOT NULL);
+  -- A passkey confirmation a Do it click asked for (slack-actions.ts): the Slack thread its outcome is told in, to
+  -- whom, and whether as a message only they see. Deleted once told, or after expires_at.
+  CREATE TABLE IF NOT EXISTS slack_action_confirmations (
+    confirmation_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, thread_ts TEXT NOT NULL, slack_user_id TEXT NOT NULL,
+    ephemeral INTEGER NOT NULL CHECK (ephemeral IN (0, 1)), expires_at INTEGER NOT NULL
+  );
+  -- A delivery to /slack/events already taken: 'event:<event_id>' and 'message:<channel>:<ts>', so Slack's retry and a
+  -- message's second event (a group DM message that mentions the bot also arrives as app_mention) are answered once.
+  -- Kept SEEN_TTL_MS.
+  CREATE TABLE IF NOT EXISTS slack_seen (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 `;
 
-const SecretsSchema = z.object({ clientSecret: z.string(), signingSecret: z.string(), botToken: z.string().nullable() }).strict();
+/** Creates the Slack tables, and adds the columns an older vault's slack_app lacks: `scopes_json`, the scopes the
+ * install granted (null until read), and `bot_user_id`, the bot's own Slack user. */
+export function migrateSlackTables(sql: SqlStorage): void {
+  sql.exec(SLACK_TABLES);
+  const columns = sql.exec<{ name: string }>('PRAGMA table_info(slack_app)').toArray().map((column) => column.name);
+  if (!columns.includes('scopes_json')) sql.exec('ALTER TABLE slack_app ADD COLUMN scopes_json TEXT');
+  if (!columns.includes('bot_user_id')) sql.exec('ALTER TABLE slack_app ADD COLUMN bot_user_id TEXT');
+}
+
+/** `actionKey`: the key Do it buttons are signed with (`actionValue`), minted on first use; absent in older rows. */
+const SecretsSchema = z.object({ clientSecret: z.string(), signingSecret: z.string(), botToken: z.string().nullable(), actionKey: z.string().optional() }).strict();
 type SlackSecrets = z.infer<typeof SecretsSchema>;
+
+/** What a Do it button carries, signed with the app's action key: the Slack thread (team, channel, thread timestamp),
+ * the asker (their principal and Slack user), the suggestion's nonce in that thread, and when it expires (ms). */
+export const SlackActionSchema = z.strictObject({
+  v: z.literal(1), team: z.string().min(1), channel: z.string().min(1), threadTs: z.string().min(1), asker: z.string().min(1),
+  user: z.string().min(1), nonce: z.string().min(1), exp: z.number().int(),
+});
+export type SlackAction = z.infer<typeof SlackActionSchema>;
+/** The signed text of an action: its fields in a fixed order. */
+const actionText = (action: SlackAction) => JSON.stringify([action.v, action.team, action.channel, action.threadTs, action.asker, action.user, action.nonce, action.exp]);
+/** The bytes base64 `text` encodes; throws on text that is not base64. */
+const base64Bytes = (text: string) => new Uint8Array(credentialProtocolBase64.decode(text));
 const AnswerSchema = z.object({ ok: z.boolean(), error: z.string().optional() });
-const AccessSchema = z.object({ access_token: z.string().min(1), app_id: z.string().min(1), team: z.object({ id: z.string().min(1), name: z.string() }) });
+/** `oauth.v2.access`: the bot token, the app, the team, the scopes granted (comma-separated) and the bot's user. */
+const AccessSchema = z.object({
+  access_token: z.string().min(1), app_id: z.string().min(1), team: z.object({ id: z.string().min(1), name: z.string() }), scope: z.string(), bot_user_id: z.string().optional(),
+});
+const AuthTestSchema = z.object({ user_id: z.string().min(1) });
+/** A message as `conversations.history` and `conversations.replies` list it. */
+const MessagesSchema = z.object({ messages: z.array(z.object({
+  ts: z.string(), text: z.string().optional(), user: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
+})) });
+const ConversationSchema = z.object({ channel: z.object({ name: z.string().optional() }) });
+const PostedSchema = z.object({ ts: z.string().min(1) });
 const ChannelPageSchema = z.object({
   channels: z.array(z.object({ id: z.string(), name: z.string(), is_member: z.boolean().optional() })),
   response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
@@ -137,30 +197,54 @@ function postText(post: SlackPost, project: string): string {
   }
 }
 
-/** Slack's Create app page with GitSpace's manifest filled in: a bot named GitSpace with `BOT_SCOPES`, redirecting to
- * this account's OAuth callback, and sending its mentions to this account's `/slack/events`. */
-export function slackManifestUrl(accountUrl: string): string {
-  const manifest = {
-    display_information: { name: 'GitSpace', description: 'Posts GitSpace project updates to the channels it is added to, and answers people who mention it with what they can see in GitSpace.' },
-    features: { bot_user: { display_name: 'GitSpace', always_online: true } },
+/** GitSpace's manifest: a bot named GitSpace with `BOT_SCOPES` and a messages tab, redirecting to this account's OAuth
+ * callback, and sending `BOT_EVENTS` to this account's `/slack/events`. */
+export function slackManifest(accountUrl: string) {
+  return {
+    display_information: { name: 'GitSpace', description: 'Posts GitSpace project updates to the channels it is added to, and answers people who mention it or message it with what they can see in GitSpace.' },
+    features: {
+      bot_user: { display_name: 'GitSpace', always_online: true },
+      app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+    },
     oauth_config: { redirect_urls: [new URL(CALLBACK_PATH, accountUrl).href], scopes: { bot: BOT_SCOPES } },
     settings: {
-      event_subscriptions: { request_url: new URL(EVENTS_PATH, accountUrl).href, bot_events: ['app_mention'] },
+      event_subscriptions: { request_url: new URL(EVENTS_PATH, accountUrl).href, bot_events: BOT_EVENTS },
+      interactivity: { is_enabled: true, request_url: new URL(INTERACTIVITY_PATH, accountUrl).href },
       org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false,
     },
   };
-  return `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`;
 }
+
+/** Slack's Create app page with `slackManifest` filled in. */
+export function slackManifestUrl(accountUrl: string): string {
+  return `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(accountUrl)))}`;
+}
+
+/** The assistant's scopes `scopes` lacks. */
+export function missingSlackScopes(scopes: readonly string[]): string[] {
+  return SLACK_ASSISTANT_SCOPES.filter((scope) => !scopes.includes(scope));
+}
+
+/** The conversation a message was sent in, as read for its answer and never stored: the channel's name (null for a
+ * direct message or when Slack did not say), its messages oldest first (who wrote each, and the text cut at
+ * CONTEXT_MESSAGE_CHARACTERS), and Slack's error code when they could not be read. */
+export interface SlackConversation { channelName: string | null; thread: boolean; messages: Array<{ author: string; text: string }>; problem: string | null }
+/** What the event intake needs of the install: its team, the bot's own Slack user, and whether it holds every
+ * assistant scope (`ready`). */
+export interface SlackInstallFacts { teamId: string; botUserId: string | null; ready: boolean }
 
 interface AppRow extends Record<string, SqlStorageValue> {
   client_id: string; sealed_json: string; revision: number; credentials_by: string; credentials_at: number;
   app_id: string | null; team_id: string | null; team_name: string | null; installed_by: string | null; installed_at: number | null;
+  scopes_json: string | null; bot_user_id: string | null;
 }
 interface ChannelRow extends Record<string, SqlStorageValue> {
   channel_id: string; name: string; projects_json: string; kinds_json: string; added_by: string; added_at: number;
 }
 
-/** What the vault lends the Slack app: its storage, sealing under the vault key, people's names and its audit log. */
+/** What the vault lends the Slack app: its storage, sealing under the vault key, people's names, its audit log, and
+ * the Owners' and Admins' Needs-you row asking to update the app: open while `missing` names a scope, resolved as `by`
+ * (null: GitSpace) when it is empty. */
 export interface SlackVault {
   readonly sql: SqlStorage;
   readonly env: Env;
@@ -168,9 +252,11 @@ export interface SlackVault {
   open(sealed: string, context: string): Promise<string>;
   personName(principalId: string): string;
   audit(change: AuditChange): void;
+  updateNeeded(missing: readonly string[], by: string | null): void;
 }
 
 const sealContext = (revision: number) => `slack-app\n${revision}`;
+const ScopesSchema = z.array(z.string());
 const KindsSchema = z.array(SlackPostKindSchema);
 const ProjectsSchema = z.array(z.string());
 
@@ -181,15 +267,86 @@ export class SlackApp {
   state(): SlackState {
     const row = this.row();
     const at = (ms: number) => new Date(ms).toISOString();
+    const scopes = row?.scopes_json == null ? null : ScopesSchema.parse(JSON.parse(row.scopes_json));
+    const missing = scopes === null ? [] : missingSlackScopes(scopes);
     return {
       manifestUrl: slackManifestUrl(this.vault.env.ACCOUNT_URL),
+      manifest: JSON.stringify(slackManifest(this.vault.env.ACCOUNT_URL), null, 2),
       app: row === undefined ? null : {
         clientId: row.client_id, credentialsBy: this.vault.personName(row.credentials_by), credentialsAt: at(row.credentials_at),
-        installation: row.team_id === null || row.app_id === null || row.installed_by === null || row.installed_at === null ? null
-          : { teamName: row.team_name ?? row.team_id, appId: row.app_id, installedBy: this.vault.personName(row.installed_by), installedAt: at(row.installed_at) },
+        installation: row.team_id === null || row.app_id === null || row.installed_by === null || row.installed_at === null ? null : {
+          teamName: row.team_name ?? row.team_id, appId: row.app_id, installedBy: this.vault.personName(row.installed_by), installedAt: at(row.installed_at),
+          scopes, update: missing.length === 0 ? null : { scopes: missing, events: [...SLACK_ASSISTANT_EVENTS] },
+        },
       },
       channels: this.channels().map((channel): SlackChannelView => ({ ...channel, addedBy: this.vault.personName(channel.addedBy) })),
     };
+  }
+
+  /** What the event intake needs of the install (`SlackInstallFacts`); null when the app is not installed in `teamId`.
+   * An install made before GitSpace stored its scopes and bot user reads them once (`readInstall`). */
+  async install(teamId: string): Promise<SlackInstallFacts | null> {
+    const row = this.row();
+    if (!row?.team_id || row.team_id !== teamId) return null;
+    const read = row.scopes_json === null || row.bot_user_id === null ? await this.readInstall(row) : { scopes: ScopesSchema.parse(JSON.parse(row.scopes_json)), botUserId: row.bot_user_id };
+    return { teamId, botUserId: read.botUserId, ready: missingSlackScopes(read.scopes).length === 0 };
+  }
+
+  /** Reads, for an install made before GitSpace stored them, the bot's user and the scopes its token holds from
+   * `auth.test` (its `x-oauth-scopes` header; none when Slack sends no header), stores both, and opens or resolves the
+   * Needs-you row. Nothing when the app is not installed. */
+  async readInstall(row: AppRow | undefined = this.row()): Promise<{ scopes: string[]; botUserId: string | null }> {
+    const token = row?.team_id ? (await this.secrets(row)).botToken : null;
+    if (row === undefined || token === null) return { scopes: [], botUserId: null };
+    const response = await fetch(`${SLACK_API}/auth.test`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/x-www-form-urlencoded' } });
+    if (!response.ok) throw new Error(`Slack answered auth.test with HTTP ${response.status}`);
+    const body: unknown = await response.json();
+    const answer = AnswerSchema.parse(body);
+    if (!answer.ok) throw new SlackApiError('auth.test', answer.error ?? 'unknown_error');
+    const botUserId = AuthTestSchema.parse(body).user_id;
+    const scopes = row.scopes_json === null ? (response.headers.get('x-oauth-scopes') ?? '').split(',').map((scope) => scope.trim()).filter((scope) => scope !== '') : ScopesSchema.parse(JSON.parse(row.scopes_json));
+    this.vault.sql.exec('UPDATE slack_app SET scopes_json = ?, bot_user_id = ? WHERE id = 1', JSON.stringify(scopes), botUserId);
+    this.vault.updateNeeded(missingSlackScopes(scopes), null);
+    return { scopes, botUserId };
+  }
+
+  /** Takes the delivery `eventId` of the message `ts` in `channel`: false when either was taken within SEEN_TTL_MS. */
+  claim(eventId: string, channel: string, ts: string): boolean {
+    const now = Date.now();
+    const keys = [`event:${eventId}`, `message:${channel}:${ts}`];
+    this.vault.sql.exec('DELETE FROM slack_seen WHERE at <= ?', now - SEEN_TTL_MS);
+    if (this.vault.sql.exec('SELECT 1 FROM slack_seen WHERE key IN (?, ?)', ...keys).toArray().length > 0) return false;
+    for (const key of keys) this.vault.sql.exec('INSERT INTO slack_seen(key, at) VALUES (?, ?)', key, now);
+    return true;
+  }
+
+  /** Reads the conversation message `ts` was sent in, for its answer only: the thread `threadTs` from its start, or the
+   * latest messages before `ts`, without `ts` itself, and the channel's name (none for a direct message). Authors are
+   * named from the Slack users GitSpace already read, else by their Slack id. Best effort: Slack's refusal is returned
+   * as `problem`. Nothing read is stored. */
+  async conversation(input: { channel: string; threadTs: string | null; ts: string }): Promise<SlackConversation> {
+    const token = await this.botToken();
+    const thread = input.threadTs !== null;
+    if (token === null) return { channelName: null, thread, messages: [], problem: 'not_installed' };
+    const bearer = `Bearer ${token}`;
+    const direct = input.channel.startsWith('D');
+    const channelName = direct ? null : await slackCall('conversations.info', bearer, { channel: input.channel }, ConversationSchema)
+      .then((info) => info.channel.name ?? null, () => null);
+    let listed: z.infer<typeof MessagesSchema>['messages'];
+    try {
+      listed = input.threadTs === null
+        ? (await slackCall('conversations.history', bearer, { channel: input.channel, latest: input.ts, inclusive: 'false', limit: String(CONTEXT_RECENT_MESSAGES) }, MessagesSchema)).messages.toReversed()
+        : (await slackCall('conversations.replies', bearer, { channel: input.channel, ts: input.threadTs, limit: String(CONTEXT_THREAD_MESSAGES) }, MessagesSchema)).messages;
+    } catch (error) {
+      return { channelName, thread, messages: [], problem: error instanceof SlackApiError ? error.code : 'unreachable' };
+    }
+    const botUserId = this.row()?.bot_user_id ?? null;
+    const names = new Map(this.vault.sql.exec<{ slack_user_id: string; name: string }>('SELECT slack_user_id, name FROM slack_users').toArray().map((user) => [user.slack_user_id, user.name]));
+    const messages = listed.filter((message) => message.ts !== input.ts && (message.text ?? '') !== '').slice(0, CONTEXT_THREAD_MESSAGES).map((message) => ({
+      author: message.user !== undefined && message.user === botUserId ? 'GitSpace' : message.user !== undefined ? names.get(message.user) ?? message.user : 'a bot',
+      text: (message.text ?? '').slice(0, CONTEXT_MESSAGE_CHARACTERS),
+    }));
+    return { channelName, thread, messages, problem: null };
   }
 
   /** Seals the app's credentials. Refused while installed: the bot token belongs to the app they name. */
@@ -235,8 +392,10 @@ export class SlackApp {
       { code, redirect_uri: new URL(CALLBACK_PATH, this.vault.env.ACCOUNT_URL).href }, AccessSchema);
     const revision = row.revision + 1;
     const sealed = await this.vault.seal(JSON.stringify({ ...secrets, botToken: access.access_token } satisfies SlackSecrets), sealContext(revision));
-    this.vault.sql.exec('UPDATE slack_app SET sealed_json = ?, revision = ?, app_id = ?, team_id = ?, team_name = ?, installed_by = ?, installed_at = ? WHERE id = 1',
-      sealed, revision, access.app_id, access.team.id, access.team.name, started.principal_id, Date.now());
+    const scopes = access.scope.split(',').map((scope) => scope.trim()).filter((scope) => scope !== '');
+    this.vault.sql.exec('UPDATE slack_app SET sealed_json = ?, revision = ?, app_id = ?, team_id = ?, team_name = ?, installed_by = ?, installed_at = ?, scopes_json = ?, bot_user_id = ? WHERE id = 1',
+      sealed, revision, access.app_id, access.team.id, access.team.name, started.principal_id, Date.now(), JSON.stringify(scopes), access.bot_user_id ?? null);
+    this.vault.updateNeeded(missingSlackScopes(scopes), started.principal_id);
   }
 
   /** Revokes the bot token in Slack, then forgets the app, its credentials, its channels, the Slack users it read and
@@ -250,7 +409,8 @@ export class SlackApp {
         if (!(error instanceof SlackApiError && (error.code === 'invalid_auth' || error.code === 'token_revoked' || error.code === 'account_inactive'))) throw error;
       });
     }
-    for (const table of ['slack_app', 'slack_channels', 'slack_states', 'slack_users', 'slack_link_offers']) this.vault.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ['slack_app', 'slack_channels', 'slack_states', 'slack_users', 'slack_link_offers', 'slack_seen']) this.vault.sql.exec(`DELETE FROM ${table}`);
+    this.vault.updateNeeded([], null);
     return this.state();
   }
 
@@ -327,14 +487,26 @@ export class SlackApp {
     const user = await this.slackUser(row, slackUserId);
     const byEmail = user.email === null ? null : this.activePerson('lower(email) = ?', user.email);
     if (byEmail) return { status: 'mapped', viewer: byEmail, by: 'email' };
+    return { status: 'unmapped', email: user.email, linkUrl: this.offerLink(teamId, slackUserId, user.name) };
+  }
+
+  /** A new one-time link (SLACK_LINK_TTL_MS) that lets the person behind Slack user `slackUserId` link it to themselves:
+   * offered to an email-matched user whose click needs a link. Null for another team. */
+  async linkOfferUrl(teamId: string, slackUserId: string): Promise<string | null> {
+    const row = this.row();
+    if (!row?.team_id || row.team_id !== teamId) return null;
+    return this.offerLink(teamId, slackUserId, (await this.slackUser(row, slackUserId)).name);
+  }
+
+  private offerLink(teamId: string, slackUserId: string, name: string): string {
     const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
     const now = Date.now();
     this.vault.sql.exec('DELETE FROM slack_link_offers WHERE expires_at <= ?', now);
-    this.vault.sql.exec('INSERT INTO slack_link_offers(token, team_id, slack_user_id, name, expires_at) VALUES (?, ?, ?, ?, ?)', token, teamId, slackUserId, user.name, now + SLACK_LINK_TTL_MS);
+    this.vault.sql.exec('INSERT INTO slack_link_offers(token, team_id, slack_user_id, name, expires_at) VALUES (?, ?, ?, ?, ?)', token, teamId, slackUserId, name, now + SLACK_LINK_TTL_MS);
     const linkUrl = new URL('/settings', this.vault.env.ACCOUNT_URL);
     linkUrl.searchParams.set('page', 'profile');
     linkUrl.searchParams.set(SLACK_LINK_PARAM, token);
-    return { status: 'unmapped', email: user.email, linkUrl: linkUrl.href };
+    return linkUrl.href;
   }
 
   /** The active person who linked the Slack user `slackUserId` of the installed team `teamId` to themselves, by a link
@@ -352,12 +524,32 @@ export class SlackApp {
     await slackCall('chat.postMessage', `Bearer ${token}`, { channel: user, text }, AnswerSchema);
   }
 
-  /** Answers `user` in `channel`, under `threadTs` when given, with a message only they see. */
-  async reply(input: { channel: string; user: string; threadTs: string | null; text: string }): Promise<void> {
+  /** Answers `user` in `channel`, under `threadTs` when given, with a message only they see: `text`, shown as `blocks`
+   * (Block Kit) when given. */
+  async reply(input: { channel: string; user: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }): Promise<void> {
     const token = await this.botToken();
     if (token === null) throw new Error('Install the Slack app first');
-    await slackCall('chat.postEphemeral', `Bearer ${token}`,
-      { channel: input.channel, user: input.user, text: input.text, ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }) }, AnswerSchema);
+    await slackCall('chat.postEphemeral', `Bearer ${token}`, {
+      channel: input.channel, user: input.user, text: input.text, ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }), ...(input.blocks === null ? {} : { blocks: JSON.stringify(input.blocks) }),
+    }, AnswerSchema);
+  }
+
+  /** Posts `text` (shown as `blocks` when given) in `channel`, under `threadTs` when given, for everyone in it: a
+   * direct message's answer. Returns the message's timestamp. */
+  async say(input: { channel: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }): Promise<{ ts: string }> {
+    const token = await this.botToken();
+    if (token === null) throw new Error('Install the Slack app first');
+    const posted = await slackCall('chat.postMessage', `Bearer ${token}`, {
+      channel: input.channel, text: input.text, unfurl_links: 'false', ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }), ...(input.blocks === null ? {} : { blocks: JSON.stringify(input.blocks) }),
+    }, PostedSchema);
+    return { ts: posted.ts };
+  }
+
+  /** Replaces the text of the bot's own message `ts` in `channel` (`chat.update`). */
+  async update(input: { channel: string; ts: string; text: string }): Promise<void> {
+    const token = await this.botToken();
+    if (token === null) throw new Error('Install the Slack app first');
+    await slackCall('chat.update', `Bearer ${token}`, { channel: input.channel, ts: input.ts, text: input.text }, AnswerSchema);
   }
 
   /** The Slack user and workspace a link names, while it is unused and unexpired; reading it binds nothing. */
@@ -448,6 +640,79 @@ export class SlackApp {
     }));
   }
 
+  /** A Do it button's value for `action`: the action as base64 JSON, a dot, and its HMAC-SHA256 (base64) under the
+   * app's action key (minted and sealed on first use). Null when the app is not installed in `action.team` or the value would
+   * pass Slack's limit. */
+  async actionValue(action: SlackAction): Promise<string | null> {
+    const row = this.row();
+    if (!row?.team_id || row.team_id !== action.team) return null;
+    const key = await this.actionKey(row);
+    const body = credentialProtocolBase64.encode(new TextEncoder().encode(JSON.stringify(SlackActionSchema.parse(action))));
+    const mac = credentialProtocolBase64.encode(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(actionText(action)))));
+    const value = `${body}.${mac}`;
+    return value.length > ACTION_VALUE_CHARACTERS ? null : value;
+  }
+
+  /** The action a button's `value` carries when its MAC is the app's and it names the installed team; else null. Its
+   * expiry is the caller's to check. */
+  async verifyAction(value: string): Promise<SlackAction | null> {
+    const row = this.row();
+    const [body, mac, extra] = value.split('.');
+    if (!row?.team_id || body === undefined || mac === undefined || extra !== undefined) return null;
+    let action: SlackAction;
+    try {
+      const parsed = SlackActionSchema.safeParse(JSON.parse(new TextDecoder().decode(base64Bytes(body))));
+      if (!parsed.success) return null;
+      action = parsed.data;
+    } catch { return null; }
+    if (action.team !== row.team_id) return null;
+    let macBytes: Uint8Array<ArrayBuffer>;
+    try { macBytes = base64Bytes(mac); } catch { return null; }
+    const signed = await crypto.subtle.verify('HMAC', await this.actionKey(row), macBytes, new TextEncoder().encode(actionText(action)));
+    return signed ? action : null;
+  }
+
+  /** Posts `text` in `channel` under `threadTs` for everyone, as `slackUserId` shared it. */
+  async share(input: { channel: string; threadTs: string; slackUserId: string; text: string }): Promise<void> {
+    const token = await this.botToken();
+    if (token === null) throw new Error('Install the Slack app first');
+    await slackCall('chat.postMessage', `Bearer ${token}`,
+      { channel: input.channel, thread_ts: input.threadTs, text: `<@${input.slackUserId}> shared GitSpace's answer:\n${input.text}`, unfurl_links: 'false' }, AnswerSchema);
+  }
+
+  /** Keeps where a Do it click's confirmation `confirmationId` is told how it ended, until `expiresAt`. */
+  rememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }): void {
+    this.vault.sql.exec('DELETE FROM slack_action_confirmations WHERE expires_at <= ?', Date.now());
+    this.vault.sql.exec('INSERT OR REPLACE INTO slack_action_confirmations(confirmation_id, channel_id, thread_ts, slack_user_id, ephemeral, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+      input.confirmationId, input.channel, input.threadTs, input.slackUserId, input.ephemeral ? 1 : 0, input.expiresAt);
+  }
+
+  /** Tells `slackUserId` `text` about confirmation `confirmationId`: in the Slack thread its Do it click came from, else
+   * in their direct messages with the bot. */
+  async confirmationSettled(confirmationId: string, slackUserId: string, text: string): Promise<void> {
+    const place = this.vault.sql.exec<{ channel_id: string; thread_ts: string; slack_user_id: string; ephemeral: number }>(
+      'DELETE FROM slack_action_confirmations WHERE confirmation_id = ? AND slack_user_id = ? RETURNING channel_id, thread_ts, slack_user_id, ephemeral', confirmationId, slackUserId).toArray()[0];
+    if (place === undefined) return this.notify(slackUserId, text);
+    const token = await this.botToken();
+    if (token === null) throw new Error('Install the Slack app first');
+    const where = { channel: place.channel_id, thread_ts: place.thread_ts, text };
+    if (place.ephemeral === 1) await slackCall('chat.postEphemeral', `Bearer ${token}`, { ...where, user: slackUserId }, AnswerSchema);
+    else await slackCall('chat.postMessage', `Bearer ${token}`, where, AnswerSchema);
+  }
+
+  /** The HMAC key Do it buttons are signed with; minted and sealed with the other secrets on first use. */
+  private async actionKey(row: AppRow): Promise<CryptoKey> {
+    const secrets = await this.secrets(row);
+    let actionKey = secrets.actionKey;
+    if (actionKey === undefined) {
+      actionKey = credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32)));
+      const revision = row.revision + 1;
+      const sealed = await this.vault.seal(JSON.stringify({ ...secrets, actionKey } satisfies SlackSecrets), sealContext(revision));
+      this.vault.sql.exec('UPDATE slack_app SET sealed_json = ?, revision = ? WHERE id = 1 AND revision = ?', sealed, revision, row.revision);
+    }
+    return crypto.subtle.importKey('raw', base64Bytes(actionKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  }
+
   private row(): AppRow | undefined {
     return this.vault.sql.exec<AppRow>('SELECT * FROM slack_app WHERE id = 1').toArray()[0];
   }
@@ -472,12 +737,23 @@ export async function slackPostBestEffort(env: Env, post: SlackPost): Promise<vo
 /** What Slack sends `/slack/events`: its one-time check of the request URL, or an event of a workspace the app is in. */
 const DeliverySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('url_verification'), challenge: z.string().max(512) }),
-  z.object({ type: z.literal('event_callback'), team_id: z.string().min(1), event: z.unknown() }),
+  z.object({ type: z.literal('event_callback'), team_id: z.string().min(1), event_id: z.string().min(1), event: z.unknown() }),
 ]);
-const MentionSchema = z.object({ type: z.literal('app_mention'), user: z.string().min(1), channel: z.string().min(1), text: z.string(), ts: z.string().min(1), thread_ts: z.string().optional() });
+/** The events answered: a mention, and a message in a direct message with the bot or in a group DM. Any other event,
+ * and a message in a channel, is acknowledged and ignored. */
+const MessageEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('app_mention'), user: z.string().min(1), channel: z.string().min(1), text: z.string(), ts: z.string().min(1),
+    thread_ts: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('message'), channel_type: z.enum(['im', 'mpim']), user: z.string().optional(), channel: z.string().min(1), text: z.string().optional(),
+    ts: z.string().min(1), thread_ts: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
+  }),
+]);
 
-/** `POST /slack/events`: answers Slack's URL check, and acknowledges a mention at once, answering it after the response
- * (Slack retries an event not acknowledged within 3 seconds; a retry is acknowledged and not answered again). */
+/** `POST /slack/events`: answers Slack's URL check, and acknowledges a mention or message at once, answering it after
+ * the response (Slack retries an event not acknowledged within 3 seconds; `answerSlackMessage` answers each once). */
 async function slackEvents(request: Request, env: Env): Promise<Response> {
   const headers = { 'cache-control': 'no-store' };
   const body = await readWebhookBody(request);
@@ -489,11 +765,15 @@ async function slackEvents(request: Request, env: Env): Promise<Response> {
   const delivery = DeliverySchema.safeParse(JSON.parse(new TextDecoder().decode(body)));
   if (!delivery.success) return new Response(null, { status: 200, headers });
   if (delivery.data.type === 'url_verification') return Response.json({ challenge: delivery.data.challenge }, { headers });
-  const mention = MentionSchema.safeParse(delivery.data.event);
-  if (mention.success && request.headers.get('x-slack-retry-num') === null) {
-    const { user, channel, text, ts, thread_ts: threadTs } = mention.data;
-    const asked: SlackMention = { teamId: delivery.data.team_id, user, channel, text, ts, threadTs: threadTs ?? null };
-    waitUntil(answerSlackMention(env, asked).catch((error: unknown) => {
+  const event = MessageEventSchema.safeParse(delivery.data.event);
+  if (event.success) {
+    const { channel, ts } = event.data;
+    const message: SlackMessage = {
+      eventId: delivery.data.event_id, teamId: delivery.data.team_id, kind: event.data.type === 'app_mention' ? 'mention' : event.data.channel_type,
+      user: event.data.user ?? null, channel, text: event.data.text ?? '', ts, threadTs: event.data.thread_ts ?? null,
+      botId: event.data.bot_id ?? null, subtype: event.data.subtype ?? null,
+    };
+    waitUntil(answerSlackMessage(env, message).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'slack_answer_failed', channel, message: error instanceof Error ? error.message : String(error) }));
     }));
   }
@@ -501,8 +781,12 @@ async function slackEvents(request: Request, env: Env): Promise<Response> {
 }
 
 /** `GET /slack/oauth/callback`: Slack's redirect after the install, back to Settings › Plugins with the outcome.
- * `POST /slack/events`: Slack's events (`slackEvents`). */
+ * `POST /slack/events`: Slack's events (`slackEvents`). `POST /slack/interactivity`: button clicks (`slack-actions.ts`). */
 export async function slackRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (request.method === 'POST' && url.pathname === INTERACTIVITY_PATH) {
+    const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
+    return denied ?? slackInteractivity(request, env);
+  }
   if (request.method === 'POST' && url.pathname === EVENTS_PATH) {
     const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
     return denied ?? slackEvents(request, env);

@@ -138,7 +138,7 @@ describe('the assistant\'s agent (A4)', () => {
     const key: AssistantThreadKey = { surface: 'mcp', principalId: maya.principalId, client: crypto.randomUUID() };
     const thread = await assistantThread(env, key);
     await thread.open(key);
-    const request = { principalId: maya.principalId, actor: { surface: 'mcp' as const, deviceId: maya.deviceId }, surface: 'mcp' as const, question: 'how is it going?', brief: '' };
+    const request = { principalId: maya.principalId, actor: { surface: 'mcp' as const, deviceId: maya.deviceId }, surface: 'mcp' as const, question: 'how is it going?', brief: '', context: null };
     const answers = await Promise.all([thread.answer(request), thread.answer(request)]);
     expect(answers.map((answered) => answered.status)).toEqual(['answered', 'answered']);
     expect(most).toBe(1);

@@ -33,7 +33,8 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   keyByRepository(storage, 'workspace_source_checkpoint', "CREATE TABLE IF NOT EXISTS workspace_source_checkpoint(repo TEXT NOT NULL DEFAULT '' PRIMARY KEY, id INTEGER UNIQUE CHECK (id = 1), checkpoint TEXT NOT NULL)");
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_report(id INTEGER PRIMARY KEY CHECK (id = 1), report TEXT NOT NULL)');
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_project_watch(id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL)');
-  // Automation runs submitted here whose turn's end has not reached the project's automations (automation-turns.ts).
+  // Automation runs and assistant tasks submitted here whose turn's end has not reached the object they report to
+  // (automation-turns.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
   // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');

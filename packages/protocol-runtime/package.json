@@ -22,7 +22,8 @@
     "./chat-attachments": "./src/chat-attachments.ts",
     "./comments": "./src/comments.ts",
     "./secure-input": "./src/secure-input.ts",
-    "./mcp-elicitation": "./src/mcp-elicitation.ts"
+    "./mcp-elicitation": "./src/mcp-elicitation.ts",
+    "./run-wait": "./src/run-wait.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",

@@ -1,7 +1,8 @@
 // The team's Slack app on Settings › Plugins (TEAMS-DESIGN §7, step 13): an Owner or Admin opens Slack's Create app
 // page with GitSpace's manifest filled in, pastes back the client ID, client secret and signing secret, and installs it;
 // Slack's callback lands back here with `?slack=installed` (or `error` and a `message`). Once installed, channels the bot
-// is in are added with the projects and kinds of posts they receive.
+// is in are added with the projects and kinds of posts they receive. An app made from an older manifest is updated
+// here: what its install lacks, the new manifest to paste into the app's settings in Slack, and Reinstall.
 import { Button, InputField, InputGroup } from '@gitspace/ui';
 import { LinkExternal01, Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
@@ -37,6 +38,13 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
   const [setup, setSetup] = useState<'open' | 'done' | null>(returned?.installed ? 'done' : null);
   const [adding, setAdding] = useState<SlackChannelView | 'new' | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const reinstall = useConfirmedChange(null, async () => {
+    const result = await rpcClient.slack.install({});
+    if (result.status === 'error') return refusalOf(result.error, 'Reinstall the Slack app');
+    window.location.assign(result.value.url);
+    return null;
+  });
   const load = () => rpcClient.slack.get({}).then((result) => {
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Read the Slack app'));
     else { setProblem(null); setState(result.value); }
@@ -44,12 +52,13 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
   useEffect(() => { void load(); }, []);
   const installation = state?.app?.installation ?? null;
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? 'A project you cannot see';
+  const update = installation?.update ?? null;
   const status = state === null ? 'Loading…'
-    : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}`
+    : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}${update ? '' : ' · answers mentions and direct messages'}`
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
   return <Section title="Slack app" scope="Team" readOnly={refusal}
-    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned, it answers the person alone with what they can see in GitSpace, and changes nothing.">
+    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned in a channel or group DM, it answers the person alone; sent a direct message, it answers there. It answers with what that person can see in GitSpace and changes nothing itself.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
@@ -59,6 +68,24 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           : <Act reason={refusal} variant="primary" size="compact" disabled={state === null} onClick={() => setSetup('open')}>{state?.app ? 'Install' : 'Set up'}</Act>}
       </Row>
     </Rows>
+    {update && state ? <div className="flex flex-col gap-2 pt-2" data-slack-update="">
+      <Rows label="Slack app update">
+        <Row index={0} title={<span className="flex flex-wrap items-center gap-2">Update the app<Pill tone="amber">Needs reinstall</Pill></span>}
+          description={`This install lacks ${update.scopes.join(', ')}. Until it is updated, @GitSpace answers mentions only, in fixed sentences, without reading Slack messages, and does not answer direct messages.`}>
+          <Act reason={refusal} variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Act>
+          <Act reason={refusal} variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Act>
+        </Row>
+      </Rows>
+      <Facts title="What the new manifest changes" items={[
+        `Adds the scopes ${update.scopes.join(', ')}: reading the conversation @GitSpace is asked in, and seeing group DMs`,
+        `Subscribes to ${update.events.join(', ')}: direct messages to @GitSpace, and group DM messages that mention it`,
+        'Turns on the Messages tab in App Home, so people can message @GitSpace',
+        'Sends button clicks to this account (Interactivity)',
+      ]} />
+      <Hint>In Slack, open the app’s settings › App Manifest, replace it with the copied manifest and save. Then press Reinstall here and allow the new scopes; channels, links and people stay as they are.</Hint>
+      {reinstall.error ? <FlowError>{reinstall.error}</FlowError> : null}
+      <details><summary className="cursor-pointer text-caption text-muted-foreground">Show the manifest</summary><pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-muted p-2 text-[11px]" data-slack-manifest-json="">{state.manifest}</pre></details>
+    </div> : null}
     {installation ? <>
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
         <Note>Channels receive the kinds of posts picked for their projects. Run <code>/invite @GitSpace</code> in a channel before adding it.</Note>
@@ -111,7 +138,7 @@ function SlackSetupFlow({ state, done, onChanged, onClose }: { state: SlackState
     {done ? <FlowSuccess title={installation ? `GitSpace is in ${installation.teamName}` : 'GitSpace is installed'}>Run /invite @GitSpace in a channel, then add it under Slack app.</FlowSuccess>
       : step === 0 ? <>
         <Facts title="Slack creates the app from GitSpace’s manifest" items={[
-          'A bot named GitSpace that can post, see the channels it is in, hear when it is mentioned, and read the name and email of whoever mentions it',
+          'A bot named GitSpace that can post, see the channels it is in, hear when it is mentioned or sent a direct message, read the conversation it is asked in, and read the name and email of whoever asks it',
           'Its OAuth redirect comes back to this account',
           'It belongs to your Slack workspace; GitSpace keeps no shared Slack app',
         ]} />

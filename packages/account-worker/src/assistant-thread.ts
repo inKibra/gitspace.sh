@@ -3,13 +3,18 @@
 // asker in the same Slack thread. It keeps the thread's subject, a bounded ledger of the agent's tool calls (tool,
 // arguments, outcome and result size, never a result body), the last answers GitSpace wrote, and suggestions with their
 // expiry. The agent runs here (`answer`, `assistant-agent.ts`), one run at a time; the question it answers is never
-// stored. Every row is dropped ASSISTANT_THREAD_TTL_MS after the thread's last activity, by the one alarm set at that
-// deadline.
+// stored. A Slack thread also keeps the prompts its asker sent to workspaces from suggestions and posts their start and
+// end (`assistant_tasks`, `assistant-tasks.ts`). Every row is dropped ASSISTANT_THREAD_TTL_MS after the thread's last
+// activity, by the one alarm set at that deadline.
 import { z } from 'zod';
 import { accountObject } from './account-objects.js';
 import type { AssistantAgentRequest, AssistantAgentResult } from './assistant-agent.js';
+import type { AssistantTask } from './assistant-tasks.js';
+import { ASSISTANT_REQUEST_PREFIX } from './automation-turns.js';
 import { base64url } from './github-api.js';
+import type { AutomationTurnReport } from './project-automations.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import type { RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
 
 /** A thread is forgotten this long after its last activity. */
 export const ASSISTANT_THREAD_TTL_MS = 14 * 24 * 60 * 60_000;
@@ -43,7 +48,32 @@ export const ASSISTANT_THREAD_TABLES = `
     nonce TEXT PRIMARY KEY, at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tool TEXT NOT NULL, args_json TEXT NOT NULL, title TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('open','used','expired','failed')), used_at INTEGER, confirmation_id TEXT
   );
+  -- Prompts the asker sent to a workspace from a suggestion (assistant-tasks.ts), watched by that workspace: who sent
+  -- it (actor_json, set once the prompt is accepted), how its turn ended (outcome, from the workspace's report), and
+  -- what was posted to the Slack thread (posted, and slack_ts of a DM's message, which the end updates).
+  CREATE TABLE IF NOT EXISTS assistant_tasks (
+    request_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_json TEXT, at INTEGER NOT NULL,
+    outcome TEXT CHECK (outcome IN ('finished','failed','withdrawn','asked')), ended_at INTEGER,
+    posted TEXT NOT NULL DEFAULT 'none' CHECK (posted IN ('none','started','ended')), slack_ts TEXT
+  );
 `;
+
+/** Task rows a thread keeps; older ones are deleted as new ones arrive. */
+export const ASSISTANT_TASKS_KEPT = 20;
+/** Who sent a task's prompt: the Slack user, acting as the thread's asker. */
+export const AssistantTaskActorSchema = z.object({ surface: z.literal('slack'), teamId: z.string(), slackUserId: z.string() });
+export type AssistantTaskActor = z.infer<typeof AssistantTaskActorSchema>;
+const TaskOutcomeSchema = z.enum(['finished', 'failed', 'withdrawn', 'asked']);
+interface TaskRow extends Record<string, SqlStorageValue> {
+  request_id: string; project_id: string; workspace_id: string; actor_json: string | null; outcome: string | null; posted: string; slack_ts: string | null;
+}
+
+/** Delivers a workspace's report on an assistant task's turn to the thread its request id names
+ * (`assistant:<threadId>:<nonce>`). */
+export function assistantTurnChanged(env: Env, report: AutomationTurnReport): Promise<void> {
+  const threadId = report.requestId.slice(ASSISTANT_REQUEST_PREFIX.length).split(':')[0] ?? '';
+  return accountObject(env.ASSISTANT_THREADS, `${env.ACCOUNT_ID}:assistant:${threadId}`).runTurnChanged(report);
+}
 
 /** What a thread is about: one workspace or one project. */
 export const AssistantSubjectSchema = z.discriminatedUnion('kind', [
@@ -95,6 +125,11 @@ function argsJson(value: unknown): string {
 export class AssistantThreadDO extends BudgetedDurableObject {
   /** The run in progress, which the next one waits for: one run per thread at a time. */
   #running: Promise<unknown> = Promise.resolve();
+  /** The task post in progress, which the next one waits for, so a report and a start never post the same update twice. */
+  #posting: Promise<unknown> = Promise.resolve();
+  /** How a task's run is read when its turn ends; replaced only by tests, which have no workspace runtime. */
+  // Loaded on the first read, not at startup: the account worker's startup is near Cloudflare's limit (`GhostDO`).
+  readTaskRun: (actor: AssistantTaskActor, task: AssistantTask) => Promise<RuntimeRun | null> = async (actor, task) => (await import('./assistant-tasks.js')).readAssistantTaskRun(this.env, actor, task);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -187,6 +222,25 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     return { nonce, tool: used.tool, argsJson: used.args_json, title: used.title, expiresAt: used.expires_at };
   }
 
+  /** Records how a used suggestion went: refused or failed (`failed`), or waiting on the passkey confirmation
+   * `confirmationId`. */
+  async settleSuggestion(principalId: string, nonce: string, outcome: { failed: boolean; confirmationId: string | null }): Promise<void> {
+    this.owned(principalId);
+    this.ctx.storage.sql.exec("UPDATE assistant_suggestions SET state = ?, confirmation_id = ? WHERE nonce = ? AND state = 'used'",
+      outcome.failed ? 'failed' : 'used', outcome.confirmationId, nonce);
+    await this.touch(Date.now());
+  }
+
+  /** The text of answer `answerId` for its asker to share, once: it is marked shared, and a second share is refused. */
+  async shareAnswer(principalId: string, answerId: string): Promise<string> {
+    this.owned(principalId);
+    const now = Date.now();
+    const shared = this.ctx.storage.sql.exec<{ text: string }>('UPDATE assistant_answers SET shared_at = ? WHERE answer_id = ? AND shared_at IS NULL RETURNING text', now, answerId).toArray()[0];
+    if (shared === undefined) throw new Error('This answer was already shared or is no longer kept');
+    await this.touch(now);
+    return shared.text;
+  }
+
   /** Answers `request` with the assistant's agent, as the thread's asker, after any run already in progress. Its tool
    * calls and suggestions are kept here; the question is not. */
   async answer(request: AssistantAgentRequest): Promise<AssistantAgentResult> {
@@ -200,6 +254,59 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     return run;
   }
 
+  /** The asker's prompt `task.requestId` was accepted by its workspace: kept, and "started" is posted to the Slack
+   * thread, followed by its end if the workspace already reported it. */
+  async taskStarted(principalId: string, actor: AssistantTaskActor, task: AssistantTask): Promise<void> {
+    this.owned(principalId);
+    const now = Date.now();
+    const sql = this.ctx.storage.sql;
+    sql.exec('INSERT INTO assistant_tasks(request_id, project_id, workspace_id, actor_json, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(request_id) DO UPDATE SET actor_json = excluded.actor_json WHERE actor_json IS NULL',
+      task.requestId, task.projectId, task.workspaceId, JSON.stringify(AssistantTaskActorSchema.parse(actor)), now);
+    sql.exec('DELETE FROM assistant_tasks WHERE rowid NOT IN (SELECT rowid FROM assistant_tasks ORDER BY at DESC, rowid DESC LIMIT ?)', ASSISTANT_TASKS_KEPT);
+    await this.touch(now);
+    await this.post(task.requestId);
+  }
+
+  /** A watched turn's report from its workspace (`automation-turns.ts`). Its end is kept and posted once; a report
+   * for a thread that is not a Slack thread, or that arrives again, posts nothing. A report that arrives before the
+   * start is recorded waits for it. */
+  async runTurnChanged(report: AutomationTurnReport): Promise<void> {
+    if (this.row()?.surface !== 'slack') return;
+    const sql = this.ctx.storage.sql;
+    sql.exec('INSERT OR IGNORE INTO assistant_tasks(request_id, project_id, workspace_id, at) VALUES (?, ?, ?, ?)', report.requestId, report.projectId, report.workspaceId, Date.now());
+    if (report.state === 'ended') sql.exec('UPDATE assistant_tasks SET outcome = ?, ended_at = ? WHERE request_id = ? AND workspace_id = ? AND outcome IS NULL', report.outcome, Date.now(), report.requestId, report.workspaceId);
+    await this.post(report.requestId);
+  }
+
+  /** Posts what the Slack thread has not been told of task `requestId`: that it started, then how it ended. Each post
+   * is recorded once it is sent; a failed one throws and is posted by the next report or start. */
+  private post(requestId: string): Promise<void> {
+    const next = this.#posting.then(async () => {
+      const sql = this.ctx.storage.sql;
+      const row = sql.exec<TaskRow>('SELECT request_id, project_id, workspace_id, actor_json, outcome, posted, slack_ts FROM assistant_tasks WHERE request_id = ?', requestId).toArray()[0];
+      const thread = this.row();
+      if (row === undefined || row.actor_json === null || thread === undefined || thread.team_id === null || thread.channel_id === null || thread.thread_ts === null) return;
+      const actor = AssistantTaskActorSchema.parse(JSON.parse(row.actor_json));
+      const task: AssistantTask = { requestId, projectId: row.project_id, workspaceId: row.workspace_id };
+      const place = { teamId: thread.team_id, channelId: thread.channel_id, threadTs: thread.thread_ts, principalId: thread.principal_id, slackUserId: actor.slackUserId };
+      // Loaded on the first post, as the agent is (`answer`).
+      const { postAssistantTask } = await import('./assistant-tasks.js');
+      const answer = (text: string) => this.recordAnswer(thread.principal_id, text);
+      let slackTs = row.slack_ts;
+      if (row.posted === 'none') {
+        slackTs = await postAssistantTask(this.env, place, task, { stage: 'started' }, null, answer);
+        sql.exec("UPDATE assistant_tasks SET posted = 'started', slack_ts = ? WHERE request_id = ?", slackTs, requestId);
+      }
+      const outcome = row.outcome === null ? null : TaskOutcomeSchema.parse(row.outcome);
+      if (outcome === null || row.posted === 'ended') return;
+      const run = outcome === 'withdrawn' ? null : await this.readTaskRun(actor, task).catch(() => null);
+      await postAssistantTask(this.env, place, task, { stage: 'ended', outcome, run }, slackTs, answer);
+      sql.exec("UPDATE assistant_tasks SET posted = 'ended' WHERE request_id = ?", requestId);
+    });
+    this.#posting = next.catch(() => undefined);
+    return next;
+  }
+
   /** The thread's deadline: past it, every row is deleted; before it (activity moved it), the alarm is set again. */
   override async alarm(): Promise<void> {
     const row = this.row();
@@ -208,7 +315,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
       await this.ctx.storage.setAlarm(row.expires_at);
       return;
     }
-    for (const table of ['assistant_calls', 'assistant_answers', 'assistant_suggestions', 'assistant_thread']) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ['assistant_calls', 'assistant_answers', 'assistant_suggestions', 'assistant_tasks', 'assistant_thread']) this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
   }
 
   private row(): ThreadRow | undefined {

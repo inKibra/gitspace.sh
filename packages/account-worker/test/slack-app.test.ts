@@ -10,13 +10,15 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
 import { assistantThread } from '../src/assistant-thread.js';
-import { SLACK_TABLES } from '../src/slack-app.js';
+import { migrateSlackTables } from '../src/slack-app.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
 const CREDENTIALS = { clientId: '1234567890.9876543210', clientSecret: 'a1'.repeat(16), signingSecret: 'b2'.repeat(16) };
 const BOT_TOKEN = 'xoxb-crumb-bot-token';
 const CALLBACK = `${env.ACCOUNT_URL}/slack/oauth/callback`;
+/** Every scope the manifest asks for, as an install from it grants them. */
+const GRANTED = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
 
 const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 
@@ -39,7 +41,7 @@ function slackApi(postStatus = 200, people: Readonly<Record<string, SlackPerson>
       const form = await request.formData();
       expect(form.get('redirect_uri')).toBe(CALLBACK);
       seen.exchanges.push(String(form.get('code')));
-      return HttpResponse.json({ ok: true, access_token: BOT_TOKEN, token_type: 'bot', app_id: 'A0CRUMB', team: { id: 'T0CRUMB', name: 'Crumb & Co' } });
+      return HttpResponse.json({ ok: true, access_token: BOT_TOKEN, token_type: 'bot', app_id: 'A0CRUMB', team: { id: 'T0CRUMB', name: 'Crumb & Co' }, scope: GRANTED.join(','), bot_user_id: 'U0GITSPACE' });
     }),
     http.post(`${API}/conversations.list`, ({ request }) => {
       if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
@@ -68,6 +70,10 @@ function slackApi(postStatus = 200, people: Readonly<Record<string, SlackPerson>
       seen.replies.push({ channel: String(form.get('channel')), user: String(form.get('user')), text: String(form.get('text')) });
       return HttpResponse.json({ ok: true, message_ts: '1.2' });
     }),
+    // The conversation an answer reads: no earlier messages.
+    http.post(`${API}/conversations.info`, () => HttpResponse.json({ ok: true, channel: { id: 'C0KITCHEN', name: 'kitchen-dev' } })),
+    http.post(`${API}/conversations.history`, () => HttpResponse.json({ ok: true, messages: [] })),
+    http.post(`${API}/conversations.replies`, () => HttpResponse.json({ ok: true, messages: [] })),
     http.post(`${API}/users.info`, async ({ request }) => {
       if (request.headers.get('authorization') !== bearer) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
       const id = String((await request.formData()).get('user'));
@@ -116,19 +122,22 @@ const phaseMove = (uid: string, projectId: string) => auditEntry(uid, Date.now()
 });
 
 describe('the team Slack app (K0)', () => {
-  it('generates a manifest naming this account’s OAuth callback, its events URL and the bot’s scopes', async () => {
+  it('generates a manifest naming this account’s OAuth callback, its events URL, the bot’s scopes and events, and the messages tab', async () => {
     const link = new URL((await vault().slackState()).manifestUrl);
     expect(link.origin + link.pathname).toBe('https://api.slack.com/apps');
     expect(link.searchParams.get('new_app')).toBe('1');
     const manifest = z.object({
-      features: z.object({ bot_user: z.object({ display_name: z.string() }) }),
+      features: z.object({ bot_user: z.object({ display_name: z.string() }), app_home: z.object({ messages_tab_enabled: z.boolean(), home_tab_enabled: z.boolean() }) }),
       oauth_config: z.object({ redirect_urls: z.array(z.string()), scopes: z.object({ bot: z.array(z.string()) }) }),
       settings: z.object({ event_subscriptions: z.object({ request_url: z.string(), bot_events: z.array(z.string()) }) }),
     }).parse(JSON.parse(link.searchParams.get('manifest_json') ?? ''));
     expect(manifest.oauth_config.redirect_urls).toEqual([CALLBACK]);
-    expect(manifest.oauth_config.scopes.bot).toEqual(['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email']);
-    expect(manifest.settings.event_subscriptions).toEqual({ request_url: `${env.ACCOUNT_URL}/slack/events`, bot_events: ['app_mention'] });
+    expect(manifest.oauth_config.scopes.bot).toEqual(GRANTED);
+    expect(manifest.settings.event_subscriptions).toEqual({ request_url: `${env.ACCOUNT_URL}/slack/events`, bot_events: ['app_mention', 'message.im', 'message.mpim'] });
     expect(manifest.features.bot_user.display_name).toBe('GitSpace');
+    expect(manifest.features.app_home).toMatchObject({ messages_tab_enabled: true, home_tab_enabled: false });
+    // The manifest to paste into an existing app is the same one.
+    expect(JSON.parse((await vault().slackState()).manifest)).toEqual(JSON.parse(link.searchParams.get('manifest_json') ?? ''));
   });
 
   it('seals the credentials and the bot token, and never returns a secret', async () => {
@@ -250,11 +259,15 @@ async function deliver(payload: unknown, options: { at?: number; secret?: string
     'content-type': 'application/json', 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature, ...(options.retry ? { 'x-slack-retry-num': '1' } : {}),
   } });
 }
-/** `user` mentions @GitSpace in #kitchen-dev, in message `ts`, under `threadTs` when given. */
-const mention = (user: string, text: string, options: { at?: number; secret?: string; retry?: boolean; ts?: string; threadTs?: string } = {}) =>
-  deliver({ type: 'event_callback', team_id: 'T0CRUMB', event: {
-    type: 'app_mention', user, channel: 'C0KITCHEN', text: `<@U0GITSPACE> ${text}`, ts: options.ts ?? '1764590000.000100', ...(options.threadTs === undefined ? {} : { thread_ts: options.threadTs }),
+let delivered = 0;
+/** `user` mentions @GitSpace in #kitchen-dev, in message `ts` (a new one each time when not given), under `threadTs` when
+ * given; the event's id is `eventId`, else one for the message. */
+const mention = (user: string, text: string, options: { at?: number; secret?: string; retry?: boolean; ts?: string; threadTs?: string; eventId?: string } = {}) => {
+  const ts = options.ts ?? `1764590000.${String(++delivered).padStart(6, '0')}`;
+  return deliver({ type: 'event_callback', team_id: 'T0CRUMB', event_id: options.eventId ?? `Ev${ts}`, event: {
+    type: 'app_mention', user, channel: 'C0KITCHEN', text: `<@U0GITSPACE> ${text}`, ts, ...(options.threadTs === undefined ? {} : { thread_ts: options.threadTs }),
   } }, options);
+};
 
 const DecisionSchema = z.object({ questions: z.record(z.string(), z.object({ criteria: z.record(z.string(), z.unknown()) })) });
 /** The decision a model request carries, wherever its text sits in the request. */
@@ -369,7 +382,7 @@ describe('@GitSpace answers (K2)', () => {
   it('tells a Slack user it cannot match to link or use GitSpace, in a reply only they see', async () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
-    expect((await mention('U0SAM', 'what is waiting on me?')).status).toBe(200);
+    expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1' })).status).toBe(200);
     await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
     const [reply] = seen.replies;
     expect(reply).toMatchObject({ channel: 'C0KITCHEN', user: 'U0SAM' });
@@ -377,7 +390,7 @@ describe('@GitSpace answers (K2)', () => {
     expect(reply?.text).toContain(`or use GitSpace at <${env.ACCOUNT_URL}|`);
     expect(linkToken(reply?.text ?? '')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
     // Slack's retry of the same event is acknowledged and not answered again.
-    expect((await mention('U0SAM', 'what is waiting on me?', { retry: true })).status).toBe(200);
+    expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1', retry: true })).status).toBe(200);
     expect((await mention('U0SAM', 'still there?')).status).toBe(200);
     await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
   });
@@ -467,13 +480,20 @@ describe('@GitSpace answers (K2)', () => {
     expect(audit.map((row) => row.kind)).toEqual(['slack.link', 'slack.unlink']);
   });
 
-  it('adds its tables beside a vault that holds only the K0 Slack tables', async () => {
+  it('adds its tables and columns beside a vault that holds only the K0 Slack tables, keeping the app', async () => {
     await bootstrapVault();
     await runInDurableObject(vault(), (_instance, state) => {
-      for (const table of ['slack_users', 'slack_links', 'slack_link_offers']) state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
-      state.storage.sql.exec(SLACK_TABLES);
+      for (const table of ['slack_app', 'slack_users', 'slack_links', 'slack_link_offers', 'slack_seen', 'slack_action_confirmations']) state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+      state.storage.sql.exec(`CREATE TABLE slack_app (
+        id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL, sealed_json TEXT NOT NULL, revision INTEGER NOT NULL,
+        credentials_by TEXT NOT NULL, credentials_at INTEGER NOT NULL, app_id TEXT, team_id TEXT, team_name TEXT, installed_by TEXT, installed_at INTEGER
+      )`);
+      state.storage.sql.exec("INSERT INTO slack_app(id, client_id, sealed_json, revision, credentials_by, credentials_at, team_id) VALUES (1, 'client', 'sealed', 2, 'maya', 1, 'T0CRUMB')");
+      migrateSlackTables(state.storage.sql);
+      migrateSlackTables(state.storage.sql);
       const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'slack_%' ORDER BY name").toArray().map((row) => row.name);
-      expect(tables).toEqual(['slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_states', 'slack_users']);
+      expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_seen', 'slack_states', 'slack_users']);
+      expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null }]);
     });
   });
 });

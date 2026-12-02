@@ -44,7 +44,7 @@ import { SpaceEnvironmentStore, type LostLifecycleHolder } from './space-environ
 import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
-import { cancelAutomationTurn, submitAutomationTurn } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
 import { addNote, closeOpenNotes, deleteNote, dismissNote, editNote, listNotes, markNoteSent, notePrompt, readNote, unmarkNoteSent } from './workspace-notes.js';
 import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
@@ -1275,10 +1275,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const deviceId = by.deviceId ?? undefined;
     if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
     if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
-    // A prompt sent with no request id gets one here, which its records and the conversation share.
+    // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
+    // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread.
     const command = { ...input.command, requestId: input.command.requestId ?? crypto.randomUUID() };
+    const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId },
-      () => runtime.session(input.conversationId, command, actor.canApprove, deviceId));
+      command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
     this.auditPrompt(audit, input);
     return Response.json(result);
   }

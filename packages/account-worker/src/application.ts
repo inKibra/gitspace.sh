@@ -112,7 +112,7 @@ import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp
 import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
-import { SLACK_TABLES, SlackApp, escaped, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
+import { SlackApp, escaped, migrateSlackTables, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
   InspectorStateError,
@@ -417,13 +417,17 @@ export type BotAttention = z.infer<typeof botAttentionSchema>;
 const apiClientsAttentionSchema = z.object({ revokesAt: z.number() });
 /** The one legacy API clients' row. */
 const API_CLIENTS_ATTENTION = 'api-clients';
+/** The Slack app update's row: the assistant scopes its install lacks. One row, for the Owners and Admins. */
+const slackUpdateAttentionSchema = z.object({ scopes: z.array(z.string()) });
+const SLACK_UPDATE_ATTENTION = 'slack-update';
 /** A legacy API client (TEAMS-DESIGN §10): a client grant, not revoked, that no MCP connection or bot sign-in holds;
  * `principalId` is the person it acts as. */
 export interface LegacyApiClient { deviceId: string; label: string; principalId: string }
 /** One open Needs-you row as stored: `count` raises since it opened. */
 export type AttentionRecord = { id: string; subjectKey: string; since: string; updatedAt: string; count: number; audience: AttentionAudience }
   & ({ kind: 'automation'; projectId: string; automation: AutomationAttention } | { kind: 'bot'; bot: BotAttention }
-    | { kind: 'api-clients'; apiClients: { revokesAt: number; clients: LegacyApiClient[] } });
+    | { kind: 'api-clients'; apiClients: { revokesAt: number; clients: LegacyApiClient[] } }
+    | { kind: 'slack-update'; slackUpdate: z.infer<typeof slackUpdateAttentionSchema> });
 
 /** A project an invitation puts its person in, as `roleId`. */
 export interface InviteProject {
@@ -703,6 +707,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       open: (sealed, context) => openVaultText(sealed, vaultKey(), context),
       personName: (principalId) => ctx.storage.sql.exec<{ name: string }>('SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ?', principalId).toArray()[0]?.name ?? principalId,
       audit: (change) => this.audit(change),
+      updateNeeded: (missing, by) => {
+        if (missing.length > 0) this.upsertAttention({ kind: 'slack-update', projectId: null, subjectKey: SLACK_UPDATE_ATTENTION, detail: { scopes: [...missing] }, audience: { staff: true, leadsOf: null, principals: [] } });
+        else this.resolveAttention({ subjectKey: SLACK_UPDATE_ATTENTION, by: by ?? SYSTEM_ACTOR, resolution: 'updated' });
+      },
     });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -907,7 +915,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
-      this.ctx.storage.sql.exec(SLACK_TABLES);
+      migrateSlackTables(this.ctx.storage.sql);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO api_client_cutover(id, started_at) VALUES (1, ?)', Date.now());
       // Principals gained an account role, a status and an email; a null role reads as owner, a null status as active.
@@ -1938,7 +1946,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Opens the row of `subjectKey`, or updates an open one; true when it opened. */
-  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema>; audience: AttentionAudience }): boolean {
+  private upsertAttention(input: { kind: AttentionRecord['kind']; projectId: string | null; subjectKey: string; detail: AutomationAttention | BotAttention | z.infer<typeof apiClientsAttentionSchema> | z.infer<typeof slackUpdateAttentionSchema>; audience: AttentionAudience }): boolean {
     const now = Date.now();
     const opens = this.ctx.storage.sql.exec('SELECT 1 FROM attention WHERE subject_key = ? AND resolved_at IS NULL', input.subjectKey).toArray().length === 0;
     this.ctx.storage.sql.exec(`
@@ -1964,11 +1972,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * clients' row names the ones left now. */
   openAttention(): AttentionRecord[] {
     return this.ctx.storage.sql.exec<{ id: string; kind: string; project_id: string | null; subject_key: string; detail_json: string; audience_json: string; raised: number; created_at: number; updated_at: number }>(
-      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients') ORDER BY created_at, id",
+      "SELECT id, kind, project_id, subject_key, detail_json, audience_json, raised, created_at, updated_at FROM attention WHERE resolved_at IS NULL AND kind IN ('automation', 'bot', 'api-clients', 'slack-update') ORDER BY created_at, id",
     ).toArray().map((row): AttentionRecord => {
       const base = { id: row.id, subjectKey: row.subject_key, since: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), count: row.raised, audience: attentionAudienceSchema.parse(JSON.parse(row.audience_json)) };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'api-clients') return { ...base, kind: 'api-clients', apiClients: { ...apiClientsAttentionSchema.parse(detail), clients: this.legacyApiClients() } };
+      if (row.kind === 'slack-update') return { ...base, kind: 'slack-update', slackUpdate: slackUpdateAttentionSchema.parse(detail) };
       return row.kind === 'bot' ? { ...base, kind: 'bot', bot: botAttentionSchema.parse(detail) } : { ...base, kind: 'automation', projectId: row.project_id ?? '', automation: automationAttentionSchema.parse(detail) };
     });
   }
@@ -2364,15 +2373,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.confirmations.cancel(id, principalId, Date.now());
   }
 
-  /** Tells the Slack user a confirmation the assistant asked for them (`slackDeviceId`) how its confirmed run ended, in
-   * their direct messages with the bot; nothing for a confirmation another client asked for, or one still running. */
+  /** Tells the Slack user a confirmation the assistant asked for them (`slackDeviceId`) how its confirmed run ended: in
+   * the Slack thread its Do it click came from, else in their direct messages with the bot; nothing for a confirmation
+   * another client asked for, or one still running. */
   async slackConfirmationSettled(id: string): Promise<void> {
     const settled = this.confirmations.settled(id, Date.now());
     const user = settled === null ? null : slackDeviceUser(settled.viaDevice);
     if (settled === null || user === null) return;
     const { view } = settled;
     if (view.state !== 'done' && view.state !== 'failed') return;
-    await this.slack.notify(user.slackUserId, view.state === 'done' ? `Done: ${escaped(view.change)}.` : `${escaped(view.change)} failed: ${escaped(view.outcome ?? 'The change failed')}`);
+    await this.slack.confirmationSettled(id, user.slackUserId, view.state === 'done' ? `Done: ${escaped(view.change)}.` : `${escaped(view.change)} failed: ${escaped(view.outcome ?? 'The change failed')}`);
   }
 
   passkeySignInOptions(input: unknown) {
@@ -3268,7 +3278,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return row && row.expires_at > Date.now() ? row.connection_id : null;
   }
 
-  slackState() { return this.slack.state(); }
+  /** The Slack app's state; an install made before GitSpace stored its scopes reads them first (a Slack refusal is
+   * logged, and the state says the scopes are not read). */
+  async slackState() {
+    if (this.slack.state().app?.installation?.scopes === null) {
+      await this.slack.readInstall().catch((error: unknown) => console.error(JSON.stringify({ event: 'slack_scopes_unread', message: error instanceof Error ? error.message : String(error) })));
+    }
+    return this.slack.state();
+  }
   setSlackCredentials(principalId: string, input: unknown) { return this.slack.setCredentials(principalId, input); }
   startSlackInstall(principalId: string) { return this.slack.startInstall(principalId); }
   completeSlackInstall(code: string, state: string) { return this.slack.completeInstall(code, state); }
@@ -3283,7 +3300,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackAsker(teamId: string, slackUserId: string) { return this.slack.asker(teamId, slackUserId); }
   /** The active person who linked Slack user `slackUserId` to themselves, with their account role; null for an email match. */
   slackLinkedPerson(teamId: string, slackUserId: string) { return this.slack.linkedPerson(teamId, slackUserId); }
-  slackReply(input: { channel: string; user: string; threadTs: string | null; text: string }) { return this.slack.reply(input); }
+  slackReply(input: { channel: string; user: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }) { return this.slack.reply(input); }
+  /** Posts a message everyone in the conversation sees (a direct message's answer); its timestamp. */
+  slackSay(input: { channel: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }) { return this.slack.say(input); }
+  /** The install's team, bot user and whether it holds the assistant's scopes; null for another team. */
+  slackInstall(teamId: string) { return this.slack.install(teamId); }
+  /** Takes a delivery: false when its event or its message was already taken. */
+  slackClaim(eventId: string, channel: string, ts: string) { return this.slack.claim(eventId, channel, ts); }
+  /** The conversation a message was sent in, read from Slack for its answer and not stored. */
+  slackConversation(input: { channel: string; threadTs: string | null; ts: string }) { return this.slack.conversation(input); }
+  /** A Do it button's signed value for suggestion `nonce` in the asker's thread, until `expiresAt`; null when it cannot
+   * be signed or is past Slack's limit (the suggestion is then shown without a button). */
+  slackActionValue(input: { teamId: string; channelId: string; threadTs: string; principalId: string; slackUserId: string; nonce: string; tool: string; argumentsJson: string; expiresAt: number }) {
+    return this.slack.actionValue({ v: 1, team: input.teamId, channel: input.channelId, threadTs: input.threadTs, asker: input.principalId, user: input.slackUserId, nonce: input.nonce, exp: input.expiresAt });
+  }
+  slackVerifyAction(value: string) { return this.slack.verifyAction(value); }
+  slackLinkOfferUrl(teamId: string, slackUserId: string) { return this.slack.linkOfferUrl(teamId, slackUserId); }
+  slackShare(input: { channel: string; threadTs: string; slackUserId: string; text: string }) { return this.slack.share(input); }
+  slackRememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }) { this.slack.rememberConfirmation(input); }
+  /** Replaces the text of a message the bot posted. */
+  slackUpdate(input: { channel: string; ts: string; text: string }) { return this.slack.update(input); }
   /** The projects whose updates a Slack channel receives (the assistant's channel default). */
   slackChannelProjects(channelId: string) { return this.slack.channelProjects(channelId); }
   slackLinkOffer(token: string) { return this.slack.linkOffer(token); }

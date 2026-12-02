@@ -302,6 +302,18 @@ it('shows the legacy API clients revoked soon in every project’s scope, each w
   expect(new URLSearchParams(window.location.search).get('page')).toBe('passkeys');
 });
 
+it('shows the Slack app update an Owner or Admin is sent in every project’s scope, and opens Slack settings', () => {
+  const row = { id: 'row-6', kind: 'slack-update' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, slackUpdate: { scopes: ['channels:history', 'im:history'] } };
+  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], notices: [] } });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const card = container.querySelector('[data-needs-you="row-6"]')?.textContent;
+  expect(card).toContain('Update GitSpace’s Slack app');
+  expect(card).toContain('Account · Slack · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks channels:history, im:history');
+  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
+  act(() => button('Open Slack settings').click());
+  expect(new URLSearchParams(window.location.search).get('page')).toBe('plugins');
+});
+
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
   const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
   const value = sources([], { needsYou: { items: [], notices: [notice] } });

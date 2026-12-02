@@ -265,6 +265,21 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
+  if (item.kind === 'slack-update') {
+    const { slackUpdate, since } = item.item;
+    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+        <KindMark icon={AlertCircle} tone={badgeColors.amber} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Update GitSpace’s Slack app</span><Waited since={since} now={now} agent={false} /></span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · Slack</span> · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks {slackUpdate.scopes.join(', ')}</span>
+        </div>
+      </div>
+      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('plugins'))}>Open Slack settings</Button>
+      </div>
+    </Held></ColumnCard>;
+  }
   if (item.kind === 'machine') {
     const first = item.workspaces[0];
     const waiting = item.workspaces.map(workspace => name.workspace(workspace.workspaceId));

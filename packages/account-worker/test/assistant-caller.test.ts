@@ -28,7 +28,7 @@ async function installSlack(): Promise<{ teamId: string; notices: Array<{ channe
   const botToken = ['xoxb', crypto.randomUUID()].join('-');
   const notices: Array<{ channel: string; text: string }> = [];
   network.use(
-    http.post('https://slack.com/api/oauth.v2.access', () => HttpResponse.json({ ok: true, access_token: botToken, app_id: 'A0ASSIST', team: { id: teamId, name: 'Crumb & Co' } })),
+    http.post('https://slack.com/api/oauth.v2.access', () => HttpResponse.json({ ok: true, access_token: botToken, scope: 'chat:write,users:read', bot_user_id: 'U0GITSPACE', app_id: 'A0ASSIST', team: { id: teamId, name: 'Crumb & Co' } })),
     http.post('https://slack.com/api/chat.postMessage', async ({ request }) => {
       if (request.headers.get('authorization') !== `Bearer ${botToken}`) return HttpResponse.json({ ok: false, error: 'invalid_auth' });
       const form = await request.formData();

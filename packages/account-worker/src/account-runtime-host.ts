@@ -23,7 +23,8 @@ import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { importedProjectRepository, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { readSourceCheckpoint, readWorkspaceMetadata, readWorkspaceReport, storeWorkspaceReport, storeWorkspaceStatus } from './workspace-metadata.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
-import { automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { ASSISTANT_REQUEST_PREFIX, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
+import { assistantTurnChanged } from './assistant-thread.js';
 import { notifyMachines } from './machine-notices.js';
 import { notifyBrowsers } from './live-notices.js';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
@@ -173,7 +174,9 @@ export async function createAccountWorkspaceRuntime(
   // A watched turn reports to the workspace that started it, the project's base or a stack's head; the report wakes that
   // workspace through its own alarm, never inline (`WorkspaceRuntime.workspaceReport`).
   const watch = projectWatchHooks(ctx.storage, identity, (report, onDone, to) => waitUntil('project report', accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${to}`).runtimeWorkspaceReport({ projectId: identity.projectId, workspaceId: to }, report, onDone).catch((error: unknown) => console.error('Workspace report was not sent', { workspaceId: identity.workspaceId, to, error }))));
-  const automationTurns = automationTurnHooks(ctx.storage, identity, report => accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).runTurnChanged(report), waitUntil);
+  const automationTurns = automationTurnHooks(ctx.storage, identity, report => report.requestId.startsWith(ASSISTANT_REQUEST_PREFIX)
+    ? assistantTurnChanged(env, report)
+    : accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).runTurnChanged(report), waitUntil);
   // The account's copy of this workspace's status: the sidebar's and the project agent's board. A send that fails stays
   // owed (retried, and sent again by every publication until one arrives); before, a failed send left the account on the
   // previous state, since this object's own copy already held the new one. The first publication of an instance is sent

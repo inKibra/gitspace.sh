@@ -51,7 +51,9 @@ export class FixedAnswer {
         ? `• ${bold(this.projectNames.get(need.projectId) ?? 'A project')} · automation “${text(need.automation.name)}” failed`
         : need.kind === 'bot'
           ? `• ${text(need.bot.name)} is blocked: its sponsor ${text(need.bot.formerSponsor.name)} ${need.bot.reason === 'left' ? 'left the team' : 'lost Admin'}`
-          : `• API clients ${text(need.apiClients.clients.map((client) => client.label).join(', '))} are revoked ${need.apiClients.revokesAt.slice(0, 10)}: make a bot for each`),
+          : need.kind === 'api-clients'
+            ? `• API clients ${text(need.apiClients.clients.map((client) => client.label).join(', '))} are revoked ${need.apiClients.revokesAt.slice(0, 10)}: make a bot for each`
+            : '• Update GitSpace’s Slack app: paste the new manifest into its settings, then reinstall it from Settings › Plugins'),
     ];
     return lines.length === 0 ? 'Nothing is waiting on you in GitSpace.' : `Waiting on you:\n${capped(lines)}`;
   }
