@@ -306,6 +306,14 @@ it('edits project roles: Lead is fixed, a default toggles, a new role starts fro
 async function settle() {
   for (let round = 0; round < 4; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
 }
+/** Settles until the link-signing button `label` is enabled. Signing runs `crypto.subtle.sign`, which Node finishes on
+ * its thread pool rather than in a fixed number of timer ticks, so a loaded machine can take longer than one `settle`. */
+async function settleUntilSigned(label: string) {
+  await vi.waitFor(async () => {
+    await settle();
+    expect(button(label)?.disabled).toBe(false);
+  });
+}
 const viewerOf = (principalId: string, accountRole: AccountRole): Viewer => ({ principalId, accountRole, owner: { principalId: 'ada', name: 'Ada Vance' } });
 const invitation = (inviteId: string, email: string, accountRole: AccountRole, extra: Partial<TeamInvite> = {}): TeamInvite => ({
   inviteId, principalId: `p-${inviteId}`, email, accountRole, projects: [], status: 'pending', createdBy: 'ada', createdAt: stamp, expiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...extra,
@@ -346,7 +354,7 @@ it('invites someone: refuses a public provider, signs a 7-day delegating link, s
   await click(byLabel('Project role in Crumb'));
   await click(option('Engineer'));
   await click(button('Next'));
-  await settle();
+  await settleUntilSigned('Create invite link with passkey');
   expect(rpc.requestStepUp).toHaveBeenCalledWith({ purpose: 'team.invite.create', targets: [expect.any(String)] });
   await click(button('Create invite link with passkey'));
   await settle();
@@ -394,7 +402,7 @@ it('lists open invitations: resend signs a new 7-day link with a step-up and sho
   const fresh = 'https://example.gitspace.sh/#join=fresh-link';
   rpc.steppedResendInvite.mockResolvedValue(ok({ invite: invitation('inv-kim', 'kim@studio.example.com', 'member'), link: fresh }));
   await click(rowButton('inv-kim', 'Resend'));
-  await settle();
+  await settleUntilSigned('Create new link with passkey');
   await click(button('Create new link with passkey'));
   await settle();
   const resent = rpc.steppedResendInvite.mock.calls[0]?.[0];
