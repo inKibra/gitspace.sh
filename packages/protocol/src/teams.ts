@@ -745,6 +745,9 @@ export const PROCEDURE_POLICY = {
   'workspace.restore': { project: 'workspace.archive' },
   'workspace.delete': { project: 'workspace.delete' },
   'workspace.setRelations': workspaceWrite,
+  'workspace.leaveStack': workspaceWrite,
+  'workspace.disbandStack': workspaceWrite,
+  'workspace.undoStackChange': workspaceWrite,
   'workspace.rename': workspaceWrite,
   'workspace.stackStatus': visible,
   // The handle: reading needs membership; claiming a free workspace needs `workspace.claim`. Anyone lets go of their

@@ -18,7 +18,7 @@ import {
   listProjectsContract, listDevicesContract, revokeDeviceContract,
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
-  spaceViewContract, setWorkspaceRelationsContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentCheckCanonicalContract,
+  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentCheckCanonicalContract,
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
@@ -405,6 +405,30 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return workspace ? ok(workspace) : err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'set workspace relations', message: message(error) })); }
   });
+  // A head's stack handed on, disbanded, or put back (STACKS-DESIGN §9): one relation write in the project's authority.
+  const leaveStack = server.implement(leaveStackContract).handler(async ({ input, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
+      if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      const changed = await (await authorityFor(projectId)).changeStack(input.workspaceId, input.newHeadId, input.expected);
+      return changed.status === 'error' ? err(errors.WorkspaceFailure(changed.failure)) : ok(changed.value);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'leave the stack', message: message(error) })); }
+  });
+  const disbandStack = server.implement(disbandStackContract).handler(async ({ input, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
+      if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      const changed = await (await authorityFor(projectId)).changeStack(input.workspaceId, null, input.expected);
+      return changed.status === 'error' ? err(errors.WorkspaceFailure(changed.failure)) : ok(changed.value);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'disband the stack', message: message(error) })); }
+  });
+  const undoStackChange = server.implement(undoStackChangeContract).handler(async ({ input, errors }) => {
+    try {
+      const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
+      if (!projectId) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
+      return ok(await (await authorityFor(projectId)).undoStackChange(input.workspaceId, input.moved));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'put the stack back', message: message(error) })); }
+  });
   const rename = server.implement(renameWorkspaceContract).handler(async ({ input, errors }) => {
     try {
       const projectId = await projectIndex.locateWorkspace(input.workspaceId, viewer);
@@ -536,7 +560,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval }, ...lifecycle.project },
-    space: { view: spaceView }, workspace: { setRelations, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
+    space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation),

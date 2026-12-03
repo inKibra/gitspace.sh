@@ -518,6 +518,22 @@ function AccountFrame({ children }: { children: ReactNode }) {
       if (result.status === 'error') throw result.error;
     } finally { refreshInspection(); }
   };
+  // A head's stack handed on or disbanded, and its Undo; the project's relations are read again before the pill says
+  // what moved.
+  const changeStack: NonNullable<AppSidebarProps['onChangeStack']> = async (stackProjectId, headId, newHeadId, expected) => {
+    try {
+      const result = newHeadId === null ? await rpcClient.workspace.disbandStack({ workspaceId: headId, expected: [...expected] }) : await rpcClient.workspace.leaveStack({ workspaceId: headId, newHeadId, expected: [...expected] });
+      if (result.status === 'error') throw result.error;
+      return result.value;
+    } finally { refreshInspection(); await refreshGraph(stackProjectId); }
+  };
+  const undoStackChange: NonNullable<AppSidebarProps['onUndoStackChange']> = async (stackProjectId, headId, moved) => {
+    try {
+      const result = await rpcClient.workspace.undoStackChange({ workspaceId: headId, moved: [...moved] });
+      if (result.status === 'error') throw result.error;
+      return result.value;
+    } finally { refreshInspection(); await refreshGraph(stackProjectId); }
+  };
   const frameView = route === 'agent' && !projectId ? 'projects' : route;
   const globalSidebar = frameView !== 'agent' && runtimeSidebar?.view === frameView && runtimeSidebar.selected === null ? runtimeSidebar : null;
   const accountDirectory = useMemo(() => ({
@@ -570,6 +586,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
         proposedAutomations={Object.fromEntries(automationSummaries.map((summary) => [summary.projectId, summary.proposed]))}
         onSetRelations={setRelations}
         onSetPhase={setPhase}
+        onChangeStack={changeStack}
+        onUndoStackChange={undoStackChange}
         onAskGhost={(workspace) => summonGhost({ projectId: workspace.projectId, workspaceId: workspace.id, workspaceName: workspace.name, archived: workspace.closedAt !== null, conversationId: null, title: null, until: null })}
       />
       </ChatterVolumesProvider>

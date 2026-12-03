@@ -1,4 +1,4 @@
-import { PHASE_LABEL, PHASE_ORDER, stackBelow, transitiveDependents, type WorkspacePhase } from '@gitspace/protocol-workspace';
+import { leaveStackRefusal, openStackMembers, PHASE_LABEL, PHASE_ORDER, stackBelow, transitiveDependents, type RestackItem, type WorkspacePhase } from '@gitspace/protocol-workspace';
 
 /** An open workspace as the phase rule and the list's picker read it. An unknown phase reads as Plan, as the server
  * reads it. */
@@ -36,4 +36,12 @@ export function pickRefusal(items: readonly RuleWorkspace[], kind: PickKind, sou
   if (row.id === source.stackedOn) return `${source.name} is stacked on it`;
   if (kind === 'waits') return transitiveDependents(source.id, new Map(items.map(item => [item.id, item.dependsOn]))).has(row.id) ? `waits on ${source.name}` : null;
   return source.dependsOn.includes(row.id) ? `${source.name} waits on it` : null;
+}
+
+/** Why `row` can't head `head`'s stack next, when the head leaves it: it is not an open member of it, or a member that
+ * would move onto it is further along (the phase rule, as `leaveStackRefusal` says it). Null when it can. `stack` is
+ * every workspace of the project, archived ones included (`restackItems`). */
+export function headRefusal(stack: readonly RestackItem[], head: { id: string; name: string }, row: string): string | null {
+  if (!openStackMembers(stack, head.id).some((member) => member.id === row)) return `not in ${head.name}'s stack`;
+  return leaveStackRefusal(stack, head.id, row);
 }

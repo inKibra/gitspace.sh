@@ -2383,6 +2383,12 @@ describe('project actions by project role', () => {
     expect(parse((await call(viewer, 'space.view', { projectId, workspaceId: null })).text)).toMatchObject({ status: 'ok' });
     expect(await call(viewer, 'runtime.submit', submit)).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
     expect(await call(viewer, 'workspace.rename', { workspaceId: spaceId, name: 'Renamed' })).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
+    // A head's stack changes need what relation writes need.
+    for (const path of ['workspace.leaveStack', 'workspace.disbandStack', 'workspace.undoStackChange']) {
+      const input = { workspaceId: spaceId, newHeadId: spaceId, moved: [] };
+      expect(await call(viewer, path, input), path).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
+      expect((await call(engineer, path, input)).text, path).not.toContain('PROJECT_ROLE_FORBIDDEN');
+    }
     expect(await call(designer, 'workspace.create', intoCode)).toEqual(refusal(`Your project role in ${name(projectId)} (Designer) can't move into Code`));
     expect((await call(engineer, 'workspace.create', intoCode)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
     expect(await call(engineer, 'project.remote.setCheckInterval', settings)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`));

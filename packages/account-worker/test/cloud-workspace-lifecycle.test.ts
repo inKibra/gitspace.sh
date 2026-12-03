@@ -716,6 +716,48 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await parents()).toEqual(before);
   }, 60_000);
 
+  it('a head hands its stack to a member or disbands it in one write, a phase refusal names the members in the way, and the Undo puts back only what nobody moved since', async () => {
+    const { client, id, parents, named } = await stacks('Leave stack', [
+      { name: 'Billing export', phase: 'ship' }, { name: 'Invoices', phase: 'code', on: 'Billing export' },
+      { name: 'Ledger', phase: 'code', on: 'Billing export' }, { name: 'Refunds', phase: 'plan', on: 'Invoices' }, { name: 'Search index', phase: 'code' },
+    ]);
+    const head = id('Billing export');
+    const start = await parents();
+    // Refunds is behind the members that would move onto it: refused naming them, and nothing moves.
+    expect(await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Refunds') })).toMatchObject({ status: 'error', error: { data: {
+      code: 'WORKSPACE_PHASE_RULE', message: "Refunds can't head Billing export's stack: Refunds is in Plan; Invoices and Ledger are in Code. Move Refunds forward first, or pick another member.",
+    } } });
+    // Moves computed from a stack read before it changed are refused.
+    expect(await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Invoices'), expected: [{ workspaceId: id('Invoices'), from: head, to: null }] })).toMatchObject({ status: 'error', error: { data: { code: 'WORKSPACE_REVISION_INVALID', message: "Billing export's stack changed since; nothing was changed" } } });
+    expect(await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Search index') })).toMatchObject({ status: 'error', error: { data: { code: 'WORKSPACE_RELATIONS_INVALID', message: "Search index isn't in Billing export's stack" } } });
+    expect(await parents()).toEqual(start);
+
+    const expected = [{ workspaceId: id('Invoices'), from: head, to: null }, { workspaceId: id('Ledger'), from: head, to: id('Invoices') }];
+    const left = await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Invoices'), expected });
+    if (left.status === 'error') throw left.error;
+    expect(named(left.value.moved)).toEqual([{ workspace: 'Invoices', from: 'Billing export', to: null }, { workspace: 'Ledger', from: 'Billing export', to: 'Invoices' }]);
+    expect(left.value.kept).toEqual([]);
+    // The old head stays open at the top level; Refunds stays on Invoices.
+    expect(await parents()).toMatchObject({ Invoices: null, Ledger: 'Invoices', Refunds: 'Invoices' });
+    expect(await client.workspace.disbandStack({ workspaceId: head })).toMatchObject({ status: 'error', error: { data: { code: 'WORKSPACE_RELATIONS_INVALID', message: 'Billing export heads no stack' } } });
+
+    // Someone unstacks Ledger; the Undo puts Invoices back and leaves Ledger, saying why.
+    expect(await client.workspace.setRelations({ workspaceId: id('Ledger'), dependsOn: [], relatedTo: [], stackedOn: null })).toMatchObject({ status: 'ok' });
+    const undone = await client.workspace.undoStackChange({ workspaceId: head, moved: left.value.moved });
+    if (undone.status === 'error') throw undone.error;
+    expect(named(undone.value.moved)).toEqual([{ workspace: 'Invoices', from: null, to: 'Billing export' }]);
+    expect(undone.value.kept).toEqual([{ workspaceId: id('Ledger'), from: head, to: id('Invoices'), reason: 'Ledger was moved since' }]);
+    expect(await parents()).toMatchObject({ Invoices: 'Billing export', Ledger: null, Refunds: 'Invoices' });
+
+    // Disbanding moves every member at any depth to the top level in one write; its Undo puts them all back.
+    const disbanded = await client.workspace.disbandStack({ workspaceId: head, expected: [{ workspaceId: id('Invoices'), from: head, to: null }, { workspaceId: id('Refunds'), from: id('Invoices'), to: null }] });
+    if (disbanded.status === 'error') throw disbanded.error;
+    expect(named(disbanded.value.moved)).toEqual([{ workspace: 'Invoices', from: 'Billing export', to: null }, { workspace: 'Refunds', from: 'Invoices', to: null }]);
+    expect(await parents()).toMatchObject({ Invoices: null, Ledger: null, Refunds: null });
+    expect(await client.workspace.undoStackChange({ workspaceId: head, moved: disbanded.value.moved })).toMatchObject({ status: 'ok', value: { kept: [] } });
+    expect(await parents()).toMatchObject({ Invoices: 'Billing export', Refunds: 'Invoices' });
+  }, 60_000);
+
   it('a workspace whose starts keep failing refuses callers until a growing delay passes, then pauses itself', async () => {
     const { userId, client, project, ready } = await cloudProject('Failed starts');
     const created = await ready(client.workspace.create({ projectId: project.id, name: 'Crashing', branch: 'crashing', sourceKind: 'base', sourceRef: '' }));

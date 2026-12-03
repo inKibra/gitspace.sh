@@ -1,6 +1,6 @@
 import type { DeploymentStatusView } from '@gitspace/protocol';
 import type { CloudProjectOperation, CloudWorkspaceDefinition, RemoteBranchState } from '@gitspace/protocol/project-authority';
-import { stackBelow, type StackMove, type StackRestack, type WorkspaceGoalSummary } from '@gitspace/protocol-workspace';
+import { disbandStack, leaveStack, stackBelow, stackSiblingOrder, type RestackItem, type StackMove, type StackRestack, type WorkspaceGoalSummary } from '@gitspace/protocol-workspace';
 import type { IconComponentProps } from '@gitspace/ui';
 import {
   DropdownContent,
@@ -32,7 +32,7 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, Link03, Lock01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
@@ -42,14 +42,14 @@ import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPag
 import { operationActive } from './OperationProgress.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { ProjectAgentVolume, StripVolume } from './chatter/ChatterVolume.js';
-import { blocks, lit, relation, type Lit, type Relation } from './sidebar/graph.js';
-import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackMarker, UPSTREAM_TONE } from './sidebar/parts.js';
+import { blocks, lit, relation, stackRoot, type Lit, type Relation } from './sidebar/graph.js';
+import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackFold, StackMarker, StackPile, UPSTREAM_TONE } from './sidebar/parts.js';
 import type { ProjectGraph } from './sidebar/project-graph.js';
 import { stackPosition } from './sidebar/StackChain.js';
-import { phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
+import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { FilterBar } from './sidebar/FilterBar.js';
-import { GROUP_BYS, listEntries, matches, readCollapsedGroups, relationsOf, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
+import { GROUP_BYS, listEntries, matches, readCollapsedGroups, readCollapsedStacks, relationsOf, restackItems, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, storeCollapsedStacks, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
 import { HandleChips, useHandle } from './handle.js';
 import { BoardBody, BoardHeader, BoardRailButton, InboxBoardRailButton, useViewportWidth } from './board/BoardView.js';
 import { InboxSourcesContext } from './inbox/index.js';
@@ -131,6 +131,10 @@ const StackGlyph = glyph(GitBranch01);
 const UnstackGlyph = glyph(ArrowUp);
 const WaitsGlyph = glyph(Hourglass03);
 const RelatedGlyph = glyph(Link03);
+const LeaveGlyph = glyph(LogOut04);
+const DisbandGlyph = glyph(LayersThree01);
+const CollapseGlyph = glyph(Minimize01);
+const ExpandGlyph = glyph(Maximize01);
 
 /** Icon slots take component types, so keep this type stable while context updates the accepted status. */
 function SpaceStatusGlyph({ className, size, strokeWidth }: IconComponentProps) {
@@ -225,6 +229,12 @@ export interface AppSidebarProps {
   /** Moves any workspace's phase from `expectedPhase`, what the list last read (refused, by throwing, when it changed
    * since; null when unread). Absent: rows offer no phase section. */
   onSetPhase?(projectId: string, workspaceId: string, phase: WorkspaceView['phase'], expectedPhase: WorkspaceView['phase'] | null): Promise<void>;
+  /** Hands the head `headId`'s stack to `newHeadId`, one of its members, or disbands it (null), over `expected`: the
+   * moves the list computed from what it last read (refused, by throwing, when the stack changed since). Resolves to
+   * what it moved. Absent, or without `onUndoStackChange`: heads offer no Leave or Disband. */
+  onChangeStack?(projectId: string, headId: string, newHeadId: string | null, expected: readonly StackMove[]): Promise<StackRestack>;
+  /** Puts back the moves a stack change made that nobody changed since; resolves to what it put back and what it left. */
+  onUndoStackChange?(projectId: string, headId: string, moved: readonly StackMove[]): Promise<StackRestack>;
   /** The account's machines online, of all of them, for the board's Today strip; absent, the strip leaves them out. */
   machineCount?: { online: number; total: number };
   /** Automation proposals waiting for approval, by project id, for the board's Today strip. */
@@ -364,11 +374,10 @@ const FIRST_GUIDES: readonly number[] = [7];
 const STACK_GUIDES: readonly number[] = [7, 21];
 const ROW = 'relative flex w-full min-w-0 select-none flex-col gap-0.5 rounded-[10px] py-[5px] text-left outline-none transition-[opacity,background-color] duration-150 focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50';
 
-/** What the pill says once an archive ran: the workspace archived and where the workspaces stacked on it went, read
- * against `open`, the project's other open workspaces as stacked before the archive. One stacked on nothing with members
- * after the moves reads "Billing emails is the head now; Billing docs is on it" (its own members count too), one without
- * "… is at the top level now"; a member's children "Invoices is on Billing export now". */
-function archivedText(name: string, moved: readonly StackMove[], open: readonly { id: string; name: string; stackedOn: string | null }[]): string {
+/** What the pill says of stack moves: a workspace stacked on nothing with members after the moves reads "Billing
+ * emails is the head now; Billing docs is on it" (its own members count too), one without "… is at the top level now";
+ * a member's children "Invoices is on Billing export now". `open` is the project's open workspaces as stacked before. */
+function movedParts(moved: readonly StackMove[], open: readonly { id: string; name: string; stackedOn: string | null }[]): string[] {
   const nameOf = (id: string) => open.find((workspace) => workspace.id === id)?.name ?? id;
   const onto = (id: string | null) => moved.filter((move) => move.to === id);
   const said = (moves: readonly StackMove[], rest: string) => `${new Intl.ListFormat('en', { type: 'conjunction' }).format(moves.map((move) => nameOf(move.workspaceId)))} ${moves.length === 1 ? 'is' : 'are'} ${rest}`;
@@ -376,11 +385,17 @@ function archivedText(name: string, moved: readonly StackMove[], open: readonly 
   const heads = onto(null).filter((head) => open.some((workspace) => (moved.find((move) => move.workspaceId === workspace.id) ?? { to: workspace.stackedOn }).to === head.workspaceId));
   const top = onto(null).filter((move) => !heads.includes(move));
   const parents = [...new Set(moved.flatMap((move) => move.to !== null && !heads.some((head) => head.workspaceId === move.to) ? [move.to] : []))];
-  const parts = [
+  return [
     ...heads.map((head) => onto(head.workspaceId).length ? `${nameOf(head.workspaceId)} is the head now; ${said(onto(head.workspaceId), 'on it')}` : `${nameOf(head.workspaceId)} is the head now`),
     ...parents.map((parent) => said(onto(parent), `on ${nameOf(parent)} now`)),
     ...top.length ? [said(top, 'at the top level now')] : [],
   ];
+}
+
+/** What the pill says once an archive ran: the workspace archived and where the workspaces stacked on it went
+ * (`movedParts`), read against `open`, the project's other open workspaces as stacked before the archive. */
+function archivedText(name: string, moved: readonly StackMove[], open: readonly { id: string; name: string; stackedOn: string | null }[]): string {
+  const parts = movedParts(moved, open);
   return parts.length ? `${name} archived. ${parts.join('. ')}.` : `${name} archived`;
 }
 
@@ -388,6 +403,20 @@ function archivedText(name: string, moved: readonly StackMove[], open: readonly 
 function restoredText(name: string, restack: StackRestack): string {
   if (restack.kept.length) return `${name} restored. Not put back: ${restack.kept.map((kept) => kept.reason).join('; ')}.`;
   return restack.moved.length ? `${name} restored, its stack put back` : `${name} restored`;
+}
+
+/** What the pill says once a head left its stack ("Billing export left its stack. Invoices is the head now; Ledger is
+ * on it.") or disbanded it ("Billing export's stack is disbanded. Invoices, Ledger and Refunds are at the top level."). */
+function stackChangedText(head: string, leaving: boolean, moved: readonly StackMove[], open: readonly { id: string; name: string; stackedOn: string | null }[]): string {
+  if (leaving) return `${head} left its stack. ${movedParts(moved, open).join('. ')}.`;
+  const names = moved.map((move) => open.find((workspace) => workspace.id === move.workspaceId)?.name ?? move.workspaceId);
+  return `${head}'s stack is disbanded. ${new Intl.ListFormat('en', { type: 'conjunction' }).format(names)} ${names.length === 1 ? 'is' : 'are'} at the top level.`;
+}
+
+/** What the pill says once a stack change's Undo ran, and each move it could not put back with why. */
+function stackPutBackText(head: string, leaving: boolean, restack: StackRestack): string {
+  const back = leaving ? `${head} heads its stack again` : `${head}'s stack is back together`;
+  return restack.kept.length ? `${back}. Not put back: ${restack.kept.map((kept) => kept.reason).join('; ')}.` : back;
 }
 
 /** Where stacking `source` onto `onto` (or `top`, the top level) would put it: after which entry and at which level,
@@ -400,12 +429,11 @@ function landing(items: readonly RowItem[], source: RowItem, onto: string, filte
   return at?.kind === 'row' ? { after: preview[index - 1]?.key ?? null, stacked: at.stacked } : null;
 }
 
-/** The list choosing for one workspace: what it stacks on (applied on a pick), or its waits-on or related set (`draft`,
- * applied by Done). */
-type Mode = { kind: PickKind; projectId: string; id: string; draft: readonly string[] };
+/** The list choosing for one workspace: what it stacks on (applied on a pick), its waits-on or related set (`draft`,
+ * applied by Done), or, for a head leaving its stack (`head`), who heads it next (applied on a pick). */
+type Mode = { kind: PickKind | 'head'; projectId: string; id: string; draft: readonly string[] };
 /** A row while choosing: the source, a choice (its ring filled once chosen), or refused, with why. */
 type Target = { role: 'source' } | { role: 'choice'; chosen: boolean } | { role: 'refused'; why: string };
-
 /** The list's picker, shared by every project's rows. `hover` is the choice under the pointer (a workspace, or `top`
  * for the project row while stacking). */
 interface Picker {
@@ -414,7 +442,7 @@ interface Picker {
   setHover(id: string | null): void;
   dragging: string | null;
   setDragging(id: string | null): void;
-  start(item: RowItem, kind: PickKind): void;
+  start(item: RowItem, kind: PickKind | 'head'): void;
   /** A click (or a drop) on a row, or `top` on the project row. A stack applies; a waits-on or related toggles the draft. */
   pick(id: string): void;
   leave(): void;
@@ -423,6 +451,11 @@ interface Picker {
 type EditRelations = (item: RowItem, after: WorkspaceView['relations'], text: string) => void;
 /** Moves a workspace's phase, reports the move with Undo or the refusal. */
 type MovePhase = (item: RowItem, phase: WorkspaceView['phase']) => void;
+/** Hands a head's stack to `newHead`, or disbands it (null); reports the change with Undo or the refusal. */
+type ChangeStack = (head: RowItem, newHead: RowItem | null) => void;
+/** This browser's collapsed stacks, as `<projectId>/<headId>`; how one collapses or expands; and how a pile's chip opens
+ * its workspace, leaving its stack collapsed. */
+interface StackFolds { folded: ReadonlySet<string>; fold(projectId: string, headId: string, folded: boolean): void; openFromPile(item: RowItem): void }
 
 /** The name being edited in place: Enter or leaving the field keeps it, Escape keeps the old one. */
 function RenameInline({ name, onDone }: { name: string; onDone(name: string | null): void }) {
@@ -449,13 +482,15 @@ function Ring({ chosen }: { chosen: boolean }) {
  * row selects nothing; double-clicking the name starts it. While choosing (`target`), only its second line and right
  * edge change: the source says what the change would make of it, a refused row says why, a choice shows its ring.
  */
-function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, override, flags, dimmed, title, target, actions, volume, renaming, onStartRename, onHover, onClick, drag }: {
+function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, override, flags, dimmed, title, target, actions, volume, fold, renaming, onStartRename, onHover, onClick, drag }: {
   item: RowItem; kin: Relation; selected: boolean; inset: number; guides: readonly number[]; caption: ReactNode; meta: ReactNode; override: ReactNode; flags: ReactNode; dimmed: boolean; title: string;
   target: Target | null; actions: ReactNode; renaming?: { onDone(name: string | null): void }; onStartRename?(): void; onHover(id: string | null): void; onClick(): void;
   drag?: { draggable: boolean; start(): void; drop(): void; end(): void };
   /** The Chatter volume indicator, under the status dot on the second line; outside the row's button, which it would
    * otherwise nest in. */
   volume?: ReactNode;
+  /** A head's stack fold (`StackFold`), left of the status dot; outside the row's button too. */
+  fold?: ReactNode;
 }) {
   const { summary } = item;
   // Chips only where the account gives the handle (not in pickers and previews outside it).
@@ -498,6 +533,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
         onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)} onFocus={() => onHover(item.id)} onBlur={() => onHover(null)} onClick={onClick}
         className={className} style={style}>{body}</button>}
     {renaming || target ? null : volume}
+    {renaming || target ? null : fold}
     {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1/2 -translate-y-1/2">{actions}</SidebarMenuActions>}
   </SidebarMenuSubItem>;
 }
@@ -545,9 +581,11 @@ interface ProjectRowsProps extends Pick<AppSidebarProps, 'selected' | 'deploymen
   picker: Picker;
   edit: EditRelations | null;
   move: MovePhase | null;
+  change: ChangeStack | null;
+  folds: StackFolds;
 }
 
-function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse, selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups, onToggleGroup, hovered, onHover, picker, edit, move }: ProjectRowsProps) {
+function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse, selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups, onToggleGroup, hovered, onHover, picker, edit, move, change, folds }: ProjectRowsProps) {
   const { base, workspaces, graph } = project;
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -565,6 +603,16 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const mode = picker.mode?.projectId === project.id ? picker.mode : null;
   const source = mode ? byId.get(mode.id) : undefined;
   const stacking = mode?.kind === 'stack' ? mode : null;
+  const leaving = mode?.kind === 'head' ? mode : null;
+  // Every workspace of the project, archived ones included, as Leave and Disband compute their moves.
+  const restack = restackItems(project);
+  // Leaving, the member archiving would promote: the first of the head's open direct members in sibling order.
+  const nextInLine = leaving ? items.filter((item) => item.stackedOn === leaving.id).toSorted(stackSiblingOrder)[0]?.id ?? null : null;
+  /** What `newHead` heading the leaving head's stack moves: "heads the stack · Ledger moves onto it". */
+  const leavePreview = (newHead: string): string => {
+    const onto = leaving ? leaveStack(restack, leaving.id, newHead).slice(1).map((move) => byId.get(move.workspaceId)?.name ?? move.workspaceId) : [];
+    return `heads the stack${onto.length ? ` · ${new Intl.ListFormat('en', { type: 'conjunction' }).format(onto)} ${onto.length === 1 ? 'moves' : 'move'} onto it` : ''}`;
+  };
   // A focus with nothing related lights nothing, rather than fading every other row; choosing lights nothing. Hovering
   // a related row fades this project's unrelated rows; the selected workspace only tints its relations, so working
   // inside a stack fades nothing. Other projects never fade: `lit` finds no focus among their rows.
@@ -576,7 +624,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     if (!mode || !source) return { role: 'refused', why: 'in another project' };
     if (item.id === mode.id) return { role: 'source' };
     if (archivedRow) return { role: 'refused', why: 'archived' };
-    const why = pickRefusal(items, mode.kind, source, item);
+    const why = mode.kind === 'head' ? headRefusal(restack, source, item.id) : pickRefusal(items, mode.kind, source, item);
     return why ? { role: 'refused', why } : { role: 'choice', chosen: mode.draft.includes(item.id) };
   };
   const sourceLine = (): ReactNode => {
@@ -584,6 +632,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     const into = byId.get(picker.hover ?? '');
     const named = mode.draft.map((id) => byId.get(id)?.name ?? id).join(', ');
     const text = mode.kind === 'stack' ? picker.hover === 'top' ? 'to the top level' : into ? `on ${into.name}` : 'choosing where it stacks…'
+      : mode.kind === 'head' ? into ? `to the top level, open · ${into.name} heads the stack` : 'choosing who heads its stack next…'
       : mode.kind === 'waits' ? `waits on ${named || 'nothing'}` : `related to ${named || 'nothing'}`;
     return <span className="truncate" style={{ color: ACCENT }}>{text}</span>;
   };
@@ -605,6 +654,11 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       { key: 'waits', label: 'Waits on…', icon: WaitsGlyph, act: () => picker.start(item, 'waits') },
       { key: 'related', label: 'Related to…', icon: RelatedGlyph, act: () => picker.start(item, 'related') },
     ] : [];
+    // A head also hands its stack on, disbands it, and collapses it to a pile.
+    const folded = folds.folded.has(`${project.id}/${item.id}`);
+    const foldTo = (fold: boolean) => folds.fold(project.id, item.id, fold);
+    if (head && change && editable) stack.push({ key: 'leave', label: 'Leave the stack…', icon: LeaveGlyph, act: () => picker.start(item, 'head') }, { key: 'disband', label: 'Disband the stack', icon: DisbandGlyph, act: () => change(item, null) });
+    if (head) stack.push({ key: 'fold', label: folded ? 'Expand the stack' : 'Collapse the stack', icon: folded ? ExpandGlyph : CollapseGlyph, act: () => foldTo(!folded) });
     const phase: PhaseSection | undefined = move && editable ? { current: item.phase, refusal: (next) => phaseRefusal(items, item, next), onSet: (next) => move(item, next) } : undefined;
     const waits = item.dependsOn.flatMap((id) => byId.get(id)?.name ?? []);
     const blocked = blocks(items, item.id).flatMap((id) => byId.get(id)?.name ?? []);
@@ -616,9 +670,11 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     return <WorkspaceRow key={item.id} item={item} kin={kin === 'unrelated' && !fades ? 'none' : kin} selected={selectedId === item.id} inset={stacked ? INSET.stacked : INSET.first} guides={archivedRow ? [] : stacked ? STACK_GUIDES : FIRST_GUIDES} dimmed={dimmed} title={title} target={choosing}
       onHover={(id) => { onHover(id); if (mode) picker.setHover(id && choosing?.role === 'choice' ? id : null); }}
       onClick={() => { if (!picker.mode) onSelectWorkspace(item.workspace); else if (mode) picker.pick(item.id); }}
-      caption={<>{parentWorkspace ? <StackCaption parent={parentWorkspace.name} position={position} /> : null}{head ? <HeadTag /> : null}</>}
+      caption={<>{parentWorkspace ? <StackCaption parent={parentWorkspace.name} position={position} /> : null}{head ? <HeadTag /> : null}{item.id === nextInLine ? <span className="ml-1 shrink-0 text-[10.5px] font-medium" style={{ color: ACCENT }}>next in line</span> : null}</>}
       meta={archivedRow ? <PhaseTag phase={item.phase} /> : <><PhaseTag phase={item.phase} /><PrChips pulls={graph?.pullRequests?.[item.id] ?? []} /><StackMarker position={position} ahead={item.aheadOfParent} /><LabelText waits={waits} blocks={blocked} /></>}
-      override={choosing?.role === 'source' ? sourceLine() : choosing?.role === 'refused' ? <><Lock01 width={11} height={11} className="shrink-0" /><span className="truncate">{choosing.why}</span></> : null}
+      override={choosing?.role === 'source' ? sourceLine() : choosing?.role === 'refused' ? <><Lock01 width={11} height={11} className="shrink-0" /><span className="truncate">{choosing.why}</span></>
+        : choosing?.role === 'choice' && leaving && picker.hover === item.id ? <span className="truncate" style={{ color: ACCENT }}>{leavePreview(item.id)}</span> : null}
+      fold={head && !archivedRow ? <StackFold name={item.name} open={!folded} onToggle={() => foldTo(!folded)} /> : null}
       renaming={renamed} onStartRename={startRename}
       volume={archivedRow ? null : <StripVolume projectId={project.id} strip={item.id} name={item.name} phase={item.phase} className="absolute bottom-[6px] z-10 flex" style={{ left: stacked ? INSET.stacked : INSET.first }} />}
       drag={edit && editable ? { draggable: !picker.mode && renaming !== item.id, start: () => { picker.setDragging(item.id); picker.start(item, 'stack'); }, drop: () => { if (picker.dragging) picker.pick(item.id); picker.setDragging(null); }, end: () => { picker.setDragging(null); if (picker.dragging) picker.leave(); } } : undefined}
@@ -632,7 +688,9 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   };
   // A heading folds in its own project only: the same group in another project stays as it is.
   const projectFolded = new Set([...collapsedGroups].flatMap((key) => key.startsWith(`${project.id}/`) ? [key.slice(project.id.length + 1)] : []));
-  const entries = listEntries(items, filter, groupBy, projectFolded);
+  // While choosing, every stack shows its rows: a choice is never inside a pile.
+  const foldedStacks = new Set(picker.mode ? [] : [...folds.folded].flatMap((key) => key.startsWith(`${project.id}/`) ? [key.slice(project.id.length + 1)] : []));
+  const entries = listEntries(items, filter, groupBy, projectFolded, foldedStacks);
   const spot = stacking && source && picker.hover ? landing(items, source, picker.hover, filter, groupBy, projectFolded) : null;
   const ghost = spot && source ? <Ghost key={`ghost-${picker.hover}`} source={source} parent={byId.get(picker.hover ?? '')} carried={stackBelow(items, source.id).length} stacked={spot.stacked} /> : null;
   return <SidebarMenuItem>
@@ -659,7 +717,9 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       <li aria-hidden className="mx-2 mb-1 mt-0.5 h-px list-none bg-foreground/15" />
       <AnimatePresence initial={false}>{spot?.after === null ? ghost : null}</AnimatePresence>
       {entries.map((entry) => <Fragment key={entry.key}>
-        {entry.kind === 'heading' ? <li className="list-none"><GroupHeading tone={entry.tone} count={entry.count} fold={{ open: !entry.collapsed, onToggle: () => onToggleGroup(`${project.id}/${entry.group}`) }}>{entry.label}</GroupHeading></li> : row(entry.item, entry.stacked, entry.dimmed, false)}
+        {entry.kind === 'heading' ? <li className="list-none"><GroupHeading tone={entry.tone} count={entry.count} fold={{ open: !entry.collapsed, onToggle: () => onToggleGroup(`${project.id}/${entry.group}`) }}>{entry.label}</GroupHeading></li>
+          : entry.kind === 'pile' ? <StackPile head={entry.head.name} members={entry.members} inset={INSET.stacked} guides={FIRST_GUIDES} selectedId={selectedId} onExpand={() => folds.fold(project.id, entry.head.id, false)} onOpen={folds.openFromPile} />
+          : row(entry.item, entry.stacked, entry.dimmed, false)}
         <AnimatePresence initial={false}>{spot?.after === entry.key ? ghost : null}</AnimatePresence>
       </Fragment>)}
       {items.length && !items.some((item) => matches(item, filter)) ? <li className="list-none px-2 py-1 text-[11px] text-muted-foreground">No workspaces match this filter</li> : null}
@@ -677,7 +737,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
  * workspace (its name scrolls its row into view), what the choice would do, Cancel (Esc) and, for waits-on and related,
  * Done (Enter).
  */
-function PickerBar({ mode, source, items, hover, onReveal, onCancel, onDone }: { mode: Mode; source: RowItem; items: readonly RowItem[]; hover: string | null; onReveal(): void; onCancel(): void; onDone(): void }) {
+function PickerBar({ mode, source, items, restack, hover, onReveal, onCancel, onDone }: { mode: Mode; source: RowItem; items: readonly RowItem[]; restack: readonly RestackItem[]; hover: string | null; onReveal(): void; onCancel(): void; onDone(): void }) {
   const name = <button type="button" onClick={onReveal} className="font-semibold underline decoration-white/40 underline-offset-2 hover:decoration-white">{source.name}</button>;
   const named = (ids: readonly string[]) => ids.map((id) => items.find((item) => item.id === id)?.name ?? id).join(', ');
   let title: ReactNode;
@@ -687,6 +747,11 @@ function PickerBar({ mode, source, items, hover, onReveal, onCancel, onDone }: {
     const into = items.find((item) => item.id === hover);
     const carried = stackBelow(items, mode.id).length;
     detail = hover === 'top' ? 'Moves to the top level' : into ? `On ${into.name}${carried ? ` · its ${carried} stacked come too` : ''}` : 'Pick a workspace, or the project for top level';
+  } else if (mode.kind === 'head') {
+    title = <>Who heads {name}'s stack next?</>;
+    const into = items.find((item) => item.id === hover);
+    const onto = into ? leaveStack(restack, mode.id, into.id).slice(1).map((move) => items.find((item) => item.id === move.workspaceId)?.name ?? move.workspaceId) : [];
+    detail = into ? `${into.name} heads the stack${onto.length ? ` · ${new Intl.ListFormat('en', { type: 'conjunction' }).format(onto)} ${onto.length === 1 ? 'moves' : 'move'} onto it` : ''}` : `Pick a member; ${source.name} stays open at the top level`;
   } else {
     title = mode.kind === 'waits' ? <>{name} waits on…</> : <>{name} is related to…</>;
     const was = mode.kind === 'waits' ? source.dependsOn : source.relatedTo;
@@ -703,7 +768,7 @@ function PickerBar({ mode, source, items, hover, onReveal, onCancel, onDone }: {
       <span className="truncate text-[11px] opacity-85">{detail}</span>
     </span>
     <button type="button" onClick={onCancel} title="Cancel (Esc)" className="h-7 shrink-0 rounded-[8px] px-2 text-caption font-medium hover:bg-white/15">Cancel</button>
-    {mode.kind === 'stack' ? null : <button type="button" onClick={onDone} title="Done (Enter)" className="h-7 shrink-0 rounded-[8px] bg-white px-2.5 text-caption font-semibold" style={{ color: ACCENT }}>Done</button>}
+    {mode.kind === 'stack' || mode.kind === 'head' ? null : <button type="button" onClick={onDone} title="Done (Enter)" className="h-7 shrink-0 rounded-[8px] bg-white px-2.5 text-caption font-semibold" style={{ color: ACCENT }}>Done</button>}
   </motion.div>;
 }
 
@@ -737,7 +802,7 @@ export function AppSidebar(props: AppSidebarProps) {
   return <StackToasts><SidebarBody {...props} /></StackToasts>;
 }
 
-function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, user, deployment, onSetRelations, onSetPhase, machineCount, proposedAutomations }: AppSidebarProps) {
+function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, user, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
   const userName = user?.name || 'Your account';
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
@@ -824,6 +889,29 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const leave = (): void => { setMode(null); setPickHover(null); };
   // The workspace being chosen for left the list (archived, deleted): nothing is left to choose for.
   useEffect(() => { if (mode && !source) leave(); });
+  // A stack collapsed to a pile stays collapsed while its member opened from the pile (`keepFolded`) or collapsed while
+  // selected shows; a member opened any other way (its URL, search, a pill, the board) expands its stack.
+  const [collapsedStacks, setCollapsedStacks] = useState(readCollapsedStacks);
+  const keepFolded = useRef<string | null>(null);
+  const foldStack = (projectId: string, headId: string, fold: boolean): void => {
+    const next = new Set(collapsedStacks);
+    if (fold) { next.add(`${projectId}/${headId}`); keepFolded.current = selected?.workspaceId ?? null; } else next.delete(`${projectId}/${headId}`);
+    setCollapsedStacks(next);
+    storeCollapsedStacks(next);
+  };
+  const selectedProject = selected ? shown.find((project) => project.id === selected.projectId) : undefined;
+  const selectedOpen = selectedProject?.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, selectedProject.graph, viewer)) ?? [];
+  const selectedRoot = selected?.workspaceId ? stackRoot(selectedOpen, selected.workspaceId) : null;
+  const hiddenIn = selected && selectedRoot && selectedRoot !== selected.workspaceId && collapsedStacks.has(`${selected.projectId}/${selectedRoot}`) ? selectedRoot : null;
+  useEffect(() => {
+    if (!selected?.workspaceId || keepFolded.current === selected.workspaceId) return;
+    keepFolded.current = null;
+    if (hiddenIn) foldStack(selected.projectId, hiddenIn, false);
+  }, [selected?.projectId, selected?.workspaceId, hiddenIn]);
+  const folds: StackFolds = {
+    folded: collapsedStacks, fold: foldStack,
+    openFromPile: (item) => { keepFolded.current = item.id; onSelectWorkspace(item.workspace); },
+  };
   const edit: EditRelations | null = onSetRelations ? (item, after, text) => {
     const before = relationsOf(item);
     void onSetRelations(item.id, after, before).then(
@@ -839,6 +927,19 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       (failure: unknown) => toast.refused(failure, 'Change phase'),
     );
   } : null;
+  // Leave and Disband compute their moves from what the list last read and send them as `expected`; the pill says what
+  // moved, with an Undo that puts back what nobody moved since.
+  const change: ChangeStack | null = onChangeStack && onUndoStackChange ? (head, newHead) => {
+    const projectId = head.workspace.projectId;
+    const project = shown.find((candidate) => candidate.id === projectId);
+    const restack = project ? restackItems(project) : [];
+    const expected = newHead ? leaveStack(restack, head.id, newHead.id) : disbandStack(restack, head.id);
+    const open = restack.filter((workspace) => workspace.open);
+    void onChangeStack(projectId, head.id, newHead?.id ?? null, expected).then(
+      (changed) => toast.applied(stackChangedText(head.name, newHead !== null, changed.moved, open), async () => stackPutBackText(head.name, newHead !== null, await onUndoStackChange(projectId, head.id, changed.moved))),
+      (failure: unknown) => toast.refused(failure, newHead ? 'Leave the stack' : 'Disband the stack'),
+    );
+  } : null;
   // The pill says the archive started, with Undo, and once it ran what moved. An Undo before then waits for it.
   const archive = onArchive ? async (spaceId: string): Promise<void> => {
     const started = await onArchive(spaceId);
@@ -851,7 +952,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     void started.done.then((restack) => revise(archivedText(name, restack.moved, open)), (failure: unknown) => toast.refused(failure, 'Archive workspace'));
   } : undefined;
   const done = (): void => {
-    if (!mode || !source || mode.kind === 'stack') return;
+    if (!mode || !source || mode.kind === 'stack' || mode.kind === 'head') return;
     leave();
     const was = mode.kind === 'waits' ? source.dependsOn : source.relatedTo;
     if (was.length === mode.draft.length && was.every((id) => mode.draft.includes(id))) return;
@@ -863,11 +964,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     start: (item, kind) => {
       toast.clear();
       setPickHover(null);
-      setMode({ kind, projectId: item.workspace.projectId, id: item.id, draft: kind === 'stack' ? item.stackedOn ? [item.stackedOn] : [] : kind === 'waits' ? item.dependsOn : item.relatedTo });
+      setMode({ kind, projectId: item.workspace.projectId, id: item.id, draft: kind === 'stack' ? item.stackedOn ? [item.stackedOn] : [] : kind === 'waits' ? item.dependsOn : kind === 'related' ? item.relatedTo : [] });
     },
     pick: (id) => {
       if (!mode || !source) return;
-      if (id === mode.id) { if (mode.kind === 'stack') leave(); else done(); return; }
+      if (id === mode.id) { if (mode.kind === 'stack' || mode.kind === 'head') leave(); else done(); return; }
       if (id === 'top') {
         if (mode.kind !== 'stack') return;
         leave();
@@ -875,6 +976,12 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
         return;
       }
       const chosen = modeItems.find((item) => item.id === id);
+      if (mode.kind === 'head') {
+        if (!chosen || !modeProject || headRefusal(restackItems(modeProject), source, id)) return;
+        leave();
+        change?.(source, chosen);
+        return;
+      }
       if (!chosen || pickRefusal(modeItems, mode.kind, source, chosen)) return;
       if (mode.kind !== 'stack') { setMode({ ...mode, draft: mode.draft.includes(id) ? mode.draft.filter((other) => other !== id) : [...mode.draft, id] }); return; }
       leave();
@@ -933,7 +1040,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     setCollapsedGroups(next);
     storeCollapsedGroups(next);
   };
-  const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move };
+  const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
   return <Sidebar ref={scroller} variant="inset" rail={false}>
     <SidebarEdge onReflow={setReflowing} onRelease={release} />
     <SidebarHeader>
@@ -955,7 +1062,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
             })}
           </nav>
           <AnimatePresence initial={false}>
-            {mode && source ? <PickerBar mode={mode} source={source} items={modeItems} hover={pickHover} onCancel={leave} onDone={done}
+            {mode && source ? <PickerBar mode={mode} source={source} items={modeItems} restack={modeProject ? restackItems(modeProject) : []} hover={pickHover} onCancel={leave} onDone={done}
               onReveal={() => scroller.current?.querySelector(`[data-workspace="${CSS.escape(mode.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} /> : null}
           </AnimatePresence>
         </div>

@@ -36,7 +36,7 @@ import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } 
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, normalizeRelations, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
+import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { closeShellsOnLetGo } from './secret-shell.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
@@ -2384,52 +2384,113 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('UPDATE operations SET restack_json=?,revision=revision+1,updated_at=? WHERE operation_id=?', JSON.stringify(restack), new Date().toISOString(), operationId);
   }
 
+  /** The project's worktree workspaces as a stack reorganization reads them, stacked as `relations` say. */
+  private restackItems(relations: Record<string, WorkspaceRelations>): RestackItem[] {
+    return this.listWorkspaces().filter(workspace => workspace.kind === 'worktree').map(workspace => ({
+      id: workspace.id, name: workspace.name, phase: workspace.phase ?? null, stackedOn: relations[workspace.id]?.stackedOn ?? null,
+      open: workspace.lifecycle !== 'archived' && workspace.lifecycle !== 'deleting',
+    }));
+  }
+
   /** Inside the write that records `workspaceId` archived: moves the open workspaces stacked on it (`archiveRestack`:
    * a head's furthest member promoted, the others onto it; a member's onto its parent) and records the moves on its
    * queued or running archive operation. Their other relations stay. */
   private restackArchived(workspaceId: string): void {
     const relations = this.listWorkspaceRelations();
-    const items = this.listWorkspaces().filter(workspace => workspace.kind === 'worktree').map(workspace => ({
-      id: workspace.id, name: workspace.name, phase: workspace.phase ?? null, stackedOn: relations[workspace.id]?.stackedOn ?? null,
-      open: workspace.lifecycle !== 'archived' && workspace.lifecycle !== 'deleting',
-    }));
-    const moved = archiveRestack(items, workspaceId);
+    const moved = archiveRestack(this.restackItems(relations), workspaceId);
     for (const move of moved) this.putRelations(move.workspaceId, normalizeRelations(move.workspaceId, { ...relations[move.workspaceId] ?? emptyRelations(), stackedOn: move.to }));
     const operation = this.ctx.storage.sql.exec<{ operation_id: string }>("SELECT operation_id FROM operations WHERE workspace_id=? AND kind='workspace.archive' AND state IN ('queued','running') ORDER BY created_at DESC LIMIT 1", workspaceId).toArray()[0];
     if (operation) this.recordRestack(operation.operation_id, { moved, kept: [] });
   }
 
+  /** Puts back, newest first, each of `moves` whose workspace is still stacked where it put it (compare-and-set),
+   * through the same checks as any relation write. A workspace moved, archived or deleted since, or one the phase rule
+   * or a stack loop refuses, stays, kept with why. Runs inside the caller's write. */
+  private putBack(moves: readonly StackMove[]): StackRestack {
+    const workspaces = this.listWorkspaces().filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
+    const carriers = workspaces.map(workspace => ({ id: workspace.id, name: workspace.name, phase: workspace.phase ?? 'plan' }));
+    const existing = new Map(Object.entries(this.listWorkspaceRelations()));
+    const restack: StackRestack = { moved: [], kept: [] };
+    for (const move of moves.toReversed()) {
+      const workspace = workspaces.find(candidate => candidate.id === move.workspaceId);
+      const current = existing.get(move.workspaceId) ?? emptyRelations();
+      const name = workspace?.name ?? move.workspaceId;
+      const changed = !workspace ? `${name} was deleted` : workspace.lifecycle === 'archived' ? `${name} is archived` : current.stackedOn !== move.to ? `${name} was moved since` : null;
+      if (changed) { restack.kept.push({ ...move, reason: changed }); continue; }
+      try {
+        const relations = resolveWorkspaceRelations(move.workspaceId, { ...current, stackedOn: move.from }, carriers, existing);
+        this.putRelations(move.workspaceId, relations);
+        existing.set(move.workspaceId, relations);
+        restack.moved.push({ workspaceId: move.workspaceId, from: move.to, to: move.from });
+      } catch (error) {
+        if (!(error instanceof WorkspaceDomainError)) throw error;
+        restack.kept.push({ ...move, reason: error.message });
+      }
+    }
+    return restack;
+  }
+
   /** An archive's Undo, run by the restore operation `operationId` once the workspace is back: puts back, in one write,
-   * each move the archive operation `archiveOperationId` recorded whose workspace is still stacked where the archive
-   * put it (compare-and-set, newest move first), through the same checks as any relation write. A workspace moved,
-   * archived or deleted since, or one the phase rule or a stack loop refuses, stays, kept with why. Records the result
-   * on the restore operation; run again, it returns what it recorded. */
+   * the moves the archive operation `archiveOperationId` recorded (`putBack`). Records the result on the restore
+   * operation; run again, it returns what it recorded. */
   undoArchiveRestack(operationId: string, archiveOperationId: string): StackRestack {
     return this.commit('operation', operationId, () => {
       const recorded = this.getOperation(operationId).restack;
       if (recorded) return recorded;
-      const workspaces = this.listWorkspaces().filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
-      const carriers = workspaces.map(workspace => ({ id: workspace.id, name: workspace.name, phase: workspace.phase ?? 'plan' }));
-      const existing = new Map(Object.entries(this.listWorkspaceRelations()));
-      const restack: StackRestack = { moved: [], kept: [] };
-      for (const move of (this.getOperation(archiveOperationId).restack?.moved ?? []).toReversed()) {
-        const workspace = workspaces.find(candidate => candidate.id === move.workspaceId);
-        const current = existing.get(move.workspaceId) ?? emptyRelations();
-        const name = workspace?.name ?? move.workspaceId;
-        const changed = !workspace ? `${name} was deleted` : workspace.lifecycle === 'archived' ? `${name} is archived` : current.stackedOn !== move.to ? `${name} was moved since` : null;
-        if (changed) { restack.kept.push({ ...move, reason: changed }); continue; }
-        try {
-          const relations = resolveWorkspaceRelations(move.workspaceId, { ...current, stackedOn: move.from }, carriers, existing);
-          this.putRelations(move.workspaceId, relations);
-          existing.set(move.workspaceId, relations);
-          restack.moved.push({ workspaceId: move.workspaceId, from: move.to, to: move.from });
-        } catch (error) {
-          if (!(error instanceof WorkspaceDomainError)) throw error;
-          restack.kept.push({ ...move, reason: error.message });
-        }
-      }
+      const restack = this.putBack(this.getOperation(archiveOperationId).restack?.moved ?? []);
       this.recordRestack(operationId, restack);
       return restack;
+    });
+  }
+
+  /**
+   * The head `workspaceId` hands its stack to `newHeadId` (`leaveStack`), or, with null, disbands it (`disbandStack`),
+   * in one write through the checks of every relation write (`resolveWorkspaceRelations`). A new head that a moved
+   * member is further along than is refused naming them. `expected`, when given, is the moves the writer computed from
+   * what it last read: a stack that changed since is refused. A domain refusal is returned, not thrown, so its typed
+   * failure survives the Durable Object boundary.
+   */
+  changeStack(workspaceId: string, newHeadId: string | null, expected?: readonly StackMove[]): { status: 'ok'; value: StackRestack } | { status: 'error'; failure: WorkspaceFailure } {
+    try {
+      const value = this.commit('workspace', workspaceId, () => {
+        const project = this.requireProject();
+        if (project.lifecycle === 'archived' || project.lifecycle === 'deleting') throw new Error(`Cannot change workspace relations of a ${project.lifecycle} project`);
+        const relations = this.listWorkspaceRelations();
+        const items = this.restackItems(relations);
+        const head = items.find(item => item.id === workspaceId);
+        const members = openStackMembers(items, workspaceId);
+        if (!head?.open || items.some(item => item.open && item.id === head.stackedOn) || !members.length) {
+          throw new WorkspaceDomainError({ domain: 'workspace', code: 'WORKSPACE_RELATIONS_INVALID', message: `${head?.name ?? workspaceId} heads no stack`, context: { workspaceId } });
+        }
+        const next = newHeadId === null ? null : members.find(member => member.id === newHeadId);
+        if (next === undefined) throw new WorkspaceDomainError({ domain: 'workspace', code: 'WORKSPACE_RELATIONS_INVALID', message: `${items.find(item => item.id === newHeadId)?.name ?? newHeadId} isn't in ${head.name}'s stack`, context: { workspaceId, newHeadId } });
+        const moved = next ? leaveStack(items, workspaceId, next.id) : disbandStack(items, workspaceId);
+        const key = (moves: readonly StackMove[]) => moves.map(move => `${move.workspaceId}:${move.from}:${move.to}`).toSorted().join();
+        if (expected && key(expected) !== key(moved)) throw new WorkspaceDomainError({ domain: 'workspace', code: 'WORKSPACE_REVISION_INVALID', message: `${head.name}'s stack changed since; nothing was changed`, context: { workspaceId } });
+        const refusal = next ? leaveStackRefusal(items, workspaceId, next.id) : null;
+        if (next && refusal) throw new WorkspaceDomainError({ domain: 'workspace', code: 'WORKSPACE_PHASE_RULE', message: `${next.name} can't head ${head.name}'s stack: ${refusal}. Move ${next.name} forward first, or pick another member.`, context: { workspaceId, newHeadId: next.id } });
+        const carriers = this.listWorkspaces().filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting').map(workspace => ({ id: workspace.id, name: workspace.name, phase: workspace.phase ?? 'plan' }));
+        const existing = new Map(Object.entries(relations));
+        for (const move of moved) {
+          const written = resolveWorkspaceRelations(move.workspaceId, { ...existing.get(move.workspaceId) ?? emptyRelations(), stackedOn: move.to }, carriers, existing);
+          this.putRelations(move.workspaceId, written);
+          existing.set(move.workspaceId, written);
+        }
+        return { moved, kept: [] };
+      });
+      return { status: 'ok', value };
+    } catch (error) {
+      if (error instanceof WorkspaceDomainError) return { status: 'error', failure: error.toJSON() };
+      throw error;
+    }
+  }
+
+  /** A stack change's Undo (`changeStack`'s `moved`), in one write: `putBack`. `workspaceId` is the head it changed. */
+  undoStackChange(workspaceId: string, moved: readonly StackMove[]): StackRestack {
+    return this.commit('workspace', workspaceId, () => {
+      const project = this.requireProject();
+      if (project.lifecycle === 'archived' || project.lifecycle === 'deleting') throw new Error(`Cannot change workspace relations of a ${project.lifecycle} project`);
+      return this.putBack(moved);
     });
   }
 

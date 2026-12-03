@@ -1,3 +1,4 @@
+import type { PileChip, RowItem } from './rows.js';
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { Tooltip, badgeColors } from '@gitspace/ui';
 import { ArrowNarrowDown, ArrowNarrowUp, Check, ChevronRight, CornerDownRight, XClose } from '@untitledui/icons';
@@ -115,4 +116,51 @@ export function GroupHeading({ children, count, tone, fold }: { children: ReactN
   return fold ? <button type="button" aria-expanded={fold.open} data-group-heading="" onClick={fold.onToggle}
     className={`${className} rounded-md text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50`}>{parts}</button>
     : <div className={className}>{parts}</div>;
+}
+
+/** A stack head's fold, left of its status dot: the chevron of a group heading's fold, pointing down while the stack
+ * shows. Outside the row's button, which it would otherwise nest in. */
+export function StackFold({ name, open, onToggle }: { name: string; open: boolean; onToggle(): void }) {
+  return <button type="button" aria-label={`${open ? 'Collapse' : 'Expand'} ${name}'s stack`} aria-expanded={open} data-stack-fold="" onClick={onToggle}
+    className="absolute left-0 top-[8px] z-10 flex size-4 items-center justify-center rounded-[5px] text-muted-foreground outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50">
+    <ChevronRight width={12} height={12} strokeWidth={2} aria-hidden className={`transition-[rotate] duration-80 ${open ? 'rotate-90' : ''}`} />
+  </button>;
+}
+
+/** At most this many chips of a pile carry names; past it, the first two named and the rest dots. */
+const PILE_NAMED = 3;
+
+/**
+ * A collapsed stack under its head: a rounded tray with two edges behind it, holding how many members it hides and a
+ * chip for each, in the pile's order (`PileChip`): up to three named (status dot and name), past three the first two
+ * named and the rest status dots. The tray expands the stack; a chip opens its workspace and leaves the stack collapsed.
+ * A chip only there to keep its stack whole under a filter is faded; the selected one is ringed.
+ */
+export function StackPile({ head, members, inset, guides, selectedId, onExpand, onOpen }: { head: string; members: readonly PileChip[]; inset: number; guides: readonly number[]; selectedId: string | null; onExpand(): void; onOpen(item: RowItem): void }) {
+  const named = members.length > PILE_NAMED ? PILE_NAMED - 1 : PILE_NAMED;
+  const edge = 'pointer-events-none absolute rounded-[9px] border border-border bg-background';
+  return <li className="relative list-none pb-1.5 pt-0.5" data-stack-pile={head}>
+    {guides.map(x => <span key={x} aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-border" style={{ left: x }} />)}
+    <div className="relative h-[28px]" style={{ marginLeft: inset - 6, marginRight: 8 }}>
+      <span aria-hidden className={`${edge} inset-x-3 -bottom-[5px] top-[5px] opacity-60`} />
+      <span aria-hidden className={`${edge} inset-x-1.5 -bottom-[2.5px] top-[2.5px] opacity-80`} />
+      <div className="relative flex h-full min-w-0 items-center gap-1 overflow-hidden rounded-[9px] border border-border bg-background pl-2 pr-1 shadow-sm">
+        <button type="button" aria-label={`Expand ${head}'s stack`} aria-expanded={false} title={`Expand ${head}'s stack`} onClick={onExpand} className="absolute inset-0 rounded-[9px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50" />
+        <span className="pointer-events-none relative shrink-0 text-[11px] font-medium tabular-nums text-muted-foreground">+{members.length}</span>
+        {members.map(({ item, color, dimmed }, index) => {
+          const ring = item.id === selectedId ? { boxShadow: `inset 0 0 0 1px ${ACCENT}`, background: `color-mix(in oklab, ${ACCENT} 12%, transparent)` } : undefined;
+          const fade = dimmed ? 'opacity-40' : '';
+          return index < named
+            ? <button key={item.id} type="button" data-pile-chip={item.id} title={item.name} onClick={() => onOpen(item)} style={ring}
+              className={`relative inline-flex h-5 min-w-0 shrink items-center gap-1 rounded-full px-1.5 text-[11px] text-foreground/90 outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50 ${fade}`}>
+              <StatusDot color={color} pulse={color === 'green'} /><span className="min-w-0 truncate">{item.name}</span>
+            </button>
+            : <button key={item.id} type="button" data-pile-chip={item.id} title={item.name} aria-label={item.name} onClick={() => onOpen(item)} style={ring}
+              className={`relative inline-flex size-5 shrink-0 items-center justify-center rounded-full outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-[#6B97FF]/50 ${fade}`}>
+              <StatusDot color={color} pulse={color === 'green'} />
+            </button>;
+        })}
+      </div>
+    </div>
+  </li>;
 }

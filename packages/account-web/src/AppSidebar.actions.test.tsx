@@ -152,7 +152,7 @@ it('opens project settings from the project row menu', async () => {
   expect(onOpenProjectSettings).toHaveBeenCalledWith('project');
 });
 
-const summaryOf = (primaryColor: 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace['summary'] => ({ holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...verticalSliceFixture.baseSpace.status, primaryColor } });
+const summaryOf = (primaryColor: 'red' | 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace['summary'] => ({ holder: { kind: 'cloud' }, closedAt: null, freshness: 'fresh', status: { ...verticalSliceFixture.baseSpace.status, primaryColor } });
 const rel = (stackedOn: string | null, extra: Partial<GraphRelations> = {}): GraphRelations => ({ dependsOn: [], relatedTo: [], stackedOn, position: null, aheadOfParent: null, ...extra });
 
 it('draws each stack whole under its head\'s group, counts every workspace in the heading\'s own state or phase as the filter tabs do, filters them, and remembers the grouping', async () => {
@@ -377,4 +377,144 @@ it('rails People, Machines, Browsers, Usage and Settings; Settings opens Setting
     await act(() => container.querySelector<HTMLButtonElement>(`nav[aria-label="Navigate"] button[aria-label="${label}"]`)!.click());
     expect(onView).toHaveBeenLastCalledWith(view);
   }
+});
+
+/** What a row menu lists, closed again after. */
+async function menuLabels(name: string): Promise<(string | null)[]> {
+  await openMenu(name);
+  const labels = Array.from(document.querySelectorAll('[role^="menuitem"]'), (item) => item.getAttribute('aria-label'));
+  await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  return labels;
+}
+const stackChanges = () => ({
+  onChangeStack: vi.fn<NonNullable<AppSidebarProps['onChangeStack']>>(async (_project, _head, _newHead, expected) => ({ moved: [...expected], kept: [] })),
+  onUndoStackChange: vi.fn<NonNullable<AppSidebarProps['onUndoStackChange']>>(async (_project, _head, moved) => ({ moved: moved.toReversed().map((move) => ({ workspaceId: move.workspaceId, from: move.to, to: move.from })), kept: [] })),
+});
+
+it('offers Leave, Disband and Collapse on a stack\'s head only', async () => {
+  await renderProject({ projects: [bakery()], onSetRelations: vi.fn(), ...stackChanges() });
+  const head = await menuLabels('Billing export');
+  expect(head).toEqual(expect.arrayContaining(['Leave the stack…', 'Disband the stack', 'Collapse the stack']));
+  for (const name of ['Billing UI', 'Billing emails', 'Menu redesign']) {
+    expect((await menuLabels(name)).filter((label) => label === 'Leave the stack…' || label === 'Disband the stack' || label === 'Collapse the stack'), name).toEqual([]);
+  }
+  // Without the stack writes a head still collapses.
+  await renderProject({ projects: [bakery()], onSetRelations: vi.fn() });
+  expect((await menuLabels('Billing export')).filter((label) => label?.endsWith('the stack') || label === 'Leave the stack…')).toEqual(['Collapse the stack']);
+});
+
+it('leaves a stack from the picker: the next in line is marked, refusals say why, hovering previews what moves, and the pill reports it with Undo', async () => {
+  const changes = stackChanges();
+  changes.onUndoStackChange.mockResolvedValueOnce({
+    moved: [{ workspaceId: 'menu-redesign', from: null, to: 'billing-export' }],
+    kept: [{ workspaceId: 'billing-ui', from: 'billing-export', to: 'menu-redesign', reason: 'Billing UI was moved since' }],
+  });
+  await renderProject({ projects: [bakery({ 'menu-redesign': rel('billing-export') })], onSetRelations: vi.fn(), ...changes });
+  await openMenu('Billing export');
+  await choose('Leave the stack…');
+  expect(container.querySelector('[aria-label="Choosing"]')?.textContent).toContain('Who heads Billing export\'s stack next?');
+  expect(pickRow('billing-export').dataset.pick).toBe('source');
+  // Billing UI is first in sibling order: archiving Billing export would promote it.
+  expect(pickRow('billing-ui').textContent).toContain('next in line');
+  expect(pickRow('menu-redesign').textContent).not.toContain('next in line');
+  expect(pickRow('billing-emails').dataset.pick).toBe('refused');
+  expect(pickRow('billing-emails').textContent).toContain('Billing emails is in Code; Billing UI and Menu redesign are in Review');
+  expect(pickRow('gift-cards').textContent).toContain('not in Billing export\'s stack');
+  expect(pickRow('menu-redesign').dataset.pick).toBe('choice');
+  await act(() => pickRow('menu-redesign').focus());
+  expect(pickRow('menu-redesign').textContent).toContain('heads the stack · Billing UI moves onto it');
+  expect(container.querySelector('[aria-label="Choosing"]')?.textContent).toContain('Menu redesign heads the stack · Billing UI moves onto it');
+  await act(async () => pickRow('billing-emails').click());
+  expect(changes.onChangeStack).not.toHaveBeenCalled();
+  await act(async () => pickRow('menu-redesign').click());
+  expect(changes.onChangeStack).toHaveBeenCalledWith('bakery', 'billing-export', 'menu-redesign', [
+    { workspaceId: 'menu-redesign', from: 'billing-export', to: null }, { workspaceId: 'billing-ui', from: 'billing-export', to: 'menu-redesign' },
+  ]);
+  expect(pickRow('menu-redesign').dataset.pick).toBeUndefined();
+  expect(toast()?.textContent).toContain('Billing export left its stack. Menu redesign is the head now; Billing UI is on it.');
+  await undo();
+  expect(changes.onUndoStackChange).toHaveBeenCalledWith('bakery', 'billing-export', [
+    { workspaceId: 'menu-redesign', from: 'billing-export', to: null }, { workspaceId: 'billing-ui', from: 'billing-export', to: 'menu-redesign' },
+  ]);
+  expect(toast()?.textContent).toContain('Billing export heads its stack again. Not put back: Billing UI was moved since.');
+});
+
+it('disbands a stack at once, every member at any depth to the top level, and its Undo puts it back together; a refusal shows its message', async () => {
+  const changes = stackChanges();
+  await renderProject({ projects: [bakery()], onSetRelations: vi.fn(), ...changes });
+  await openMenu('Billing export');
+  await choose('Disband the stack');
+  expect(changes.onChangeStack).toHaveBeenCalledWith('bakery', 'billing-export', null, [
+    { workspaceId: 'billing-ui', from: 'billing-export', to: null }, { workspaceId: 'billing-emails', from: 'billing-ui', to: null },
+  ]);
+  expect(toast()?.textContent).toContain('Billing export\'s stack is disbanded. Billing UI and Billing emails are at the top level.');
+  await undo();
+  expect(toast()?.textContent).toContain('Billing export\'s stack is back together');
+
+  changes.onChangeStack.mockRejectedValueOnce(new Error("Billing export's stack changed since; nothing was changed"));
+  await openMenu('Billing export');
+  await choose('Disband the stack');
+  expect(toast()?.getAttribute('role')).toBe('alert');
+  expect(toast()?.textContent).toContain("Billing export's stack changed since; nothing was changed");
+});
+
+/** Ledger heads Invoices (dim), Refunds (green) and Tax (orange), and Receipts (blue) is on Invoices; Search index
+ * (red) stands alone. */
+function ledger(): SidebarProject {
+  const workspace = (id: string, name: string, color: 'red' | 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace => ({ id, projectId: 'books', name, branch: id, closedAt: null, phase: 'code', summary: summaryOf(color) });
+  return {
+    id: 'books', name: 'Books',
+    workspaces: [workspace('ledger', 'Ledger', 'green'), workspace('invoices', 'Invoices', 'dim'), workspace('refunds', 'Refunds', 'green'), workspace('tax', 'Tax', 'orange'), workspace('receipts', 'Receipts', 'blue'), workspace('search', 'Search index', 'red')],
+    graph: { baseBranch: 'main', pullRequests: {}, relations: { ledger: rel(null), invoices: rel('ledger'), refunds: rel('ledger'), tax: rel('ledger'), receipts: rel('invoices'), search: rel(null) } },
+  };
+}
+
+it('collapses a stack to its head and a pile of chips, needs-you first, and remembers it across a reload; the tray expands it', async () => {
+  await renderProject({ projects: [ledger()] });
+  const rows = () => Array.from(container.querySelectorAll('[data-workspace]'), (row) => row.getAttribute('data-workspace'));
+  const pile = () => container.querySelector<HTMLElement>('[data-stack-pile="Ledger"]');
+  const chips = () => Array.from(pile()?.querySelectorAll<HTMLElement>('[data-pile-chip]') ?? [], (chip) => chip.dataset.pileChip);
+  expect(rows()).toEqual(['ledger', 'invoices', 'receipts', 'refunds', 'tax', 'search']);
+  // A workspace with nothing stacked on it has no fold.
+  expect(container.querySelector('button[aria-label="Collapse Search index\'s stack"]')).toBeNull();
+  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Collapse Ledger\'s stack"]')!.click());
+  expect(rows()).toEqual(['ledger', 'search']);
+  expect(pile()?.textContent).toContain('+4');
+  // Orange, then blue, then green, then the rest; past three, the first two named and the rest dots.
+  expect(chips()).toEqual(['tax', 'receipts', 'refunds', 'invoices']);
+  expect(Array.from(pile()!.querySelectorAll('[data-pile-chip]'), (chip) => chip.textContent)).toEqual(['Tax', 'Receipts', '', '']);
+  expect(pile()!.querySelector('[data-pile-chip="refunds"]')?.getAttribute('aria-label')).toBe('Refunds');
+  expect(await menuLabels('Ledger')).toContain('Expand the stack');
+
+  // A filter keeps the pile whole, the chips that match it bright.
+  const needsYou = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Filter workspaces"] button')).find((button) => button.textContent?.startsWith('Needs you'));
+  await act(() => needsYou!.click());
+  expect(chips()).toEqual(['tax', 'receipts', 'refunds', 'invoices']);
+  expect(['tax', 'receipts', 'refunds', 'invoices'].map((id) => pile()!.querySelector(`[data-pile-chip="${id}"]`)!.className.includes('opacity-40'))).toEqual([false, true, true, true]);
+
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await renderProject({ projects: [ledger()] });
+  expect(rows()).toEqual(['ledger', 'search']);
+  await act(() => pile()!.querySelector<HTMLButtonElement>('button[aria-label="Expand Ledger\'s stack"]')!.click());
+  expect(pile()).toBeNull();
+  expect(rows()).toEqual(['ledger', 'invoices', 'receipts', 'refunds', 'tax', 'search']);
+  expect(window.localStorage.getItem('gitspace.sidebar.collapsedStacks')).toBe('[]');
+});
+
+it('opens a workspace from its chip keeping the stack collapsed; opening a hidden member any other way expands its stack', async () => {
+  window.localStorage.setItem('gitspace.sidebar.collapsedStacks', JSON.stringify(['books/ledger']));
+  const onSelectWorkspace = vi.fn<AppSidebarProps['onSelectWorkspace']>();
+  await renderProject({ projects: [ledger()], onSelectWorkspace });
+  const pile = () => container.querySelector<HTMLElement>('[data-stack-pile="Ledger"]');
+  await act(() => pile()!.querySelector<HTMLButtonElement>('[data-pile-chip="refunds"]')!.click());
+  expect(onSelectWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id: 'refunds' }));
+  await renderProject({ projects: [ledger()], onSelectWorkspace, selected: { projectId: 'books', workspaceId: 'refunds' } });
+  expect(pile()).not.toBeNull();
+  expect(pile()!.querySelector<HTMLElement>('[data-pile-chip="refunds"]')?.style.boxShadow).toContain('#6B97FF');
+  // Opened by its URL, search or a pill, Receipts expands its stack.
+  await renderProject({ projects: [ledger()], onSelectWorkspace, selected: { projectId: 'books', workspaceId: 'receipts' } });
+  expect(pile()).toBeNull();
+  expect(container.querySelector('[data-workspace="receipts"] button')?.getAttribute('aria-current')).toBe('page');
+  expect(window.localStorage.getItem('gitspace.sidebar.collapsedStacks')).toBe('[]');
 });

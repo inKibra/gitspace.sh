@@ -126,8 +126,24 @@ export const StackRestackSchema = z.object({
 });
 export type StackRestack = z.infer<typeof StackRestackSchema>;
 
-/** A workspace as archiving reads it: `open` when it is neither archived nor being deleted. */
-export interface ArchiveStackItem extends StackOrderItem { open: boolean }
+/** A workspace as a stack reorganization reads it: `open` when it is neither archived nor being deleted. */
+export interface RestackItem extends StackOrderItem { open: boolean }
+
+/** Where a reorganization puts one workspace: onto `onto`, or stacked on nothing (null). */
+interface Placement<T extends RestackItem> { item: T; onto: T | null }
+
+function phaseRank(item: StackOrderItem): number {
+  return PHASE_ORDER[item.phase ?? 'plan'];
+}
+
+/** `head` stacked on nothing and each of `members` onto it, the head first so no move closes a loop on the way. */
+function handOver<T extends RestackItem>(head: T, members: readonly T[]): Placement<T>[] {
+  return [{ item: head, onto: null }, ...members.map(item => ({ item, onto: head }))];
+}
+
+function moveOf<T extends RestackItem>({ item, onto }: Placement<T>): StackMove {
+  return { workspaceId: item.id, from: item.stackedOn, to: onto?.id ?? null };
+}
 
 /**
  * How archiving `archivedId` reorganizes the stacks, so it stays no open workspace's parent. Only the open workspaces
@@ -138,19 +154,55 @@ export interface ArchiveStackItem extends StackOrderItem { open: boolean }
  * A workspace further along than its new parent (possible only in a stack that broke the phase rule before it) is
  * stacked on nothing instead, so the rule holds after every move. Empty when nothing open is stacked on it.
  */
-export function archiveRestack(items: readonly ArchiveStackItem[], archivedId: string): StackMove[] {
+export function archiveRestack(items: readonly RestackItem[], archivedId: string): StackMove[] {
   const archived = items.find(item => item.id === archivedId);
   const children = items.filter(item => item.open && item.stackedOn === archivedId && item.id !== archivedId).toSorted(stackSiblingOrder);
   const [first, ...rest] = children;
   if (!archived || !first) return [];
   const parent = items.find(item => item.open && item.id === archived.stackedOn);
-  const targets: { child: ArchiveStackItem; onto: ArchiveStackItem | null }[] = parent
-    ? children.map(child => ({ child, onto: parent }))
-    : [{ child: first, onto: null }, ...rest.map(child => ({ child, onto: first }))];
-  return targets.map(({ child, onto }) => ({
-    workspaceId: child.id, from: archivedId,
-    to: onto && PHASE_ORDER[child.phase ?? 'plan'] <= PHASE_ORDER[onto.phase ?? 'plan'] ? onto.id : null,
-  }));
+  const placements = parent ? children.map(item => ({ item, onto: parent })) : handOver(first, rest);
+  return placements.map(({ item, onto }) => moveOf({ item, onto: onto && phaseRank(item) <= phaseRank(onto) ? onto : null }));
+}
+
+/** The open workspaces of the stack `headId` heads: every open workspace whose stack chain reaches it, a chain through
+ * an archived workspace included, depth-first in sibling order. */
+export function openStackMembers<T extends RestackItem>(items: readonly T[], headId: string): readonly T[] {
+  return stackBelow(items, headId).filter(item => item.open);
+}
+
+/** Where `headId` leaving its stack to `newHeadId` puts each workspace; null when `newHeadId` is no open member of it. */
+function leavePlacements<T extends RestackItem>(items: readonly T[], headId: string, newHeadId: string): Placement<T>[] | null {
+  const next = openStackMembers(items, headId).find(item => item.id === newHeadId);
+  if (!next) return null;
+  return handOver(next, items.filter(item => item.open && item.stackedOn === headId && item.id !== newHeadId).toSorted(stackSiblingOrder));
+}
+
+/**
+ * How the head `headId` leaves its stack to `newHeadId`, any open member of it: the new head is stacked on nothing and
+ * the head's other open direct members move onto it, in sibling order; every workspace's own members stay on it. The
+ * old head stays open, stacked on nothing, with nothing stacked on it. Empty when `newHeadId` is no open member.
+ */
+export function leaveStack(items: readonly RestackItem[], headId: string, newHeadId: string): StackMove[] {
+  return leavePlacements(items, headId, newHeadId)?.map(moveOf) ?? [];
+}
+
+/** Why `newHeadId` can't head `headId`'s stack: a member that would move onto it is further along (the phase rule), as
+ * "Refunds is in Plan; Invoices and Ledger are in Code". Null when it can, or when it is no open member. */
+export function leaveStackRefusal(items: readonly RestackItem[], headId: string, newHeadId: string): string | null {
+  const placements = leavePlacements(items, headId, newHeadId);
+  const next = placements?.[0]?.item;
+  if (!placements || !next) return null;
+  const ahead = placements.flatMap(({ item, onto }) => onto && phaseRank(item) > phaseRank(onto) ? [item] : []);
+  if (!ahead.length) return null;
+  const list = new Intl.ListFormat('en', { type: 'conjunction' });
+  const byPhase = [...Map.groupBy(ahead, item => item.phase ?? 'plan')].map(([phase, members]) => `${list.format(members.map(member => member.name))} ${members.length === 1 ? 'is' : 'are'} in ${PHASE_LABEL[phase]}`);
+  return `${next.name} is in ${PHASE_LABEL[next.phase ?? 'plan']}; ${byPhase.join('; ')}`;
+}
+
+/** How the head `headId`'s stack is disbanded: every open member, at any depth, is stacked on nothing, in stack order.
+ * The head already is; planning labels, branches and phases are not stack relations and stay. */
+export function disbandStack(items: readonly RestackItem[], headId: string): StackMove[] {
+  return openStackMembers(items, headId).map(item => moveOf({ item, onto: null }));
 }
 
 export interface PhaseCarrier {

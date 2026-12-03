@@ -16,7 +16,7 @@ import {
   type AgentHealthState, type AgentLifecycleState, type AgentSessionRenderState, type SessionActivity,
 } from '@gitspace/protocol-agent';
 import { AgentFailureSchema, AgentIncidentChangeSchema, type AgentFailure, type AgentIncidentChange } from '@gitspace/protocol-agent';
-import { SpaceAuthorityRecordSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackRestack, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { SpaceAuthorityRecordSchema, StackMoveSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackMove, type StackRestack, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { SponsorDecisionInputSchema, SponsorRequestViewSchema } from './bots.js';
 import type { DeviceScope } from './device-grant.js';
@@ -212,6 +212,7 @@ export const ProjectLifecycleViewCodec = wire.object({
 
 const ProjectOperationStateCodec = wire.enum(['queued', 'claimed', 'running', 'blocked', 'failed', 'succeeded', 'canceled']);
 export const StackRestackCodec = wire.serializable((value): value is StackRestack => StackRestackSchema.safeParse(value).success, { id: 'gitspace/stack-restack/v1', jsonSchema: StackRestackSchema });
+export const StackMoveCodec = wire.serializable((value): value is StackMove => StackMoveSchema.safeParse(value).success, { id: 'gitspace/stack-move/v1', jsonSchema: StackMoveSchema });
 /** A recorded project or workspace operation: it runs in the background, and each step says where it stands. */
 export const ProjectOperationViewCodec = wire.object({
   id: wire.string,
@@ -2841,6 +2842,33 @@ export const setWorkspaceRelationsContract = gitspaceRpc
   .output(WorkspaceViewCodec)
   .errors({ WorkspaceFailure: rpcErrors.workspaceFailure, WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+const stackChangeErrors = { WorkspaceFailure: rpcErrors.workspaceFailure, WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed };
+/** The head `workspaceId` hands its stack to `newHeadId`, one of its open members (STACKS-DESIGN §9): the new head is
+ * stacked on nothing, the head's other direct members move onto it, and the head stays open at the top level.
+ * `expected`: the moves the writer computed from what it last read; a stack that changed since is refused. Returns
+ * the moves (`moved`; `kept` is empty). */
+export const leaveStackContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, newHeadId: wire.string, expected: wire.optional(wire.array(StackMoveCodec)) }))
+  .output(StackRestackCodec)
+  .errors(stackChangeErrors)
+  .mutation();
+/** The head `workspaceId`'s stack disbanded: every open member, at any depth, stacked on nothing (STACKS-DESIGN §9).
+ * `expected` as for `leaveStackContract`. */
+export const disbandStackContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, expected: wire.optional(wire.array(StackMoveCodec)) }))
+  .output(StackRestackCodec)
+  .errors(stackChangeErrors)
+  .mutation();
+/** A stack change's Undo: each of `moved` (what Leave or Disband returned for the head `workspaceId`) put back whose
+ * workspace is still where the change put it; the others stay, in `kept` with why. */
+export const undoStackChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, moved: wire.array(StackMoveCodec) }))
+  .output(StackRestackCodec)
+  .errors(stackChangeErrors)
+  .mutation();
 /** What a workspace is called; its id and branch stay. */
 export const renameWorkspaceContract = gitspaceRpc
   .procedure()
@@ -4243,6 +4271,9 @@ export const gitspaceContract = gitspaceRpc.contract({
     restore: restoreWorkspaceContract,
     delete: deleteWorkspaceContract,
     setRelations: setWorkspaceRelationsContract,
+    leaveStack: leaveStackContract,
+    disbandStack: disbandStackContract,
+    undoStackChange: undoStackChangeContract,
     rename: renameWorkspaceContract,
     stackStatus: stackStatusContract,
     handle: {

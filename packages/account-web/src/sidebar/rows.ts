@@ -1,5 +1,5 @@
-import { stackTree, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
-import { sidebarWorkspaceSummary, type SidebarSpaceSummary, type SidebarWorkspace } from '../AppSidebar.js';
+import { stackTree, type RestackItem, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
+import { sidebarWorkspaceSummary, type SidebarProject, type SidebarSpaceSummary, type SidebarWorkspace } from '../AppSidebar.js';
 import { PHASE_LABEL, PHASES, STATUS_COLOR, workspaceStatusColor, type WorkspaceView } from '../GitSpaceShell.js';
 import type { ProjectGraph } from './project-graph.js';
 import type { HandleApi } from '../handle.js';
@@ -112,19 +112,34 @@ export function phaseGroups(order: 'list' | 'board', items: readonly RowItem[]):
   return items.some((item) => item.phase === null) ? [...groups, { key: 'unknown', label: 'Phase unknown', tone: undefined, phase: null, holds: (item: RowItem) => item.phase === null, order: null }] : groups;
 }
 
-/** What a project lists: a group heading (`group`: its group's key; `collapsed`: its rows hidden), or a row (faded when
- * it is only there to keep its stack whole). `key` names the entry a landing preview follows. */
-export type Entry = { kind: 'heading'; key: string; group: string; label: string; tone: string | undefined; count: number; collapsed: boolean } | { kind: 'row'; key: string; item: RowItem; stacked: boolean; dimmed: boolean };
+/** A collapsed stack's member as its pile shows it: a chip with its status colour, faded when only there to keep its
+ * stack whole. */
+export interface PileChip { item: RowItem; color: WorkspaceStatusColor; dimmed: boolean }
+/** The pile's order: what needs you (red, then orange, then blue), then what works (green), then the rest. */
+const PILE_ORDER: Record<WorkspaceStatusColor, number> = { red: 0, orange: 1, blue: 2, green: 3, dim: 4 };
+
+/** What a project lists: a group heading (`group`: its group's key; `collapsed`: its rows hidden), a row (faded when it
+ * is only there to keep its stack whole), or a collapsed stack's pile under its head (`members` in the pile's order).
+ * `key` names the entry a landing preview follows. */
+export type Entry = { kind: 'heading'; key: string; group: string; label: string; tone: string | undefined; count: number; collapsed: boolean } | { kind: 'row'; key: string; item: RowItem; stacked: boolean; dimmed: boolean }
+  | { kind: 'pile'; key: string; head: RowItem; members: readonly PileChip[] };
 
 /**
  * A project's rows under a filter and a grouping. Every grouping draws stacks whole, as the tree draws them: a stack shows
  * while any of it matches, the rest faded. State and Phase put each stack under its head's group; a heading counts the
  * project's workspaces whose own state or phase is the heading's and that pass the filter, wherever their stack is drawn,
- * so it agrees with the filter tabs. A group in `collapsed` lists its heading, with its count, and none of its rows.
+ * so it agrees with the filter tabs. A group in `collapsed` lists its heading, with its count, and none of its rows. A
+ * stack whose head is in `folded` lists its head and a pile of its members in place of their rows.
  */
-export function listEntries(items: readonly RowItem[], filter: SidebarFilter, groupBy: SidebarGroupBy, collapsed: ReadonlySet<string>): Entry[] {
+export function listEntries(items: readonly RowItem[], filter: SidebarFilter, groupBy: SidebarGroupBy, collapsed: ReadonlySet<string>, folded: ReadonlySet<string> = new Set()): Entry[] {
   const shown = runsOf(items).filter((run) => run.some(({ item }) => matches(item, filter)));
-  const rows = (run: Run) => run.map(({ item, stacked }): Entry => ({ kind: 'row', key: item.id, item, stacked, dimmed: !matches(item, filter) }));
+  const rows = (run: Run): Entry[] => {
+    const entries = run.map(({ item, stacked }): Entry => ({ kind: 'row', key: item.id, item, stacked, dimmed: !matches(item, filter) }));
+    const [head, ...members] = run;
+    if (!head || !members.length || !folded.has(head.item.id)) return entries;
+    const chips = members.map(({ item }): PileChip => ({ item, color: item.summary ? workspaceStatusColor(item.summary) : 'dim', dimmed: !matches(item, filter) }));
+    return [...entries.slice(0, 1), { kind: 'pile', key: `pile-${head.item.id}`, head: head.item, members: chips.toSorted((a, b) => PILE_ORDER[a.color] - PILE_ORDER[b.color]) }];
+  };
   if (groupBy === 'project') return shown.flatMap(rows);
   const groups = groupBy === 'state' ? stateGroups() : phaseGroups('list', items);
   return groups.flatMap((group): Entry[] => {
@@ -152,4 +167,27 @@ export function readCollapsedGroups(): CollapsedGroups {
 
 export function storeCollapsedGroups(groups: CollapsedGroups): void {
   try { window.localStorage.setItem(COLLAPSED_GROUPS_KEY, JSON.stringify(groups)); } catch { /* private mode */ }
+}
+
+const COLLAPSED_STACKS_KEY = 'gitspace.sidebar.collapsedStacks';
+
+/** The stacks this browser collapsed, as `<projectId>/<headId>`; missing, malformed or unreadable storage collapses none. */
+export function readCollapsedStacks(): ReadonlySet<string> {
+  if (typeof window === 'undefined') return new Set();
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(window.localStorage.getItem(COLLAPSED_STACKS_KEY) ?? 'null'); } catch { /* private mode or malformed */ }
+  return new Set(Array.isArray(parsed) ? parsed.filter((key: unknown): key is string => typeof key === 'string') : []);
+}
+
+export function storeCollapsedStacks(stacks: ReadonlySet<string>): void {
+  try { window.localStorage.setItem(COLLAPSED_STACKS_KEY, JSON.stringify([...stacks])); } catch { /* private mode */ }
+}
+
+/** Every workspace of a project as a stack change reads it, archived ones included (closed), so the list computes the
+ * same moves as the server. */
+export function restackItems(project: Pick<SidebarProject, 'workspaces' | 'graph'>): RestackItem[] {
+  return project.workspaces.map((workspace) => ({
+    id: workspace.id, name: workspace.name, phase: workspace.definition?.phase ?? workspace.phase ?? null,
+    stackedOn: project.graph?.relations[workspace.id]?.stackedOn ?? null, open: !workspace.closedAt,
+  }));
 }

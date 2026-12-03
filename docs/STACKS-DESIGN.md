@@ -1,8 +1,8 @@
 # Stacks — Design Doc
 
 How workspaces relate to each other: what a stack is, the phase rule that keeps one in order, the state each member
-shows, how the sidebar draws it (step 1), how a stack's head leads its stack (step 2), and how archiving a workspace
-reorganizes its stack (step 3).
+shows, how the sidebar draws it (step 1), how a stack's head leads its stack (step 2), how archiving a workspace
+reorganizes its stack (step 3), and how a head leaves, disbands or collapses its stack (§9).
 
 ## 1. Two kinds of relation
 
@@ -100,6 +100,7 @@ Restack is a hint: it changes what "behind" is measured against and never touche
 - Stack on…, Remove from stack, Restack, Waits on… and Related to… pick in the list itself: a mode bar takes the nav
   slot, rows show refusals with reasons and rings, a stack applies on click (or a drop) with a landing preview, and
   waits-on and related are a draft that Done applies. Each change shows an Undo toast.
+- A head's menu adds Leave the stack…, Disband the stack and Collapse the stack (§9).
 - The phase controls (row menu and the pane header) list every phase and say why a refused one is refused before it is
   chosen.
 - The Relations card has a Stack section (Stacked on, Stacked on this) and a Planning labels section (Waits on, Blocks,
@@ -229,3 +230,74 @@ then:
 The pill then says "Billing export restored" or "Billing export restored. Not put back: Billing docs was moved since."
 Restoring later from Archived brings the workspace back alone: it keeps what it was stacked on, and its old members stay
 where the archive put them.
+
+## 9. Leaving, disbanding and collapsing a stack
+
+A head's row menu offers three more items while it heads a stack (§7: stacked on nothing, with an open member):
+**Leave the stack…**, **Disband the stack** and **Collapse the stack** (Expand once collapsed). Members and workspaces
+in no stack have none of them. Leave and Disband are a person's sidebar actions; agents' `space_workspace` has neither.
+
+### Leave the stack
+
+Leave opens the list's picker (§6) with "Who heads Billing export's stack next?" in the mode bar.
+
+- Every open member of the stack is a choice, a member of a member included. The member archiving would promote (the
+  first of the head's direct members in sibling order, §8) is marked "next in line".
+- Picking X (`leaveStack` in `protocol-workspace`): X is stacked on nothing and heads the stack; the head's other open
+  direct members move onto X, in sibling order; every workspace's own members stay on it. The old head stays open,
+  stacked on nothing, with nothing stacked on it. Planning labels, branches and phases stay.
+- A choice that would put a moved member ahead of X is refused in the picker with the phase rule's reason
+  (`leaveStackRefusal`): "Refunds is in Plan; Invoices and Ledger are in Code". A workspace outside the stack reads "not
+  in Billing export's stack".
+- Hovering a choice previews what moves, on its row and in the mode bar: "heads the stack · Ledger moves onto it".
+- The pill: "Billing export left its stack. Invoices is the head now; Ledger is on it.", with Undo.
+
+### Disband the stack
+
+Disband applies at once, with no confirm (`disbandStack`): every open member of the stack, at any depth, is stacked on
+nothing; the head already is. Planning labels, branches and phases stay. The pill: "Billing export's stack is
+disbanded. Invoices, Ledger and Refunds are at the top level.", with Undo.
+
+### One write each, and Undo
+
+| Procedure | Writes |
+| --- | --- |
+| `workspace.leaveStack {workspaceId, newHeadId, expected?}` | `ProjectAuthorityDO.changeStack(head, newHead)` |
+| `workspace.disbandStack {workspaceId, expected?}` | `ProjectAuthorityDO.changeStack(head, null)` |
+| `workspace.undoStackChange {workspaceId, moved}` | `ProjectAuthorityDO.undoStackChange` → `putBack` |
+
+- Each is one write in the project's authority, each move through `resolveWorkspaceRelations` as every relation write
+  (§3), and each returns `{ moved, kept }` as an archive's `restack` does (§8).
+- Leave refuses a new head the phase rule refuses, naming the members in the way: "Refunds can't head Billing export's
+  stack: Refunds is in Plan; Invoices and Ledger are in Code. Move Refunds forward first, or pick another member."
+  Nothing is written.
+- `expected` is the moves the list computed from what it last read (the same functions, over every workspace of the
+  project, archived ones included: `restackItems`). A stack that changed since is refused "Billing export's stack changed
+  since; nothing was changed".
+- Undo sends back the change's `moved`. In one write, `putBack` (shared with an archive's Undo,
+  `undoArchiveRestack`) puts each workspace still stacked where the change put it back, newest move first
+  (compare-and-set), through the same checks. One moved, archived or deleted since stays, and the pill says "Not put
+  back: Ledger was moved since."
+- The project role policy is `workspace.setRelations`'s (`workspace.claim`); each writes a `phase` audit row as a
+  relation write does. MCP clients get them as tools (`workspace.leaveStack`, `workspace.disbandStack`,
+  `workspace.undoStackChange`).
+- `archiveRestack`, `leaveStack` and `disbandStack` share their moves: a head promoted to stacked on nothing first, then
+  the others onto it (`handOver`), so no write on the way closes a stack loop.
+
+### Collapse the stack
+
+- A head row has a fold chevron left of its status dot (`StackFold`, the group heading's chevron), and the menu item
+  "Collapse the stack" / "Expand the stack".
+- Collapsed, the head row keeps its place and its members' rows give way to a pile under it (`StackPile`): a rounded
+  tray with two edges behind it, holding "+N" (the members hidden) and a chip for each member.
+- Chips are ordered by status: what needs you first (red, then orange, then blue), then what works (green), then the
+  rest (`listEntries`, `PILE_ORDER`). Up to three chips carry a status dot and a name; past three, the first two do and
+  the rest are status dots, each named in its title.
+- Clicking the tray expands the stack. Clicking a chip opens that workspace and leaves the stack collapsed; its chip is
+  ringed while it is open.
+- Opening a hidden member any other way (its URL, search, a pill, the board) expands its stack.
+- Filters keep the pile whole: chips that match are bright and the rest faded, as rows fade (§6).
+- While choosing in the list (Stack on…, Leave…), every stack shows its rows, so no choice sits in a pile.
+- The state is this browser's, in `localStorage` (`gitspace.sidebar.collapsedStacks`, `<projectId>/<headId>`), as
+  folded projects and groups are.
+- A workspace with no open member has nothing to collapse: no chevron, no menu item.

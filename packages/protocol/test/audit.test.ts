@@ -25,6 +25,7 @@ describe('PROCEDURE_AUDIT', () => {
     expect(auditGroup('machine.sleep')).toBe('resource');
     expect(auditGroup('inspector.guide.setApproval')).toBe('approval');
     expect(auditGroup('workspace.setRelations')).toBe('phase');
+    for (const path of ['workspace.leaveStack', 'workspace.disbandStack', 'workspace.undoStackChange'] as const) expect(auditGroup(path), path).toBe('phase');
     expect(isAuditAction('people.setAccountRole')).toBe(false);
     expect(isAuditAction('runtime.draft')).toBe(false);
     expect(isAuditAction('machines')).toBe(false);
