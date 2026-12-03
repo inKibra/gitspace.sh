@@ -6,9 +6,10 @@ import { z } from 'zod';
 import { cloudImageChoiceSchema, cloudImageOperationActive, cloudImageOperationCancellable, cloudImageProviderStatusSchema, cloudImageSelectionSchema, cloudImageStateSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
 import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { cloudImageProviderCall, prepareCloudImage, resolveCloudImage, runCloudImageOperation, type CloudImageOperationStore } from './sandbox-rollout.js';
-import { controlCloudflareSandboxMachine, createCloudflareSandboxMachine } from './sandbox-provisioner.js';
+import { controlCloudflareSandboxMachine, controlCloudflareSandboxReplacement, createCloudflareSandboxMachine } from './sandbox-provisioner.js';
 import { controlFleetMachine, ownedWorkspaceScopes } from './application.js';
-import { listMachineAttachments, releaseMachineInWorkspaces, type MachineLossReason } from './runtime-machine-loss.js';
+import { listMachineAttachments, releaseMachineInWorkspaces, visitBounded, type MachineLossReason } from './runtime-machine-loss.js';
+import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
 import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
@@ -45,6 +46,15 @@ const MACHINE_WORKSPACE_INDEX = 'machine-workspace-index';
 export type MachineWorkspace = { projectId: string; workspaceId: string };
 const MachineWorkspacesSchema = z.array(z.object({ projectId: z.string(), workspaceId: z.string() }));
 const MachineLossReasonSchema = z.enum(['machine-destroyed', 'machine-revoked']);
+/** Progress of the one-time placement index (`indexMachinePlacements`): `'listed'` once the workspaces to read are in
+ * `machine_placement_reads`, `true` once each was read. */
+const MACHINE_PLACEMENT_INDEX = 'machine-placement-index';
+/** Workspaces one idle alarm run reads while the placement index is being built; the next batch follows at once. */
+const MACHINE_PLACEMENT_INDEX_BATCH = 20;
+/** Set once the stops an earlier release's operation expiry left timed out were reopened for the expiry to settle. */
+const STOP_TIMEOUTS_RESETTLED = 'stop-timeouts-resettled';
+/** The error an earlier release's `expireMachineOperations` wrote on a stop whose provider answered online or offline. */
+const EXPIRED_STOP_ERROR = /^Machine stop operation timed out after \d+ minutes; the provider reports it (offline|online)\. Retry the action\.$/;
 /** A lost machine's sweep of every workspace (`sweepLostMachine`) starts this long after the request that lost it,
  * which has released the machine's indexed workspaces itself by then. */
 const MACHINE_SWEEP_DELAY_MS = 60_000;
@@ -91,6 +101,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private imageDefaultRun: Promise<CloudImageChoice> | null = null;
   private imageDefaultInitialization: Promise<CloudImageChoice> | null = null;
   private workspaceIndexing: Promise<void> | null = null;
+  private placementIndexing: Promise<void> = Promise.resolve();
   /** Workspaces asked, in the background, to write their assignments of a machine here, by `machine:workspace`. */
   private readonly assignmentRequests = new Map<string, Promise<void>>();
   constructor(ctx: DurableObjectState, env: Env) {
@@ -124,6 +135,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS machine_presence(machine_id TEXT PRIMARY KEY,connected INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_assignments(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,revision INTEGER NOT NULL,record_json TEXT,PRIMARY KEY(machine_id,workspace_id));
         CREATE TABLE IF NOT EXISTS machine_sweeps(machine_id TEXT PRIMARY KEY,reason TEXT NOT NULL,pending_json TEXT,failed_json TEXT NOT NULL,passes INTEGER NOT NULL,due_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS machine_placements(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(machine_id,workspace_id));
+        CREATE TABLE IF NOT EXISTS machine_placement_reads(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,failures INTEGER NOT NULL);
       `);
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS machine_operations(machine_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,deadline_at INTEGER NOT NULL)');
       // Transitions written before operation leases existed lease from their last write.
@@ -140,6 +153,18 @@ export class FleetCatalogDO extends BudgetedDurableObject {
           ...machine, state: 'error', operationId: null, lifecycleRevision: machine.lifecycleRevision + 1,
           error: 'Sandbox provisioning was interrupted; retrying automatically.',
         });
+      }
+      // An earlier release's expiry settled a stop whose request died by recording the timeout as the machine's error
+      // and keeping its online intent, also when the provider reported it offline. Each such stop is reopened, its
+      // lease already lapsed, so the operations alarm settles it now (`expireMachineOperations`).
+      if (await this.ctx.storage.get(STOP_TIMEOUTS_RESETTLED) !== true) {
+        for (const machine of this.storedMachines()) {
+          if (machine.provider !== 'cloudflare-sandbox' || machine.operationId !== null || machine.desiredState === 'removed' || !EXPIRED_STOP_ERROR.test(machine.error ?? '')
+            || this.hasPendingSandbox(machine.id) || cloudImageOperationActive(this.cloudImage(machine.id))) continue;
+          const reopened = this.saveMachine({ ...machine, state: 'sleeping', lifecycleRevision: machine.lifecycleRevision + 1, operationId: crypto.randomUUID() });
+          this.ctx.storage.sql.exec('UPDATE machine_operations SET deadline_at=? WHERE machine_id=?', Date.now(), reopened.id);
+        }
+        await this.ctx.storage.put(STOP_TIMEOUTS_RESETTLED, true);
       }
       this.ctx.storage.sql.exec("DELETE FROM fleet_alarms WHERE owner='directory'");
       await this.armProvisioning();
@@ -256,58 +281,89 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.armSweeps();
   }
 
-  /** Settles power transitions whose lease lapsed: the provider's observed state when it answers, otherwise error, and
-   * always the timeout recorded on the machine with the operation id cleared so the user can retry. */
+  /** Settles the power transitions whose lease lapsed, side by side, from the provider's observed state; the operation
+   * id is always cleared so the user can retry.
+   * - A stop the provider reports offline is recorded offline with offline intent and no error: the machine stopped
+   *   and only the request recording it died. With a confirmed local discard pending it keeps the timeout error, since
+   *   stopping again finishes the discard (`checkpointAndStopFleetMachine`).
+   * - A stop the provider reports online may have asked its runtime to prepare for replacement, which stops its
+   *   services and refuses new work: the runtime is told to cancel that, and the machine stays online with an error
+   *   saying the stop did not finish. The idle stop tries again once it is idle.
+   * - Anything else: the observed state, or error when the provider cannot be reached, with the timeout as error. */
   private async expireMachineOperations(now: number): Promise<void> {
-    for (const lease of this.ctx.storage.sql.exec<{ machine_id: string; operation_id: string }>('SELECT machine_id,operation_id FROM machine_operations WHERE deadline_at<=?', now).toArray()) {
+    const leases = this.ctx.storage.sql.exec<{ machine_id: string; operation_id: string }>('SELECT machine_id,operation_id FROM machine_operations WHERE deadline_at<=?', now).toArray();
+    await Promise.all(leases.map(async (lease) => {
       const current = this.storedMachine(lease.machine_id);
       if (!current || current.operationId !== lease.operation_id || this.hasPendingSandbox(lease.machine_id)) {
         this.ctx.storage.sql.exec('DELETE FROM machine_operations WHERE machine_id=? AND operation_id=?', lease.machine_id, lease.operation_id);
-        continue;
+        return;
       }
       const observed = current.provider === 'cloudflare-sandbox'
         ? await controlCloudflareSandboxMachine({ env: this.env, userId: this.env.ACCOUNT_ID, machineId: current.id, action: 'status' }).catch(() => null)
         : null;
+      const stopping = current.state === 'sleeping' && await this.pendingMachineDiscard(current.id) === null;
+      const returnFailure = stopping && observed?.state === 'online'
+        ? await controlCloudflareSandboxReplacement({ env: this.env, userId: this.env.ACCOUNT_ID, machineId: current.id, action: 'cancel-replacement' })
+          .then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
+        : null;
       const latest = this.storedMachine(lease.machine_id);
-      if (!latest || latest.operationId !== lease.operation_id) continue;
-      const transition = latest.state === 'sleeping' ? 'stop' : latest.state === 'resuming' ? 'start' : latest.state === 'deleting' ? 'destroy' : 'lifecycle';
-      this.saveMachine({
+      if (!latest || latest.operationId !== lease.operation_id) return;
+      const minutes = MACHINE_OPERATION_LEASE_MS / 60_000;
+      const settled: FleetMachineDefinition = {
         ...latest, state: observed?.state ?? 'error', rpcEndpoint: observed ? observed.rpcEndpoint : latest.rpcEndpoint,
         lifecycleRevision: Math.max(latest.lifecycleRevision, observed?.lifecycleRevision ?? 0) + 1, operationId: null,
-        error: `Machine ${transition} operation timed out after ${MACHINE_OPERATION_LEASE_MS / 60_000} minutes; ${observed ? `the provider reports it ${observed.state}` : 'the provider could not be reached'}. Retry the action.`,
-      });
-    }
+      };
+      if (stopping && observed?.state === 'offline') {
+        this.saveMachine({ ...settled, desiredState: 'offline', error: null });
+      } else if (stopping && observed?.state === 'online') {
+        this.saveMachine({ ...settled, error: returnFailure === null
+          ? `Stopping this machine did not finish within ${minutes} minutes; it is still running and takes work again. Stop it again, or it stops on its own once idle.`
+          : `Stopping this machine did not finish within ${minutes} minutes; it is still running, and returning it to work failed (${returnFailure}). Stop it again.` });
+      } else {
+        const transition = latest.state === 'sleeping' ? 'stop' : latest.state === 'resuming' ? 'start' : latest.state === 'deleting' ? 'destroy' : 'lifecycle';
+        this.saveMachine({ ...settled, error: `Machine ${transition} operation timed out after ${minutes} minutes; ${observed ? `the provider reports it ${observed.state}` : 'the provider could not be reached'}. Retry the action.` });
+      }
+    }));
     await this.armOperations();
   }
 
-  /** Stops (sleeps, never destroys) running cloud sandboxes nobody intends to use. Sleep checkpoints first and keeps
-   * the machine for Start; a refused checkpoint is recorded on the machine and the next idle window retries. An
-   * open legacy workspace is intent the cloud cannot observe, so its machine is kept. */
+  /** Stops (sleeps, never destroys) running cloud sandboxes nobody intends to use. A machine's intent is read only
+   * from the workspaces the catalog indexes for it: its attachments (`machineWorkspaces`) and its legacy placements
+   * (`machinePlacements`; an open one is intent the cloud cannot observe). While the one-time placement index is being
+   * built, each run reads `MACHINE_PLACEMENT_INDEX_BATCH` workspaces for it and stops nothing. The due stops run side
+   * by side, so a run lasts as long as its slowest stop. Sleep checkpoints first and keeps the machine for Start; a
+   * refused checkpoint is recorded on the machine and the next idle window retries. */
   private async stopIdleSandboxes(now: number): Promise<void> {
-    let watching = false;
-    for (const machine of this.storedMachines()) {
-      if (machine.provider !== 'cloudflare-sandbox' || machine.state !== 'online' || machine.desiredState !== 'online' || machine.operationId !== null) {
-        this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
-        continue;
-      }
-      watching = true;
-      // Intent that cannot be read counts as intent; one unreachable workspace never stalls the sweep.
+    const watched = this.storedMachines().filter((machine) => {
+      const running = machine.provider === 'cloudflare-sandbox' && machine.state === 'online' && machine.desiredState === 'online' && machine.operationId === null;
+      if (!running) this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
+      return running;
+    });
+    if (watched.length === 0) return this.scheduleAlarm('idle', null);
+    const index = await this.indexMachinePlacements(MACHINE_PLACEMENT_INDEX_BATCH).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'machine_placement_index_failed', message: error instanceof Error ? error.message : String(error) }));
+      return { complete: false, progressed: false };
+    });
+    if (!index.complete) return this.scheduleAlarm('idle', index.progressed ? now : now + CLOUD_MACHINE_IDLE_CHECK_MS);
+    const due: string[] = [];
+    for (const machine of watched) {
+      // Intent that cannot be read counts as intent.
       const busy = this.hasPendingSandbox(machine.id) || cloudImageOperationActive(this.cloudImage(machine.id)) || await this.pendingMachineDiscard(machine.id) !== null
-        || await listMachineAttachments(this.env, this.env.ACCOUNT_ID, machine.id).then(attachments => attachments.some(attachmentKeepsMachineRunning), () => true)
-        || await ownedWorkspaceScopes(this.env, this.env.ACCOUNT_ID, this, machine.id).then(scopes => scopes.length > 0, () => true);
+        || await this.machineWorkspaces(machine.id).then(workspaces => listMachineAttachments(this.env, this.env.ACCOUNT_ID, workspaces, machine.id))
+          .then(attachments => attachments.some(attachmentKeepsMachineRunning), () => true)
+        || await ownedWorkspaceScopes(this, machine.id).then(scopes => scopes.length > 0, () => true);
       const idleSince = this.ctx.storage.sql.exec<{ idle_since: number }>('SELECT idle_since FROM machine_idle WHERE machine_id=?', machine.id).toArray()[0]?.idle_since;
       if (busy) this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
       else if (idleSince === undefined) this.ctx.storage.sql.exec('INSERT INTO machine_idle(machine_id,idle_since) VALUES(?,?)', machine.id, now);
       else if (now - idleSince >= CLOUD_MACHINE_IDLE_STOP_MS) {
         this.ctx.storage.sql.exec('DELETE FROM machine_idle WHERE machine_id=?', machine.id);
-        try {
-          await controlFleetMachine(this.env, this.env.ACCOUNT_ID, machine.id, 'sleep');
-        } catch (error) {
-          console.error(JSON.stringify({ event: 'cloud_machine_auto_stop_failed', machineId: machine.id, errorName: error instanceof Error ? error.name : 'UnknownError' }));
-        }
+        due.push(machine.id);
       }
     }
-    await this.scheduleAlarm('idle', watching ? now + CLOUD_MACHINE_IDLE_CHECK_MS : null);
+    await Promise.all(due.map(machineId => controlFleetMachine(this.env, this.env.ACCOUNT_ID, machineId, 'sleep').catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'cloud_machine_auto_stop_failed', machineId, errorName: error instanceof Error ? error.name : 'UnknownError' }));
+    })));
+    await this.scheduleAlarm('idle', now + CLOUD_MACHINE_IDLE_CHECK_MS);
   }
 
   private armProvisioning(): Promise<void> {
@@ -818,6 +874,64 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       await this.ctx.storage.put(MACHINE_WORKSPACE_INDEX, true);
     })().finally(() => { this.workspaceIndexing = null; });
     return this.workspaceIndexing;
+  }
+
+  /** The legacy placements naming `machineId` as holder, read only from the workspaces the placement index holds for
+   * it (`indexMachinePlacements`, completed first). A row whose workspace no longer names the machine is dropped.
+   * Throws when the index cannot be completed or a placement cannot be read. */
+  async machinePlacements(machineId: string): Promise<SpaceAuthorityRecord[]> {
+    validateId(machineId);
+    if (!(await this.indexMachinePlacements(null)).complete) throw new Error('Machine placement index is incomplete; retry shortly');
+    const rows = this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string }>('SELECT project_id,workspace_id FROM machine_placements WHERE machine_id=? ORDER BY workspace_id', machineId).toArray();
+    const placements = await visitBounded(rows, row => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${row.workspace_id}`).get());
+    const held: SpaceAuthorityRecord[] = [];
+    rows.forEach((row, index) => {
+      const placement = placements[index];
+      if (placement?.machineId === machineId) held.push(placement);
+      else this.ctx.storage.sql.exec('DELETE FROM machine_placements WHERE machine_id=? AND workspace_id=?', machineId, row.workspace_id);
+    });
+    return held;
+  }
+
+  /** One-time index of legacy placements: each workspace whose placement names a machine as holder. The account writes
+   * a placement only to close it (`SpaceAuthorityDO.discardStoppedLocalWork`, `recoverStoppedImage`), which clears its
+   * holder, so once every workspace listed when the index began has been read the index holds every placement with a
+   * holder; a workspace created later has none. The first call lists the account's workspaces into
+   * `machine_placement_reads`; each call reads `limit` of them (all when null), `visitBounded`, the ones failed least
+   * often first, and a workspace whose read fails stays listed. Calls run one at a time. Answers whether the index is
+   * built and whether this call read any workspace. */
+  private indexMachinePlacements(limit: number | null): Promise<{ complete: boolean; progressed: boolean }> {
+    const run = this.placementIndexing.then(async () => {
+      const stored = await this.ctx.storage.get(MACHINE_PLACEMENT_INDEX);
+      if (stored === true) return { complete: true, progressed: false };
+      if (stored !== 'listed') {
+        const spaces = await this.listSpaces();
+        this.ctx.storage.transactionSync(() => {
+          for (const space of spaces) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_placement_reads(workspace_id,project_id,failures) VALUES(?,?,0)', space.spaceId, space.projectId);
+        });
+        await this.ctx.storage.put(MACHINE_PLACEMENT_INDEX, 'listed');
+      }
+      const batch = this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM machine_placement_reads ORDER BY failures,workspace_id LIMIT ?', limit ?? -1).toArray();
+      const read = await visitBounded(batch, async (row): Promise<boolean> => {
+        try {
+          const placement = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${row.workspace_id}`).get();
+          this.ctx.storage.transactionSync(() => {
+            if (placement?.machineId) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_placements(machine_id,workspace_id,project_id) VALUES(?,?,?)', placement.machineId, row.workspace_id, row.project_id);
+            this.ctx.storage.sql.exec('DELETE FROM machine_placement_reads WHERE workspace_id=?', row.workspace_id);
+          });
+          return true;
+        } catch (error) {
+          console.error(JSON.stringify({ event: 'machine_placement_index_failed', workspaceId: row.workspace_id, message: error instanceof Error ? error.message : String(error) }));
+          this.ctx.storage.sql.exec('UPDATE machine_placement_reads SET failures=failures+1 WHERE workspace_id=?', row.workspace_id);
+          return false;
+        }
+      });
+      const complete = this.ctx.storage.sql.exec('SELECT workspace_id FROM machine_placement_reads LIMIT 1').toArray().length === 0;
+      if (complete) await this.ctx.storage.put(MACHINE_PLACEMENT_INDEX, true);
+      return { complete, progressed: read.includes(true) };
+    });
+    this.placementIndexing = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   putMachine(input: FleetMachineDefinition): FleetMachineDefinition {

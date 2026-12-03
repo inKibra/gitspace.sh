@@ -45,9 +45,19 @@ it('records a hung checkpoint on the machine and ends the stop request, clearing
 });
 
 it.each([
-  { provider: 'answers', response: () => Response.json({ status: 'ok', value: { ...sandbox, state: 'offline', rpcEndpoint: null } }), state: 'offline', detail: 'the provider reports it offline' },
-  { provider: 'is unreachable', response: () => Response.json({ status: 'error', error: 'Container is starting' }, { status: 503 }), state: 'error', detail: 'the provider could not be reached' },
-])('settles a power transition whose request died once its lease lapses, when the provider $provider', async ({ response, state, detail }) => {
+  {
+    provider: 'reports it offline', response: () => Response.json({ status: 'ok', value: { ...sandbox, state: 'offline', desiredState: 'offline', rpcEndpoint: null } }), actions: ['status'],
+    settled: { state: 'offline', desiredState: 'offline', rpcEndpoint: null, error: null },
+  },
+  {
+    provider: 'reports it online', response: (action: string) => action === 'cancel-replacement' ? Response.json({ prepared: false }) : Response.json({ status: 'ok', value: sandbox }), actions: ['status', 'cancel-replacement'],
+    settled: { state: 'online', desiredState: 'online', error: 'Stopping this machine did not finish within 20 minutes; it is still running and takes work again. Stop it again, or it stops on its own once idle.' },
+  },
+  {
+    provider: 'is unreachable', response: () => Response.json({ status: 'error', error: 'Container is starting' }, { status: 503 }), actions: ['status'],
+    settled: { state: 'error', desiredState: 'online', error: 'Machine stop operation timed out after 20 minutes; the provider could not be reached. Retry the action.' },
+  },
+])('settles a stop whose request died once its lease lapses, when the provider $provider', async ({ response, actions, settled }) => {
   const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
   await catalog.putMachine(sandbox);
   // The request wrote its transition and then died (isolate evicted, client gone): nothing will ever finish it.
@@ -55,14 +65,49 @@ it.each([
   await catalog.putMachine({ ...sandbox, state: 'sleeping', lifecycleRevision: 2, operationId: 'dead-request' });
   const deadline = await runInDurableObject(catalog, (_instance: FleetCatalogDO, state) => state.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM fleet_alarms WHERE owner='operations'").one().timestamp);
   expect(deadline - started).toBeGreaterThanOrEqual(MACHINE_OPERATION_LEASE_MS);
-  mockProvider(async action => { expect(action).toBe('status'); return response(); });
+  const called: string[] = [];
+  mockProvider(async action => { called.push(action); return response(action); });
   vi.spyOn(Date, 'now').mockReturnValue(deadline - 1);
   await runInDurableObject(catalog, (instance: FleetCatalogDO) => instance.alarm());
   expect(await catalog.getMachine(sandbox.id)).toMatchObject({ state: 'sleeping', operationId: 'dead-request' });
   vi.spyOn(Date, 'now').mockReturnValue(deadline);
   await runInDurableObject(catalog, (instance: FleetCatalogDO) => instance.alarm());
-  expect(await catalog.getMachine(sandbox.id)).toMatchObject({ state, operationId: null, error: `Machine stop operation timed out after 20 minutes; ${detail}. Retry the action.` });
+  expect(await catalog.getMachine(sandbox.id)).toMatchObject({ ...settled, operationId: null });
+  expect(called).toEqual(actions);
   expect(await runInDurableObject(catalog, (_instance: FleetCatalogDO, storage) => storage.storage.sql.exec("SELECT owner FROM fleet_alarms WHERE owner='operations'").toArray())).toEqual([]);
+});
+
+it('settles on its own a stop an earlier release left timed out, as the provider reports it now, once', async () => {
+  const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+  // As interface-ai's machines were left: the expiry recorded the provider's state and kept online intent.
+  const stuck = (id: string, state: 'offline' | 'online') => ({ ...sandbox, id, label: id, state, rpcEndpoint: state === 'online' ? sandbox.rpcEndpoint : null, lifecycleRevision: 3, error: `Machine stop operation timed out after 20 minutes; the provider reports it ${state}. Retry the action.` });
+  await catalog.putMachine(stuck('sandbox-off', 'offline'));
+  await catalog.putMachine(stuck('sandbox-on', 'online'));
+  await catalog.putMachine({ ...sandbox, id: 'sandbox-other', label: 'Other', state: 'error', error: 'Cloudflare Sandbox resume failed with 500' });
+  await runInDurableObject(catalog, async (_instance: FleetCatalogDO, state) => { await state.storage.delete('stop-timeouts-resettled'); });
+  const called: string[] = [];
+  network.use(http.all(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/provider/compute/*`, ({ request }) => {
+    const [machineId = '', action = ''] = new URL(request.url).pathname.split('/').slice(-2);
+    called.push(`${machineId} ${action}`);
+    if (action === 'cancel-replacement') return Response.json({ prepared: false });
+    const machine = stuck(machineId, machineId === 'sandbox-off' ? 'offline' : 'online');
+    return Response.json({ status: 'ok', value: { ...machine, desiredState: machine.state } });
+  }));
+  await runInDurableObject(catalog, (_instance: FleetCatalogDO, state) => { state.abort('restart'); }).catch(() => undefined);
+  const restarted = env.FLEET_CATALOG.get(catalog.id);
+
+  // The next alarm settles both; the object's own alarm may run it first.
+  await runInDurableObject(restarted, (instance: FleetCatalogDO) => instance.alarm());
+  expect(await restarted.getMachine('sandbox-off')).toMatchObject({ state: 'offline', desiredState: 'offline', operationId: null, error: null });
+  expect(await restarted.getMachine('sandbox-on')).toMatchObject({ state: 'online', desiredState: 'online', operationId: null, error: 'Stopping this machine did not finish within 20 minutes; it is still running and takes work again. Stop it again, or it stops on its own once idle.' });
+  expect(await restarted.getMachine('sandbox-other')).toMatchObject({ state: 'error', operationId: null, error: 'Cloudflare Sandbox resume failed with 500' });
+  expect(called).toContain('sandbox-on cancel-replacement');
+  expect(called.every(call => !call.startsWith('sandbox-other'))).toBe(true);
+
+  // Settled once: a later start reopens nothing.
+  const revision = (await restarted.getMachine('sandbox-on'))?.lifecycleRevision;
+  await runInDurableObject(restarted, (_instance: FleetCatalogDO, state) => { state.abort('restart'); }).catch(() => undefined);
+  expect(await env.FLEET_CATALOG.get(catalog.id).getMachine('sandbox-on')).toMatchObject({ lifecycleRevision: revision, operationId: null });
 });
 
 it('keeps the lease of a transition that is still the current operation and drops it once the operation finishes', async () => {

@@ -38,7 +38,7 @@ import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAcce
 import { MCP_OAUTH_ACCESS_TOKEN, MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
 import { mcpGrantRefusal, sliceProjectIds, sliceWidens, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpAuthorizationVault } from './mcp-authorization.js';
-import { GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot } from '@gitspace/protocol-workspace';
+import { GitLfsObjectSchema, GitLfsProtectionSchema, GitLfsSnapshotSchema, projectStorageRoot, type SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import {
   credentialAccessRequestSchema,
   gitIdentityUpdateSchema,
@@ -139,7 +139,7 @@ export * from './hosted-route-registry.js';
 export * from './account-state.js';
 export * from './github-app.js';
 export { TenantReleasesDO } from './tenant-releases.js';
-import { FleetCatalogDO, type FleetMachineDefinition, type PortableSpaceDefinition } from './fleet-catalog.js';
+import { FleetCatalogDO, type FleetMachineDefinition } from './fleet-catalog.js';
 import { SettingsRevisionConflict } from './user-settings.js';
 import { accountHost, InstallManagedReleases, NO_CLOUD_MACHINES, requireLaunchable, runningWorkerVersion } from './host.js';
 import { accountDistributionResponse } from './distribution.js';
@@ -5451,18 +5451,15 @@ function catalogMachinePayload(payload: Record<string, unknown>): FleetMachineDe
   };
 }
 
-export async function assertMachineHasNoOpenSpaces(env: Env, userId: string, catalog: { listSpaces(): Promise<PortableSpaceDefinition[]> }, machineId: string): Promise<void> {
-  for (const definition of await catalog.listSpaces()) {
-    const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`);
-    const placement = await authority.get();
-    if (placement?.machineId === machineId && placement.state !== 'closed') {
-      throw new Error(`Machine ${machineId} still owns open space ${definition.spaceId}`);
-    }
-  }
+/** The fleet catalog's placements naming a machine as holder (`FleetCatalogDO.machinePlacements`). */
+type MachinePlacementSource = { machinePlacements(machineId: string): Promise<SpaceAuthorityRecord[]> };
+
+export async function assertMachineHasNoOpenSpaces(catalog: MachinePlacementSource, machineId: string): Promise<void> {
+  const open = (await catalog.machinePlacements(machineId)).find(placement => placement.state !== 'closed');
+  if (open) throw new Error(`Machine ${machineId} still owns open space ${open.spaceId}`);
 }
 
-async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: {
-  listSpaces(): Promise<PortableSpaceDefinition[]>;
+async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: MachinePlacementSource & {
   putMachine(machine: FleetMachineDefinition): Promise<FleetMachineDefinition>;
 }, current: FleetMachineDefinition, observed?: FleetMachineDefinition, action: 'sleep' | 'destroy' = 'sleep', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition> {
   const provider = machineProviderFor(env, userId, current);
@@ -5490,11 +5487,10 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
     }
     // Also check cloud ownership: a stale runtime cannot acknowledge spaces it
     // never loaded. An already stopped machine cannot save any remaining owners.
-    if (!discard) await assertMachineHasNoOpenSpaces(env, userId, catalog, current.id);
+    if (!discard) await assertMachineHasNoOpenSpaces(catalog, current.id);
     else {
-      for (const definition of await catalog.listSpaces()) {
-        const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`).get();
-        if (placement?.machineId === current.id && !discard.some(scope => scope.workspaceId === placement.spaceId && scope.projectId === placement.projectId && scope.generation === placement.generation)) {
+      for (const placement of await catalog.machinePlacements(current.id)) {
+        if (!discard.some(scope => scope.workspaceId === placement.spaceId && scope.projectId === placement.projectId && scope.generation === placement.generation)) {
           throw new Error('Cloud ownership changed after discard confirmation');
         }
       }
@@ -5517,7 +5513,7 @@ async function checkpointAndStopFleetMachine(env: Env, userId: string, catalog: 
         const fenced = await authority.discardStoppedLocalWork({ userId, machineId: current.id, projectId: scope.projectId, spaceId: scope.workspaceId, expectedGeneration: scope.generation });
         if (fenced.status === 'error') throw new Error(fenced.failure.message);
       }
-      await assertMachineHasNoOpenSpaces(env, userId, catalog, current.id);
+      await assertMachineHasNoOpenSpaces(catalog, current.id);
       await durableCatalog.finishMachineDiscard(current.id);
     }
     return await catalog.putMachine({
@@ -5607,7 +5603,7 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
       if (error instanceof MachineDiscardRequired) throw error;
       // The cloud can always end a cloud machine: when saving fails for any reason, offer explicit loss
       // back to each workspace's last completed checkpoint rather than leaving it undestroyable.
-      const workspaces = await ownedWorkspaceScopes(env, userId, catalog, machineId);
+      const workspaces = await ownedWorkspaceScopes(catalog, machineId);
       throw new MachineDiscardRequired({
         message: `Saving this machine failed (${(error instanceof Error ? error.message : String(error)).slice(0, 500)}). Destroying it now discards everything on it since each workspace's last completed checkpoint.`,
         confirmation: await catalog.issueForcedDiscard(machineId, workspaces), workspaces,
@@ -5615,7 +5611,7 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
     }
   }
   const desiredState = action === 'resume' ? 'online' : 'removed';
-  if (action === 'destroy') await assertMachineHasNoOpenSpaces(env, userId, catalog, machineId);
+  if (action === 'destroy') await assertMachineHasNoOpenSpaces(catalog, machineId);
   const transition = await catalog.putMachine({
     ...existing, state: action === 'resume' ? 'resuming' : 'deleting',
     desiredState, lifecycleRevision: existing.lifecycleRevision + 1, operationId: existing.operationId ?? crypto.randomUUID(), error: null,
@@ -5639,20 +5635,16 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
 }
 
 /** Legacy machine-held workspaces this machine still owns, as the scope a discard of its local work would cover. */
-export async function ownedWorkspaceScopes(env: Env, userId: string, catalog: { listSpaces(): Promise<PortableSpaceDefinition[]> }, machineId: string): Promise<MachineDiscardScope[]> {
-  const scopes: MachineDiscardScope[] = [];
-  for (const definition of await catalog.listSpaces()) {
-    const placement = await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.spaceId}`).get();
-    if (placement?.machineId === machineId && placement.state !== 'closed') scopes.push({ projectId: placement.projectId, workspaceId: placement.spaceId, generation: placement.generation, reason: 'unpublished-local-work' });
-  }
-  return scopes;
+export async function ownedWorkspaceScopes(catalog: MachinePlacementSource, machineId: string): Promise<MachineDiscardScope[]> {
+  return (await catalog.machinePlacements(machineId)).filter(placement => placement.state !== 'closed')
+    .map((placement): MachineDiscardScope => ({ projectId: placement.projectId, workspaceId: placement.spaceId, generation: placement.generation, reason: 'unpublished-local-work' }));
 }
 
 /** Ends a cloud machine whose runtime could not checkpoint, once the user approved the exact loss scope.
  * The provider destroy precedes fencing, so the machine cannot write after its workspaces return to their
  * last completed checkpoints. Every step is idempotent: a retry after a partial failure converges. */
 async function forceDestroyCloudMachine(env: Env, userId: string, catalog: DurableObjectStub<FleetCatalogDO>, existing: FleetMachineDefinition, approved: MachineDiscardScope[]): Promise<{ machineId: string; removed: true }> {
-  const owned = await ownedWorkspaceScopes(env, userId, catalog, existing.id);
+  const owned = await ownedWorkspaceScopes(catalog, existing.id);
   if (owned.some(scope => !approved.some(item => item.workspaceId === scope.workspaceId && item.projectId === scope.projectId && item.generation === scope.generation))) {
     throw new MachineDiscardRequired({
       message: 'Workspace ownership on this machine changed after you approved discarding its unsaved work. Review the current loss scope before destroying it.',
