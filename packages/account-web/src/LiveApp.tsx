@@ -566,7 +566,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} user={settingsValue ? { name: settingsValue.profile.displayName, handle: settingsValue.profile.handle } : undefined}
+      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;

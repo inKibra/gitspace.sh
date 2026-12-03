@@ -218,8 +218,6 @@ export interface AppSidebarProps {
   onNewProject?(): void;
   /** Opens Settings on `page` (Profile when absent), e.g. `source` from the pill. */
   onOpenSettings?(page?: SettingsPageId): void;
-  /** The signed-in user; the footer identity row. */
-  user?: { name: string; handle?: string | null };
   /** Null or absent when this install has no deployment status (not a GitSpace tenant). */
   deployment?: SidebarDeploymentProps | null;
   /** Writes a workspace's relations over `expected`, what the list last read (the server refuses, by throwing, when they
@@ -802,12 +800,13 @@ export function AppSidebar(props: AppSidebarProps) {
   return <StackToasts><SidebarBody {...props} /></StackToasts>;
 }
 
-function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, user, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
-  const userName = user?.name || 'Your account';
+function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
   const [filter, setFilter] = useState<SidebarFilter>('all');
   const viewer = useHandle();
+  // The footer names the person signed in, not the account: a Member sees their own name.
+  const userName = viewer?.viewerName || 'Your account';
   const [storedGroupBy, setStoredGroupBy] = useState(readGroupBy);
   const [storedPicked, setStoredPicked] = useState(readPicked);
   // A drag past the snap width shows the list as the board's columns before the board opens.

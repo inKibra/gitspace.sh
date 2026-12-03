@@ -9,6 +9,7 @@ import { vault } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { answerConfirmedCall } from '../src/account-cloud-rpc.js';
 import { runAssistantCalls } from '../src/assistant-caller.js';
+import { commentWindow, storedNote, storedNotes } from './fixtures/notes.js';
 
 // A project-scoped device (a Member's MCP client, a bot's sign-in) reaches the account procedures `scoped-device.ts`
 // admits, only for the projects and workspaces of its scope (TEAMS-DESIGN §8, §10).
@@ -60,6 +61,8 @@ async function memberClient(own: string, other: string) {
   for (const projectId of [own, other]) await index().putProjectMember({ projectId, principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   return { ...device, principalId };
 }
+
+const Note = z.object({ noteId: z.string(), author: z.string(), text: z.string(), state: z.string(), replies: z.array(z.object({ author: z.string(), text: z.string() })) });
 
 const createInput = (projectId: string) => ({ projectId, name: `Scoped ${crypto.randomUUID().slice(0, 6)}`, branch: `scoped-${crypto.randomUUID().slice(0, 6)}`, phase: 'plan', sourceKind: 'base', sourceRef: '' });
 
@@ -121,6 +124,33 @@ it('lets a project-scoped client let go of a handle it holds in its project, and
     expect(Refused.parse(refused.answer)).toBeTruthy();
   }
   expect((await holders(other.workspaceId))?.map((holder) => holder.principalId)).toEqual([device.principalId]);
+});
+
+it('lets a Member’s project-scoped client leave and answer a note in its project, and no notes procedure of another project', async () => {
+  const [own, other] = await Promise.all([project(), project()]);
+  await Promise.all([commentWindow(own.workspaceId), commentWindow(other.workspaceId)]);
+  const device = await memberClient(own.projectId, other.projectId);
+  const added = await send(device, single('workspace.notes.add', { workspaceId: own.workspaceId, text: 'Proof the rye overnight' }));
+  expect(added.status, JSON.stringify(added.answer)).toBe(200);
+  const written = Note.parse(Ok.parse(added.answer).value);
+  expect(written).toMatchObject({ author: device.principalId, text: 'Proof the rye overnight', state: 'open' });
+  const replied = await send(device, single('workspace.notes.reply', { workspaceId: own.workspaceId, noteId: written.noteId, text: 'Eight hours at least' }));
+  expect(replied.status, JSON.stringify(replied.answer)).toBe(200);
+  expect(Note.parse(Ok.parse(replied.answer).value).replies).toEqual([{ author: device.principalId, text: 'Eight hours at least' }]);
+  // Its person has a note in the other project too, written through a sign-in that reaches it.
+  const elsewhere = await storedNote(other, device.principalId, 'Mind the oven timer');
+  for (const [path, input] of [
+    ['workspace.notes.list', { workspaceId: other.workspaceId }],
+    ['workspace.notes.add', { workspaceId: other.workspaceId, text: 'From outside' }],
+    ['workspace.notes.reply', { workspaceId: other.workspaceId, noteId: elsewhere.noteId, text: 'From outside' }],
+    ['workspace.notes.edit', { workspaceId: other.workspaceId, noteId: elsewhere.noteId, text: 'From outside' }],
+    ['workspace.notes.delete', { workspaceId: other.workspaceId, noteId: elsewhere.noteId }],
+  ] as const) {
+    const refused = await send(device, single(path, input));
+    expect(refused.status, `${path} ${JSON.stringify(input)}`).toBe(403);
+    expect(Refused.parse(refused.answer)).toBeTruthy();
+  }
+  expect((await storedNotes(other)).map((note) => [note.text, note.state, note.replies.length])).toEqual([['Mind the oven timer', 'open', 0]]);
 });
 
 it('lists only the projects a scoped client reaches', async () => {

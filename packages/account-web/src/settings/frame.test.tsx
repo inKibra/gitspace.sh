@@ -7,6 +7,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { SettingsPageProps } from '../SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
+import { HandleContext, type HandleApi } from '../handle.js';
 
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
 // The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own; Approved scripts the library.
@@ -19,7 +20,8 @@ const session = vi.hoisted(() => {
 vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }) }));
 
 const stamp = '2026-11-30T00:00:00.000Z';
-const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: true, profile: { displayName: 'Robin Meadowlark', handle: 'meadowlark' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
+// The account's settings, so its profile is the Owner's (Maya's); Robin's own name comes from the handle.
+const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: true, profile: { displayName: 'Maya Hart', handle: 'meadowlark' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
 const props: SettingsPageProps = {
@@ -73,7 +75,8 @@ async function click(element: Element | null | undefined) {
   await settle();
 }
 async function render(page: SettingsFrameProps['page'], bot: string | null) {
-  await act(() => root.render(<SettingsPage {...props} page={page} bot={bot} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} />));
+  const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
+  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
   await settle();
 }
 const labels = (group: string) => [...document.body.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);

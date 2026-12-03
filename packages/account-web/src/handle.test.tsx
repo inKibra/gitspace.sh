@@ -34,6 +34,7 @@ const NAMES: Readonly<Record<string, string>> = { 'principal-rina': 'Rina Okafor
 function api(principalId: string, calls: Partial<Pick<HandleApi, 'claim' | 'release'>> = {}): HandleApi {
   return {
     principalId,
+    viewerName: NAMES[principalId] ?? null,
     nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone',
     sponsors: new Map(),
     mayAssign: () => true,

@@ -161,7 +161,15 @@ function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; au
   </article>;
 }
 
-/** Several comments and notes anchored close together, collapsed: their authors and how many. */
+/** What a pile holds, by kind: "3 notes", "2 comments", or "1 comment · 2 notes". */
+export function pileLabel(group: readonly CommentNote[]): string {
+  const notes = group.filter((note) => note.state === 'note').length;
+  const comments = group.length - notes;
+  const kinds: ReadonlyArray<readonly [number, string]> = [[comments, 'comment'], [notes, 'note']];
+  return kinds.filter(([count]) => count > 0).map(([count, kind]) => `${count} ${kind}${count === 1 ? '' : 's'}`).join(' · ');
+}
+
+/** Several comments and notes anchored close together, collapsed: their authors and what they are. */
 function Stacked({ group, author, onOpen }: { group: Group; author: string; onOpen(): void }) {
   const shape = useShape();
   const notes = useContext(WorkspaceNotes);
@@ -170,10 +178,11 @@ function Stacked({ group, author, onOpen }: { group: Group; author: string; onOp
     const writer = note.state === 'note' ? notes?.notes.find((each) => each.noteId === note.id)?.author : undefined;
     return writer === undefined || !notes ? author : notes.nameOf(writer);
   };
-  return <button type="button" data-comment-stack={group.notes.length} aria-label={`${group.notes.length} comments: show them`} onClick={onOpen}
+  const label = pileLabel(group.notes);
+  return <button type="button" data-comment-stack={group.notes.length} aria-label={`${label}: show them`} onClick={onOpen}
     className={`${shape.container} flex h-[30px] w-full items-center gap-1.5 border border-border bg-background px-1.5 text-left shadow-surface-1 hover:bg-surface-1`}>
     <span className="flex -space-x-1.5">{group.notes.slice(0, 3).map((note) => <Initial key={note.id} name={initial(note)} />)}</span>
-    <span className="flex-1 text-caption text-foreground">{group.notes.length} comments</span>
+    <span className="flex-1 text-caption text-foreground">{label}</span>
     <Badge size="compact" variant="dot" color={STATE_COLOR[state]}>{state}</Badge>
   </button>;
 }

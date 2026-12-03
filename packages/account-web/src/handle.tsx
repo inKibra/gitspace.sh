@@ -13,11 +13,14 @@ import { useStackToast } from './sidebar/stack-toast.js';
 import { useViewer } from './SynchronizationProvider.js';
 import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.js';
 
-/** The person looking, how holders are named, each bot on the account to its sponsor (null while blocked), whether
- * their role in a project may assign holders (true when the directory sends no role: the server alone decides), and the
- * handle's calls; each call resolves to the holders after it. */
+/** The person looking and their own name, how holders are named, each bot on the account to its sponsor (null while
+ * blocked), whether their role in a project may assign holders (true when the directory sends no role: the server alone
+ * decides), and the handle's calls; each call resolves to the holders after it. */
 export interface HandleApi {
   principalId: string;
+  /** The viewer's own name: the account profile's for the Owner (settings are the account's), else their display name
+   * or email among the account's people; null until the people arrive or when the Owner's profile names no one. */
+  viewerName: string | null;
   nameOf(principalId: string): string;
   sponsors: ReadonlyMap<string, string | null>;
   mayAssign(projectId: string): boolean;
@@ -56,12 +59,13 @@ export function HandleProvider({ children }: { children: ReactNode }) {
   }, [viewer?.principalId]);
   const api = useMemo((): HandleApi | null => viewer ? {
     principalId: viewer.principalId,
+    viewerName: viewer.principalId === viewer.owner.principalId ? viewer.owner.name : people.names.get(viewer.principalId) ?? null,
     nameOf: (principalId) => principalId === viewer.principalId ? 'You' : people.names.get(principalId) ?? 'Someone',
     sponsors: people.sponsors,
     mayAssign: (projectId) => projects?.find((project) => project.id === projectId)?.viewerRole?.allowed.includes('workspace.assign') ?? true,
     claim: (workspaceId) => holdersAfter(rpcClient.workspace.handle.claim({ workspaceId })),
     release: (workspaceId) => holdersAfter(rpcClient.workspace.handle.release({ workspaceId })),
-  } : null, [viewer?.principalId, people, projects]);
+  } : null, [viewer?.principalId, viewer?.owner.name, people, projects]);
   return <HandleContext.Provider value={api}>{children}</HandleContext.Provider>;
 }
 

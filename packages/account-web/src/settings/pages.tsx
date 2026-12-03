@@ -14,6 +14,7 @@ import {
 } from '../SettingsPage.js';
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
+import { useHandle } from '../handle.js';
 import { AuditLogPage } from './audit.js';
 import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
@@ -89,7 +90,9 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
 export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
-  const you = `You · ${props.settings.profile.displayName.trim() || 'you'}`;
+  // The viewer's own name; the settings' profile is the account's (its Owner's), not a Member's.
+  const viewerName = useHandle()?.viewerName?.trim() || null;
+  const you = `You · ${viewerName ?? 'you'}`;
   const entry = SETTINGS_PAGES[page];
   const viewer = useViewer();
   const managed = useManagedBots(viewer?.accountRole ?? null);
@@ -105,7 +108,7 @@ export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, .
     .map((candidate) => item(candidate, SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
   const botName = bot ? personName(bot) : '';
   const picker = viewer && managed.bots?.length ? <SettingsFor current={bot?.principalId ?? viewer.principalId}
-    choices={[{ id: viewer.principalId, label: `${props.settings.profile.displayName.trim() || 'You'} (you)` }, ...managed.bots.map((candidate) => {
+    choices={[{ id: viewer.principalId, label: `${viewerName ?? 'You'} (you)` }, ...managed.bots.map((candidate) => {
       const sponsor = candidate.bot?.sponsor ?? null;
       return { id: candidate.principalId, label: `${personName(candidate)} · ${sponsor ? `sponsored by ${sponsor.principalId === viewer.principalId ? 'you' : sponsor.name}` : 'no sponsor'}` };
     })]}

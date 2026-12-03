@@ -14,6 +14,7 @@ import worker from '../src/index.js';
 import { invalidateDeviceAuthority, withDeviceAuthority } from '../src/device-authority.js';
 import { actAs } from './principals.js';
 import { answerSchema, auditOutbox, browser, recoveryProof, vault, type TestBrowser } from './fixtures/passkeys.js';
+import { commentWindow, storedNote, storedNotes } from './fixtures/notes.js';
 
 // A bot's sign-ins (TEAMS-DESIGN §10, step 10 B2b): a client connected as the bot from the consent page, and client
 // secrets for headless clients, each a client device anchored on the bot (`principal` issuer) and signed by the
@@ -47,11 +48,11 @@ async function rpc(from: TestBrowser, path: string, input: unknown, stepUp: stri
   return answer.value;
 }
 
-/** A project named Crumb in the account's index. */
-async function project(): Promise<string> {
+/** A project named `name` in the account's index. */
+async function project(name = 'Crumb'): Promise<string> {
   const projectId = `project-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-  const created = await authority.bootstrap({ id: projectId, name: 'Crumb', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  const created = await authority.bootstrap({ id: projectId, name, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(created.revision, 'active'));
   return projectId;
 }
@@ -311,4 +312,44 @@ it('lets a bot’s project sign-in create a workspace in its project, and nothin
   const listed = await callTool(access, 'gitspace_project_list', { lifecycle: 'all' });
   expect(listed.text).toContain(projectId);
   expect(listed.text).not.toContain(otherId);
+});
+
+it('lets a bot holding a workspace read and dismiss its notes over its project sign-in, and no notes of another project', async () => {
+  const [owner, admin] = await Promise.all([caller('owner'), caller('admin')]);
+  const [projectId, otherId] = await Promise.all([project(), project('Elsewhere')]);
+  const bot = await releaseBot(owner, admin.principalId, projectId, 'engineer');
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  // The bot is an Engineer in both projects and holds a workspace in each; only its sign-in's slice keeps it to the first.
+  await index.putProjectMember({ projectId: otherId, principalId: bot, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  const held = async (id: string) => {
+    const workspaceId = `${id}-ws`;
+    await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${id}`).putWorkspace({ id: workspaceId, projectId: id, kind: 'worktree', name: 'Release', branch: 'release', phase: 'plan', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await index.putWorkspaceLocation(workspaceId, id);
+    await commentWindow(workspaceId);
+    await index.assignHandle({ workspaceId, principalId: bot, by: env.ACCOUNT_ID });
+    return { projectId: id, workspaceId };
+  };
+  const [own, other] = await Promise.all([held(projectId), held(otherId)]);
+  const [mine, theirs] = await Promise.all([storedNote(own, admin.principalId, 'Tag it rc.94'), storedNote(other, admin.principalId, 'Tag it rc.95')]);
+  const invite = invitation(admin, bot, { kind: 'project', projectId }, ['rpc.read', 'rpc.write'], 'release-ci');
+  const create = { expectedRevision: accepted(await signIns(admin, 'status', bot)).revision, label: 'release-ci', invite, kind: 'client-secret' };
+  const created = accepted(await signIns(admin, 'create', bot, create, await recoveryProof(admin, { purpose: 'bot.client-secret', targets: [bot, invite.invite.inviteId] })));
+  const clientId = created.connections.find((connection) => connection.connectionId === created.connectionId)?.clientId ?? '';
+  const access = z.string().parse((await token({ grant_type: 'client_credentials', client_id: clientId, client_secret: created.token ?? '' })).json.access_token);
+  const listed = await callTool(access, 'gitspace_workspace_notes_list', { workspaceId: own.workspaceId });
+  expect(listed.text).not.toContain('RPC_FORBIDDEN');
+  expect(listed.text).toContain(mine.noteId);
+  const dismissed = await callTool(access, 'gitspace_workspace_notes_dismiss', { workspaceId: own.workspaceId, noteId: mine.noteId });
+  expect(dismissed.text).toContain('\\"state\\":\\"dismissed\\"');
+  for (const [name, args] of [
+    ['gitspace_workspace_notes_list', { workspaceId: other.workspaceId }],
+    ['gitspace_workspace_notes_dismiss', { workspaceId: other.workspaceId, noteId: theirs.noteId }],
+    ['gitspace_workspace_notes_include', { workspaceId: other.workspaceId, noteId: theirs.noteId }],
+    ['gitspace_workspace_notes_take_back', { workspaceId: other.workspaceId, noteId: theirs.noteId }],
+    ['gitspace_workspace_notes_delete', { workspaceId: other.workspaceId, noteId: theirs.noteId }],
+  ] as const) {
+    expect((await callTool(access, name, args)).text, name).toContain('RPC_FORBIDDEN');
+  }
+  expect((await storedNotes(own)).map((note) => [note.noteId, note.state, note.decidedBy])).toEqual([[mine.noteId, 'dismissed', bot]]);
+  expect((await storedNotes(other)).map((note) => [note.noteId, note.state, note.decidedBy])).toEqual([[theirs.noteId, 'open', null]]);
 });

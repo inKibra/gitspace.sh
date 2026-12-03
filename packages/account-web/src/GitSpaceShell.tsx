@@ -248,8 +248,6 @@ export interface GitSpaceShellProps {
   notes?: ReactNode;
   /** In place of the composer: the note bar of someone who does not hold the workspace's handle. */
   noteBar?: ReactNode;
-  /** Signed-in user shown in the sidebar footer. */
-  user?: { name: string; handle?: string | null };
   /** Machine-local model provider auth state; drives the composer's not-connected notice. */
   providers?: readonly ProviderAuthView[];
   /** Self-development: drives the sidebar's Source pill, launched badges, and launch actions. */
@@ -874,7 +872,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, user, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const beside = useContext(BoardBesideContext);
@@ -977,7 +975,6 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     onNewProject: onCreateProject ? () => setNewProject(true) : undefined,
     onOpenSettings,
     onAskGhost: (target) => summonGhost({ projectId: target.projectId, workspaceId: target.id, workspaceName: target.name, archived: target.closedAt !== null, conversationId: null, title: null, until: null }),
-    user,
     deployment,
   };
   useLayoutEffect(() => { accountSidebar?.(sidebar); });

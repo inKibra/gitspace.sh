@@ -19,8 +19,9 @@ interface ScopedTargets {
 const ProjectInput = z.object({ projectId: z.string() });
 const SpaceInput = z.object({ projectId: z.string(), workspaceId: z.string().nullable() });
 const WorkspaceInput = z.object({ workspaceId: z.string() });
-/** The workspace a handle procedure names. */
-const handleTarget = (input: unknown): ScopedTargets | null => {
+/** The workspace a handle or notes procedure names. A notes procedure that names a note names its workspace too, and
+ * its handler looks the note up in that workspace's own object, so a note of another workspace is not found there. */
+const workspaceTarget = (input: unknown): ScopedTargets | null => {
   const parsed = WorkspaceInput.safeParse(input);
   return parsed.success ? { projects: [], workspaces: [parsed.data.workspaceId] } : null;
 };
@@ -46,12 +47,22 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   // Holding a workspace's handle (TEAMS-DESIGN §6, §10: a bot can hold it): reading it, claiming a free one, asking its
   // holders for a held one, taking it over, answering a request as a holder, and letting go. Giving it to someone else
   // (`workspace.handle.assign`) is not holding it and is not admitted.
-  'workspace.handle.read': handleTarget,
-  'workspace.handle.claim': handleTarget,
-  'workspace.handle.ask': handleTarget,
-  'workspace.handle.takeOver': handleTarget,
-  'workspace.handle.decide': handleTarget,
-  'workspace.handle.release': handleTarget,
+  'workspace.handle.read': workspaceTarget,
+  'workspace.handle.claim': workspaceTarget,
+  'workspace.handle.ask': workspaceTarget,
+  'workspace.handle.takeOver': workspaceTarget,
+  'workspace.handle.decide': workspaceTarget,
+  'workspace.handle.release': workspaceTarget,
+  // A workspace's notes (TEAMS-DESIGN §6): reading them, leaving, editing and deleting one, replying, and a holder's
+  // dismissing, including and taking back. Which of these the caller may do is the handler's rule (`account-notes-rpc.ts`).
+  'workspace.notes.list': workspaceTarget,
+  'workspace.notes.add': workspaceTarget,
+  'workspace.notes.edit': workspaceTarget,
+  'workspace.notes.delete': workspaceTarget,
+  'workspace.notes.reply': workspaceTarget,
+  'workspace.notes.dismiss': workspaceTarget,
+  'workspace.notes.include': workspaceTarget,
+  'workspace.notes.takeBack': workspaceTarget,
 };
 
 /** List procedures whose handler filters its answer by the device's scope (`project.list`: `scopeAllowsProject`). */

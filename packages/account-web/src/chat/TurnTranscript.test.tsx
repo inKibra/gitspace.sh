@@ -10,7 +10,7 @@ import { PayerLine, type Payer } from '../PayerLine.js';
 describe('TurnTranscript', () => {
   it('says under the last turn whose account paid its latest model request, naming the holder', () => {
     const turn = (id: string): TurnBlock => ({ id, type: 'turn', status: 'done', items: [{ id: `${id}:reply`, type: 'message', role: 'assistant', text: 'Done.' }], sideAgents: [] });
-    const handle: HandleApi = { principalId: 'p-ada', nameOf: (principalId) => principalId === 'p-maya' ? 'Maya' : 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
+    const handle: HandleApi = { principalId: 'p-ada', viewerName: 'Ada', nameOf: (principalId) => principalId === 'p-maya' ? 'Maya' : 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
     const providers = [{ id: 'anthropic', name: 'Anthropic', hasAuth: true }];
     const paid = (payer: Payer) => renderToStaticMarkup(<HandleContext.Provider value={handle}>
       <TurnTranscript turns={[turn('first'), turn('last')]} transport={[]} payer={<PayerLine payer={payer} providers={providers} />} />

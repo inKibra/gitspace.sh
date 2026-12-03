@@ -34,7 +34,8 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
   if (!notes) return null;
   const mine = note.author === notes.me;
   const writer = mine ? 'You' : notes.nameOf(note.author);
-  const first = writer.split(/\s+/u)[0] ?? writer;
+  // The first word of a name, or an email's local part, so "Reply to …" fits the reply box.
+  const first = writer.split(/[\s@]/u)[0] || writer;
   const open = note.state === 'open';
   const includedByMe = note.state === 'included' && note.decidedBy === notes.me;
   const live = !notes.archived && note.state !== 'closed';
@@ -47,11 +48,17 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
     void change.then(() => after?.(), (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))).finally(() => setPending(false));
   };
   return <article data-note={note.noteId} data-note-state={note.state} aria-label={`Note from ${writer}`} className={`${shape.container} flex min-w-0 flex-col gap-1.5 border border-border bg-background p-2 text-left shadow-surface-1`}>
-    <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-      <StickerSquare width={12} height={12} strokeWidth={1.75} className="shrink-0" />
-      <span className="truncate font-medium text-foreground">{writer}</span>
-      <span className="shrink-0">· {formatRelativeTime(new Date(note.createdAt))}{note.editedAt ? ' · edited' : ''}</span>
-      {line ? <Badge size="compact" variant="dot" color={note.state === 'included' ? 'amber' : note.state === 'sent' ? 'green' : 'gray'} className="ml-auto shrink-0">{line}</Badge> : null}
+    {/* The writer and time keep at least 12rem of the row: a state line that doesn't fit beside them wraps to its own
+        line and truncates there, so a long name and a long "Dismissed by …" both stay readable. */}
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
+      <span className="flex min-w-0 flex-[1_1_12rem] items-center gap-1.5">
+        <StickerSquare width={12} height={12} strokeWidth={1.75} className="shrink-0" />
+        <span data-note-writer="" title={writer} className="truncate font-medium text-foreground">{writer}</span>
+        <span className="shrink-0">· {formatRelativeTime(new Date(note.createdAt))}{note.editedAt ? ' · edited' : ''}</span>
+      </span>
+      {line ? <Badge size="compact" variant="dot" color={note.state === 'included' ? 'amber' : note.state === 'sent' ? 'green' : 'gray'} title={line} className="ml-auto min-w-0 max-w-full [&>span:last-child]:min-w-0">
+        <span data-note-state-line="" className="truncate">{line}</span>
+      </Badge> : null}
     </span>
     {anchor?.quote ? <button type="button" data-note-quote="" onClick={() => showAnchor(anchor)} className="truncate border-l-2 border-border pl-1.5 text-left text-[11px] italic text-muted-foreground hover:text-foreground">{commentExcerpt(anchor.quote, 90)}</button> : null}
     {editing === null ? <p className="whitespace-pre-wrap text-[12.5px] leading-snug text-foreground [overflow-wrap:anywhere]">{note.text}</p> : <span className="flex flex-col gap-1">

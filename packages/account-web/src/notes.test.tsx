@@ -7,7 +7,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ComposerStagingProvider, StagedChips, useComposerStaging, type ComposerStaging, type ShownNote } from './chat/staging.js';
 import { CommentLayerProvider, CommentMessage } from './comments/CommentLayer.js';
-import { CommentMarginLayout } from './comments/CommentMargin.js';
+import { CommentMarginLayout, pileLabel } from './comments/CommentMargin.js';
+import type { CommentNote } from './comments/context.js';
 import { HandleContext, type HandleApi } from './handle.js';
 import type * as SynchronizationModule from './SynchronizationProvider.js';
 import { LiveNotesProvider, NoteBar, NotesStrip } from './notes.js';
@@ -35,9 +36,9 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-const NAMES: Readonly<Record<string, string>> = { 'principal-maya': 'Maya Ito', 'principal-jules': 'Jules Park', 'principal-ada': 'Ada Lin' };
+const NAMES: Readonly<Record<string, string>> = { 'principal-maya': 'Maya Ito', 'principal-jules': 'Jules Park', 'principal-ada': 'Ada Lin', 'principal-mina': 'mina@riverbend-bakery.example', 'principal-oven': 'Oven Bot of Riverbend Bakery' };
 const handleApi = (principalId: string): HandleApi => ({
-  principalId, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [principalId], release: async () => [],
+  principalId, viewerName: NAMES[principalId] ?? null, nameOf: (id) => id === principalId ? 'You' : NAMES[id] ?? 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [principalId], release: async () => [],
 });
 const idle = { primaryColor: 'blue' as const, agents: { green: 0, blue: 1, orange: 0, red: 0 }, machines: { attached: 0, online: 0, ready: 0 }, sync: { conflicts: 0, problems: 0 } };
 const WINDOW = 'pi:c:turn:3072';
@@ -180,8 +181,8 @@ async function renderChat(viewer: string, holders: readonly string[]) {
   await settle();
 }
 
-it('shows a note on an older turn as a margin pill beside that turn\'s answer, and a current one only in the strip', async () => {
-  // A window wide enough for the margin column, with the earlier answer at 40 px and the current one at 400 px.
+/** A window wide enough for the margin column, with the earlier answer at 40 px and the current one at 400 px. */
+function wideMargin(): void {
   vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
     observe(): void { this.callback([], this); }
@@ -193,6 +194,10 @@ it('shows a note on an older turn as a margin pill beside that turn\'s answer, a
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     return new DOMRect(0, TOPS[this.getAttribute('data-comment-target') ?? ''] ?? 0, 100, 20);
   });
+}
+
+it('shows a note on an older turn as a margin pill beside that turn\'s answer, and a current one only in the strip', async () => {
+  wideMargin();
   calls.list.mockResolvedValue(listed([
     note('note-old', 'principal-ada', 'Was KV right?', { turn: { conversationId: 'c', turnId: EARLIER } }),
     note('note-now', 'principal-jules', 'Check the edge reads'),
@@ -202,6 +207,39 @@ it('shows a note on an older turn as a margin pill beside that turn\'s answer, a
   expect(pills.map((pill) => [pill.getAttribute('data-comment-pill'), pill.getAttribute('data-comment-id')])).toEqual([['note', 'note-old']]);
   expect(pills[0]?.getAttribute('aria-label')).toBe('Note from Ada Lin: Was KV right? · note');
   expect(pills[0]?.parentElement?.style.top).toBe('40px');
+});
+
+it('labels a margin pile of notes as notes', async () => {
+  wideMargin();
+  const earlier = { turn: { conversationId: 'c', turnId: EARLIER } };
+  calls.list.mockResolvedValue(listed([note('note-1', 'principal-ada', 'Was KV right?', earlier), note('note-2', 'principal-jules', 'Or D1?', earlier), note('note-3', 'principal-ada', 'Check the limits', earlier)]));
+  await renderChat('principal-maya', ['principal-maya']);
+  const pile = container.querySelector('[data-comment-margin="wide"] [data-comment-stack]');
+  expect(pile?.getAttribute('aria-label')).toBe('3 notes: show them');
+  expect(pile?.textContent).toContain('3 notes');
+  expect(pile?.textContent).not.toContain('comments');
+});
+
+it('names a pile by what it holds: comments, notes, or both', () => {
+  const anchor = { document: { kind: 'turn', conversationId: 'c', turnId: WINDOW }, target: { kind: 'text', within: 'message:b', exact: 'edge', prefix: '', suffix: '' }, quote: 'edge' } satisfies CommentNote['anchor'];
+  const pile = (...states: CommentNote['state'][]): CommentNote[] => states.map((state, index) => ({ id: `n-${index}`, anchor, note: null, state, replies: [] }));
+  expect(pileLabel(pile('note', 'note', 'note'))).toBe('3 notes');
+  expect(pileLabel(pile('staged', 'sent'))).toBe('2 comments');
+  expect(pileLabel(pile('staged', 'note', 'note'))).toBe('1 comment · 2 notes');
+  expect(pileLabel(pile('sent', 'note'))).toBe('1 comment · 1 note');
+});
+
+// happy-dom lays nothing out, so this checks what the card holds; that the name keeps its width beside a long state
+// line is shown by a screenshot.
+it('keeps a long writer name in a dismissed note\'s card, beside the state line, and asks for a reply by their email\'s name', async () => {
+  calls.list.mockResolvedValue(listed([note('note-1', 'principal-mina', 'Proof the rye overnight', { state: 'dismissed', decidedBy: 'principal-oven' })]));
+  await render('principal-maya', ['principal-maya']);
+  await click(container.querySelector('[data-notes-strip] button[aria-expanded]'));
+  const card = container.querySelector('[data-note="note-1"]');
+  expect(card?.querySelector('[data-note-writer]')?.textContent).toBe('mina@riverbend-bakery.example');
+  expect(card?.querySelector('[data-note-writer]')?.getAttribute('title')).toBe('mina@riverbend-bakery.example');
+  expect(card?.querySelector('[data-note-state-line]')?.textContent).toBe('Dismissed by Oven Bot of Riverbend Bakery');
+  expect(card?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to mina"]')?.placeholder).toBe('Reply to mina…');
 });
 
 /** Selects the whole text of a message and lets the comment layer see it. */
