@@ -6,7 +6,7 @@ import {
 } from '@gitspace/protocol/cloud-image';
 import type { FleetMachineDefinition, PortableSpaceDefinition } from './fleet-catalog.js';
 import { callProvider, controlCloudflareSandboxMachine, controlCloudflareSandboxReplacement } from './sandbox-provisioner.js';
-import { tenantProvider } from './tenant-platform.js';
+import { accountHost } from './host.js';
 
 export async function cloudImageProviderCall(env: Env, path: string, body?: object): Promise<unknown> {
   const requestId = crypto.randomUUID();
@@ -16,7 +16,7 @@ export async function cloudImageProviderCall(env: Env, path: string, body?: obje
   console.info(JSON.stringify({ event: 'cloud_image_provider_request', requestId, path, outcome: 'start' }));
   try {
     const action = path === '/v1/images/default' ? 'image-default' : path === '/v1/images/prepare' ? 'image-prepare' : path.endsWith('/image/status') ? 'image-status' : path.endsWith('/image/discard') ? 'image-discard' : 'image-switch';
-    const { response, payload: raw } = await callProvider(tenantProvider(env), action, `https://sandbox.internal${path}`, {
+    const { response, payload: raw } = await callProvider(accountHost(env).compute, action, `https://sandbox.internal${path}`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-gitspace-request-id': requestId },
       body: body ? JSON.stringify(body) : undefined,
     });

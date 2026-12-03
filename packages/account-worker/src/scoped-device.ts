@@ -19,6 +19,11 @@ interface ScopedTargets {
 const ProjectInput = z.object({ projectId: z.string() });
 const SpaceInput = z.object({ projectId: z.string(), workspaceId: z.string().nullable() });
 const WorkspaceInput = z.object({ workspaceId: z.string() });
+/** The workspace a handle procedure names. */
+const handleTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = WorkspaceInput.safeParse(input);
+  return parsed.success ? { projects: [], workspaces: [parsed.data.workspaceId] } : null;
+};
 
 /** Each admitted procedure's targets, read from its input; null when the input doesn't have the shape, which refuses. */
 const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null>> = {
@@ -38,15 +43,15 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
     const parsed = ProjectInput.safeParse(input);
     return parsed.success ? { projects: [parsed.data.projectId], workspaces: [] } : null;
   },
-  // Reading and taking a workspace's handle.
-  'workspace.handle.read': (input) => {
-    const parsed = WorkspaceInput.safeParse(input);
-    return parsed.success ? { projects: [], workspaces: [parsed.data.workspaceId] } : null;
-  },
-  'workspace.handle.claim': (input) => {
-    const parsed = WorkspaceInput.safeParse(input);
-    return parsed.success ? { projects: [], workspaces: [parsed.data.workspaceId] } : null;
-  },
+  // Holding a workspace's handle (TEAMS-DESIGN §6, §10: a bot can hold it): reading it, claiming a free one, asking its
+  // holders for a held one, taking it over, answering a request as a holder, and letting go. Giving it to someone else
+  // (`workspace.handle.assign`) is not holding it and is not admitted.
+  'workspace.handle.read': handleTarget,
+  'workspace.handle.claim': handleTarget,
+  'workspace.handle.ask': handleTarget,
+  'workspace.handle.takeOver': handleTarget,
+  'workspace.handle.decide': handleTarget,
+  'workspace.handle.release': handleTarget,
 };
 
 /** List procedures whose handler filters its answer by the device's scope (`project.list`: `scopeAllowsProject`). */

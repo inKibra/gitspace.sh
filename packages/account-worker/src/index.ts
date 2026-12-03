@@ -73,6 +73,7 @@ import { workspaceDrive } from './workspace-drive.js';
 import { RuntimeBrowserNameSchema, RuntimeBrowserNoteSchema, RuntimeIdentitySchema, RuntimeProjectBrowserPreferencesSchema, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserTrust } from '@gitspace/protocol-runtime';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, platformStorageControl } from './storage-quarantine.js';
+import { accountHost } from './host.js';
 export {
   AccountStateDO, CredentialVaultDO, FleetCatalogDO, GitHubAppDO, HostedRouteRegistryDO,
   ProjectAuthorityDO, ProjectAutomationsDO, ProjectSecretsDO, SpaceAuthorityDO,
@@ -1184,12 +1185,12 @@ export default {
       return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors } });
     }
     if (url.pathname === '/__platform/storage') {
-      if (!bearerMatchesSecret(request, env.PLATFORM_TOKEN)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
+      if (!bearerMatchesSecret(request, accountHost(env).inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
       if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Storage control requires POST');
       return platformStorageControl(request, env);
     }
     if (url.pathname.startsWith('/__platform/objects/')) {
-      if (!bearerMatchesSecret(request, env.PLATFORM_TOKEN)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
+      if (!bearerMatchesSecret(request, accountHost(env).inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
       if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Provider object access is read-only');
       const key = decodeURIComponent(url.pathname.slice('/__platform/objects/'.length));
       // A published release's Worker is read from the channel (`channel.ts`), checked by the platform against its pin.

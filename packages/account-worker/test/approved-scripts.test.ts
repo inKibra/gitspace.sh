@@ -1,5 +1,6 @@
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
-import { credentialProtocolBase64, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
+import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { ApprovedScriptViewSchema, ApproveScriptInputSchema, type ApprovedScriptView, type ScriptScopeKind } from '@gitspace/protocol/approved-scripts';
 import type { SecretRule } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
@@ -7,7 +8,8 @@ import { parse, stringify } from 'devalue';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { actAs } from './principals.js';
-import { auditOutbox, browser, recoveryProof, type TestBrowser } from './fixtures/passkeys.js';
+import { auditOutbox, browser, recoveryProof, vault, type TestBrowser } from './fixtures/passkeys.js';
+import { tenantRootPrivateKey } from './setup.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
 
 type Caller = TestBrowser & { principalId: string };
@@ -17,6 +19,16 @@ async function caller(accountRole: 'owner' | 'admin' | 'member' = 'member'): Pro
   const principalId = `p-${accountRole}-${crypto.randomUUID()}`;
   await actAs(from.deviceId, principalId, accountRole);
   return { ...from, principalId };
+}
+/** An MCP client of the whole account the root enrolls, granted deciding as its person, acting as `from`'s person: it
+ * confirms nothing itself, so a passkey change it asks for waits on its person (`STEP_UP_CONFIRM`). */
+async function clientOf(from: Caller, accountRole: 'admin' | 'member'): Promise<TestBrowser> {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write', 'operator.decide'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL }, tenantRootPrivateKey);
+  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Claude Code', boundAt: Date.now(), signingPrivateKey: key });
+  expect(await vault().enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
+  await actAs(binding.deviceId, from.principalId, accountRole);
+  return { deviceId: binding.deviceId, key };
 }
 const Answer = z.object({ status: z.string(), value: z.unknown().optional() });
 async function call(from: TestBrowser, path: string, input: unknown, stepUp: string | null = null): Promise<string> {
@@ -104,10 +116,16 @@ it('lets each scope be decided only by its deciders: a holder for themselves, a 
   expect(await approve(lead, await approval(forProject.scriptId, 1, 'project', place.projectId))).toContain('"approved"');
   // An Admin outside the project decides for it too (`account.instructions`).
   const another = await submit(place, { scope: 'project' });
-  // Without its project named, the refusal asks for it rather than saying it was submitted in another project.
-  const unnamed = await approve(admin, { ...await approval(another.scriptId, 1, 'team', place.projectId), scope: 'project' });
-  expect(unnamed).toContain(`Name ${(await scriptOf(another.scriptId)).name} v1’s project (projectId ${place.projectId}) to decide it for the project`);
+  // Without its project named, the refusal asks for it rather than saying it was submitted in another project, and
+  // before any passkey: a browser sends no proof, and a client's call waits on no confirmation of its person.
+  const unnamedInput: ApproveInput = { ...await approval(another.scriptId, 1, 'team', place.projectId), scope: 'project' };
+  const nameIt = `Name ${(await scriptOf(another.scriptId)).name} v1’s project (projectId ${place.projectId}) to decide it for the project`;
+  const unnamed = await call(admin, 'scripts.approve', unnamedInput);
+  expect(unnamed).toContain(nameIt);
   expect(unnamed).not.toContain('another project');
+  const fromClient = await call(await clientOf(admin, 'admin'), 'scripts.approve', unnamedInput);
+  expect(fromClient).toContain(nameIt);
+  expect(fromClient).not.toContain('STEP_UP_CONFIRM');
   expect(await approve(admin, await approval(another.scriptId, 1, 'project', place.projectId))).toContain('"approved"');
 
   const forMe = await submit(place, { scope: 'personal', submittedBy: holder.principalId });

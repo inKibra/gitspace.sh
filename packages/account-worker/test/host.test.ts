@@ -1,0 +1,98 @@
+import { env } from 'cloudflare:test';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { CreditSettleRequest } from '@gitspace/protocol/credits';
+import type { PlatformDeployRequest } from '@gitspace/protocol/deployment';
+import { accountHost, platformHost, runningWorkerVersion, type PlatformHost } from '../src/host.js';
+import { WORKER_VERSION } from '../src/storage-quarantine.js';
+
+/** One request as the platform receives it. */
+interface Sent {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+  redirect: string;
+}
+
+const TOKEN = 'platform-token-fixture';
+const PLATFORM = 'https://platform.example';
+const TENANT = 'tenant a';
+const BASE = `${PLATFORM}/__platform/tenants/tenant%20a`;
+const bearer = { authorization: `Bearer ${TOKEN}` };
+const json = { ...bearer, 'content-type': 'application/json' };
+
+const deploy: PlatformDeployRequest & { accountId: string } = {
+  sha: 'release-sha', manifestKey: 'users/u-1/releases/release-sha/worker/manifest.json', manifestHash: `sha256:${'a'.repeat(64)}`,
+  metadata: { mainModule: 'index.js', compatibilityDate: '2026-01-01', compatibilityFlags: [], durableObjects: [], resources: [], migrations: [] },
+  accountId: env.ACCOUNT_ID,
+};
+const reserve = { id: 'hold-1', model: 'claude-haiku-5-5', service: 'chat' as const, workspaceId: 'ws-1', amountMicros: 950_000 };
+const settle: CreditSettleRequest = { id: 'hold-1', model: 'claude-haiku-5-5', debitMicros: 1_320, usage: { input: 1_200, output: 300, cacheRead: 0, cacheWrite: 0 }, gatewayLogId: null, partial: false };
+
+async function capture(request: Request, sent: Sent[]): Promise<Response> {
+  sent.push({ url: request.url, method: request.method, headers: Object.fromEntries(request.headers), body: request.body ? await request.text() : null, redirect: request.redirect });
+  if (request.url.endsWith('/deploy')) return Response.json({ sha: 'release-sha', healthy: true, revertedTo: null, appliedMigrationTag: null, startupTimeMs: 12 });
+  return Response.json({ control: { status: 'active' }, deployment: { active: 'release-sha' } });
+}
+
+/** The platform reached through `PLATFORM_SERVICE` when bound, else the global fetch. */
+function platform(service: boolean): { host: PlatformHost; sent: Sent[]; viaFetch: Sent[] } {
+  const sent: Sent[] = [];
+  const viaFetch: Sent[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => capture(new Request(input, init), viaFetch));
+  const bound: Env = { ...env, TENANT_ID: TENANT, PLATFORM_URL: PLATFORM, PLATFORM_TOKEN: TOKEN };
+  if (service) bound.PLATFORM_SERVICE = { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } };
+  else Reflect.deleteProperty(bound, 'PLATFORM_SERVICE');
+  return { host: platformHost(bound), sent, viaFetch };
+}
+
+const calls: { name: string; call: (host: PlatformHost) => Promise<unknown>; expected: Omit<Sent, 'redirect'> }[] = [
+  { name: 'state', call: (host) => host.state.read(AbortSignal.timeout(5_000)), expected: { url: `${BASE}/state`, method: 'GET', headers: bearer, body: null } },
+  { name: 'worker version', call: (host) => host.releases.workerVersion(env.ACCOUNT_ID), expected: { url: `${BASE}/state`, method: 'GET', headers: bearer, body: null } },
+  { name: 'deploy', call: (host) => host.releases.swap(deploy), expected: { url: `${BASE}/deploy`, method: 'POST', headers: json, body: JSON.stringify(deploy) } },
+  {
+    name: 'compute',
+    call: (host) => host.compute.fetch(new Request('https://sandbox.internal/v1/sandboxes/sandbox-a/start?x=1', { method: 'POST', headers: { 'content-type': 'application/json', 'x-gitspace-request-id': 'r-1', host: 'sandbox.internal' }, body: '{"a":1}' })),
+    expected: { url: `${BASE}/provider/compute/v1/sandboxes/sandbox-a/start?x=1`, method: 'POST', headers: { 'content-type': 'application/json', 'x-gitspace-provider-token': TOKEN, 'x-gitspace-request-id': 'r-1' }, body: '{"a":1}' },
+  },
+  { name: 'credits view', call: (host) => host.credits.view(AbortSignal.timeout(5_000)), expected: { url: `${BASE}/credits`, method: 'GET', headers: bearer, body: null } },
+  { name: 'credits reserve', call: (host) => host.credits.reserve(reserve, AbortSignal.timeout(5_000)), expected: { url: `${BASE}/credits/reserve`, method: 'POST', headers: json, body: JSON.stringify(reserve) } },
+  { name: 'credits settle', call: (host) => host.credits.settle(settle, AbortSignal.timeout(5_000)), expected: { url: `${BASE}/credits/settle`, method: 'POST', headers: json, body: JSON.stringify(settle) } },
+];
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe('platformHost', () => {
+  test.each(calls)('$name goes to PLATFORM_SERVICE when bound, with the platform bearer', async ({ call, expected }) => {
+    const { host, sent, viaFetch } = platform(true);
+    await call(host);
+    expect(viaFetch).toEqual([]);
+    expect(sent).toEqual([{ ...expected, redirect: 'manual' }]);
+  });
+
+  test.each(calls)('$name goes to the global fetch without PLATFORM_SERVICE', async ({ call, expected }) => {
+    const { host, sent, viaFetch } = platform(false);
+    await call(host);
+    expect(sent).toEqual([]);
+    expect(viaFetch).toEqual([{ ...expected, redirect: 'manual' }]);
+  });
+
+  test('a deploy answers the swap, and the worker version is the recorded deployment', async () => {
+    const { host } = platform(true);
+    expect(await host.releases.swap(deploy)).toEqual({ status: 'applied', error: null, startupTimeMs: 12 });
+    expect(await runningWorkerVersion(host, env.ACCOUNT_ID)).toEqual({ sha: 'release-sha', version: 'release-sha', startupTimeMs: null });
+    await expect(host.releases.workerVersion('u-someone-else')).rejects.toThrow('Tenant identity does not match');
+  });
+
+  test('inbound is the platform token, and accountHost is the platform host', async () => {
+    const { host, sent } = platform(true);
+    expect(host.inbound).toEqual({ token: TOKEN });
+    const bound: Env = { ...env, PLATFORM_SERVICE: { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } } };
+    await accountHost(bound).credits.view(AbortSignal.timeout(5_000));
+    expect(sent.at(-1)?.url).toBe(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/credits`);
+  });
+
+  test('with no releases, the running worker version is this Worker', async () => {
+    expect(await runningWorkerVersion({}, env.ACCOUNT_ID)).toEqual({ sha: WORKER_VERSION ?? null, version: WORKER_VERSION ?? null, startupTimeMs: null });
+  });
+});

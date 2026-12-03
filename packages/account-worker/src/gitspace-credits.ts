@@ -9,7 +9,7 @@ import { CreditReserveAnswerSchema, CreditSettleAnswerSchema, CreditSettleReques
 import type { CreditMeter } from '@gitspace/runtime-core/inference';
 import { accountObject } from './account-objects.js';
 import { acrossRelease } from './release-worker.js';
-import { tenantPlatformFetch } from './tenant-platform.js';
+import { accountHost } from './host.js';
 
 /** How long a reserve or settle waits for the platform. */
 const PLATFORM_TIMEOUT_MS = 10_000;
@@ -29,7 +29,7 @@ export function createCreditSettleTable(sql: SqlStorage): void {
 
 /** Sends one settle; throws unless the platform took it (a repeated id is taken as a duplicate). */
 async function sendSettle(env: Env, request: CreditSettleRequest): Promise<void> {
-  const response = await tenantPlatformFetch(env, '/credits/settle', { method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(PLATFORM_TIMEOUT_MS) });
+  const response = await accountHost(env).credits.settle(request, AbortSignal.timeout(PLATFORM_TIMEOUT_MS));
   if (!response.ok) throw new Error(`The platform did not take the settle (HTTP ${response.status})`);
   CreditSettleAnswerSchema.parse(await response.json());
 }
@@ -108,7 +108,7 @@ export function creditMeter(env: Env, workspaceId: string | null, hold: (request
   return {
     async reserve({ id, model, amountMicros }) {
       let response: Response;
-      try { response = await tenantPlatformFetch(env, '/credits/reserve', { method: 'POST', body: JSON.stringify({ id, model, service: 'chat', workspaceId, amountMicros }), signal: AbortSignal.timeout(PLATFORM_TIMEOUT_MS) }); }
+      try { response = await accountHost(env).credits.reserve({ id, model, service: 'chat', workspaceId, amountMicros }, AbortSignal.timeout(PLATFORM_TIMEOUT_MS)); }
       catch { throw new Error(creditRefusalSentence({ kind: 'unreachable' })); }
       if (response.status === 404) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
       if (!response.ok) throw new Error(creditRefusalSentence({ kind: 'unreachable' }));

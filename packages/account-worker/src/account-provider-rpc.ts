@@ -14,7 +14,7 @@ import {
 } from '@gitspace/protocol/rpc-contract';
 import { acrossRelease } from './release-worker.js';
 import { creditRefusalSentence, CreditsViewSchema, GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
-import { tenantPlatformFetch } from './tenant-platform.js';
+import { accountHost } from './host.js';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 
@@ -120,7 +120,7 @@ export function creditsCloudProcedures(env: Env) {
   const view = server.implement(creditsViewContract).handler(async ({ errors }) => {
     try {
       if (!await acrossRelease(() => accountObject(env.ACCOUNT_STATE, 'account').creditsOffer())) return ok(notOffered);
-      const response = await tenantPlatformFetch(env, '/credits', { signal: AbortSignal.timeout(5_000) });
+      const response = await accountHost(env).credits.view(AbortSignal.timeout(5_000));
       if (response.status === 404) return ok(notOffered);
       if (!response.ok) throw new Error(creditRefusalSentence({ kind: 'unreachable' }));
       return ok({ offered: true, reason: null, view: CreditsViewSchema.parse(await response.json()) });

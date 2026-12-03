@@ -268,6 +268,8 @@ describe('procedure policy', () => {
     ]);
     expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.decline', { proposalId: 'p-1', reason: 'no' })).toBeNull();
+    // A project-scope approval naming no project takes no passkey: its handler refuses it, naming the project.
+    expect(procedureStepUp('scripts.approve', { scriptId: 's-1', n: 2, versionHash: 'sha256:ab', scope: 'project', revokeOld: true })).toBeNull();
     // A decline on a machine takes no passkey.
     expect(procedureStepUp('machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'declined', reason: 'not on my Mac' })).toBeNull();
     // A sponsor's denial takes no passkey.

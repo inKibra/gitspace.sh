@@ -140,7 +140,7 @@ export * from './github-app.js';
 export { TenantReleasesDO } from './tenant-releases.js';
 import { FleetCatalogDO, type FleetMachineDefinition, type PortableSpaceDefinition } from './fleet-catalog.js';
 import { SettingsRevisionConflict } from './user-settings.js';
-import { tenantPlatformJson, tenantProvider, tenantWorkerVersion } from './tenant-platform.js';
+import { accountHost, runningWorkerVersion } from './host.js';
 import { accountDistributionResponse } from './distribution.js';
 import { admitPortableRelease } from './portable-release.js';
 import { CHANNEL_PREFIX, publishedFrontendTreeHash, publishedRelease, publishedStageInput, releaseFile } from './channel.js';
@@ -4889,7 +4889,7 @@ async function holdPublishedRelease(env: Env, userId: string, reference: { tag: 
 /** What the account runs, read from cloud state; no machine is consulted. */
 export async function readTenantDeployment(env: Env, userId: string): Promise<DeploymentStatus> {
   await ensureDefaultRelease(env, userId);
-  return tenantReleases(env, userId).status(userId, await tenantWorkerVersion(env, userId));
+  return tenantReleases(env, userId).status(userId, await runningWorkerVersion(accountHost(env), userId));
 }
 /** Back to default: the account applies its default release to every target, with no machine; status reports it as
  * the latest launch. */
@@ -5732,7 +5732,7 @@ export async function proxyAccountMachineRpc(request: Request, env: Env, userId:
     signal: request.signal,
     redirect: 'manual',
   });
-  if (managedSandbox) return tenantProvider(env).fetch(upstream);
+  if (managedSandbox) return accountHost(env).compute.fetch(upstream);
   const endpoint = new URL(upstream.url);
   const tunnel = endpoint.origin === new URL(env.RELAY_URL).origin ? tunnelTarget(endpoint) : null;
   return tunnel ? forwardTunnelRequest(upstream, env, tunnel) : fetch(upstream);
@@ -5974,7 +5974,7 @@ const worker = {
       headers.set('x-gitspace-user-id', userId);
       headers.delete('host');
       headers.set('x-gitspace-signed-target', `${url.pathname}${url.search}`);
-      const response = await tenantProvider(env).fetch(new Request(`https://sandbox.internal/v1/sandboxes/${encodeURIComponent(machineId)}/rpc`, {
+      const response = await accountHost(env).compute.fetch(new Request(`https://sandbox.internal/v1/sandboxes/${encodeURIComponent(machineId)}/rpc`, {
         method: 'POST',
         headers,
         body: request.body,
@@ -6432,7 +6432,7 @@ const worker = {
               break;
             case 'deploy.status':
               await ensureDefaultRelease(env, body.userId);
-              value = await releases.status(body.userId, await tenantWorkerVersion(env, body.userId), body.machineId);
+              value = await releases.status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId);
               break;
             case 'deploy.launchProgress':
               await releases.recordLaunchProgress(body.machineId, launchProgressSchema.parse(body.payload));

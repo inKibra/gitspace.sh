@@ -29,7 +29,7 @@ import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority
 import { notifyMachines } from './machine-notices.js';
 import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
 import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
-import type { WorkerSwap } from './tenant-platform.js';
+import type { WorkerSwap } from './host.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 
 /** What a machine last reported about itself in `machineProtocol`: its platform and its features. */

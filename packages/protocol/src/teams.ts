@@ -1002,7 +1002,8 @@ const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP
  * its version hash and the scope, and for revoking one the script id and the version or `all`; for a machine profile
  * version approved for team machines `profile` and its id (`new:<name>` for a new profile) or `proposal` and the
  * proposal's id, then the version's content hash; for a sponsor approving one use of their bot's secret the request
- * id. Input the procedure would refuse names no target, so no proof matches it. */
+ * id. Input the procedure would refuse names no target, so no proof matches it. A project-scope approval that names no
+ * project takes none: its handler refuses it before any change, naming the version's project, which this can't. */
 export function procedureStepUp(path: string, input: unknown): ProcedureStepUp | null {
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
@@ -1010,10 +1011,13 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
   if (path === 'scripts.approve') {
     const parsed = StepUpScriptApproveInput.safeParse(input);
     if (!parsed.success) return refused;
-    const { scriptId, n, versionHash, scope } = parsed.data;
-    const projectId = scope === 'project' ? parsed.data.projectId ?? null : null;
-    const scoped = scope === 'team' ? () => 'the team' : scope === 'personal' ? () => 'a personal library' : (project: string) => project;
-    return { action: { purpose, targets: [scriptId, String(n), versionHash, scope] }, projectId, change: (project) => `Approve version ${n} of approved script ${scriptId} for ${scoped(project)}` };
+    const { scriptId, n, versionHash, scope, projectId } = parsed.data;
+    if (scope === 'project') {
+      if (projectId === undefined) return null;
+      return { action: { purpose, targets: [scriptId, String(n), versionHash, scope] }, projectId, change: (project) => `Approve version ${n} of approved script ${scriptId} for ${project}` };
+    }
+    const scoped = scope === 'team' ? 'the team' : 'a personal library';
+    return { action: { purpose, targets: [scriptId, String(n), versionHash, scope] }, projectId: null, change: () => `Approve version ${n} of approved script ${scriptId} for ${scoped}` };
   }
   if (path === 'scripts.revoke') {
     const parsed = StepUpScriptRevokeInput.safeParse(input);

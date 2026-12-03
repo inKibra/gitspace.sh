@@ -2,7 +2,7 @@ import { RuntimeBrowserAuthorityCertificateBodySchema, signRuntimeBrowserAuthori
 import { runtimeBrowserKey, runtimeBrowserPublicKey } from './runtime-browser.js';
 import { ServiceAssertionBodySchema, signServiceAssertion, type ServiceAssertionBody } from '@gitspace/protocol/service-access';
 import { z } from 'zod';
-import { tenantPlatformJson } from './tenant-platform.js';
+import { accountHost } from './host.js';
 import { CreditsOfferSchema, type CreditsOffer, type CreditSettleRequest } from '@gitspace/protocol/credits';
 import { CreditSettleOutbox } from './gitspace-credits.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
@@ -83,7 +83,7 @@ export class AccountStateDO extends BudgetedDurableObject {
      ? parsed.data : null;
    if (!cached || now >= cached.retryAt) {
      try {
-       const state = platformControlSchema.parse(await tenantPlatformJson<unknown>(this.env, '/state', { signal: AbortSignal.timeout(2_000) }));
+       const state = platformControlSchema.parse(await accountHost(this.env).state.read(AbortSignal.timeout(2_000)));
        cached = { accountId: this.env.ACCOUNT_ID, tenantId: this.env.TENANT_ID, platformUrl: this.env.PLATFORM_URL, checkedAt: now, retryAt: now + AUTHORITY_REFRESH_MS, status: state.control.status, credits: state.credits };
      } catch (error) {
        // The platform's own logs do not record calls through the binding: this is where a failing check shows.

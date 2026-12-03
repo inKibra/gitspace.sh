@@ -58,7 +58,7 @@ async function memberClient(own: string, other: string) {
   const device = await client({ kind: 'project', projectId: own });
   await actAs(device.deviceId, principalId, 'member');
   for (const projectId of [own, other]) await index().putProjectMember({ projectId, principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-  return device;
+  return { ...device, principalId };
 }
 
 const createInput = (projectId: string) => ({ projectId, name: `Scoped ${crypto.randomUUID().slice(0, 6)}`, branch: `scoped-${crypto.randomUUID().slice(0, 6)}`, phase: 'plan', sourceKind: 'base', sourceRef: '' });
@@ -96,6 +96,31 @@ it('refuses the same client another project’s project or workspace, alone or i
   ] });
   expect(batch.status).toBe(403);
   expect(await index().workspaceHandle(other.workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toMatchObject({ holders: [] });
+});
+
+it('lets a project-scoped client let go of a handle it holds in its project, and no handle procedure of another project', async () => {
+  const [own, other] = await Promise.all([project(), project()]);
+  const device = await memberClient(own.projectId, other.projectId);
+  expect(Ok.parse((await send(device, single('workspace.handle.claim', { workspaceId: own.workspaceId }))).answer)).toMatchObject({ status: 'ok' });
+  const released = await send(device, single('workspace.handle.release', { workspaceId: own.workspaceId }));
+  expect(released.status, JSON.stringify(released.answer)).toBe(200);
+  expect(Ok.parse(released.answer)).toMatchObject({ value: { holders: [] } });
+  expect(await holders(own.workspaceId)).toEqual([]);
+  // Its person holds the other project's workspace too, through a sign-in that reaches it.
+  await index().claimHandle({ workspaceId: other.workspaceId, principalId: device.principalId, via: 'claim' });
+  for (const [path, input] of [
+    ['workspace.handle.release', { workspaceId: other.workspaceId }],
+    ['workspace.handle.ask', { workspaceId: other.workspaceId }],
+    ['workspace.handle.takeOver', { workspaceId: other.workspaceId }],
+    ['workspace.handle.decide', { workspaceId: other.workspaceId, requestId: 'r-1', mode: 'decline' }],
+    // Giving the handle to someone is not holding it: refused in its own project too.
+    ['workspace.handle.assign', { workspaceId: own.workspaceId, principalId: device.principalId }],
+  ] as const) {
+    const refused = await send(device, single(path, input));
+    expect(refused.status, `${path} ${JSON.stringify(input)}`).toBe(403);
+    expect(Refused.parse(refused.answer)).toBeTruthy();
+  }
+  expect((await holders(other.workspaceId))?.map((holder) => holder.principalId)).toEqual([device.principalId]);
 });
 
 it('lists only the projects a scoped client reaches', async () => {
