@@ -29,7 +29,7 @@ const AUTHORITY_REFRESH_MS = 15_000;
 export const AUTHORITY_MAX_STALE_MS = 6 * 60 * 60_000;
 const AUTHORITY_RETRY_MS = 5_000;
 const authoritySchema = z.object({
-  accountId: z.string(), tenantId: z.string(), platformUrl: z.string(),
+  accountId: z.string(), tenantId: z.string(), platformUrl: z.string().optional(),
   checkedAt: z.number().finite(), retryAt: z.number().finite(),
   status: z.string().min(1).nullable(),
   /** The platform's GitSpace credits offer; null when it made none. Records stored before it read as null. */
@@ -67,15 +67,20 @@ export class AccountStateDO extends BudgetedDurableObject {
  }
 
  /** The platform's GitSpace credits offer from the cached `/state`, refreshed as authorization is; null when the platform
-  * made none or the account is not active. */
+  * made none, the account is not active, or its host has no state (a direct install offers no credits). */
  async creditsOffer(): Promise<CreditsOffer | null> {
+   if (!accountHost(this.env).state) return null;
    if ((await this.authorization(this.env.ACCOUNT_ID)).status !== 'active') return null;
    const parsed = authoritySchema.safeParse(await this.ctx.storage.get('platform-authority'));
    return parsed.success ? parsed.data.credits : null;
  }
 
+ /** The platform's control state, cached; a host with no state (a direct install) is always active, with nothing
+  * read or stored. */
  private async readAuthority(): Promise<AccountAuthorization> {
    const now = Date.now();
+   const host = accountHost(this.env).state;
+   if (!host) return { status: 'active', checkedAt: now, refreshAt: now + AUTHORITY_REFRESH_MS, expiresAt: now + AUTHORITY_MAX_STALE_MS };
    const parsed = authoritySchema.safeParse(await this.ctx.storage.get('platform-authority'));
    let cached = parsed.success && parsed.data.accountId === this.env.ACCOUNT_ID
      && parsed.data.tenantId === this.env.TENANT_ID && parsed.data.platformUrl === this.env.PLATFORM_URL
@@ -83,7 +88,7 @@ export class AccountStateDO extends BudgetedDurableObject {
      ? parsed.data : null;
    if (!cached || now >= cached.retryAt) {
      try {
-       const state = platformControlSchema.parse(await accountHost(this.env).state.read(AbortSignal.timeout(2_000)));
+       const state = platformControlSchema.parse(await host.read(AbortSignal.timeout(2_000)));
        cached = { accountId: this.env.ACCOUNT_ID, tenantId: this.env.TENANT_ID, platformUrl: this.env.PLATFORM_URL, checkedAt: now, retryAt: now + AUTHORITY_REFRESH_MS, status: state.control.status, credits: state.credits };
      } catch (error) {
        // The platform's own logs do not record calls through the binding: this is where a failing check shows.

@@ -20,16 +20,17 @@ function unbound(): Env {
 }
 
 describe.each(routes)('platform $name route', (route) => {
-  test('an unset token refuses `Bearer undefined`, an empty bearer and no header', async () => {
+  // With no token the account runs under the direct host, which has no inbound platform routes.
+  test('an unset token answers `Bearer undefined`, an empty bearer and no header as not found', async () => {
     for (const authorization of ['Bearer undefined', 'Bearer ', '', null]) {
-      expect((await call(route, unbound(), authorization)).status).toBe(401);
+      expect((await call(route, unbound(), authorization)).status).toBe(404);
     }
   });
 
-  test('an empty token refuses `Bearer ` and an empty header', async () => {
+  test('an empty token answers `Bearer ` and an empty header as not found', async () => {
     const empty: Env = { ...env, PLATFORM_TOKEN: '' };
     for (const authorization of ['Bearer ', '', 'Bearer undefined']) {
-      expect((await call(route, empty, authorization)).status).toBe(401);
+      expect((await call(route, empty, authorization)).status).toBe(404);
     }
   });
 

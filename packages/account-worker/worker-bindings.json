@@ -68,8 +68,8 @@
     "source": "provider-token"
   },
   {
-    "name": "GITSPACE_OMP_BROKER_TOKEN",
-    "source": "provider-token"
+    "name": "SANDBOX",
+    "source": "sandbox-service"
   },
   {
     "name": "ASSETS",

@@ -60,7 +60,6 @@ function stageInput(sha: string): StageReleaseInput {
         { name: 'RELAY_URL', source: 'transport-url' },
         { name: 'PLATFORM_URL', source: 'platform-url' },
         { name: 'PLATFORM_TOKEN', source: 'provider-token' },
-        { name: 'GITSPACE_OMP_BROKER_TOKEN', source: 'provider-token' },
         { name: 'ASSETS', source: 'public-assets' },
         { name: 'STORAGE_BUCKET', source: 'object-storage-name' },
       ],

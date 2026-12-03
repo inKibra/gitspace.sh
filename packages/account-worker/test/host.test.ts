@@ -2,7 +2,7 @@ import { env } from 'cloudflare:test';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CreditSettleRequest } from '@gitspace/protocol/credits';
 import type { PlatformDeployRequest } from '@gitspace/protocol/deployment';
-import { accountHost, platformHost, runningWorkerVersion, type PlatformHost } from '../src/host.js';
+import { accountHost, platformHost, runningWorkerVersion, type PlatformEnv, type PlatformHost } from '../src/host.js';
 import { WORKER_VERSION } from '../src/storage-quarantine.js';
 
 /** One request as the platform receives it. */
@@ -40,7 +40,7 @@ function platform(service: boolean): { host: PlatformHost; sent: Sent[]; viaFetc
   const sent: Sent[] = [];
   const viaFetch: Sent[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => capture(new Request(input, init), viaFetch));
-  const bound: Env = { ...env, TENANT_ID: TENANT, PLATFORM_URL: PLATFORM, PLATFORM_TOKEN: TOKEN };
+  const bound: PlatformEnv = { ...env, TENANT_ID: TENANT, PLATFORM_URL: PLATFORM, PLATFORM_TOKEN: TOKEN };
   if (service) bound.PLATFORM_SERVICE = { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } };
   else Reflect.deleteProperty(bound, 'PLATFORM_SERVICE');
   return { host: platformHost(bound), sent, viaFetch };
@@ -84,15 +84,47 @@ describe('platformHost', () => {
     await expect(host.releases.workerVersion('u-someone-else')).rejects.toThrow('Tenant identity does not match');
   });
 
-  test('inbound is the platform token, and accountHost is the platform host', async () => {
-    const { host, sent } = platform(true);
-    expect(host.inbound).toEqual({ token: TOKEN });
-    const bound: Env = { ...env, PLATFORM_SERVICE: { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } } };
-    await accountHost(bound).credits.view(AbortSignal.timeout(5_000));
-    expect(sent.at(-1)?.url).toBe(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/credits`);
+  test('inbound is the platform token', () => {
+    expect(platform(true).host.inbound).toEqual({ token: TOKEN });
   });
 
   test('with no releases, the running worker version is this Worker', async () => {
     expect(await runningWorkerVersion({}, env.ACCOUNT_ID)).toEqual({ sha: WORKER_VERSION ?? null, version: WORKER_VERSION ?? null, startupTimeMs: null });
+  });
+});
+
+/** The environment with exactly these platform bindings, and `SANDBOX` when `sandbox` is set. */
+function bindings(url: string | undefined, token: string | undefined, sent: Sent[], sandbox: boolean): Env {
+  const bound: Env = { ...env, PLATFORM_SERVICE: { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } } };
+  Reflect.deleteProperty(bound, 'PLATFORM_URL');
+  Reflect.deleteProperty(bound, 'PLATFORM_TOKEN');
+  if (url !== undefined) bound.PLATFORM_URL = url;
+  if (token !== undefined) bound.PLATFORM_TOKEN = token;
+  if (sandbox) bound.SANDBOX = { fetch: (input: RequestInfo | URL, init?: RequestInit) => capture(new Request(input, init), sent), connect: () => { throw new Error('unused'); } };
+  return bound;
+}
+
+const choices = [
+  { name: 'URL and token bound', url: PLATFORM, token: TOKEN, platform: true },
+  { name: 'no token', url: PLATFORM, token: undefined, platform: false },
+  { name: 'an empty token', url: PLATFORM, token: '', platform: false },
+  { name: 'no URL', url: undefined, token: TOKEN, platform: false },
+  { name: 'an empty URL', url: '', token: TOKEN, platform: false },
+  { name: 'neither bound', url: undefined, token: undefined, platform: false },
+];
+
+describe('accountHost', () => {
+  test.each(choices)('with $name it is the platform host only when both are bound', async ({ url, token, platform: hosted }) => {
+    for (const sandbox of [false, true]) {
+      const sent: Sent[] = [];
+      const host = accountHost(bindings(url, token, sent, sandbox));
+      expect({ state: host.state !== undefined, releases: host.releases !== undefined, credits: host.credits !== undefined, inbound: host.inbound })
+        .toEqual({ state: hosted, releases: hosted, credits: hosted, inbound: hosted ? { token: TOKEN } : undefined });
+      // Compute is the platform's when hosted, the sandbox Worker when direct with `SANDBOX`, and absent otherwise.
+      expect(host.compute !== undefined).toBe(hosted || sandbox);
+      await host.compute?.fetch(new Request('https://sandbox.internal/v1/sandboxes/sandbox-a/status', { method: 'POST' }));
+      expect(sent.map((request) => request.url)).toEqual(hosted ? [`${PLATFORM}/__platform/tenants/${env.TENANT_ID}/provider/compute/v1/sandboxes/sandbox-a/status`]
+        : sandbox ? ['https://sandbox.internal/v1/sandboxes/sandbox-a/status'] : []);
+    }
   });
 });

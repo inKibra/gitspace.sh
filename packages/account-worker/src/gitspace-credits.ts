@@ -27,9 +27,12 @@ export function createCreditSettleTable(sql: SqlStorage): void {
   sql.exec('CREATE TABLE IF NOT EXISTS credit_settle_outbox(id TEXT PRIMARY KEY, request TEXT NOT NULL, attempts INTEGER NOT NULL, next_at INTEGER NOT NULL, give_up_at INTEGER NOT NULL, given_up_at INTEGER)');
 }
 
-/** Sends one settle; throws unless the platform took it (a repeated id is taken as a duplicate). */
+/** Sends one settle; throws unless the platform took it (a repeated id is taken as a duplicate), or when the host keeps
+ * no credits ledger. */
 async function sendSettle(env: Env, request: CreditSettleRequest): Promise<void> {
-  const response = await accountHost(env).credits.settle(request, AbortSignal.timeout(PLATFORM_TIMEOUT_MS));
+  const credits = accountHost(env).credits;
+  if (!credits) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
+  const response = await credits.settle(request, AbortSignal.timeout(PLATFORM_TIMEOUT_MS));
   if (!response.ok) throw new Error(`The platform did not take the settle (HTTP ${response.status})`);
   CreditSettleAnswerSchema.parse(await response.json());
 }
@@ -107,8 +110,11 @@ export function creditMeter(env: Env, workspaceId: string | null, hold: (request
   const expiries = new Map<string, number>();
   return {
     async reserve({ id, model, amountMicros }) {
+      // A host with no credits ledger (a direct install) offers no GitSpace models; an attempt is refused unsent.
+      const credits = accountHost(env).credits;
+      if (!credits) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
       let response: Response;
-      try { response = await accountHost(env).credits.reserve({ id, model, service: 'chat', workspaceId, amountMicros }, AbortSignal.timeout(PLATFORM_TIMEOUT_MS)); }
+      try { response = await credits.reserve({ id, model, service: 'chat', workspaceId, amountMicros }, AbortSignal.timeout(PLATFORM_TIMEOUT_MS)); }
       catch { throw new Error(creditRefusalSentence({ kind: 'unreachable' })); }
       if (response.status === 404) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
       if (!response.ok) throw new Error(creditRefusalSentence({ kind: 'unreachable' }));

@@ -39,14 +39,16 @@ interface Env {
   /** The install's domains (`@gitspace/protocol-environment/domains`); unset on an install at GitSpace's own. */
   ACCOUNT_DOMAIN?: string;
   SERVICE_DOMAIN?: string;
-  PLATFORM_URL: string;
+  /** GitSpace's platform (`host.ts` `platformHost`); with `PLATFORM_TOKEN`, bound on a hosted account only. */
+  PLATFORM_URL?: string;
   DEFAULT_ACCOUNT_RELEASE?: string;
   /** GitSpace's published releases, read only (`channel.ts`, `packages/release-channel`). */
   RELEASE_CHANNEL: Fetcher;
   PLATFORM_SERVICE?: Fetcher;
-  PLATFORM_TOKEN: string;
+  PLATFORM_TOKEN?: string;
+  /** A direct install's own sandbox Worker (`host.ts` `directCompute`); unbound on a hosted account. */
+  SANDBOX?: Fetcher;
   STORAGE_BUCKET: string;
-  GITSPACE_OMP_BROKER_TOKEN: string;
   COMPOSIO_API_KEY?: string;
   GITSPACE_DEV_BOOTSTRAP_TOKEN?: string;
 }

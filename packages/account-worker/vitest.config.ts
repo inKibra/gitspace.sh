@@ -12,36 +12,50 @@ const accountId = `u-${createHash('sha256').update(rootPublicKey).digest('hex').
 await writeBrowserRunner(new URL('./src/generated/browser-runner.js', import.meta.url));
 await writeInferenceWorker(new URL('./src/generated/inference-worker.js', import.meta.url));
 
+/** The account Worker under test, with `platform` bound in addition to the account's own bindings. */
+function account(platform: Record<string, string>) {
+  return cloudflareTest({
+    remoteBindings: false,
+    wrangler: { configPath: './wrangler.jsonc' },
+    miniflare: {
+      serviceBindings: {
+        ASSETS: async () => new Response(null, { status: 404 }),
+        // A test that reads published releases passes its own channel in the environment it calls with.
+        RELEASE_CHANNEL: async () => new Response(null, { status: 404 }),
+      },
+      bindings: {
+        AUTH_PUBLIC_KEY: Buffer.from(rootPublicKey).toString('base64'),
+        ACCOUNT_ID: accountId,
+        TENANT_ID: 'test',
+        ACCOUNT_URL: 'https://test.gitspace.sh',
+        RELAY_URL: 'https://test.gitspace.sh',
+        RELAY_NAME: 'test',
+        ...platform,
+      },
+    },
+  });
+}
+
+/** The direct install's suites: no `PLATFORM_TOKEN`, so the account runs under the direct host (`host.ts`). */
+const DIRECT = ['test/direct-host.test.ts'];
+
 export default defineConfig({
   define: { GITSPACE_WORKER_SHA: JSON.stringify('test-inference-worker') },
-  plugins: [
-    cloudflareTest({
-      remoteBindings: false,
-      wrangler: { configPath: './wrangler.jsonc' },
-      miniflare: {
-        serviceBindings: {
-          ASSETS: async () => new Response(null, { status: 404 }),
-          // A test that reads published releases passes its own channel in the environment it calls with.
-          RELEASE_CHANNEL: async () => new Response(null, { status: 404 }),
-        },
-        bindings: {
-          AUTH_PUBLIC_KEY: Buffer.from(rootPublicKey).toString('base64'),
-          ACCOUNT_ID: accountId,
-          TENANT_ID: 'test',
-          ACCOUNT_URL: 'https://test.gitspace.sh',
-          RELAY_URL: 'https://test.gitspace.sh',
-          PLATFORM_URL: 'https://platform.test',
-          PLATFORM_TOKEN: 'test-platform-token',
-          GITSPACE_OMP_BROKER_TOKEN: 'test-credential-broker-token',
-          RELAY_NAME: 'test',
-        },
-      },
-    }),
-  ],
   test: {
     // Each file boots an isolated workerd; bound fan-out so streaming and lease checks retain CPU time.
     maxWorkers: 4,
-    include: ['test/**/*.test.ts'],
     setupFiles: ['./test/setup.ts'],
+    projects: [
+      {
+        extends: true,
+        plugins: [account({ PLATFORM_URL: 'https://platform.test', PLATFORM_TOKEN: 'test-platform-token' })],
+        test: { name: 'hosted', include: ['test/**/*.test.ts'], exclude: DIRECT },
+      },
+      {
+        extends: true,
+        plugins: [account({})],
+        test: { name: 'direct', include: DIRECT },
+      },
+    ],
   },
 });

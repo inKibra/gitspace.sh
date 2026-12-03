@@ -1,7 +1,10 @@
 /**
  * What a GitSpace account needs from whatever runs it, beyond its bindings. `platformHost` is GitSpace's platform
- * Worker, reached at `PLATFORM_URL` (through `PLATFORM_SERVICE` when bound) with `PLATFORM_TOKEN`.
+ * Worker, reached at `PLATFORM_URL` (through `PLATFORM_SERVICE` when bound) with `PLATFORM_TOKEN`. `directHost` is a
+ * direct install: no platform, and the install's own sandbox Worker (`SANDBOX`) for cloud machines when bound.
  */
+import { z } from 'zod';
+import { cloudImageReferenceSchema } from '@gitspace/protocol/cloud-image';
 import { platformDeployResponseSchema, type PlatformDeployRequest, type ReleaseStatus } from '@gitspace/protocol/deployment';
 import type { CreditReserveRequest, CreditSettleRequest } from '@gitspace/protocol/credits';
 import { WORKER_VERSION } from './storage-quarantine.js';
@@ -39,7 +42,14 @@ export interface AccountHost {
 /** A host that provides every part. */
 export type PlatformHost = Required<AccountHost>;
 
-function platformFetch(env: Env, path: string, init?: RequestInit): Promise<Response> {
+/** An account environment with the platform's URL and token bound. */
+export type PlatformEnv = Env & { PLATFORM_URL: string; PLATFORM_TOKEN: string };
+
+function platformBound(env: Env): env is PlatformEnv {
+  return Boolean(env.PLATFORM_URL) && Boolean(env.PLATFORM_TOKEN);
+}
+
+function platformFetch(env: PlatformEnv, path: string, init?: RequestInit): Promise<Response> {
   const target = new URL(`/__platform/tenants/${encodeURIComponent(env.TENANT_ID)}${path}`, env.PLATFORM_URL);
   const request = new Request(target, {
     ...init,
@@ -49,7 +59,7 @@ function platformFetch(env: Env, path: string, init?: RequestInit): Promise<Resp
   return env.PLATFORM_SERVICE ? env.PLATFORM_SERVICE.fetch(request) : fetch(request);
 }
 
-async function platformJson(env: Env, path: string, init?: RequestInit): Promise<unknown> {
+async function platformJson(env: PlatformEnv, path: string, init?: RequestInit): Promise<unknown> {
   const response = await platformFetch(env, path, init);
   if (!response.ok) throw new Error(`Platform request failed (${response.status}): ${(await response.text()).slice(0, 512)}`);
   return await response.json();
@@ -60,7 +70,7 @@ function isDeploymentState(value: unknown): value is { deployment: { active: str
 }
 
 /** GitSpace's platform Worker as the account's host. */
-export function platformHost(env: Env): PlatformHost {
+export function platformHost(env: PlatformEnv): PlatformHost {
   return {
     state: { read: (signal) => platformJson(env, '/state', { signal }) },
     releases: {
@@ -109,9 +119,84 @@ export function platformHost(env: Env): PlatformHost {
   };
 }
 
-/** The host this account runs under: the platform. */
-export function accountHost(env: Env): PlatformHost {
-  return platformHost(env);
+/** Why an account has no cloud machines: its host has no sandbox provider. */
+export const NO_CLOUD_MACHINES = 'This install has no cloud machines: it binds no sandbox Worker (SANDBOX).';
+/** Why a direct install launches no Worker release. */
+export const NO_WORKER_SWAPS = 'This install upgrades from its own deploy: it has no platform to swap its Worker to a release.';
+/** The refusal of a machine image other than the install's: an install changes its image by deploying. */
+export const INSTALL_IMAGE_ONLY = 'This install runs one machine image, set by its deploy.';
+
+const RPC_ROUTE = /^\/v1\/sandboxes\/[^/]+\/rpc$/u;
+const IMAGE_ROUTE = /^\/v1\/sandboxes\/[^/]+\/image$/u;
+const preparedImageSchema = z.object({ image: cloudImageReferenceSchema }).strict();
+const imageSwitchSchema = z.object({ image: cloudImageReferenceSchema, operationId: z.string().uuid() }).strict();
+const defaultImageSchema = z.object({ status: z.literal('ok'), value: z.object({ image: cloudImageReferenceSchema }) });
+
+function computeError(code: string, message: string, status: number): Response {
+  return Response.json({ status: 'error', error: { code, message } }, { status });
+}
+
+function sandboxBound(env: Env): env is Env & { SANDBOX: Fetcher } {
+  return env.SANDBOX !== undefined;
+}
+
+/**
+ * The install's sandbox Worker as the sandbox provider. Every request is the account's (`x-gitspace-user-id` is
+ * `ACCOUNT_ID`), carries no provider token or image incarnation, and is a POST except machine RPC. The provider's
+ * private `/_image/` routes are refused. The install runs the one image its sandbox Worker names
+ * (`/v1/images/default`): preparing or switching to that image is answered here, and any other image is refused.
+ * Everything else goes to the sandbox Worker unchanged, with the caller's abort signal.
+ */
+export function directCompute(env: Env & { SANDBOX: Fetcher }): Pick<Fetcher, 'fetch'> {
+  return {
+    async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      const request = new Request(input, init);
+      const { pathname, search } = new URL(request.url);
+      if (pathname.includes('/_image/')) return computeError('COMPUTE_ROUTE_PRIVATE', 'Provider transfer route is private', 403);
+      if (request.method !== 'POST' && !RPC_ROUTE.test(pathname)) return computeError('METHOD_NOT_ALLOWED', 'Compute operations require POST', 405);
+      const prepare = pathname === '/v1/images/prepare';
+      if (prepare || IMAGE_ROUTE.test(pathname)) {
+        const body: unknown = await request.json().catch(() => null);
+        const asked = prepare ? preparedImageSchema.safeParse(body) : imageSwitchSchema.safeParse(body);
+        if (!asked.success) return computeError('COMPUTE_REQUEST_INVALID', 'Image request is invalid', 400);
+        const answer = await env.SANDBOX.fetch(new Request('https://sandbox.internal/v1/images/default', {
+          method: 'POST', headers: { 'x-gitspace-user-id': env.ACCOUNT_ID }, signal: request.signal, redirect: 'manual',
+        }));
+        if (!answer.ok) return answer;
+        const deployed = defaultImageSchema.safeParse(await answer.json().catch(() => null));
+        if (!deployed.success) return computeError('COMPUTE_OPERATION_FAILED', 'The sandbox Worker named no image', 502);
+        if (deployed.data.value.image !== asked.data.image) return computeError('COMPUTE_IMAGE_UNSUPPORTED', INSTALL_IMAGE_ONLY, 409);
+        return Response.json({ status: 'ok', value: prepare ? { image: asked.data.image, deploymentId: 'install' } : asked.data });
+      }
+      const headers = new Headers(request.headers);
+      headers.set('x-gitspace-user-id', env.ACCOUNT_ID);
+      headers.delete('x-gitspace-provider-token');
+      headers.delete('x-gitspace-image-incarnation');
+      headers.delete('host');
+      return env.SANDBOX.fetch(new Request(`https://sandbox.internal${pathname}${search}`, {
+        method: request.method, headers, body: request.body, signal: request.signal, redirect: 'manual',
+      }));
+    },
+  };
+}
+
+/** A direct install: no outside state (the account is always active), no Worker swaps (it upgrades by deploy), no
+ * credits ledger and no inbound platform routes. Its cloud machines are its sandbox Worker, when `SANDBOX` is bound. */
+export function directHost(env: Env): AccountHost {
+  return { compute: sandboxBound(env) ? directCompute(env) : undefined };
+}
+
+/** The host this account runs under, chosen by its bindings alone: the platform when `PLATFORM_URL` and
+ * `PLATFORM_TOKEN` are both bound, else the direct host. */
+export function accountHost(env: Env): AccountHost {
+  return platformBound(env) ? platformHost(env) : directHost(env);
+}
+
+/** The host's sandbox provider; throws `NO_CLOUD_MACHINES` when it has none. */
+export function hostCompute(env: Env): Pick<Fetcher, 'fetch'> {
+  const compute = accountHost(env).compute;
+  if (!compute) throw new Error(NO_CLOUD_MACHINES);
+  return compute;
 }
 
 /** The Worker the host runs for this account; with no `releases`, the Worker running this code. */

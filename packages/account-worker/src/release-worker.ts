@@ -1,14 +1,17 @@
 import { accountObject, accountPrincipalIds } from './account-objects.js';
 import type { ReleaseRecord } from '@gitspace/protocol/deployment';
-import { accountHost, type WorkerSwap } from './host.js';
+import { accountHost, NO_WORKER_SWAPS, type WorkerSwap } from './host.js';
 import type { BudgetedDurableObject } from './storage-quarantine.js';
 
 /** Swaps the account's Worker to `record`'s. The platform reads its manifest and modules through this account
- * (`/__platform/objects`), from account storage or, for a published release, from the channel. */
+ * (`/__platform/objects`), from account storage or, for a published release, from the channel. A host that swaps no
+ * Worker (a direct install) throws `NO_WORKER_SWAPS`. */
 export async function deployReleaseWorker(env: Env, userId: string, record: ReleaseRecord): Promise<WorkerSwap> {
+  const releases = accountHost(env).releases;
+  if (!releases) throw new Error(NO_WORKER_SWAPS);
   const worker = record.artifacts.worker;
   if (!worker || !record.worker) return { status: 'failed', error: 'Worker artifact and metadata are required', startupTimeMs: null };
-  return accountHost(env).releases.swap({ sha: record.sha, manifestKey: `users/${userId}/${worker.key}`, manifestHash: worker.hash, metadata: record.worker, accountId: userId });
+  return releases.swap({ sha: record.sha, manifestKey: `users/${userId}/${worker.key}`, manifestHash: worker.hash, metadata: record.worker, accountId: userId });
 }
 
 type ReleaseObject = [DurableObjectNamespace<BudgetedDurableObject>, string];

@@ -1184,13 +1184,18 @@ export default {
       const response = await application.fetch(request, env);
       return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors } });
     }
+    // A host with no inbound part (a direct install) has no platform to call these routes: they are not found.
     if (url.pathname === '/__platform/storage') {
-      if (!bearerMatchesSecret(request, accountHost(env).inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
+      const inbound = accountHost(env).inbound;
+      if (!inbound) return jsonError(404, 'NOT_FOUND', 'Platform route not found');
+      if (!bearerMatchesSecret(request, inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider storage authorization is required');
       if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Storage control requires POST');
       return platformStorageControl(request, env);
     }
     if (url.pathname.startsWith('/__platform/objects/')) {
-      if (!bearerMatchesSecret(request, accountHost(env).inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
+      const inbound = accountHost(env).inbound;
+      if (!inbound) return jsonError(404, 'NOT_FOUND', 'Platform route not found');
+      if (!bearerMatchesSecret(request, inbound.token)) return jsonError(401, 'PROVIDER_UNAUTHORIZED', 'Provider object authorization is required');
       if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Provider object access is read-only');
       const key = decodeURIComponent(url.pathname.slice('/__platform/objects/'.length));
       // A published release's Worker is read from the channel (`channel.ts`), checked by the platform against its pin.

@@ -112,15 +112,17 @@ export function providerCloudProcedures(env: Env, userId: string) {
   return { list, apiKey: { set }, credits: { enable: creditsEnable }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
 }
 
-/** The account's GitSpace credits, read from the platform's `GET /credits` while it offers them. A platform without
- * the route (404) offers none. */
+/** The account's GitSpace credits, read from the platform's `GET /credits` while it offers them. A host with no credits
+ * ledger (a direct install), or a platform without the route (404), offers none. */
 export function creditsCloudProcedures(env: Env) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const notOffered = { offered: false, reason: creditRefusalSentence({ kind: 'not-offered' }), view: null };
   const view = server.implement(creditsViewContract).handler(async ({ errors }) => {
     try {
+      const credits = accountHost(env).credits;
+      if (!credits) return ok(notOffered);
       if (!await acrossRelease(() => accountObject(env.ACCOUNT_STATE, 'account').creditsOffer())) return ok(notOffered);
-      const response = await accountHost(env).credits.view(AbortSignal.timeout(5_000));
+      const response = await credits.view(AbortSignal.timeout(5_000));
       if (response.status === 404) return ok(notOffered);
       if (!response.ok) throw new Error(creditRefusalSentence({ kind: 'unreachable' }));
       return ok({ offered: true, reason: null, view: CreditsViewSchema.parse(await response.json()) });

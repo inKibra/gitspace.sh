@@ -1,5 +1,5 @@
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { accountHost } from './host.js';
+import { hostCompute } from './host.js';
 import { MachineDiscardRequired, machineDiscardRequiredSchema, machineReplacementPreparedSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { z } from 'zod';
 
@@ -57,8 +57,7 @@ export async function createCloudflareSandboxMachine(input: {
 }): Promise<FleetMachineDefinition> {
   const machineId = input.machineId;
   if (!/^sandbox-[a-z0-9-]{1,64}$/u.test(machineId)) throw new Error('Sandbox machine id is invalid');
-  const service = input.service ?? accountHost(input.env).compute;
-  if (!service) throw new Error('Cloudflare Sandbox provisioner binding is unavailable');
+  const service = input.service ?? hostCompute(input.env);
   const { response, payload: raw } = await callProvider(service, 'create', 'https://sandbox.internal/v1/sandboxes', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -79,8 +78,7 @@ export async function controlCloudflareSandboxMachine(input: {
   action: 'status' | 'sleep' | 'resume' | 'destroy';
   service?: SandboxProvisionerService;
 }): Promise<FleetMachineDefinition | null> {
-  const service = input.service ?? accountHost(input.env).compute;
-  if (!service) throw new Error('Cloudflare Sandbox provisioner binding is unavailable');
+  const service = input.service ?? hostCompute(input.env);
   const { response, payload: raw } = await callProvider(service, input.action, `https://sandbox.internal/v1/sandboxes/${encodeURIComponent(input.machineId)}/${input.action}`, {
     method: 'POST',
     headers: { 'x-gitspace-user-id': input.userId },
@@ -107,8 +105,7 @@ export async function controlCloudflareSandboxReplacement(input: {
   machineAction?: 'sleep' | 'destroy';
   discardConfirmation?: MachineDiscardConfirmation;
 }): Promise<{ discard?: MachineDiscardScope[] }> {
-  const service = input.service ?? accountHost(input.env).compute;
-  if (!service) throw new Error('Cloudflare Sandbox provisioner binding is unavailable');
+  const service = input.service ?? hostCompute(input.env);
   const { response, payload } = await callProvider(service, input.action, `https://sandbox.internal/v1/sandboxes/${encodeURIComponent(input.machineId)}/${input.action}`, {
     method: 'POST',
     headers: { 'x-gitspace-user-id': input.userId, 'content-type': 'application/json' },
