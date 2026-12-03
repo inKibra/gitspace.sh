@@ -656,7 +656,7 @@ test('a bash dispatch carries the cleared shells its turn\'s person has open in 
   live.mockRestore();
 });
 
-test('a note a holder sent credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {
+test('a note a holder included credits its writer as a co-author of the turn it starts, after the holder who sent it', async () => {
   const { identity, people } = await starterProject('starter-note');
   for (const [principalId, name] of [[people.designer, 'Maya Designer'], [people.engineer, 'Jules Engineer']] as const) {
     const settings = env.USER_SETTINGS.getByName(principalId);
@@ -670,8 +670,8 @@ test('a note a holder sent credits its writer as a co-author of the turn it star
     const cache = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'note-cache', machineId: 'note-machine', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash', 'commit-attribution'], updatedAt: new Date().toISOString(), online: true });
     ctx.storage.sql.exec('INSERT OR REPLACE INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', cache.attachmentId, JSON.stringify(cache), 'fixture');
     try {
-      // The designer, holding the handle, sent the engineer's note as their prompt.
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-note', text: '(note from Jules, sent by Maya)\n\nUse the holds table', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity, note: { noteId: 'note-1', author: people.engineer } }, () => run(String(root.id), 'turn-note'));
+      // The designer, holding the handle, included two of the engineer's notes in their prompt.
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-note', text: 'Go\n\nNote from Jules:\nUse the holds table', steer: false, actor: { principalId: people.designer, via: null, deviceId: 'device-designer' }, ...identity, notes: [{ noteId: 'note-1', author: people.engineer }, { noteId: 'note-2', author: people.engineer }] }, () => run(String(root.id), 'turn-note'));
       const result = await invoke('bash', { command: 'git commit -am change' });
       expect(result.status, text(result)).toBe('completed');
       const dispatch = machine.mock.calls.at(-1)?.[0];

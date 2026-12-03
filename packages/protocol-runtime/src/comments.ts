@@ -122,6 +122,20 @@ export function commentsMessage(text: string, comments: readonly SentComment[]):
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
 }
 
+/** Notes a message carries at once. */
+export const MESSAGE_NOTES_MAX = 50;
+/** A note a holder included in their message (TEAMS-DESIGN §6): the note's id and the text the holder sends for it,
+ * their edit of the writer's. */
+export const IncludedNoteSchema = z.object({ noteId: z.string().min(1).max(128), text: CommentNoteSchema }).strict();
+export type IncludedNote = z.infer<typeof IncludedNoteSchema>;
+
+/** The message a send delivers with included notes: the person's text, then each note's line, "Note from <writer>"
+ * and the quote it was left on, followed by the text the holder sends for it. */
+export function notesMessage(text: string, notes: readonly { writer: string; quote: string | null; text: string }[]): string {
+  const lines = notes.map((note) => `Note from ${note.writer}${note.quote ? ` on “${commentExcerpt(note.quote, 80)}”` : ''}:\n${note.text.trim()}`);
+  return [text.trim(), ...lines].filter(Boolean).join('\n\n');
+}
+
 /** An answer as people read it: a plan approval's decision and note, an ask's chosen options and written text. */
 export function answerShown(answer: unknown): string {
   const approval = RuntimeApprovalAnswerSchema.safeParse(answer);

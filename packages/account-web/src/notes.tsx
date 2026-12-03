@@ -1,127 +1,205 @@
-// Notes beside the composer (TEAMS-DESIGN §6, Teams step 5 H6; mock `teams-mock/workspace.tsx` `NotesPanel`): anyone in
-// the project who may post leaves one for whoever holds the handle. The writer edits or deletes their own while it is
-// open (deleting leaves no trace); a holder sends it to the agent as their prompt or dismisses it (the writer is told);
-// a Lead deletes anyone's, which the audit log records. Past notes lists the sent and dismissed ones, and the ones the
-// workspace's archive closed. The list is read when the panel opens, after each change, and every 15 seconds.
-import { Button, Tooltip, badgeColors } from '@gitspace/ui';
-import { Pencil01, Send01, StickerSquare, Trash01, XClose } from '@untitledui/icons';
+// Workspace notes (TEAMS-DESIGN §6): a note is a comment by someone who does not hold the handle. Everyone in the
+// project sees every note and its thread. The current turn's notes (the comment window's) sit in a strip above the
+// composer, collapsed by default ("3 notes · Jules, Ada"); expanded, each is a card with its quote, its thread and a
+// reply box, and the actions the viewer may take: a holder includes it in their message (a chip they edit, chat/
+// staging.tsx), dismisses or deletes it; its writer edits or deletes it while it is open; a Lead deletes anyone's.
+// Someone who does not hold a held workspace gets the note bar in place of the composer, and "+ Note" where a holder
+// sees "Comment" (comments/CommentLayer.tsx); older turns' notes stay in the margin (comments/CommentMargin.tsx). The
+// notes are read when the workspace opens, after each change, and whenever the workspace's `notes` live notice comes.
+import { Badge, Button, useShape } from '@gitspace/ui';
 import { WORKSPACE_NOTE_MAX, type WorkspaceNote } from '@gitspace/protocol/rpc-contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
+import { ChevronDown, ChevronUp, StickerSquare } from '@untitledui/icons';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { inCommentWindow } from './comments/CommentLayer.js';
 import { useHandle, useHandleHolders, useViewerProjectRole } from './handle.js';
+import { AskHandleDialog, listed } from './handle-requests.js';
+import { useLiveChanges } from './live-notices.js';
+import { NOTE_BOX, NoteCard } from './note-card.js';
+import { WorkspaceNotes, type IncludedNoteDraft, type WorkspaceNotesValue } from './notes-context.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
 
-const REREAD_MS = 15_000;
+/** Where this browser keeps, per workspace, when the viewer last opened the notes strip: newer notes and replies by
+ * others are new to them. */
+const SEEN_KEY = 'gitspace.notes.seen:';
+/** How long the viewer's edit of an included note waits after their last keystroke before the workspace keeps it. */
+const EDIT_SAVE_MS = 500;
 
-/** What the panel does to notes; each resolves once the change is made, or rejects saying why not. */
-export interface NoteActions {
-  add(text: string): Promise<void>;
-  edit(note: WorkspaceNote, text: string): Promise<void>;
-  remove(note: WorkspaceNote): Promise<void>;
-  send(note: WorkspaceNote): Promise<void>;
-  dismiss(note: WorkspaceNote): Promise<void>;
+type Answer<T> = { status: 'ok'; value: T } | { status: 'error'; error: Error };
+async function settled<T>(answer: Promise<Answer<T>>): Promise<T> {
+  const result = await answer;
+  if (result.status === 'error') throw result.error;
+  return result.value;
 }
 
-function IconAct({ label, tip, onClick, children }: { label: string; tip: string; onClick(): void; children: ReactNode }) {
-  return <Tooltip content={tip} side="top"><Button variant="ghost" size="icon-compact" aria-label={label} onClick={onClick}>{children}</Button></Tooltip>;
-}
-
-/**
- * The notes panel. `me`: the viewer's principal; `holders`: who holds the handle; `lead`: the viewer may delete
- * others' notes (`notes.delete`); `archived`: the workspace is archived, so its notes are closed and take no changes.
- */
-export function NotesPanel({ notes, me, holders, lead, archived, nameOf, actions }: {
-  notes: readonly WorkspaceNote[]; me: string; holders: readonly string[]; lead: boolean; archived: boolean; nameOf(principalId: string): string; actions: NoteActions;
-}) {
-  const toast = useStackToast();
-  const [past, setPast] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
-  const [draft, setDraft] = useState('');
-  const [pending, setPending] = useState(false);
-  const holding = holders.includes(me);
-  const open = notes.filter((note) => note.state === 'open');
-  const done = notes.filter((note) => note.state !== 'open');
-  const others = holders.filter((principalId) => principalId !== me).map(nameOf);
-  const holderNames = others.length > 1 ? `${others.slice(0, -1).join(', ')} and ${others.at(-1)}` : others.join('');
-  /** Runs one change; a refusal says why. */
-  const run = (change: Promise<void>, operation: string, after?: () => void): void => {
-    setPending(true);
-    void change.then(() => after?.(), (failure: unknown) => toast.refused(failure, operation)).finally(() => setPending(false));
-  };
-  const first = (principalId: string): string => nameOf(principalId).split(/\s+/u)[0] ?? '';
-  return <aside data-notes="" aria-label="Notes" className="pointer-events-auto flex max-h-[60vh] w-full max-w-xl shrink-0 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-border bg-background/95 p-2.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.3)] backdrop-blur md:w-72">
-    <span className="flex flex-wrap items-center gap-x-1.5 px-0.5 text-[11.5px] font-medium text-foreground">
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><StickerSquare width={13} height={13} strokeWidth={1.75} />Notes · {open.length}</span>
-      <span className="font-normal text-muted-foreground">{archived ? 'closed with the workspace' : holding ? 'send or dismiss' : holders.length ? 'a holder sends or dismisses them' : 'whoever claims it sends or dismisses them'}</span>
-      <button type="button" data-past-toggle="" aria-pressed={past} onClick={() => setPast((value) => !value)} className={`ml-auto rounded-md px-1.5 text-[11px] font-medium ${past ? 'bg-active text-foreground' : 'text-muted-foreground hover:bg-hover'}`}>Past · {done.length}</button>
-    </span>
-    {open.length ? open.map((note) => {
-      const writer = note.author === me;
-      return <div key={note.noteId} data-note={note.noteId} className="flex min-w-0 items-start gap-2 rounded-xl bg-surface-2 px-2 py-1.5">
-        {editing?.id === note.noteId ? <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <textarea aria-label="Edit note" value={editing.text} maxLength={WORKSPACE_NOTE_MAX} onChange={(event) => setEditing({ id: note.noteId, text: event.currentTarget.value })} className="min-h-14 w-full resize-none rounded-lg bg-background px-2 py-1 text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)] outline-none" />
-          <span className="flex justify-end gap-1">
-            <Button variant="ghost" size="compact" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button variant="primary" size="compact" disabled={pending || !editing.text.trim()} onClick={() => run(actions.edit(note, editing.text), 'Edit the note', () => setEditing(null))}>Save</Button>
-          </span>
-        </span> : <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-snug text-foreground/90"><span className="font-medium">{writer ? 'You' : nameOf(note.author)}</span> · {note.text}{note.editedAt ? <span className="text-muted-foreground"> (edited)</span> : null}</span>}
-        {archived || editing?.id === note.noteId ? null : <span className="flex shrink-0 items-center">
-          {writer ? <IconAct label="Edit your note" tip="Edit · until a holder sends it" onClick={() => setEditing({ id: note.noteId, text: note.text })}><Pencil01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {writer ? <IconAct label="Delete your note" tip="Delete · leaves no trace" onClick={() => run(actions.remove(note), 'Delete the note')}><Trash01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {holding && !writer ? <IconAct label={`Send ${first(note.author)}’s note to the agent`} tip="Send to the agent as your prompt, marked as their note" onClick={() => run(actions.send(note), 'Send the note')}><Send01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {holding && !writer ? <IconAct label={`Dismiss ${first(note.author)}’s note`} tip={`Dismiss · ${first(note.author)} sees “Dismissed by ${first(me)}”`} onClick={() => run(actions.dismiss(note), 'Dismiss the note')}><XClose width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {lead && !writer ? <IconAct label={`Delete ${first(note.author)}’s note`} tip="Delete as Lead · recorded in the audit log" onClick={() => run(actions.remove(note), 'Delete the note')}><Trash01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-        </span>}
-      </div>;
-    }) : <p className="px-0.5 text-[11.5px] text-muted-foreground">No open notes</p>}
-    {past ? <div data-past-notes="" className="flex flex-col gap-1 border-t border-border pt-1.5">
-      {done.length ? done.map((note) => <div key={note.noteId} data-past-note={note.noteId} className="flex min-w-0 items-start gap-2 px-1 py-0.5 text-[11.5px] text-muted-foreground">
-        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words"><span className="text-foreground/80">{note.author === me ? 'You' : nameOf(note.author)}</span> · {note.text}
-          <span className="block font-medium" style={{ color: note.state === 'sent' ? badgeColors.green : badgeColors.gray }}>
-            {note.state === 'closed' ? 'Closed by the archive' : `${note.state === 'sent' ? 'Sent' : 'Dismissed'} by ${note.decidedBy === null ? 'someone' : note.decidedBy === me ? 'you' : first(note.decidedBy)}`}
-          </span>
-        </span>
-        {lead && note.author !== me ? <IconAct label={`Delete ${first(note.author)}’s note`} tip="Delete as Lead · recorded in the audit log" onClick={() => run(actions.remove(note), 'Delete the note')}><Trash01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-      </div>) : <p className="px-0.5 text-[11.5px] text-muted-foreground">Nothing sent or dismissed yet</p>}
-    </div> : null}
-    {archived || holding ? null : <form className="flex flex-col gap-1" onSubmit={(event) => { event.preventDefault(); if (draft.trim()) run(actions.add(draft), 'Leave a note', () => setDraft('')); }}>
-      <textarea aria-label="New note" value={draft} maxLength={WORKSPACE_NOTE_MAX} rows={2} placeholder={`Leave a note for ${holderNames || 'whoever claims it'}…`} onChange={(event) => setDraft(event.currentTarget.value)}
-        className="w-full resize-none rounded-lg bg-surface-2 px-2 py-1 text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" />
-      <span className="flex justify-end"><Button variant="secondary" size="compact" type="submit" disabled={pending || !draft.trim()}>Leave note</Button></span>
-    </form>}
-    <p className="px-0.5 text-[10.5px] text-muted-foreground">{archived ? 'Archiving closed these notes.' : 'Notes don’t expire: they stay through phase moves and handle changes, and a new holder inherits them.'}</p>
-  </aside>;
-}
-
-/** The workspace's notes panel, read from the workspace and acting as the viewer. Shown while there are notes, or to
- * someone who does not hold the handle so they can leave one; an archived workspace without notes shows none. */
-export function LiveNotes({ projectId, workspaceId, archived }: { projectId: string; workspaceId: string; archived: boolean }) {
+/** The open workspace's notes, read from the workspace and acting as the viewer. `windowStart`: the turn its comment
+ * window starts at (the snapshot's `gitspace.comments`), which decides the current notes. */
+export function LiveNotesProvider({ projectId, workspaceId, archived, windowStart, children }: { projectId: string; workspaceId: string; archived: boolean; windowStart: string | null; children: ReactNode }) {
   const handle = useHandle();
   const holders = useHandleHolders(workspaceId);
   const role = useViewerProjectRole(projectId);
+  const live = useLiveChanges(workspaceLiveKey(workspaceId, 'notes', projectId));
+  const toast = useStackToast();
   const [notes, setNotes] = useState<readonly WorkspaceNote[]>([]);
   const [revision, setRevision] = useState(0);
+  // The writers' names include answered, and the viewer's edits of the notes they included that the workspace has not
+  // answered yet; a saved edit comes back as the note's `includedText`.
+  const [writers, setWriters] = useState<ReadonlyMap<string, string>>(new Map());
+  const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
+  const saving = useRef(new Map<string, number>());
   useEffect(() => {
     let current = true;
-    const read = (): void => { void rpcClient.workspace.notes.list({ workspaceId }).then((answer) => { if (current && answer.status === 'ok') setNotes(answer.value.notes); }, () => undefined); };
-    read();
-    const timer = setInterval(read, REREAD_MS);
-    return () => { current = false; clearInterval(timer); };
-  }, [workspaceId, revision]);
-  if (!handle) return null;
-  const holding = holders.includes(handle.principalId);
-  if (!notes.length && (holding || archived)) return null;
-  const changed = async (answer: Promise<{ status: 'ok' } | { status: 'error'; error: Error }>): Promise<void> => {
-    const result = await answer;
-    if (result.status === 'error') throw result.error;
-    setRevision((value) => value + 1);
+    rpcClient.workspace.notes.list({ workspaceId }).then((answer) => { if (current && answer.status === 'ok') setNotes(answer.value.notes); }, () => undefined);
+    return () => { current = false; };
+  }, [workspaceId, live, revision]);
+  const changed = useCallback(async <T,>(answer: Promise<Answer<T>>): Promise<T> => {
+    const value = await settled(answer);
+    setRevision((count) => count + 1);
+    return value;
+  }, []);
+  // The viewer's edit of an included note is kept in the workspace, as staged comments are, so it survives reloads; each
+  // waits `EDIT_SAVE_MS` after the last keystroke, and a send or leaving the workspace saves the ones still waiting.
+  const save = useCallback(async (noteId: string, text: string): Promise<void> => {
+    saving.current.delete(noteId);
+    const { note } = await settled(rpcClient.workspace.notes.include({ workspaceId, noteId, text }));
+    setNotes((current) => current.map((each) => each.noteId === noteId ? note : each));
+    setTexts((current) => { if (current.get(noteId) !== text) return current; const next = new Map(current); next.delete(noteId); return next; });
+  }, [workspaceId]);
+  const latest = useRef(texts);
+  latest.current = texts;
+  const flushEdits = useCallback(async (): Promise<void> => {
+    const waiting = [...saving.current];
+    await Promise.all(waiting.flatMap(([noteId, timer]) => {
+      window.clearTimeout(timer);
+      const text = latest.current.get(noteId);
+      return text === undefined ? [] : [save(noteId, text)];
+    }));
+  }, [save]);
+  useEffect(() => () => { flushEdits().catch((failure: unknown) => toast.refused(failure, 'Keep your edit of the note')); }, [flushEdits, toast]);
+  const me = handle?.principalId ?? null;
+  const value = useMemo((): WorkspaceNotesValue | null => {
+    if (!handle || me === null) return null;
+    const holding = holders.includes(me);
+    const included = notes.flatMap((note): IncludedNoteDraft[] => note.state === 'included' && note.decidedBy === me
+      ? [{ note, writer: writers.get(note.noteId) ?? handle.nameOf(note.author), text: texts.get(note.noteId) ?? note.includedText ?? note.text }] : []);
+    return {
+      notes, me, holders, holding, archived,
+      writing: !archived && !holding && holders.length > 0,
+      posting: role?.allowed.has('chatter.post') ?? true,
+      lead: role?.allowed.has('notes.delete') ?? false,
+      nameOf: handle.nameOf,
+      current: (note) => note.turn === null || inCommentWindow(note.turn.turnId, windowStart),
+      included,
+      add: async (text, anchor) => { await changed(rpcClient.workspace.notes.add({ workspaceId, text, ...(anchor ? { anchor } : {}) })); },
+      edit: async (noteId, text) => { await changed(rpcClient.workspace.notes.edit({ workspaceId, noteId, text })); },
+      remove: async (noteId) => { await changed(rpcClient.workspace.notes.delete({ workspaceId, noteId })); },
+      reply: async (noteId, text) => { await changed(rpcClient.workspace.notes.reply({ workspaceId, noteId, text })); },
+      dismiss: async (noteId) => { await changed(rpcClient.workspace.notes.dismiss({ workspaceId, noteId })); },
+      include: async (noteId) => {
+        const { note, writer } = await changed(rpcClient.workspace.notes.include({ workspaceId, noteId }));
+        setWriters((current) => new Map(current).set(note.noteId, writer));
+        setNotes((current) => current.map((each) => each.noteId === note.noteId ? note : each));
+      },
+      takeBack: async (noteId) => {
+        window.clearTimeout(saving.current.get(noteId));
+        saving.current.delete(noteId);
+        const note = await changed(rpcClient.workspace.notes.takeBack({ workspaceId, noteId }));
+        setTexts((current) => { const next = new Map(current); next.delete(noteId); return next; });
+        setNotes((current) => current.map((each) => each.noteId === note.noteId ? note : each));
+      },
+      setIncludedText: (noteId, text) => {
+        setTexts((current) => new Map(current).set(noteId, text));
+        latest.current = new Map(latest.current).set(noteId, text);
+        window.clearTimeout(saving.current.get(noteId));
+        saving.current.set(noteId, window.setTimeout(() => { save(noteId, text).catch((failure: unknown) => toast.refused(failure, 'Keep your edit of the note')); }, EDIT_SAVE_MS));
+      },
+      flushEdits,
+    };
+  }, [handle, me, holders, notes, archived, role, writers, texts, windowStart, workspaceId, changed, save, flushEdits, toast]);
+  return <WorkspaceNotes.Provider value={value}>{children}</WorkspaceNotes.Provider>;
+}
+
+/** When this browser last saw the workspace's notes (epoch ms), 0 when never or unreadable. */
+function seenAt(workspaceId: string): number {
+  try { return Number(window.localStorage.getItem(`${SEEN_KEY}${workspaceId}`)) || 0; } catch { return 0; }
+}
+
+/** The current turn's notes above the composer or the note bar, collapsed by default: how many and whose, marked while a
+ * note or reply by someone else came since the viewer last opened it. Expanded, their cards. Nothing without notes. */
+export function NotesStrip({ workspaceId }: { workspaceId: string }) {
+  const notes = useContext(WorkspaceNotes);
+  const shape = useShape();
+  const [expanded, setExpanded] = useState(false);
+  const [seen, setSeen] = useState(() => seenAt(workspaceId));
+  const current = useMemo(() => notes?.notes.filter((note) => notes.current(note)) ?? [], [notes]);
+  // The newest note and the newest reply by someone else.
+  const newest = useMemo(() => {
+    let note = 0, reply = 0;
+    for (const each of current) {
+      if (each.author !== notes?.me) note = Math.max(note, Date.parse(each.createdAt));
+      for (const answer of each.replies) if (answer.author !== notes?.me) reply = Math.max(reply, Date.parse(answer.createdAt));
+    }
+    return { note, reply };
+  }, [current, notes?.me]);
+  useEffect(() => {
+    if (!expanded) return;
+    const at = Math.max(newest.note, newest.reply, seen);
+    if (at === seen) return;
+    setSeen(at);
+    try { window.localStorage.setItem(`${SEEN_KEY}${workspaceId}`, String(at)); } catch { /* A browser without storage marks nothing seen. */ }
+  }, [expanded, newest, seen, workspaceId]);
+  if (!notes || !current.length) return null;
+  const writers = [...new Set(current.map((note) => note.author === notes.me ? 'You' : (notes.nameOf(note.author).split(/\s+/u)[0] ?? '')))];
+  const mine = current.filter((note) => note.author === notes.me).length;
+  const includers = [...new Set(current.flatMap((note) => note.state === 'included' && note.decidedBy !== null ? [note.decidedBy === notes.me ? 'you' : notes.nameOf(note.decidedBy)] : []))];
+  const includedCount = current.filter((note) => note.state === 'included').length;
+  const fresh = newest.reply > seen ? 'New reply' : newest.note > seen ? 'New note' : null;
+  const summary = notes.holding
+    ? `${current.length} ${current.length === 1 ? 'note' : 'notes'} · ${listed(writers)}`
+    : [`Notes · ${current.length}`, ...mine ? [`${mine} yours`] : [], ...includedCount ? [`${includedCount} included by ${listed(includers)}`] : []].join(' · ');
+  return <section data-notes-strip="" aria-label="Notes on this turn" className={`${shape.container} pointer-events-auto mb-2 flex min-w-0 flex-col gap-1.5 border border-border bg-background/95 p-1.5 shadow-surface-2 backdrop-blur`}>
+    <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[12px] text-foreground hover:bg-hover">
+      <StickerSquare width={13} height={13} strokeWidth={1.75} className="shrink-0" />
+      <span data-notes-summary="" className="min-w-0 flex-1 truncate">{summary}</span>
+      {fresh && !expanded ? <Badge size="compact" variant="dot" color="blue">{fresh}</Badge> : null}
+      {expanded ? <ChevronDown width={14} height={14} /> : <ChevronUp width={14} height={14} />}
+    </button>
+    {expanded ? <div data-notes-cards="" className="flex max-h-[50dvh] flex-col gap-1.5 overflow-y-auto">
+      {current.map((note) => <NoteCard key={note.noteId} note={note} />)}
+    </div> : null}
+  </section>;
+}
+
+/** In place of the composer for someone who does not hold a held workspace: who holds it, with Ask for handle, and a
+ * box for a note to them. */
+export function NoteBar({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
+  const notes = useContext(WorkspaceNotes);
+  const toast = useStackToast();
+  const shape = useShape();
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState(false);
+  const [asking, setAsking] = useState(false);
+  if (!notes) return null;
+  const names = listed(notes.holders.map((principalId) => notes.nameOf(principalId)));
+  const first = listed(notes.holders.map((principalId) => notes.nameOf(principalId).split(/\s+/u)[0] ?? ''));
+  const add = (): void => {
+    if (!draft.trim() || pending) return;
+    setPending(true);
+    void notes.add(draft).then(() => setDraft(''), (failure: unknown) => toast.refused(failure, 'Leave a note')).finally(() => setPending(false));
   };
-  const actions: NoteActions = {
-    add: (text) => changed(rpcClient.workspace.notes.add({ workspaceId, text })),
-    edit: (note, text) => changed(rpcClient.workspace.notes.edit({ workspaceId, noteId: note.noteId, text })),
-    remove: (note) => changed(rpcClient.workspace.notes.delete({ workspaceId, noteId: note.noteId })),
-    send: (note) => changed(rpcClient.workspace.notes.send({ workspaceId, noteId: note.noteId, requestId: crypto.randomUUID() })),
-    dismiss: (note) => changed(rpcClient.workspace.notes.dismiss({ workspaceId, noteId: note.noteId })),
-  };
-  return <NotesPanel notes={notes} me={handle.principalId} holders={holders} lead={role?.allowed.has('notes.delete') ?? false} archived={archived} nameOf={handle.nameOf} actions={actions} />;
+  return <div data-note-bar="" className={`${shape.container} pointer-events-auto flex flex-col gap-2 bg-surface-3 p-2.5 shadow-surface-3`}>
+    <p className="flex flex-wrap items-center gap-x-1.5 px-0.5 text-caption text-muted-foreground">
+      <span><span className="font-medium text-foreground">{names}</span> {notes.holders.length > 1 ? 'hold' : 'holds'} this workspace</span>
+      <span aria-hidden>·</span>
+      <button type="button" onClick={() => setAsking(true)} className="font-medium text-foreground underline-offset-2 hover:underline">Ask for handle</button>
+    </p>
+    <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
+      <textarea aria-label="New note" value={draft} rows={2} maxLength={WORKSPACE_NOTE_MAX} placeholder={`Leave a note for ${first}…`} disabled={!notes.posting}
+        onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); add(); } }}
+        className={`${NOTE_BOX} min-h-12 bg-background text-body`} />
+      <Button variant="primary" size="compact" type="submit" className="shrink-0" disabled={pending || !draft.trim() || !notes.posting}>Add note</Button>
+    </form>
+    <AskHandleDialog open={asking} onClose={() => setAsking(false)} workspaceId={workspaceId} workspaceName={workspaceName} />
+  </div>;
 }

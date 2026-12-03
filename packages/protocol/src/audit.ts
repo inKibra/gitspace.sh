@@ -51,6 +51,7 @@ const DIRECT_ACTIONS = {
   'comment.stage': 'comment',
   'comment.browser': 'comment',
   'note.delete': 'comment',
+  'note.dismiss': 'comment',
   'handle.claim': 'handle',
   'handle.release': 'handle',
   'handle.ask': 'handle',
@@ -518,13 +519,14 @@ export const PROCEDURE_AUDIT = {
   'workspace.handle.takeOver': rpc('handle'),
   'workspace.handle.assign': rpc('handle'),
   'workspace.notes.list': null,
-  'workspace.notes.add': unrecorded('A note names its writer; the log keeps only a Lead deleting someone else’s (Q-A4)'),
+  'workspace.notes.add': unrecorded('A note names its writer; the log keeps deletions of someone else’s and dismissals (Q-A4)'),
   'workspace.notes.edit': unrecorded('The writer’s own open note, which names them'),
-  // A Lead deleting someone else's note is `note.delete`; a writer deleting their own open note leaves no trace.
+  // A holder or a Lead deleting someone else's note is `note.delete`; a writer deleting their own open note leaves no trace.
   'workspace.notes.delete': handler('comment'),
-  // A sent note is the holder's prompt, recorded as one.
-  'workspace.notes.send': handler('prompt'),
-  'workspace.notes.dismiss': unrecorded('The note keeps who dismissed it, and its writer is told'),
+  'workspace.notes.reply': unrecorded('A reply names its writer and stays under its note'),
+  'workspace.notes.dismiss': handler('comment'),
+  'workspace.notes.include': unrecorded('The note keeps who included it; the message that carries it is recorded as the holder’s prompt'),
+  'workspace.notes.takeBack': unrecorded('The note is open again, as before it was included'),
   'terminals.events': null,
   'terminals.live': null,
   'terminals.list': null,
@@ -771,7 +773,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'workspace.handle.decide': said = 'Answered a request for the handle of a workspace'; break;
     case 'workspace.handle.takeOver': said = 'Took over the handle of a workspace'; break;
     case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
-    case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as Lead: “${text(detail, 'excerpt')}”`; break;
+    case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as ${text(detail, 'as') === 'holder' ? 'a holder' : 'Lead'}: “${text(detail, 'excerpt')}”`; break;
+    case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

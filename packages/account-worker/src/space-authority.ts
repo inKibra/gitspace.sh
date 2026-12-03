@@ -47,9 +47,12 @@ import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetad
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
-import { addNote, closeOpenNotes, deleteNote, dismissNote, editNote, listNotes, markNoteSent, notePrompt, readNote, unmarkNoteSent } from './workspace-notes.js';
+import {
+  addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
+  replyToNote, takeBackNote,
+} from './workspace-notes.js';
 import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
-import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
+import { notesMessage, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_REQUEST_PREFIX } from './project-automations.js';
 import { workspaceTurnReportSchema, type AskAnswerSource, type WorkspaceTurnReport } from '@gitspace/blocks';
@@ -1205,11 +1208,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeSubmit(raw: unknown, actor: TurnActor = SYSTEM_TURN_ACTOR) {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
-  /** Submits `input` as `actor`'s prompt; `note`: the note a holder sent as it. */
-  private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor, note?: { noteId: string; author: string }) {
+  /** Submits `input` as `actor`'s prompt. */
+  private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor) {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId, ...(note === undefined ? {} : { note }) },
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
       async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
     this.auditPrompt(audit, input);
     return result;
@@ -1218,47 +1221,83 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   recentPrompters(since: number): { principalId: string; at: number }[] {
     return turnStartersSince(this.ctx.storage, since);
   }
-  /** This workspace's notes, oldest first (workspace-notes.ts). */
-  async workspaceNotes(raw: unknown): Promise<WorkspaceNote[]> {
-    await this.runtimeAccess(raw, false);
-    return listNotes(this.ctx.storage);
+  /** Notes from before turns and threads move into `turn_notes` the first time notes are read or written here, onto the
+   * comment window's newest turn then (none when the runtime never started: no turn exists). */
+  private async notesMigrated(identity: RuntimeIdentity): Promise<void> {
+    if (!hasLegacyNotes(this.ctx.storage)) return;
+    const started = await this.ctx.storage.get('runtime.identity') !== undefined;
+    migrateLegacyNotes(this.ctx.storage, started ? newestNoteTurn(await (await this.getRuntime(identity)).commentTurns()) : null);
+  }
+  /** Tabs showing this workspace's notes read them again. */
+  private notesChanged(identity: RuntimeIdentity): void {
+    this.changes.mark(`notes:${identity.workspaceId}`);
+    this.changes.wake();
+  }
+  /** Opens notes for reading (`write` false) or a change, as `runtimeAccess` decides. */
+  private async notesAccess(raw: unknown, write: boolean): Promise<RuntimeIdentity> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, write);
+    await this.notesMigrated(identity);
+    return identity;
+  }
+  /** This workspace's notes with their threads, oldest first: all, or those of turn `turnId` (workspace-notes.ts). */
+  async workspaceNotes(raw: unknown, turnId?: string): Promise<WorkspaceNote[]> {
+    await this.notesAccess(raw, false);
+    return listNotes(this.ctx.storage, turnId);
   }
   async workspaceNote(raw: unknown, noteId: string): Promise<WorkspaceNote | null> {
-    await this.runtimeAccess(raw, false);
+    await this.notesAccess(raw, false);
     return readNote(this.ctx.storage, noteId);
   }
-  /** Leaves a note; an archived workspace takes none. */
+  /** Leaves a note on the turn its anchor is in, which must be in the comment window as a comment's is, else on the
+   * window's newest turn (none before the first). An archived workspace takes none. */
   async workspaceNoteAdd(raw: unknown, input: { author: string; via: string | null; text: string; anchor: CommentAnchor | null }): Promise<WorkspaceNote> {
-    await this.runtimeAccess(raw, true);
-    return addNote(this.ctx.storage, input);
+    const identity = await this.notesAccess(raw, true);
+    const window = await (await this.getRuntime(identity)).commentTurns();
+    let turn = newestNoteTurn(window);
+    if (input.anchor !== null) {
+      const { document } = input.anchor;
+      if (document.kind !== 'turn') throw new Error('A note goes on what the agent wrote in the chat, not on the Goal, the Change Guide or a drive doc');
+      if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
+      turn = { conversationId: document.conversationId, turnId: document.turnId };
+    }
+    const note = addNote(this.ctx.storage, { ...input, turn });
+    this.notesChanged(identity);
+    return note;
   }
   async workspaceNoteEdit(raw: unknown, input: { noteId: string; by: string; text: string }): Promise<WorkspaceNote> {
-    await this.runtimeAccess(raw, true);
-    return editNote(this.ctx.storage, input);
+    const identity = await this.notesAccess(raw, true);
+    const note = editNote(this.ctx.storage, input);
+    this.notesChanged(identity);
+    return note;
   }
-  /** Deletes a note, leaving no row; the caller has decided who may. */
+  /** Deletes a note and its replies, leaving no row; the caller has decided who may. */
   async workspaceNoteDelete(raw: unknown, noteId: string): Promise<WorkspaceNote> {
-    await this.runtimeAccess(raw, true);
-    return deleteNote(this.ctx.storage, noteId);
+    const identity = await this.notesAccess(raw, true);
+    const note = deleteNote(this.ctx.storage, noteId);
+    this.notesChanged(identity);
+    return note;
   }
-  /** A holder dismisses an open note; the caller tells its writer. */
+  async workspaceNoteReply(raw: unknown, input: { noteId: string; author: string; via: string | null; text: string }): Promise<WorkspaceNote> {
+    const identity = await this.notesAccess(raw, true);
+    const note = replyToNote(this.ctx.storage, input);
+    this.notesChanged(identity);
+    return note;
+  }
+  /** A holder dismisses a note; the caller has checked they hold the handle, and tells its writer. */
   async workspaceNoteDismiss(raw: unknown, input: { noteId: string; by: string }): Promise<WorkspaceNote> {
-    await this.runtimeAccess(raw, true);
-    return dismissNote(this.ctx.storage, input);
+    const identity = await this.notesAccess(raw, true);
+    const note = dismissNote(this.ctx.storage, input);
+    this.notesChanged(identity);
+    return note;
   }
-  /** A holder sends an open note to the agent as their prompt (`notePrompt`), after a running turn ends; the note is
-   * sent from the moment the prompt goes, and opens again when the prompt is refused. */
-  async workspaceNoteSend(raw: unknown, input: { noteId: string; requestId: string; holder: TurnActor; names: { writer: string; holder: string } }): Promise<WorkspaceNote> {
-    const identity = RuntimeIdentitySchema.parse(raw);
-    await this.runtimeAccess(identity, true);
-    const sent = markNoteSent(this.ctx.storage, { noteId: input.noteId, by: input.holder.principalId, requestId: input.requestId });
-    try {
-      await this.submitPrompt({ ...identity, requestId: input.requestId, text: notePrompt(sent, input.names), whenBusy: 'followUp' }, input.holder, { noteId: sent.noteId, author: sent.author });
-    } catch (error) {
-      unmarkNoteSent(this.ctx.storage, { noteId: input.noteId, requestId: input.requestId });
-      throw error;
-    }
-    return sent;
+  /** A holder includes a note in their next message, keeping `text` as their edit of it when given, or takes it back
+   * (`include` false); the caller has checked they hold the handle. */
+  async workspaceNoteInclude(raw: unknown, input: { noteId: string; by: string; include: boolean; text?: string }): Promise<WorkspaceNote> {
+    const identity = await this.notesAccess(raw, true);
+    const note = input.include ? includeNote(this.ctx.storage, input) : takeBackNote(this.ctx.storage, input);
+    this.notesChanged(identity);
+    return note;
   }
   /** A prompt's audit row, naming its workspace, written after the prompt is taken (best effort, Q-A6). */
   private auditPrompt(audit: AuditChange | null, identity: RuntimeIdentity): void {
@@ -1337,11 +1376,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (actor.by && input.command.type === 'setWorkspacePhase') await this.setWorkspacePhase(input, input.command.phase, input.command.expectedPhase, actor.by);
     if (input.command.type !== 'prompt') return Response.json(await runtime.session(input.conversationId, input.command, actor.canApprove, deviceId, actor.by?.principalId));
     // A prompt sent with no request id gets one here, which its records and the conversation share. An assistant task's
-    // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread.
-    const command = { ...input.command, requestId: input.command.requestId ?? crypto.randomUUID() };
+    // (`assistant:`, assistant-tasks.ts) is watched, so its turn reports to the asker's thread. The notes the sender
+    // included go as "Note from <writer>" lines with the text they send for each, their writers credited with the turn's
+    // commits; once the prompt is taken they are sent.
+    const { notes: included = [], ...prompt } = input.command;
+    if (included.length) await this.notesMigrated(input);
+    const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
+    const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
+    const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
+    const command = { ...prompt, text, requestId: prompt.requestId ?? crypto.randomUUID() };
     const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId },
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
+    if (notes.length) {
+      markNotesSent(this.ctx.storage, { noteIds: notes.map((note) => note.noteId), requestId: command.requestId });
+      this.notesChanged(input);
+    }
     this.auditPrompt(audit, input);
     return Response.json(result);
   }

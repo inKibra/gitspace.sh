@@ -28,7 +28,7 @@ Say which workspace owns the pull request and what happened last. When no worksp
   'assistant-find-workspace': gitSpaceSkill('assistant-find-workspace', 'Find which workspace is doing something: match the asker\'s words against workspace names, branches and goals.', `
 1. \`gitspace_project_list\` with \`lifecycle: 'active'\` lists the projects the asker can see.
 2. For each project, \`gitspace_inspector_view\` with \`workspaceId: null\` lists its workspaces with names and branches.
-3. For the likely matches, \`gitspace_inspector_overview\` gives each one's goal, and \`gitspace_workspace_notes_list\` its notes.
+3. For the likely matches, \`gitspace_inspector_overview\` gives each one's goal, and \`gitspace_workspace_notes_list\` its notes: what people who don't hold it left for its holders on each turn, with their threads.
 
 Name every workspace that matches, with its project, and say why it matched. When none matches, say which projects were searched.`),
   'assistant-suggest-change': gitSpaceSkill('assistant-suggest-change', 'Suggest a change the asker asks for: find the tool that makes it, read the values its arguments need, and keep it for the asker to make.', `

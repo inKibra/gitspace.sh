@@ -761,13 +761,16 @@ export const PROCEDURE_POLICY = {
   'workspace.handle.takeOver': { project: 'workspace.takeover' },
   'workspace.handle.assign': { project: 'workspace.assign' },
   'workspace.notes.list': visible,
-  // Writing a note is the comment right (Q-H14). Editing and deleting one's own, sending and dismissing (a holder's)
-  // and deleting another's (`notes.delete`) depend on the note and the holders, which the handler checks.
+  // Writing a note and replying under one are the comment right (Q-H14); a holder writes no note, which the handler
+  // checks. Editing and deleting one's own, dismissing, including and taking back (a holder's) and deleting another's (a
+  // holder's, or `notes.delete`) depend on the note and the holders, which the handler checks.
   'workspace.notes.add': { project: 'chatter.post' },
   'workspace.notes.edit': visible,
   'workspace.notes.delete': visible,
-  'workspace.notes.send': visible,
+  'workspace.notes.reply': { project: 'chatter.post' },
   'workspace.notes.dismiss': visible,
+  'workspace.notes.include': visible,
+  'workspace.notes.takeBack': visible,
   'terminals.events': resources,
   'terminals.live': resources,
   'terminals.list': resources,

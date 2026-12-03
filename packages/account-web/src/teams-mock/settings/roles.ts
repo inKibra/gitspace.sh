@@ -110,7 +110,7 @@ const DEFAULT_PROJECT_ROLES: readonly ProjectRole[] = [
     allowed: new Set<ProjectAction>([...BASE, 'phase.review', 'secrets.view', 'chatter.pin']) },
   { id: 'contributor', name: 'Contributor', description: 'Claims free workspaces, plans and codes; asks for held ones.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.code']) },
-  { id: 'viewer', name: 'Viewer', description: 'Reads, comments, leaves notes beside the composer, posts in Chatter, asks for the handle.', fixed: false, custom: false,
+  { id: 'viewer', name: 'Viewer', description: 'Reads, comments, leaves notes for the holders, posts in Chatter, asks for the handle.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>(['workspace.ask', 'chatter.post']) },
 ];
 

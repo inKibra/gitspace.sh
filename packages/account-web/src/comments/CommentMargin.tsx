@@ -2,7 +2,8 @@
 // each comment is a compact pill at the height of what it is about, comments anchored close together share one stacked
 // marker, and none overlap (a pill is pushed down below the one above, as close to its anchor as it fits). Hovering or
 // clicking a commented passage, item or tool row opens its comment, and hovering a comment lights what it is about. A
-// staged comment is edited or removed in its opened card; a sent one is read-only, with the agent's reply under it.
+// staged comment is edited or removed in its opened card; a sent one is read-only, with the agent's reply under it. A
+// workspace note is a violet pill whose opened card is the note's own, with its thread (notes.tsx).
 //
 // The margin's space is kept from the start where it fits, so the first comment moves nothing; the column and the
 // margin are centred together. Where it does not fit (a narrow window, the Inspector open) a 28 px strip right of the
@@ -16,6 +17,8 @@ import { Edit02, Lock01, Trash01 } from '@untitledui/icons';
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { anchorLabel, locateAnchor } from './CommentLayer.js';
 import { CommentLayer, type CommentNote } from './context.js';
+import { NoteCard } from '../note-card.js';
+import { WorkspaceNotes } from '../notes-context.js';
 
 /** Width of the margin column and its gap from the column; the gap holds the comment icons. */
 const MARGIN_WIDTH = 244;
@@ -57,14 +60,26 @@ function stack(groups: readonly Group[], heights: ReadonlyMap<string, number>, g
   });
 }
 
-const painted = new Map<string, { staged: Range[]; sent: Range[]; active: Range[] }>();
+const painted = new Map<string, Record<CommentNote['state'] | 'active', Range[]>>();
 
 function paint(): void {
   if (typeof CSS === 'undefined' || !('highlights' in CSS) || typeof Highlight === 'undefined') return;
   const all = [...painted.values()];
   CSS.highlights.set('gitspace-comment-staged', new Highlight(...all.flatMap((entry) => entry.staged)));
   CSS.highlights.set('gitspace-comment-sent', new Highlight(...all.flatMap((entry) => entry.sent)));
+  CSS.highlights.set('gitspace-comment-note', new Highlight(...all.flatMap((entry) => entry.note)));
   CSS.highlights.set('gitspace-comment-active', new Highlight(...all.flatMap((entry) => entry.active)));
+}
+
+/** A margin entry's colour: amber while staged, violet for a workspace note, grey once sent. */
+const STATE_COLOR: Record<CommentNote['state'], 'amber' | 'violet' | 'gray'> = { staged: 'amber', note: 'violet', sent: 'gray' };
+
+/** Who wrote a margin entry: the viewer for a comment, the writer for a workspace note. */
+function useAuthor(note: CommentNote, author: string): string {
+  const notes = useContext(WorkspaceNotes);
+  if (note.state !== 'note' || !notes) return author;
+  const writer = notes.notes.find((each) => each.noteId === note.id)?.author;
+  return writer === undefined ? author : writer === notes.me ? 'You' : notes.nameOf(writer);
 }
 
 function Initial({ name }: { name: string }) {
@@ -79,22 +94,35 @@ function firstLine(note: CommentNote): string {
 /** A comment collapsed: who, its first line, its state, and the agent's reply under a sent one. */
 function Pill({ note, author, onOpen, onHover }: { note: CommentNote; author: string; onOpen(): void; onHover(on: boolean): void }) {
   const shape = useShape();
+  const who = useAuthor(note, author);
   const reply = note.replies.find((each) => each.text !== null)?.text ?? null;
-  return <button type="button" data-comment-pill={note.state} data-comment-id={note.id} aria-label={`Comment: ${commentExcerpt(firstLine(note), 60)} · ${note.state}`}
+  return <button type="button" data-comment-pill={note.state} data-comment-id={note.id} aria-label={`${note.state === 'note' ? `Note from ${who}` : 'Comment'}: ${commentExcerpt(firstLine(note), 60)} · ${note.state}`}
     onClick={onOpen} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)}
     className={`${shape.container} flex w-full min-w-0 flex-col gap-1 border border-border bg-background px-1.5 py-1 text-left shadow-surface-1 transition-colors hover:bg-surface-1`}>
     <span className="flex min-h-5 w-full min-w-0 items-center gap-1.5">
-      <Initial name={author} />
+      <Initial name={who} />
       <span className="min-w-0 flex-1 truncate text-caption text-foreground">{firstLine(note)}</span>
       {note.state === 'sent' ? <Lock01 width={11} height={11} className="shrink-0 text-muted-foreground" /> : null}
-      <Badge size="compact" variant="dot" color={note.state === 'staged' ? 'amber' : 'gray'}>{note.state}</Badge>
+      <Badge size="compact" variant="dot" color={STATE_COLOR[note.state]}>{note.state}</Badge>
     </span>
     {note.replies.length ? <span data-comment-reply-line="" className="flex min-w-0 items-center gap-1 pl-6 text-[11px] text-muted-foreground"><span className="shrink-0 font-medium text-foreground">Agent</span><span className="min-w-0 truncate">{reply ? commentExcerpt(reply, 80) : 'replied'}</span></span> : null}
   </button>;
 }
 
-/** A comment opened: the full note, editable and removable while staged; a sent one locked, with the agent's replies. */
+/** A workspace note opened in the margin: its card, with its thread and the viewer's actions (notes.tsx). */
+function NoteMarginCard({ id, onHover }: { id: string; onHover(on: boolean): void }) {
+  const note = useContext(WorkspaceNotes)?.notes.find((each) => each.noteId === id);
+  return note ? <div data-comment-card="note" data-comment-id={id} onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)}><NoteCard note={note} /></div> : null;
+}
+
+/** A margin entry opened: a workspace note's card, else the comment's. */
 function Card({ note, author, onHover, onClose }: { note: CommentNote; author: string; onHover(on: boolean): void; onClose(): void }) {
+  if (note.state === 'note') return <NoteMarginCard id={note.id} onHover={onHover} />;
+  return <CommentCard note={note} author={author} onHover={onHover} onClose={onClose} />;
+}
+
+/** A comment opened: the full note, editable and removable while staged; a sent one locked, with the agent's replies. */
+function CommentCard({ note, author, onHover, onClose }: { note: CommentNote; author: string; onHover(on: boolean): void; onClose(): void }) {
   const shape = useShape();
   const layer = useContext(CommentLayer);
   const [draft, setDraft] = useState<string | null>(null);
@@ -133,15 +161,20 @@ function Card({ note, author, onHover, onClose }: { note: CommentNote; author: s
   </article>;
 }
 
-/** Several comments anchored close together, collapsed: their authors and how many. */
+/** Several comments and notes anchored close together, collapsed: their authors and how many. */
 function Stacked({ group, author, onOpen }: { group: Group; author: string; onOpen(): void }) {
   const shape = useShape();
-  const staged = group.notes.some((note) => note.state === 'staged');
+  const notes = useContext(WorkspaceNotes);
+  const state = group.notes.some((note) => note.state === 'staged') ? 'staged' : group.notes.some((note) => note.state === 'note') ? 'note' : 'sent';
+  const initial = (note: CommentNote): string => {
+    const writer = note.state === 'note' ? notes?.notes.find((each) => each.noteId === note.id)?.author : undefined;
+    return writer === undefined || !notes ? author : notes.nameOf(writer);
+  };
   return <button type="button" data-comment-stack={group.notes.length} aria-label={`${group.notes.length} comments: show them`} onClick={onOpen}
     className={`${shape.container} flex h-[30px] w-full items-center gap-1.5 border border-border bg-background px-1.5 text-left shadow-surface-1 hover:bg-surface-1`}>
-    <span className="flex -space-x-1.5">{group.notes.slice(0, 3).map((note) => <Initial key={note.id} name={author} />)}</span>
+    <span className="flex -space-x-1.5">{group.notes.slice(0, 3).map((note) => <Initial key={note.id} name={initial(note)} />)}</span>
     <span className="flex-1 text-caption text-foreground">{group.notes.length} comments</span>
-    <Badge size="compact" variant="dot" color={staged ? 'amber' : 'gray'}>{staged ? 'staged' : 'sent'}</Badge>
+    <Badge size="compact" variant="dot" color={STATE_COLOR[state]}>{state}</Badge>
   </button>;
 }
 
@@ -202,7 +235,7 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     if (!rowElement) return;
     const origin = rowElement.getBoundingClientRect().top;
     const next = new Map<string, number>();
-    const ranges: { staged: Range[]; sent: Range[]; active: Range[] } = { staged: [], sent: [], active: [] };
+    const ranges: Record<CommentNote['state'] | 'active', Range[]> = { staged: [], sent: [], note: [], active: [] };
     const marks = new Map<Element, CommentNote['state']>();
     anchors.current.clear();
     for (const note of notes) {
@@ -296,14 +329,14 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
   const dots = shown && !wide ? <div data-comment-margin="edge" className="pointer-events-none absolute inset-y-0 right-0" style={{ width: DOT_STRIP }}>
     {groups.map((group, index) => {
       const top = placed[index] ?? group.anchorTop;
-      const staged = group.notes.some((note) => note.state === 'staged');
+      const state = group.notes.some((note) => note.state === 'staged') ? 'staged' : group.notes.some((note) => note.state === 'note') ? 'note' : 'sent';
       const popover = focus !== null && group.notes.some((note) => note.id === focus);
       return <div key={group.key} className="pointer-events-auto absolute right-0" style={{ top }} ref={measure(group.key)}>
         <button type="button" data-comment-dot={group.notes.length} aria-label={`${group.notes.length} comment${group.notes.length === 1 ? '' : 's'} here: show`}
           onClick={() => { const first = group.notes[0]; if (first) open(group, first.id); }}
           onMouseEnter={() => setHover(group.notes[0]?.id ?? null)} onMouseLeave={() => setHover(null)}
           className="flex size-3 items-center justify-center rounded-full text-[8px] font-bold text-white shadow-sm ring-2 ring-background"
-          style={{ background: staged ? 'var(--color-amber-500, #f59e0b)' : 'var(--muted-foreground)' }}>{group.notes.length > 1 ? group.notes.length : ''}</button>
+          style={{ background: state === 'staged' ? 'var(--color-amber-500, #f59e0b)' : state === 'note' ? 'var(--color-violet-500, #8b5cf6)' : 'var(--muted-foreground)' }}>{group.notes.length > 1 ? group.notes.length : ''}</button>
         {/* Below the anchor's first line, so the commented text stays in view. */}
         {popover ? <div data-comment-margin="popover" className="absolute right-5 top-6 z-40 flex w-72 flex-col gap-1.5">
           {group.notes.map((note) => <Card key={note.id} note={note} author={author} onHover={(on) => setHover(on ? note.id : null)} onClose={() => setFocus(null)} />)}

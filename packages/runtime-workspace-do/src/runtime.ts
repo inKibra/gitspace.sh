@@ -120,6 +120,9 @@ export type WorkspaceRuntime = {
   turn(requestId: string): Promise<RuntimeTurn | null>;
   /** The newest `limit` messages of that turn, oldest first, each cut short. */
   turnItems(requestId: string, limit: number): Promise<RuntimeTurnItem[]>;
+  /** The main conversation and the turns of its comment window, oldest first (`commentWindow`): where comments and
+   * workspace notes go. */
+  commentTurns(): Promise<{ conversationId: string; turns: string[] }>;
   /** A workspace's report of a turn this workspace (the project agent, or a stack's head) started there. Quiet, a line
    * the agent reads on its next turn; wake, an event that starts one (after the current one when it is busy). */
   workspaceReport(report: WorkspaceTurnReport, onDone: 'quiet' | 'wake'): Promise<void>;
@@ -793,6 +796,9 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     async turn(requestId) {
       const record = await storage.submissionByRequest(runtime.root.id, requestId, BACKGROUND_CONTEXT);
       return record?.type === 'input' ? turnOf(record) : null;
+    },
+    async commentTurns() {
+      return { conversationId: String(runtime.root.id), turns: await commentWindow(harness, storage, runtime.root.id) };
     },
     async turnItems(requestId, limit) {
       const record = await storage.submissionByRequest(runtime.root.id, requestId, BACKGROUND_CONTEXT);

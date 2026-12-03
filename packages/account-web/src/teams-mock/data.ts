@@ -396,18 +396,24 @@ export const HANDLE_REQUESTS: readonly HandleRequest[] = [
 /** The request that arrives while the mock is open: Theo asks Maya and Rina for slot-holds. */
 export const ARRIVING_REQUEST: HandleRequest = { id: 'hr-theo-slot', workspaceId: 'slot-holds', from: 'theo', since: 0, note: 'I can take the Redis expiry while you two do the picker.' };
 
-/** Notes beside the composer: left by people or bots without the handle. Open until a holder sends one to the agent
- * (it becomes their prompt) or dismisses it; the writer edits or deletes their own while it's open. They don't expire:
- * they survive phase moves and handle changes, a new holder inherits them, and archiving the workspace closes them.
- * `by` is who sent or dismissed it. */
-export interface Note { id: string; workspaceId: string; from: string; since: number; text: string; state: 'open' | 'sent' | 'dismissed'; by?: string; edited?: boolean }
+/** Notes (TEAMS-DESIGN §6): comments by people or bots who don't hold the handle, for its holders. Each is on a turn
+ * (`current`: since the last message from a person, shown in the strip above the composer; `earlier`: in the margin),
+ * optionally on a `quote` of the agent's answer, with a thread of `replies` the agent never sees. A holder includes one
+ * in their next message (a chip whose text they edit, `includedText`), dismisses it, or deletes it; the writer edits or
+ * deletes their own while it's open. `by` is who included, sent or dismissed it. */
+export interface NoteReply { id: string; from: string; since: number; text: string }
+export interface Note {
+  id: string; workspaceId: string; from: string; since: number; text: string; turn: 'current' | 'earlier'; quote?: string; replies: readonly NoteReply[];
+  state: 'open' | 'included' | 'sent' | 'dismissed'; by?: string; includedText?: string; edited?: boolean;
+}
 export const NOTES: readonly Note[] = [
-  { id: 'n-sam-countdown', workspaceId: 'slot-holds', from: 'sam', since: 22, text: 'The countdown should sit in the picker’s top-right corner, not under the Pay button (Figma: “Slot picker / held”).', state: 'open' },
-  { id: 'n-jules-copy', workspaceId: 'slot-holds', from: 'jules', since: 9, text: 'Copy for the timer: “Your slot is held for 10:00”.', state: 'open' },
-  { id: 'n-release-cut', workspaceId: 'slot-holds', from: 'release-bot', since: 5, text: 'Release 2026.11.4 is cut from develop on Friday 16:00. slot-holds is in it only if #41 merges by then.', state: 'open' },
-  { id: 'n-sam-orange', workspaceId: 'slot-holds', from: 'sam', since: 140, text: 'Use the brand orange for the held state, not red: red reads as an error.', state: 'sent', by: 'maya' },
-  { id: 'n-jules-emoji', workspaceId: 'slot-holds', from: 'jules', since: 95, text: 'Could the held slot show a ⏳ emoji?', state: 'dismissed', by: 'rina' },
-  { id: 'n-theo-hours', workspaceId: 'old-hours-banner', from: 'theo', since: 4000, text: 'Boxing Day hours are 10–2, not 9–3.', state: 'open' },
+  { id: 'n-sam-countdown', workspaceId: 'slot-holds', from: 'sam', since: 22, turn: 'current', quote: 'the countdown goes under the Pay button', text: 'The countdown should sit in the picker’s top-right corner, not under the Pay button (Figma: “Slot picker / held”).', state: 'open',
+    replies: [{ id: 'r-maya-countdown', from: 'maya', since: 18, text: 'Top-right is where the close button is on mobile. Left of it?' }, { id: 'r-sam-countdown', from: 'sam', since: 12, text: 'Left of it works, 8 px gap.' }] },
+  { id: 'n-jules-copy', workspaceId: 'slot-holds', from: 'jules', since: 9, turn: 'current', text: 'Copy for the timer: “Your slot is held for 10:00”.', state: 'open', replies: [] },
+  { id: 'n-release-cut', workspaceId: 'slot-holds', from: 'release-bot', since: 5, turn: 'current', text: 'Release 2026.11.4 is cut from develop on Friday 16:00. slot-holds is in it only if #41 merges by then.', state: 'open', replies: [] },
+  { id: 'n-sam-orange', workspaceId: 'slot-holds', from: 'sam', since: 140, turn: 'earlier', text: 'Use the brand orange for the held state, not red: red reads as an error.', state: 'sent', by: 'maya', replies: [] },
+  { id: 'n-jules-emoji', workspaceId: 'slot-holds', from: 'jules', since: 95, turn: 'earlier', text: 'Could the held slot show a ⏳ emoji?', state: 'dismissed', by: 'rina', replies: [] },
+  { id: 'n-theo-hours', workspaceId: 'old-hours-banner', from: 'theo', since: 4000, turn: 'current', text: 'Boxing Day hours are 10–2, not 9–3.', state: 'open', replies: [] },
 ];
 
 /** Something that happened to a person and is listed (never counted) in their Inbox: a note of theirs dismissed, a
@@ -422,9 +428,9 @@ export function notify(notice: Omit<Notice, 'id' | 'at'>): void {
   notices.set([{ id: `nt-${Date.now()}-${notices.get().length}`, at: 'just now', ...notice, to }, ...notices.get()]);
 }
 
-/** Labelled prompts in a workspace's conversation, oldest first; `via` marks a note a holder sent on, `client` the
- * person's MCP client that sent it (it acts as that person, under their handle). */
-export interface Prompt { id: string; workspaceId: string; from: string; minutesAgo: number; text: string; via?: string; client?: string }
+/** Labelled prompts in a workspace's conversation, oldest first; `client` the person's MCP client that sent it (it
+ * acts as that person, under their handle). */
+export interface Prompt { id: string; workspaceId: string; from: string; minutesAgo: number; text: string; client?: string }
 export const PROMPTS: readonly Prompt[] = [
   { id: 'p1', workspaceId: 'slot-holds', from: 'maya', minutesAgo: 130, text: 'Hold a pickup slot while the customer pays. Work in `slot-holds`; keep the tests green.' },
   { id: 'p-cc', workspaceId: 'slot-holds', from: 'maya', client: 'Claude Code', minutesAgo: 90, text: 'Run the hold-expiry tests against the staging Redis and tell me which ones flake.' },

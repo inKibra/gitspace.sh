@@ -157,13 +157,27 @@ resources a turn uses.
 - **Several people can hold it at once.** Prompts are labelled by sender.
 - **Getting it:** a free workspace can be claimed. A held one: ask a holder (the request reaches the holders' Needs
   you); roles that allow it take over or assign holders.
-- **Non-holders** comment and write **notes**. A holder can send a note on to the agent; its writer is credited
-  (Co-authored-by on commits that follow from it).
-- **Clearing notes:** the writer edits or deletes their note until a holder sends it (deleting leaves no trace). A
-  holder **sends** it (it becomes a prompt: "note from Jules, sent by Maya") or **dismisses** it (the writer sees
-  "Dismissed by Maya"). A Lead or Owner may delete any note, recorded in the audit log. Sent and dismissed notes stay
-  under **Past notes**. Notes don't expire: they survive phase moves and handle changes and close when the workspace is
-  archived. No "Clear all".
+- **Notes.** *Holders* message the agent; anyone else in the project is a *writer*: in place of the composer they get a
+  note bar ("Leave a note for Maya…", Add note) and a line naming the holders with **Ask for handle**. Holders write no
+  notes. Writing one takes the commenting right (`chatter.post`).
+- **A note is a comment by a non-holder** (docs/BLOCK-DOCUMENTS-DESIGN.md §4). It belongs to the turn it was written on
+  and may anchor to a passage, block or item of that turn's agent message, with the same gestures as comments ("+ Note"
+  where a holder sees "Comment"). A note without an anchor goes on the newest turn. Notes don't carry over: the
+  *current* notes are those of the turns since the last message from a person (the comment window), shown in a strip
+  above the composer or the note bar; older turns' notes stay on their turns, in the margin like comments.
+- **Everyone in the project sees every note and its thread.** Anyone in the project who may post replies under a
+  note, person to person. The agent sees neither until a holder includes the note.
+- **Holders' actions:** **Include in my message** stages a chip in the holder's composer, prefilled with the note's
+  text; the holder edits it, and the agent gets the edited text as "Note from Jules: …" with the message. The workspace
+  keeps the edit as the holder types, as it keeps staged comments, so it survives a reload. The writer is credited
+  (Co-authored-by on the turn's commits). Removing the chip takes the note back. **Dismiss**: the writer sees
+  "Dismissed by Maya". **Delete**: recorded in the audit log.
+- **Writers and everyone else:** the writer edits or deletes their own note while it is open (deleting leaves no
+  trace). A Lead or Owner deletes any note, recorded in the audit log. Once included, the note reads "Included by Maya",
+  then "Sent" when her message goes. Archiving the workspace closes its open notes.
+- **The strip** is collapsed by default ("3 notes · Jules, Ada", a "new reply" mark while a reply or note came since
+  the viewer last opened it); expanded, the notes stack as cards with their quote, thread, a reply box and the actions
+  the viewer may take. Notes never reach Needs you.
 - **The agent's questions go to the holders.** In a free workspace they go to the project roles that may assign holders.
 - **Phase moves:** the agent moves its workspace itself, as whoever started the turn; the move is checked against that
   person's project role (a bot's turn, against the bot's role). Approvals are checked against the role of whoever

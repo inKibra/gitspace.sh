@@ -38,7 +38,8 @@ export function accountLiveKey(resource: string): LiveKey {
 export function projectLiveKey(projectId: string, resource: string): LiveKey {
   return { project: projectId, workspace: null, resource };
 }
-/** `runtime`, `environment`, `space`, and machine terminal resources of one workspace. */
+/** `runtime`, `environment`, `space`, `notes` (its notes and their threads), and machine terminal resources of one
+ * workspace. */
 export function workspaceLiveKey(workspaceId: string, resource: string, projectId: string | null = null): LiveKey {
   return { project: projectId, workspace: workspaceId, resource };
 }

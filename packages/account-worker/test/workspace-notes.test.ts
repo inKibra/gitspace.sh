@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
 import { CredentialVaultDO } from '../src/application.js';
+import { SpaceAuthorityDO } from '../src/space-authority.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -44,7 +45,14 @@ async function member(projectId: string, roleId: string, name: string): Promise<
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
   return { ...browser, principalId };
 }
-/** A project with one workspace, Slot holds. */
+
+const CONVERSATION = 'c-main';
+const turn = (ordinal: number) => `pi:${CONVERSATION}:turn:${ordinal * 1024}`;
+/** The workspace's runtime, standing in for the agent: its comment window (`window`, moved by a test as people send
+ * messages) and the prompts it took. */
+interface StubRuntime { window: string[]; sessions: Array<{ type: string; text?: string; notes?: unknown }> }
+
+/** A project with one workspace, Slot holds, whose runtime is a stub. */
 async function workspace() {
   const userId = env.ACCOUNT_ID, projectId = `project-${crypto.randomUUID()}`, spaceId = `space-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
@@ -54,109 +62,128 @@ async function workspace() {
     await authority.putWorkspace({ id, projectId, kind, name: kind === 'base' ? 'Project' : 'Slot holds', branch: kind === 'base' ? 'main' : 'slot-holds', phase: kind === 'base' ? null : 'plan', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
     await env.USER_PROJECTS.getByName(userId).putWorkspaceLocation(id, projectId);
   }
-  return { projectId, spaceId, authority, placement: env.SPACE_AUTHORITY.getByName(`${userId}:${spaceId}`) };
+  const placement = env.SPACE_AUTHORITY.getByName(`${userId}:${spaceId}`);
+  const runtime: StubRuntime = { window: [turn(1)], sessions: [] };
+  await runInDurableObject(placement, (instance) => { stub(instance, runtime); });
+  return { projectId, spaceId, authority, placement, runtime, identity: { projectId, workspaceId: spaceId } };
+}
+/** Gives the object `runtime` in place of its own. */
+function stub(instance: SpaceAuthorityDO, runtime: StubRuntime): void {
+  Object.defineProperty(instance, 'getRuntime', {
+    configurable: true,
+    value: async () => ({
+      turn: async () => null,
+      commentTurns: async () => ({ conversationId: CONVERSATION, turns: [...runtime.window] }),
+      session: async (_conversationId: string | undefined, command: { type: string; text?: string; notes?: unknown }) => {
+        runtime.sessions.push(command);
+        return {};
+      },
+    }),
+  });
 }
 
 const call = async (caller: Caller, path: string, input: unknown) => {
   const response = await SELF.fetch(caller.request({ v: 1, path, input }));
   return { status: response.status, text: await response.text() };
 };
-const Note = z.object({ noteId: z.string(), author: z.string(), text: z.string(), state: z.string(), decidedBy: z.string().nullable(), editedAt: z.string().nullable() });
-/** The note a successful call answers. */
-const note = async (caller: Caller, path: string, input: unknown) => {
+const Note = z.object({
+  noteId: z.string(), author: z.string(), text: z.string(), state: z.string(), decidedBy: z.string().nullable(), includedText: z.string().nullable(), editedAt: z.string().nullable(),
+  turn: z.object({ conversationId: z.string(), turnId: z.string() }).nullable(), replies: z.array(z.object({ author: z.string(), text: z.string() })),
+});
+/** What a successful call answers. */
+const ok = async <T extends z.ZodType>(caller: Caller, path: string, input: unknown, schema: T): Promise<z.infer<T>> => {
   const { text } = await call(caller, path, input);
-  const parsed = z.object({ status: z.literal('ok'), value: Note }).safeParse(parse(text));
+  const parsed = z.object({ status: z.literal('ok'), value: z.unknown() }).safeParse(parse(text));
   if (!parsed.success) throw new Error(`${path}: ${text}`);
-  return parsed.data.value;
+  return schema.parse(parsed.data.value);
 };
-/** The workspace's notes as `[author, text, state, decidedBy]`, oldest first. */
-const notes = async (caller: Caller, workspaceId: string) => {
-  const { text } = await call(caller, 'workspace.notes.list', { workspaceId });
-  const parsed = z.object({ status: z.literal('ok'), value: z.object({ notes: z.array(Note) }) }).safeParse(parse(text));
-  if (!parsed.success) throw new Error(`workspace.notes.list: ${text}`);
-  return parsed.data.value.notes.map((row) => [row.author, row.text, row.state, row.decidedBy]);
-};
+const note = (caller: Caller, path: string, input: unknown) => ok(caller, path, input, Note);
+/** The workspace's notes, or one turn's, as `[author, text, state, decidedBy]`, oldest first. */
+const notes = async (caller: Caller, workspaceId: string, turnId?: string) =>
+  (await ok(caller, 'workspace.notes.list', { workspaceId, ...(turnId === undefined ? {} : { turnId }) }, z.object({ notes: z.array(Note) }))).notes.map((row) => [row.author, row.text, row.state, row.decidedBy]);
 const commentRows = async (workspaceId: string) => {
   const page = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { group: 'comment' }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
-  return page.rows.filter((row) => row.workspaceId === workspaceId).map((row) => [row.action, row.actor, row.subject, row.detail.excerpt]);
+  return page.rows.filter((row) => row.workspaceId === workspaceId).map((row) => [row.action, row.actor, row.subject, row.detail.excerpt, row.detail.as ?? null]);
 };
 const claim = async (caller: Caller, workspaceId: string) => expect((await call(caller, 'workspace.handle.claim', { workspaceId })).status).toBe(200);
+const anchorOn = (turnId: string, exact: string) => ({ document: { kind: 'turn', conversationId: CONVERSATION, turnId }, target: { kind: 'text', within: `message:${turnId}:message:1:0`, exact, prefix: '', suffix: '' }, quote: exact });
 
 describe('workspace notes', () => {
-  it('lets the writer edit and delete their own open note without a trace, and no one else', async () => {
-    const { projectId, spaceId } = await workspace();
-    const [jules, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya')]);
-    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: '  Mind the hold expiry  ' });
-    expect(written).toMatchObject({ author: jules.principalId, text: 'Mind the hold expiry', state: 'open', editedAt: null });
-    expect((await call(maya, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Mine now' })).text).toContain('Only its writer edits a note');
-    expect((await call(maya, 'workspace.notes.delete', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('(Designer) can\'t delete others’ notes');
-    expect(await note(jules, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Mind the 15-minute hold expiry' })).toMatchObject({ text: 'Mind the 15-minute hold expiry', editedAt: expect.any(String) });
-    expect(await notes(maya, spaceId)).toEqual([[jules.principalId, 'Mind the 15-minute hold expiry', 'open', null]]);
-    expect((await call(jules, 'workspace.notes.delete', { workspaceId: spaceId, noteId: written.noteId })).status).toBe(200);
-    expect(await notes(maya, spaceId)).toEqual([]);
-    expect(await commentRows(spaceId)).toEqual([]);
-  });
-
-  it('refuses writing to a role without Post, to someone outside the project, and an empty note', async () => {
+  it('lets anyone without the handle write a note and anyone in the project reply; a holder writes none', async () => {
     const { projectId, spaceId } = await workspace();
     const quiet = await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).createProjectRole({ name: 'Quiet', description: 'Reads only', allowed: [] });
-    const [outsider, sam, jules] = await Promise.all([member((await workspace()).projectId, 'engineer', 'Rina'), member(projectId, quiet.roleId, 'Sam'), member(projectId, 'viewer', 'Jules')]);
+    const [jules, maya, ada, sam, outsider] = await Promise.all([
+      member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya'), member(projectId, 'engineer', 'Ada'), member(projectId, quiet.roleId, 'Sam'), member((await workspace()).projectId, 'engineer', 'Rina'),
+    ]);
+    await claim(maya, spaceId);
+    expect((await call(maya, 'workspace.notes.add', { workspaceId: spaceId, text: 'From the holder' })).text).toContain('You hold Slot holds: holders message the agent, and notes are for everyone else');
+    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: '  Mind the hold expiry  ' });
+    expect(written).toMatchObject({ author: jules.principalId, text: 'Mind the hold expiry', state: 'open', editedAt: null, turn: { conversationId: CONVERSATION, turnId: turn(1) }, replies: [] });
+    // Everyone in the project replies, the holder included; the thread shows to everyone.
+    await note(ada, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Agreed, 15 minutes' });
+    const replied = await note(maya, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Will do' });
+    expect(replied.replies).toEqual([{ author: ada.principalId, text: 'Agreed, 15 minutes' }, { author: maya.principalId, text: 'Will do' }]);
+    expect((await ok(jules, 'workspace.notes.list', { workspaceId: spaceId }, z.object({ notes: z.array(Note) }))).notes[0]?.replies.map((reply) => reply.text)).toEqual(['Agreed, 15 minutes', 'Will do']);
+    // A role without Post neither writes nor replies; someone outside the project sees no workspace.
     expect((await call(sam, 'workspace.notes.add', { workspaceId: spaceId, text: 'Hi' })).text).toContain('(Quiet) can\'t post in Chatter');
-    for (const [path, input] of [['workspace.notes.add', { workspaceId: spaceId, text: 'Hi' }], ['workspace.notes.list', { workspaceId: spaceId }]] as const) {
+    expect((await call(sam, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Hi' })).text).toContain('(Quiet) can\'t post in Chatter');
+    for (const [path, input] of [['workspace.notes.add', { workspaceId: spaceId, text: 'Hi' }], ['workspace.notes.list', { workspaceId: spaceId }], ['workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: 'Hi' }]] as const) {
       expect((await call(outsider, path, input)).text, path).toContain('workspace-not-found');
     }
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: '   ' })).text).toContain('Write something in the note');
-    expect(await notes(sam, spaceId)).toEqual([]);
+    expect((await call(jules, 'workspace.notes.reply', { workspaceId: spaceId, noteId: written.noteId, text: ' ' })).text).toContain('Write something in the reply');
   });
 
-  it('a holder dismisses a note: it stays under Past notes as dismissed by them, and its writer is told', async () => {
+  it('lets the writer edit and delete their own open note without a trace, and no one else who is not a holder or a Lead', async () => {
     const { projectId, spaceId } = await workspace();
-    const [jules, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya')]);
+    const [jules, theo, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'viewer', 'Theo'), member(projectId, 'designer', 'Maya')]);
     await claim(maya, spaceId);
-    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Try the cache first' });
-    expect((await call(jules, 'workspace.notes.dismiss', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('You don’t hold Slot holds: only its holders dismiss notes');
-    expect(await note(maya, 'workspace.notes.dismiss', { workspaceId: spaceId, noteId: written.noteId })).toMatchObject({ state: 'dismissed', decidedBy: maya.principalId });
-    expect(await notes(jules, spaceId)).toEqual([[jules.principalId, 'Try the cache first', 'dismissed', maya.principalId]]);
-    // A dismissed note is no longer its writer's to edit or delete.
-    expect((await call(jules, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Again' })).text).toContain('That note is no longer open: it was dismissed');
-    expect((await call(jules, 'workspace.notes.delete', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('your note is no longer open');
+    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Mind the hold expiry' });
+    expect((await call(theo, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Mine now' })).text).toContain('Only its writer edits a note');
+    expect((await call(maya, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Mine now' })).text).toContain('Only its writer edits a note');
+    expect((await call(theo, 'workspace.notes.delete', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('(Viewer) can\'t delete others’ notes');
+    // Neither a Viewer nor anyone else without the handle includes, dismisses or takes back a note.
+    for (const path of ['workspace.notes.include', 'workspace.notes.dismiss']) {
+      expect((await call(theo, path, { workspaceId: spaceId, noteId: written.noteId })).text, path).toContain('You don’t hold Slot holds: only its holders');
+    }
+    expect((await call(theo, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: written.noteId })).text).toContain('That note is not in your message');
+    expect(await note(jules, 'workspace.notes.edit', { workspaceId: spaceId, noteId: written.noteId, text: 'Mind the 15-minute hold expiry' })).toMatchObject({ text: 'Mind the 15-minute hold expiry', editedAt: expect.any(String) });
+    expect((await call(jules, 'workspace.notes.delete', { workspaceId: spaceId, noteId: written.noteId })).status).toBe(200);
+    expect(await notes(theo, spaceId)).toEqual([]);
+    expect(await commentRows(spaceId)).toEqual([]);
+  });
+
+  it('a holder includes, takes back, dismisses and deletes notes; dismissals and deletions are audited and the writer is told', async () => {
+    const { projectId, spaceId } = await workspace();
+    const [jules, maya, eli, owner] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya'), member(projectId, 'engineer', 'Eli'), ownerBrowser()]);
+    await claim(maya, spaceId);
+    expect((await call(owner, 'workspace.handle.assign', { workspaceId: spaceId, principalId: eli.principalId })).status).toBe(200);
+    const first = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Try the cache first' });
+    const second = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Rename the table' });
+    expect(await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: first.noteId }, z.object({ note: Note, writer: z.string() })))
+      .toMatchObject({ writer: 'Jules', note: { state: 'included', decidedBy: maya.principalId, text: 'Try the cache first', includedText: null } });
+    // Maya's edit of the note she included is kept with it until she sends or takes it back.
+    expect((await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: first.noteId, text: 'Try the KV cache first' }, z.object({ note: Note, writer: z.string() }))).note)
+      .toMatchObject({ state: 'included', text: 'Try the cache first', includedText: 'Try the KV cache first' });
+    expect(z.object({ status: z.literal('ok'), value: z.object({ notes: z.array(Note) }) }).parse(parse((await call(maya, 'workspace.notes.list', { workspaceId: spaceId })).text)).value.notes.find((each) => each.noteId === first.noteId))
+      .toMatchObject({ includedText: 'Try the KV cache first' });
+    expect((await call(eli, 'workspace.notes.include', { workspaceId: spaceId, noteId: first.noteId, text: 'Mine' })).text).toContain('Another holder included that note in their message');
+    // Another holder neither includes nor dismisses a note Maya included; the writer can no longer edit or delete it.
+    expect((await call(eli, 'workspace.notes.include', { workspaceId: spaceId, noteId: first.noteId })).text).toContain('Another holder included that note in their message');
+    expect((await call(eli, 'workspace.notes.dismiss', { workspaceId: spaceId, noteId: first.noteId })).text).toContain('Another holder included that note in their message');
+    expect((await call(jules, 'workspace.notes.edit', { workspaceId: spaceId, noteId: first.noteId, text: 'Again' })).text).toContain('That note is no longer open: it was included');
+    expect(await note(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: first.noteId })).toMatchObject({ state: 'open', decidedBy: null, includedText: null });
+    expect(await note(eli, 'workspace.notes.dismiss', { workspaceId: spaceId, noteId: first.noteId })).toMatchObject({ state: 'dismissed', decidedBy: eli.principalId });
+    expect((await call(jules, 'workspace.notes.delete', { workspaceId: spaceId, noteId: first.noteId })).text).toContain('your note is no longer open');
+    expect((await call(maya, 'workspace.notes.delete', { workspaceId: spaceId, noteId: second.noteId })).status).toBe(200);
+    expect(await notes(jules, spaceId)).toEqual([[jules.principalId, 'Try the cache first', 'dismissed', eli.principalId]]);
+    expect((await commentRows(spaceId)).toSorted()).toEqual([
+      ['note.delete', maya.principalId, jules.principalId, 'Rename the table', 'holder'],
+      ['note.dismiss', eli.principalId, jules.principalId, 'Try the cache first', null],
+    ].toSorted());
     const Notices = z.object({ status: z.literal('ok'), value: z.array(z.object({ kind: z.string(), actor: z.string(), workspace: z.object({ name: z.string() }).optional(), excerpt: z.string().optional() })) });
     expect(Notices.parse(parse((await call(jules, 'people.notices', {})).text)).value.filter((notice) => notice.kind === 'note.dismissed'))
-      .toEqual([{ kind: 'note.dismissed', actor: 'Maya', workspace: { name: 'Slot holds' }, excerpt: 'Try the cache first' }]);
-  });
-
-  it('a holder sends a note: it becomes their prompt, labelled with its writer, recorded with the note and its writer', async () => {
-    const { projectId, spaceId, placement } = await workspace();
-    // The workspace's runtime, standing in for the agent: it takes or refuses each prompt.
-    const submitted: Array<{ requestId: string; text: string; whenBusy?: string }> = [];
-    let refuse = true;
-    const runtime = {
-      turn: async () => null,
-      submit: async (input: { requestId: string; text: string; whenBusy?: string }) => {
-        if (refuse) throw new Error('The agent is not running');
-        submitted.push({ requestId: input.requestId, text: input.text, whenBusy: input.whenBusy });
-        return { accepted: true };
-      },
-    };
-    await runInDurableObject(placement, (instance) => { Object.defineProperty(instance, 'getRuntime', { value: async () => runtime }); });
-    const [jules, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya')]);
-    await claim(maya, spaceId);
-    const written = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Use the slot holds table' });
-    expect((await call(jules, 'workspace.notes.send', { workspaceId: spaceId, noteId: written.noteId, requestId: 'note-send-1' })).text).toContain('only its holders send notes');
-    // A refused prompt leaves the note open and records nothing.
-    expect((await call(maya, 'workspace.notes.send', { workspaceId: spaceId, noteId: written.noteId, requestId: 'note-send-0' })).text).toContain('The agent is not running');
-    expect(await notes(maya, spaceId)).toEqual([[jules.principalId, 'Use the slot holds table', 'open', null]]);
-    refuse = false;
-    expect(await note(maya, 'workspace.notes.send', { workspaceId: spaceId, noteId: written.noteId, requestId: 'note-send-1' })).toMatchObject({ state: 'sent', decidedBy: maya.principalId });
-    expect((await call(maya, 'workspace.notes.send', { workspaceId: spaceId, noteId: written.noteId, requestId: 'note-send-2' })).text).toContain('That note is no longer open: it was sent');
-    expect(submitted).toEqual([{ requestId: 'note-send-1', text: '(note from Jules, sent by Maya)\n\nUse the slot holds table', whenBusy: 'followUp' }]);
-    await runInDurableObject(placement, (_instance, state) => {
-      expect(state.storage.sql.exec('SELECT request_id, turn_id, principal_id, via_note, note_author FROM turn_prompts').toArray()).toEqual([
-        { request_id: 'note-send-1', turn_id: 'note-send-1', principal_id: maya.principalId, via_note: written.noteId, note_author: jules.principalId },
-      ]);
-      expect(state.storage.sql.exec('SELECT request_id, principal_id FROM turn_starters').toArray()).toEqual([{ request_id: 'note-send-1', principal_id: maya.principalId }]);
-    });
-    expect(await notes(jules, spaceId)).toEqual([[jules.principalId, 'Use the slot holds table', 'sent', maya.principalId]]);
+      .toEqual([{ kind: 'note.dismissed', actor: 'Eli', workspace: { name: 'Slot holds' }, excerpt: 'Try the cache first' }]);
   });
 
   it('a Lead or Owner deletes anyone\'s note, recorded with its writer and an excerpt; no row, no deletion', async () => {
@@ -164,6 +191,7 @@ describe('workspace notes', () => {
     const [jules, lead, owner] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'lead', 'Lena'), ownerBrowser()]);
     const first = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'First thought' });
     const second = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Second thought' });
+    await note(lead, 'workspace.notes.reply', { workspaceId: spaceId, noteId: first.noteId, text: 'Hm' });
     const append = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit').mockImplementation(() => { throw new Error('audit log unavailable'); });
     expect((await call(lead, 'workspace.notes.delete', { workspaceId: spaceId, noteId: first.noteId })).status).not.toBe(200);
     append.mockRestore();
@@ -172,9 +200,54 @@ describe('workspace notes', () => {
     expect((await call(owner, 'workspace.notes.delete', { workspaceId: spaceId, noteId: second.noteId })).status).toBe(200);
     expect(await notes(jules, spaceId)).toEqual([]);
     expect((await commentRows(spaceId)).toSorted()).toEqual([
-      ['note.delete', lead.principalId, jules.principalId, 'First thought'],
-      ['note.delete', owner.principalId, jules.principalId, 'Second thought'],
+      ['note.delete', lead.principalId, jules.principalId, 'First thought', 'lead'],
+      ['note.delete', owner.principalId, jules.principalId, 'Second thought', 'lead'],
     ].toSorted());
+  });
+
+  it('keeps each note on the turn it was written on: the newest turn, or the turn its anchor is in while that is in the comment window', async () => {
+    const { projectId, spaceId, runtime } = await workspace();
+    const jules = await member(projectId, 'viewer', 'Jules');
+    runtime.window = [turn(1), turn(2)];
+    const anchored = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'On the first answer', anchor: anchorOn(turn(1), 'slot holds') });
+    expect(anchored.turn).toEqual({ conversationId: CONVERSATION, turnId: turn(1) });
+    expect((await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Unanchored' })).turn).toEqual({ conversationId: CONVERSATION, turnId: turn(2) });
+    // A person's message moves the window on: the earlier notes stay on their turns.
+    runtime.window = [turn(3)];
+    await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'After the message' });
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Late', anchor: anchorOn(turn(1), 'slot holds') })).text).toContain('Notes go on what the agent wrote since the last message');
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Goal', anchor: { document: { kind: 'goal', revision: 1 }, target: { kind: 'entity', ref: 'requirement:r1' }, quote: 'R1' } })).text).toContain('A note goes on what the agent wrote in the chat');
+    expect(await notes(jules, spaceId, turn(1))).toEqual([[jules.principalId, 'On the first answer', 'open', null]]);
+    expect(await notes(jules, spaceId, turn(2))).toEqual([[jules.principalId, 'Unanchored', 'open', null]]);
+    expect(await notes(jules, spaceId, turn(3))).toEqual([[jules.principalId, 'After the message', 'open', null]]);
+  });
+
+  it('a holder\'s message carries their edit of each included note after "Note from <writer>", credits the writer and sends the note', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
+    const [jules, ada, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'viewer', 'Ada'), member(projectId, 'designer', 'Maya')]);
+    await claim(maya, spaceId);
+    const quoted = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Use the slot holds table', anchor: anchorOn(turn(1), 'the bookings table') });
+    const plain = await note(ada, 'workspace.notes.add', { workspaceId: spaceId, text: 'Add a test' });
+    const open = await note(ada, 'workspace.notes.add', { workspaceId: spaceId, text: 'Not included' });
+    for (const each of [quoted, plain]) await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: each.noteId }, z.object({ note: Note, writer: z.string() }));
+    const by = { principalId: maya.principalId, via: null, deviceId: maya.deviceId };
+    // A note the holder did not include is refused, and nothing is sent.
+    const refused = await placement.runtimeSession({ ...identity, command: { type: 'prompt', text: 'Go', notes: [{ noteId: open.noteId, text: 'Sneak' }] } }, { canApprove: false, by }).then(() => null, (error: unknown) => error);
+    expect(String(refused)).toContain('A note in this message is no longer included in it');
+    expect(runtime.sessions).toEqual([]);
+    const response = await placement.runtimeSession({ ...identity, command: { type: 'prompt', requestId: 'with-notes', text: 'Go ahead', notes: [{ noteId: quoted.noteId, text: 'Use slot_holds, not bookings' }, { noteId: plain.noteId, text: 'Add a test' }] } }, { canApprove: false, by });
+    expect(response.status).toBe(200);
+    expect(runtime.sessions).toEqual([{ type: 'prompt', requestId: 'with-notes', text: 'Go ahead\n\nNote from Jules on “the bookings table”:\nUse slot_holds, not bookings\n\nNote from Ada:\nAdd a test' }]);
+    expect(await notes(jules, spaceId)).toEqual([
+      [jules.principalId, 'Use the slot holds table', 'sent', maya.principalId], [ada.principalId, 'Add a test', 'sent', maya.principalId], [ada.principalId, 'Not included', 'open', null],
+    ]);
+    await runInDurableObject(placement, (_instance, state) => {
+      expect(state.storage.sql.exec('SELECT request_id, principal_id FROM turn_prompts').toArray()).toEqual([{ request_id: 'with-notes', principal_id: maya.principalId }]);
+      expect(state.storage.sql.exec('SELECT request_id, note_id, author FROM turn_prompt_notes ORDER BY rowid').toArray()).toEqual([
+        { request_id: 'with-notes', note_id: quoted.noteId, author: jules.principalId }, { request_id: 'with-notes', note_id: plain.noteId, author: ada.principalId },
+      ]);
+    });
+    expect((await call(maya, 'workspace.notes.takeBack', { workspaceId: spaceId, noteId: quoted.noteId })).text).toContain('That note is not in your message');
   });
 
   it('keeps notes through phase moves and handle changes, and archiving closes the open ones', async () => {
@@ -194,21 +267,64 @@ describe('workspace notes', () => {
     expect(await notes(eli, spaceId)).toEqual([[jules.principalId, 'Keep me', 'closed', null], [jules.principalId, 'Not this one', 'dismissed', maya.principalId]]);
     expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Too late' })).text).toContain('Archived runtime state is read-only');
     expect((await call(jules, 'workspace.notes.edit', { workspaceId: spaceId, noteId: kept.noteId, text: 'Edit' })).text).toContain('Archived runtime state is read-only');
+    expect((await call(jules, 'workspace.notes.reply', { workspaceId: spaceId, noteId: kept.noteId, text: 'Reply' })).text).toContain('Archived runtime state is read-only');
   });
 
-  it(`takes ${WORKSPACE_NOTES_PER_MINUTE} notes a minute from one writer and ${WORKSPACE_OPEN_NOTES_MAX} open at once`, async () => {
-    const { projectId, spaceId, placement } = await workspace();
+  it('starts on an object holding notes from before turns and threads, and moves them onto the newest turn once', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
     const [jules, maya] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'designer', 'Maya')]);
-    for (let index = 0; index < WORKSPACE_NOTES_PER_MINUTE; index++) await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: `Note ${index}` });
-    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'One more' })).text).toContain(`You left ${WORKSPACE_NOTES_PER_MINUTE} notes here in the last minute`);
-    expect(await note(maya, 'workspace.notes.add', { workspaceId: spaceId, text: 'Another writer' })).toMatchObject({ state: 'open' });
+    runtime.window = [turn(4), turn(5)];
+    const anchor = JSON.stringify(anchorOn(turn(2), 'old quote'));
+    const migrated = await runInDurableObject(placement, async (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE turn_notes; DROP TABLE turn_note_replies');
+      state.storage.sql.exec(`CREATE TABLE workspace_notes(note_id TEXT PRIMARY KEY, author TEXT NOT NULL, via TEXT, text TEXT NOT NULL, anchor_json TEXT, created_at INTEGER NOT NULL, edited_at INTEGER,
+        state TEXT NOT NULL CHECK (state IN ('open','sent','dismissed','closed')), decided_by TEXT, decided_at INTEGER, sent_request_id TEXT)`);
+      state.storage.sql.exec("INSERT INTO workspace_notes VALUES ('note-open', ?, NULL, 'Still open', ?, 1, NULL, 'open', NULL, NULL, NULL)", jules.principalId, anchor);
+      state.storage.sql.exec("INSERT INTO workspace_notes VALUES ('note-sent', ?, 'Claude', 'Was sent', NULL, 2, 3, 'sent', ?, 4, 'req-old')", jules.principalId, maya.principalId);
+      state.storage.sql.exec("INSERT INTO workspace_notes VALUES ('note-dismissed', ?, NULL, 'Was dismissed', NULL, 5, NULL, 'dismissed', ?, 6, NULL)", jules.principalId, maya.principalId);
+      // An object of the earlier release also kept a sent note's writer on its prompt's row.
+      state.storage.sql.exec('ALTER TABLE turn_prompts ADD COLUMN via_note TEXT; ALTER TABLE turn_prompts ADD COLUMN note_author TEXT');
+      state.storage.sql.exec("INSERT INTO turn_prompts(request_id, turn_id, principal_id, at, via_note, note_author) VALUES ('req-old', 'req-old', ?, 3, 'note-sent', ?)", maya.principalId, jules.principalId);
+      await state.storage.put('runtime.identity', identity);
+      const restarted = new SpaceAuthorityDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      stub(restarted, runtime);
+      const listed = await restarted.workspaceNotes(identity);
+      return {
+        listed: listed.map((row) => [row.noteId, row.text, row.state, row.decidedBy, row.turn?.turnId ?? null, row.anchor?.quote ?? null, row.via, row.editedAt !== null]),
+        legacy: state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name='workspace_notes'").toArray().length,
+        credits: state.storage.sql.exec('SELECT request_id, note_id, author FROM turn_prompt_notes').toArray(),
+        promptColumns: state.storage.sql.exec<{ name: string }>('PRAGMA table_info(turn_prompts)').toArray().map((column) => column.name),
+      };
+    });
+    expect(migrated.listed).toEqual([
+      ['note-open', 'Still open', 'open', null, turn(5), 'old quote', null, false],
+      ['note-sent', 'Was sent', 'sent', maya.principalId, turn(5), null, 'Claude', true],
+      ['note-dismissed', 'Was dismissed', 'dismissed', maya.principalId, turn(5), null, null, false],
+    ]);
+    expect(migrated.legacy).toBe(0);
+    expect(migrated.credits).toEqual([{ request_id: 'req-old', note_id: 'note-sent', author: jules.principalId }]);
+    expect(migrated.promptColumns).not.toContain('note_author');
+    // The migrated notes act as notes: the open one takes a reply and a holder's include.
+    await claim(maya, spaceId);
+    await runInDurableObject(placement, (instance) => { stub(instance, runtime); });
+    expect((await note(jules, 'workspace.notes.reply', { workspaceId: spaceId, noteId: 'note-open', text: 'Still relevant' })).replies).toHaveLength(1);
+    expect((await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: 'note-open' }, z.object({ note: Note, writer: z.string() }))).note.state).toBe('included');
+  });
+
+  it(`takes ${WORKSPACE_NOTES_PER_MINUTE} notes and replies a minute from one writer and ${WORKSPACE_OPEN_NOTES_MAX} open at once`, async () => {
+    const { projectId, spaceId, placement } = await workspace();
+    const [jules, theo] = await Promise.all([member(projectId, 'viewer', 'Jules'), member(projectId, 'viewer', 'Theo')]);
+    const first = await note(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'Note 0' });
+    for (let index = 1; index < WORKSPACE_NOTES_PER_MINUTE; index++) await note(jules, 'workspace.notes.reply', { workspaceId: spaceId, noteId: first.noteId, text: `Reply ${index}` });
+    expect((await call(jules, 'workspace.notes.add', { workspaceId: spaceId, text: 'One more' })).text).toContain(`You wrote ${WORKSPACE_NOTES_PER_MINUTE} notes and replies here in the last minute`);
+    expect(await note(theo, 'workspace.notes.add', { workspaceId: spaceId, text: 'Another writer' })).toMatchObject({ state: 'open' });
     await runInDurableObject(placement, (_instance, state) => {
       for (let index = 0; index < WORKSPACE_OPEN_NOTES_MAX; index++) {
-        state.storage.sql.exec("INSERT INTO workspace_notes(note_id, author, text, created_at, state) VALUES (?, 'p-earlier', 'Earlier', 1, 'open')", `note-earlier-${index}`);
+        state.storage.sql.exec("INSERT INTO turn_notes(note_id, author, text, created_at, state) VALUES (?, 'p-earlier', 'Earlier', 1, 'open')", `note-earlier-${index}`);
       }
     });
-    expect((await call(maya, 'workspace.notes.add', { workspaceId: spaceId, text: 'Over the cap' })).text).toContain(`This workspace has ${WORKSPACE_OPEN_NOTES_MAX} open notes`);
-    const letter = (text: string) => call(jules, 'workspace.notes.add', { workspaceId: spaceId, text });
-    expect((await letter('x'.repeat(4001))).text).toContain('Keep the note to 4000 characters');
+    expect((await call(theo, 'workspace.notes.add', { workspaceId: spaceId, text: 'Over the cap' })).text).toContain(`This workspace has ${WORKSPACE_OPEN_NOTES_MAX} open notes`);
+    expect((await call(theo, 'workspace.notes.reply', { workspaceId: spaceId, noteId: first.noteId, text: 'x'.repeat(4001) })).text).toContain('Keep the reply to 4000 characters');
   });
 });

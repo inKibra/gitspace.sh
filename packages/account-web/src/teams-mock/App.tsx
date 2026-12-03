@@ -374,25 +374,29 @@ function Shell() {
             : route.view === 'usage' ? <UsagePage />
             : openRow ? <WorkspacePane key={openRow.id} row={openRow} rows={rowsOf(state, openRow.workspace.projectId, false)} board={mode === 'board'} done={done} held={held} now={now}
               notes={notes.filter((note) => note.workspaceId === openRow.id)} prompts={prompts.filter((prompt) => prompt.workspaceId === openRow.id)}
-              onNote={(text) => { setNotes((current) => [...current, { id: `n-${Date.now()}`, workspaceId: openRow.id, from: viewer.id, since: 0, text, state: 'open' }]); say(`Note left beside the composer · ${names(openRow.holders) || 'a holder'} can send it to the agent`); }}
-              onSendNote={(note) => {
-                setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, state: 'sent', by: viewer.id } : candidate));
-                setPrompts((current) => [...current, { id: `p-${note.id}`, workspaceId: openRow.id, from: viewer.id, minutesAgo: 0, text: note.text, via: note.from }]);
-                say(`Sent ${actorLabel(note.from)}’s note to the agent as ${viewer.first}`);
+              noteActions={{
+                onAdd: (text) => { setNotes((current) => [...current, { id: `n-${Date.now()}`, workspaceId: openRow.id, from: viewer.id, since: 0, turn: 'current', text, state: 'open', replies: [] }]); say(`Note left on this turn · ${names(openRow.holders) || 'a holder'} can include it in their next message`); },
+                onEdit: (note, text) => { setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, text, edited: true } : candidate)); say('Note edited'); },
+                onDelete: (note) => {
+                  setNotes((current) => current.filter((candidate) => candidate.id !== note.id));
+                  if (note.from === viewer.id && note.state === 'open') { say('Note deleted · it leaves no trace'); return; }
+                  recordAudit({ actor: viewer.id, kind: 'comment', project: openRow.workspace.projectId, text: `Deleted ${actorLabel(note.from)}’s note in ${openRow.name} as ${openRow.mine ? 'a holder' : projectRoleOf(viewer.id, openRow.workspace.projectId)?.name}: “${note.text}”` });
+                  say(`Deleted ${actorLabel(note.from)}’s note · it’s in the audit log`);
+                },
+                onReply: (note, text) => setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, replies: [...candidate.replies, { id: `r-${Date.now()}`, from: viewer.id, since: 0, text }] } : candidate)),
+                onDismiss: (note) => {
+                  setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, state: 'dismissed', by: viewer.id, includedText: undefined } : candidate));
+                  notify({ to: note.from, from: viewer.id, text: `${viewer.first} dismissed your note in ${openRow.name}`, detail: `“${note.text}”` });
+                  say(`Dismissed ${actorLabel(note.from)}’s note · they see “Dismissed by ${viewer.first}”`);
+                },
+                onInclude: (note) => { setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, state: 'included', by: viewer.id } : candidate)); say(`${actorLabel(note.from)}’s note is in your next message · edit its chip to change what the agent reads`); },
+                onTakeBack: (note) => setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, state: 'open', by: undefined, includedText: undefined } : candidate)),
+                onIncludedText: (note, text) => setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, includedText: text } : candidate)),
               }}
-              onDismissNote={(note) => {
-                setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, state: 'dismissed', by: viewer.id } : candidate));
-                notify({ to: note.from, from: viewer.id, text: `${viewer.first} dismissed your note in ${openRow.name}`, detail: `“${note.text}”` });
-                say(`Dismissed ${actorLabel(note.from)}’s note · they see “Dismissed by ${viewer.first}”`);
+              onPrompt={(text, sent) => {
+                setPrompts((current) => [...current, { id: `p-${Date.now()}`, workspaceId: openRow.id, from: viewer.id, minutesAgo: 0, text }]);
+                setNotes((current) => current.map((candidate) => sent.includes(candidate.id) ? { ...candidate, state: 'sent', includedText: undefined } : candidate));
               }}
-              onEditNote={(note, text) => { setNotes((current) => current.map((candidate) => candidate.id === note.id ? { ...candidate, text, edited: true } : candidate)); say('Note edited'); }}
-              onDeleteNote={(note) => {
-                setNotes((current) => current.filter((candidate) => candidate.id !== note.id));
-                if (note.from === viewer.id) { say('Note deleted · it leaves no trace'); return; }
-                recordAudit({ actor: viewer.id, kind: 'comment', project: openRow.workspace.projectId, text: `Deleted ${actorLabel(note.from)}’s note in ${openRow.name} as ${projectRoleOf(viewer.id, openRow.workspace.projectId)?.name}: “${note.text}”` });
-                say(`Deleted ${actorLabel(note.from)}’s note · it’s in the audit log`);
-              }}
-              onPrompt={(text) => setPrompts((current) => [...current, { id: `p-${Date.now()}`, workspaceId: openRow.id, from: viewer.id, minutesAgo: 0, text }])}
               onAnswer={(id, label) => actions.resolve(id, label, openRow.id)} onUndo={actions.undo} onMovePhase={(phase) => movePhase(openRow, phase)}
               onExpand={toList} onClose={() => go({ open: null })} onAskGhost={() => actions.askGhost(openRow)} />
               : openId && !openWorkspace ? <p className="m-auto max-w-sm text-center text-[13px] text-muted-foreground">{viewer.first} isn’t in this workspace’s project. Members see only the projects they’re added to.</p> : null}

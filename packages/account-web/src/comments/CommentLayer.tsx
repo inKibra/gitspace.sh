@@ -8,7 +8,8 @@
 // staged in the workspace (the runtime's staged comments, so it survives reloads and shows in every tab), shows as a chip
 // above the composer and a pill in the margin (CommentMargin.tsx), and goes with the person's next message, which lists
 // it. Sent comments come from the runtime's comment lookup, their notes from the person's messages and their answers from
-// the agent's Reply blocks.
+// the agent's Reply blocks. Someone who does not hold a held workspace makes workspace notes with the same gestures
+// ("+ Note", the `note` mode; notes.tsx), and every workspace note on a turn shows in the margin with the comments.
 //
 // The chat wraps each of the agent's messages in CommentMessage; a drawn block sets CommentBlock (and
 // data-comment-block on its element) so its items and the selections inside it know where they are.
@@ -26,18 +27,21 @@ import { createPortal } from 'react-dom';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { EntityBlocks } from '../blocks/BlockDocument.js';
 import { CommentLayer, DocumentComments, DocumentNavigation, type CommentLayerValue, type CommentNote, type CommentScopeValue, type DocumentNote } from './context.js';
+import { WorkspaceNotes } from '../notes-context.js';
 
-/**
- * The rows that take new comments: the agent's stored messages and its tool calls in the turns of the comment window,
- * which starts at turn `windowStart` (the snapshot's `gitspace.comments`, null before the first message) and runs
- * through every later turn. A turn id ends in the ordinal of the input that opened it (`turnRowId`).
- */
+/** Whether turn `turnId` is in the comment window, which starts at turn `windowStart` (the snapshot's
+ * `gitspace.comments`, null before the first message) and runs through every later turn. A turn id ends in the
+ * ordinal of the input that opened it (`turnRowId`). */
+export function inCommentWindow(turnId: string, windowStart: string | null): boolean {
+  return windowStart !== null && Number(turnId.slice(turnId.lastIndexOf(':') + 1)) >= Number(windowStart.slice(windowStart.lastIndexOf(':') + 1));
+}
+
+/** The rows that take new comments: the agent's stored messages and its tool calls in the turns of the comment window
+ * (`inCommentWindow`). */
 export function openRows(rows: readonly TranscriptRow[], windowStart: string | null): Set<string> {
   const open = new Set<string>();
-  if (windowStart === null) return open;
-  const start = Number(windowStart.slice(windowStart.lastIndexOf(':') + 1));
   for (const { turnId, item } of rows) {
-    if (!(Number(turnId.slice(turnId.lastIndexOf(':') + 1)) >= start)) continue;
+    if (!inCommentWindow(turnId, windowStart)) continue;
     if ((item.type === 'message' && item.role === 'assistant' && !item.pending) || item.type === 'tool-call') open.add(item.id);
   }
   return open;
@@ -80,6 +84,7 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
   author?: string;
   children: ReactNode;
 }) {
+  const workspaceNotes = useContext(WorkspaceNotes);
   const parsed = useMemo(() => CommentsDocumentSchema.safeParse(document ?? { staged: [], lookupRevision: 0 }), [document]);
   const staged = parsed.success ? parsed.data.staged : null;
   const revision = parsed.success ? parsed.data.lookupRevision : 0;
@@ -149,21 +154,36 @@ export function CommentLayerProvider({ conversationId, document, rows, generatio
     const sentIds = new Set(sent.map((note) => note.id));
     const waiting = (staged ?? []).filter(({ id, anchor: { document } }) => (document.kind !== 'turn' || document.conversationId === conversationId) && !sentIds.has(id))
       .map((comment): CommentNote => ({ id: comment.id, anchor: comment.anchor, note: comment.note, state: 'staged', replies: [] }));
-    return [...sent, ...waiting];
-  }, [conversationId, lookup, byRow, read, staged]);
+    // Workspace notes go in the margin like comments: on their anchors, and one without an anchor on an older turn on
+    // that turn's last agent message (the current turn's are in the notes strip).
+    const noted = (workspaceNotes?.notes ?? []).flatMap((note): CommentNote[] => {
+      if (note.turn === null || note.turn.conversationId !== conversationId) return [];
+      if (note.anchor !== null) return [{ id: note.noteId, anchor: note.anchor, note: note.text, state: 'note', replies: [] }];
+      if (workspaceNotes?.current(note)) return [];
+      const turnId = note.turn.turnId;
+      const last = rows.findLast((row) => row.turnId === turnId && row.item.type === 'message' && row.item.role === 'assistant');
+      return last ? [{ id: note.noteId, anchor: { document: { kind: 'turn', conversationId, turnId }, target: { kind: 'entity', ref: last.id }, quote: '' }, note: note.text, state: 'note', replies: [] }] : [];
+    });
+    return [...sent, ...waiting, ...noted];
+  }, [conversationId, lookup, byRow, read, staged, workspaceNotes, rows]);
   const open = useMemo(() => openRows(rows, windowStart), [rows, windowStart]);
   const turnOf = useCallback((row: string) => byRow.get(row)?.turnId, [byRow]);
+  // Someone who does not hold a held workspace writes notes where a holder writes comments.
+  const mode = workspaceNotes?.writing ? 'note' : 'comment';
+  const addNote = workspaceNotes?.writing ? workspaceNotes.add : null;
   const stage = useCallback(async (scope: Pick<CommentScopeValue, 'row' | 'document'>, target: CommentTarget, quote: string, note: string) => {
     const turnId = byRow.get(scope.row)?.turnId;
     let where: CommentDocument | null = scope.document;
     if (where === null && conversationId !== undefined && turnId !== undefined) where = { kind: 'turn', conversationId, turnId };
-    if (where === null) throw new Error('Comments go on what the agent wrote since the last message');
-    await request({ type: 'stageComment', anchor: { document: where, target, quote: commentExcerpt(quote, COMMENT_QUOTE_MAX) }, note });
-  }, [byRow, conversationId, request]);
+    if (where === null) throw new Error(`${addNote ? 'Notes' : 'Comments'} go on what the agent wrote since the last message`);
+    const anchor = { document: where, target, quote: commentExcerpt(quote, COMMENT_QUOTE_MAX) };
+    if (addNote) await addNote(note, anchor);
+    else await request({ type: 'stageComment', anchor, note });
+  }, [byRow, conversationId, request, addNote]);
   const edit = useCallback(async (id: string, note: string) => { await request({ type: 'editComment', id, note }); }, [request]);
   const remove = useCallback(async (id: string) => { await request({ type: 'unstageComment', id }); }, [request]);
-  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, notes, open, turnOf, author, stage, edit, remove, showDrive },
-    [conversationId, notes, open, turnOf, author, stage, edit, remove, showDrive]);
+  const value = useMemo((): CommentLayerValue | null => conversationId === undefined ? null : { conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive },
+    [conversationId, mode, notes, open, turnOf, author, stage, edit, remove, showDrive]);
   return <CommentLayer.Provider value={value}>{children}</CommentLayer.Provider>;
 }
 
@@ -396,10 +416,11 @@ function editorStyle({ place, margin }: EditorAt): CSSProperties {
 export const CommentEditorHost = createContext<HTMLElement | null>(null);
 
 /** A note being written: a small card beside the place it is about, with the quoted text above the box; in a lightbox,
- * in its comment panel. Saving stages it; a refusal shows in the card. */
+ * in its comment panel. Saving stages it (a workspace note in `note` mode); a refusal shows in the card. */
 function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | null; label: string; at: EditorAt; onSave(note: string): Promise<void>; onCancel(): void }) {
   const shape = useShape();
   const host = useContext(CommentEditorHost);
+  const noting = useContext(CommentLayer)?.mode === 'note';
   const [draft, setDraft] = useState('');
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
   const box = useRef<HTMLTextAreaElement>(null);
@@ -409,7 +430,7 @@ function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | nu
     setState({ saving: true, error: null });
     onSave(draft.trim()).catch((failure: unknown) => setState({ saving: false, error: failure instanceof Error ? failure.message : String(failure) }));
   };
-  return createPortal(<div role="dialog" aria-label={`Comment on ${label}`} data-comment-editor=""
+  return createPortal(<div role="dialog" aria-label={`${noting ? 'Note' : 'Comment'} on ${label}`} data-comment-editor=""
     className={`${shape.container} z-50 flex flex-col gap-2 border border-border bg-background p-2.5 text-left shadow-lg ${host ? 'w-full' : 'w-80 max-w-[calc(100vw-2rem)]'}`}
     style={host ? undefined : editorStyle(at)}
     onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') onCancel(); if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save(); }}
@@ -417,11 +438,11 @@ function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | nu
     <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground"><Annotation width={13} height={13} />{label}</span>
     {quote ? <blockquote className="border-l-2 border-border pl-2 text-caption italic text-muted-foreground [overflow-wrap:anywhere]">{commentExcerpt(quote, 160)}</blockquote> : null}
     {/* FLUID-GAP: multi-line textarea — the registry has no textarea field. */}
-    <textarea ref={box} aria-label="Your comment" placeholder="Your comment" rows={3} value={draft} onChange={(event) => setDraft(event.currentTarget.value)}
+    <textarea ref={box} aria-label={noting ? 'Your note' : 'Your comment'} placeholder={noting ? 'Your note for the holders' : 'Your comment'} rows={3} value={draft} onChange={(event) => setDraft(event.currentTarget.value)}
       className={`${shape.input} w-full resize-y border border-border bg-surface-2 px-2.5 py-1.5 text-body text-foreground`} />
     {state.error ? <p role="alert" className="text-caption text-destructive">{state.error}</p> : null}
     <div className="flex items-center gap-2">
-      <Button variant="primary" size="compact" type="button" disabled={!draft.trim() || state.saving} onClick={save}>Comment</Button>
+      <Button variant="primary" size="compact" type="button" disabled={!draft.trim() || state.saving} onClick={save}>{noting ? 'Add note' : 'Comment'}</Button>
       <Button variant="ghost" size="compact" type="button" onClick={onCancel}>Cancel</Button>
     </div>
   </div>, host ?? document.body);
@@ -439,7 +460,7 @@ function CommentTrigger({ label, quote, targetFor, around, className = '', child
   const [open, setOpen] = useState<Pending | null>(null);
   if (!layer || !scope) return null;
   return <>
-    <button type="button" aria-label={`Comment on ${label}`} title="Comment" data-comment-trigger="" data-comment-ui=""
+    <button type="button" aria-label={`${layer.mode === 'note' ? 'Note' : 'Comment'} on ${label}`} title={layer.mode === 'note' ? '+ Note' : 'Comment'} data-comment-trigger="" data-comment-ui=""
       onClick={(event) => { event.stopPropagation(); setOpen({ at: editorAt(around ?? event.currentTarget), label, quote, target: targetFor() }); }}
       className={`inline-flex shrink-0 items-center gap-1 rounded p-0.5 text-muted-foreground transition-opacity hover:bg-surface-2 hover:text-foreground ${className}`}>
       <Annotation width={13} height={13} />{children}
@@ -659,7 +680,7 @@ function ProseHandles({ container, scope }: { container: HTMLDivElement; scope: 
   if (!layer || !gutter) return null;
   const shown = touch ? all : hovered ? [hovered] : [];
   return <>
-    {createPortal(shown.map((handle, index) => <button key={index} type="button" data-prose-handle="" data-comment-ui="" aria-label={`Comment on this ${handle.label.toLowerCase()}`} title="Comment"
+    {createPortal(shown.map((handle, index) => <button key={index} type="button" data-prose-handle="" data-comment-ui="" aria-label={`${layer.mode === 'note' ? 'Note' : 'Comment'} on this ${handle.label.toLowerCase()}`} title={layer.mode === 'note' ? '+ Note' : 'Comment'}
       className={`absolute z-10 flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:opacity-100 ${touch ? 'opacity-60' : ''}`}
       style={{ left: handle.left, top: handle.top }}
       onMouseEnter={() => window.clearTimeout(linger.current)} onMouseLeave={() => { if (!touch) clearSoon(); }}
@@ -748,17 +769,17 @@ export function SelectionComments({ className = '', children }: { className?: st
   const box = container.current?.getBoundingClientRect();
   return <div ref={container} className={`relative min-w-0 ${className}`}>
     {children}
-    {selection && box && !editing ? <button type="button" data-comment-ui="" aria-label="Comment on the selection"
+    {selection && box && !editing ? <button type="button" data-comment-ui="" aria-label={layer.mode === 'note' ? 'Note on the selection' : 'Comment on the selection'}
       onPointerDown={(event) => event.preventDefault()}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => { setEditing({ selected: selection, at: editorAt(event.currentTarget, selection.rect) }); setSelection(null); }}
       className={`absolute z-30 flex select-none items-center gap-1 rounded-md bg-foreground px-2 py-1 text-caption font-medium text-background shadow-md ${selection.rect.top > ROOM_ABOVE ? '-translate-y-full' : ''}`}
       style={{ left: Math.max(0, Math.min(selection.rect.left - box.left + selection.rect.width / 2 - 44, box.width - 96)), top: selection.rect.top > ROOM_ABOVE ? selection.rect.top - box.top - 6 : selection.rect.bottom - box.top + 6 }}>
-      <Annotation width={13} height={13} />Comment
+      {layer.mode === 'note' ? <>+ Note</> : <><Annotation width={13} height={13} />Comment</>}
     </button> : null}
     {hint && box ? <span role="status" data-comment-ui="" className={`pointer-events-none absolute z-30 select-none whitespace-nowrap rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-muted-foreground shadow-surface-1 ${hint.top > ROOM_ABOVE ? '-translate-y-full' : ''}`}
       style={{ left: Math.max(0, Math.min(hint.left - box.left, box.width - 320)), top: hint.top > ROOM_ABOVE ? hint.top - box.top - 6 : hint.bottom - box.top + 6 }}>
-      Comments go on what the agent wrote since the last message
+      {layer.mode === 'note' ? 'Notes' : 'Comments'} go on what the agent wrote since the last message
     </span> : null}
     {editing ? <NoteEditor quote={editing.selected.quote} label={editing.selected.label} at={editing.at} onCancel={() => setEditing(null)}
       onSave={async (note) => {

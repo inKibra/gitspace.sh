@@ -40,20 +40,22 @@ async function runningStarter(storage: DurableObjectStorage, runtime: Pick<Works
  * starts its own. The records are written first, so the runtime's admission of the prompt finds its turn's starter
  * (`acting-person.ts`), and removed when `submit` throws: a refused submission records nothing (Q-A7). A retried one
  * (its request id already recorded) records nothing again. Returns the audit row it makes, null for a retry or a
- * system prompt, which the log does not keep. `note`: the note a holder sent as this prompt, and its writer.
+ * system prompt, which the log does not keep. `notes`: the workspace notes the holder included in this prompt, and
+ * their writers.
  */
 export async function recordPrompt<T>(
-  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string; note?: { noteId: string; author: string } },
+  storage: DurableObjectStorage, runtime: Pick<WorkspaceRuntime, 'turn'>, prompt: { requestId: string; text: string; steer: boolean; actor: TurnActor; workspaceId: string; projectId: string; notes?: readonly { noteId: string; author: string }[] },
   submit: () => Promise<T>,
 ): Promise<{ result: T; audit: AuditChange | null }> {
   if (storage.sql.exec('SELECT 1 FROM turn_prompts WHERE request_id=?', prompt.requestId).toArray().length > 0) return { result: await submit(), audit: null };
   const running = prompt.steer ? await runningStarter(storage, runtime) : null;
-  const { actor } = prompt, at = Date.now(), turnId = running ?? prompt.requestId;
+  const { actor } = prompt, at = Date.now(), turnId = running ?? prompt.requestId, notes = prompt.notes ?? [];
   if (running === null) storage.sql.exec('INSERT OR IGNORE INTO turn_starters(request_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?)', prompt.requestId, actor.principalId, actor.via, actor.deviceId, at);
-  storage.sql.exec('INSERT OR IGNORE INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at, via_note, note_author) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    prompt.requestId, turnId, actor.principalId, actor.via, actor.deviceId, at, prompt.note?.noteId ?? null, prompt.note?.author ?? null);
+  storage.sql.exec('INSERT OR IGNORE INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, ?, ?, ?)', prompt.requestId, turnId, actor.principalId, actor.via, actor.deviceId, at);
+  for (const note of notes) storage.sql.exec('INSERT OR IGNORE INTO turn_prompt_notes(request_id, note_id, author) VALUES (?, ?, ?)', prompt.requestId, note.noteId, note.author);
   let result: T;
   try { result = await submit(); } catch (error) {
+    storage.sql.exec('DELETE FROM turn_prompt_notes WHERE request_id=?', prompt.requestId);
     storage.sql.exec('DELETE FROM turn_prompts WHERE request_id=?', prompt.requestId);
     storage.sql.exec('DELETE FROM turn_starters WHERE request_id=?', prompt.requestId);
     throw error;
@@ -64,7 +66,7 @@ export async function recordPrompt<T>(
     audit: {
       actor: actor.principalId, action: running === null ? 'prompt.submit' : 'prompt.steer', subject: null, via: actor.via, viaDevice: actor.deviceId,
       projectId: prompt.projectId, workspaceId: prompt.workspaceId,
-      detail: { turn: turnId, excerpt: prompt.text.slice(0, PROMPT_EXCERPT), ...(prompt.note === undefined ? {} : { noteAuthor: prompt.note.author }) },
+      detail: { turn: turnId, excerpt: prompt.text.slice(0, PROMPT_EXCERPT), ...(notes.length ? { noteAuthors: [...new Set(notes.map((note) => note.author))] } : {}) },
     },
   };
 }
@@ -80,8 +82,8 @@ const CO_AUTHORS = 64;
 
 /**
  * Who the commits of the turn `actor` acts in credit (TEAMS-DESIGN §9): its starter as `principal`, their author, and
- * the other people who prompted the turn and the writers of notes sent as its prompts as `coAuthors`, in the order they
- * first prompted or were sent, each with their personal Git identity (`settings.git`). A starter with none authors as
+ * the other people who prompted the turn and the writers of notes included in its prompts as `coAuthors`, in the order
+ * they first prompted or were sent, each with their personal Git identity (`settings.git`). A starter with none authors as
  * their GitSpace identity (`gitSpaceIdentity`), so a commit never lacks an author; a co-author with none gets no
  * trailer. A turn the system started credits no one: its commits keep the checkout's identity.
  */
@@ -89,9 +91,9 @@ export async function turnCommitCredits(env: Env, storage: DurableObjectStorage,
   if (actor.system || actor.turnId === null) return {};
   const prompters = storage.sql.exec<{ principal_id: string }>(`
     SELECT principal_id FROM (
-      SELECT principal_id, at, rowid AS row FROM turn_prompts WHERE turn_id=?
-      UNION ALL SELECT note_author, at, rowid FROM turn_prompts WHERE turn_id=? AND note_author IS NOT NULL
-    ) WHERE principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(row) LIMIT ?`,
+      SELECT principal_id, at, rowid AS row, 0 AS part FROM turn_prompts WHERE turn_id=?
+      UNION ALL SELECT notes.author, prompts.at, prompts.rowid, notes.rowid FROM turn_prompt_notes AS notes JOIN turn_prompts AS prompts ON prompts.request_id = notes.request_id WHERE prompts.turn_id=?
+    ) WHERE principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(row), MIN(part) LIMIT ?`,
     actor.turnId, actor.turnId, actor.principalId, SYSTEM_ACTOR, CO_AUTHORS,
   ).toArray();
   const person = async (principalId: string, fallback: boolean): Promise<RuntimeTurnPerson> => {

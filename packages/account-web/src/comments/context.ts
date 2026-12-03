@@ -6,12 +6,13 @@ import { createContext } from 'react';
 
 /** A comment on the conversation, the Goal, the Change Guide or a drive doc. `note` is null for a sent comment whose
  * message is not loaded. `replies`: the agent's Reply blocks answering it, each with its text when its message is
- * loaded. */
+ * loaded. A workspace note shown in the margin is one too, `state` `note`, `id` its note id and `note` its text; its
+ * thread is the note's (notes-context.ts). */
 export interface CommentNote {
   id: string;
   anchor: CommentAnchor;
   note: string | null;
-  state: 'staged' | 'sent';
+  state: 'staged' | 'sent' | 'note';
   replies: readonly { row: string; text: string | null }[];
 }
 
@@ -22,6 +23,9 @@ export interface CommentScopeValue { row: string; editable: boolean; document: C
 
 export interface CommentLayerValue {
   conversationId: string;
+  /** `note`: the viewer does not hold a held workspace, so what they write on the agent's messages is a workspace note,
+   * not a comment for their next message. */
+  mode: 'comment' | 'note';
   notes: readonly CommentNote[];
   /** The rows that take new comments: everything the agent wrote since the last message from a person or the project
    * agent, the comment window (its stored messages, before, between and after its tool calls, and its tool calls). */
@@ -31,7 +35,7 @@ export interface CommentLayerValue {
   /** Who writes comments here, for the margin's initials. */
   author: string;
   /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Change Guide revision or a drive
-   * doc. */
+   * doc; in `note` mode, leaves a note on it. */
   stage(scope: Pick<CommentScopeValue, 'row' | 'document'>, target: CommentTarget, quote: string, note: string): Promise<void>;
   edit(id: string, note: string): Promise<void>;
   remove(id: string): Promise<void>;

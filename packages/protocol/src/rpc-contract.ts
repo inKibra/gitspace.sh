@@ -2951,40 +2951,65 @@ export const assignWorkspaceHandleContract = gitspaceRpc
   .output(WorkspaceHandleCodec)
   .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** Where a note points, when it was left on something (Q-H7): a comment anchor. */
+/** Where a note points, when it was left on something (Q-H7): a comment anchor on a chat turn. */
 export const NoteAnchorCodec = wire.serializable((value): value is CommentAnchor => CommentAnchorSchema.safeParse(value).success, { id: 'gitspace/comment-anchor/v1', jsonSchema: CommentAnchorSchema });
-/** A note left on a workspace for whoever holds its handle (TEAMS-DESIGN §6). `author`: its writer's principal id;
- * `via`: the MCP client's label when written through one. `state`: `open` until a holder sends it (it became their
- * prompt, `decidedBy`) or dismisses it, or the workspace is archived (`closed`). `editedAt`: null until its writer
- * edits it. */
+/** A reply under a note: a person-to-person thread the agent never sees. `via`: the MCP client's label when written
+ * through one. */
+export const WorkspaceNoteReplyCodec = wire.object({
+  replyId: wire.string,
+  author: wire.string,
+  via: wire.nullable(wire.string),
+  text: wire.string,
+  createdAt: wire.string,
+});
+export type WorkspaceNoteReply = InputOf<typeof WorkspaceNoteReplyCodec>;
+/** The chat turn a note was written on: the main conversation and the turn's transcript row id. */
+export const NoteTurnCodec = wire.object({ conversationId: wire.string, turnId: wire.string });
+/**
+ * A note: a comment by someone who does not hold the workspace's handle (TEAMS-DESIGN §6). `author`: its writer's
+ * principal id; `via`: the MCP client's label when written through one. `turn`: the turn it was written on (null for a
+ * note written before the workspace's first turn); `anchor`: what in that turn's agent message it is on, else null.
+ * `state`: `open`; `included` in a holder's next message (`decidedBy`); `sent` with that message; `dismissed` by a holder
+ * (`decidedBy`); `closed` by the workspace's archive. `includedText`: while it is included, the holder's edit of it that
+ * their message carries, null until they edit it. `editedAt`: null until its writer edits it. `replies`: its thread,
+ * oldest first.
+ */
 export const WorkspaceNoteCodec = wire.object({
   noteId: wire.string,
   author: wire.string,
   via: wire.nullable(wire.string),
   text: wire.string,
+  turn: wire.nullable(NoteTurnCodec),
   anchor: wire.nullable(NoteAnchorCodec),
   createdAt: wire.string,
   editedAt: wire.nullable(wire.string),
-  state: wire.enum(['open', 'sent', 'dismissed', 'closed']),
+  state: wire.enum(['open', 'included', 'sent', 'dismissed', 'closed']),
   decidedBy: wire.nullable(wire.string),
+  includedText: wire.nullable(wire.string),
   decidedAt: wire.nullable(wire.string),
+  replies: wire.array(WorkspaceNoteReplyCodec),
 });
 export type WorkspaceNote = InputOf<typeof WorkspaceNoteCodec>;
-/** The longest note. */
+/** The longest note, and the longest reply. */
 export const WORKSPACE_NOTE_MAX = COMMENT_NOTE_MAX;
 /** Open notes a workspace keeps at once. */
 export const WORKSPACE_OPEN_NOTES_MAX = 50;
-/** Notes one person writes in a workspace per minute. */
+/** Notes and replies one person writes in a workspace per minute. */
 export const WORKSPACE_NOTES_PER_MINUTE = 10;
+/** Replies one note keeps. */
+export const WORKSPACE_NOTE_REPLIES_MAX = 100;
 const noteErrors = { WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed };
-/** A workspace's notes, oldest first: the open ones and the past ones (sent, dismissed, closed). */
+const noteInput = wire.object({ workspaceId: wire.string, noteId: wire.string });
+/** A workspace's notes with their threads, oldest first: every note, or those of one turn (`turnId`). Membership in
+ * its project. */
 export const listWorkspaceNotesContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ workspaceId: wire.string }))
+  .input(wire.object({ workspaceId: wire.string, turnId: wire.optional(wire.string) }))
   .output(wire.object({ notes: wire.array(WorkspaceNoteCodec) }))
   .errors(noteErrors)
   .query();
-/** Leaves a note (at most `WORKSPACE_NOTE_MAX` characters), optionally on an anchor. Needs `chatter.post`. */
+/** Leaves a note (at most `WORKSPACE_NOTE_MAX` characters) on the turn its `anchor` is in, else on the newest turn.
+ * Needs `chatter.post`; a holder writes none. */
 export const addWorkspaceNoteContract = gitspaceRpc
   .procedure()
   .input(wire.object({ workspaceId: wire.string, text: wire.string, anchor: wire.optional(NoteAnchorCodec) }))
@@ -2998,26 +3023,41 @@ export const editWorkspaceNoteContract = gitspaceRpc
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
-/** Its writer deletes an open note, leaving no trace; a Lead (`notes.delete`) deletes any note, recorded in the audit
- * log. */
+/** Its writer deletes an open note, leaving no trace; a holder or a Lead (`notes.delete`) deletes any note, recorded in
+ * the audit log. Its replies go with it. */
 export const deleteWorkspaceNoteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ workspaceId: wire.string, noteId: wire.string }))
+  .input(noteInput)
   .output(wire.object({ noteId: wire.string }))
   .errors(noteErrors)
   .mutation();
-/** A holder sends an open note to the agent as their prompt, labelled "note from <writer>, sent by <holder>";
- * `requestId` is the prompt's, as `runtime.submit` takes it. */
-export const sendWorkspaceNoteContract = gitspaceRpc
+/** Replies under a note (at most `WORKSPACE_NOTE_MAX` characters). Needs `chatter.post`. Returns the note. */
+export const replyWorkspaceNoteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ workspaceId: wire.string, noteId: wire.string, requestId: wire.string }))
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string, text: wire.string }))
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
-/** A holder dismisses an open note; its writer gets a notice. */
+/** A holder dismisses an open note, or one they included; its writer gets a notice. Recorded in the audit log. */
 export const dismissWorkspaceNoteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ workspaceId: wire.string, noteId: wire.string }))
+  .input(noteInput)
+  .output(WorkspaceNoteCodec)
+  .errors(noteErrors)
+  .mutation();
+/** A holder includes an open note in their next message. With `text` (at most `WORKSPACE_NOTE_MAX` characters), on a note
+ * open or included by them, it keeps `text` as their edit of it, which their message carries. Returns the note and its
+ * writer's name, as the message's "Note from <writer>" line names them. */
+export const includeWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, noteId: wire.string, text: wire.optional(wire.string) }))
+  .output(wire.object({ note: WorkspaceNoteCodec, writer: wire.string }))
+  .errors(noteErrors)
+  .mutation();
+/** The holder who included a note takes it back out of their message: it is open again. */
+export const takeBackWorkspaceNoteContract = gitspaceRpc
+  .procedure()
+  .input(noteInput)
   .output(WorkspaceNoteCodec)
   .errors(noteErrors)
   .mutation();
@@ -4284,7 +4324,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     },
     notes: {
       list: listWorkspaceNotesContract, add: addWorkspaceNoteContract, edit: editWorkspaceNoteContract, delete: deleteWorkspaceNoteContract,
-      send: sendWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract,
+      reply: replyWorkspaceNoteContract, dismiss: dismissWorkspaceNoteContract, include: includeWorkspaceNoteContract, takeBack: takeBackWorkspaceNoteContract,
     },
   },
   terminals: {

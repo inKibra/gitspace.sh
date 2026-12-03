@@ -4,7 +4,7 @@ import { workspaceRepositories } from '@gitspace/protocol/workspace-repositories
 import { keyByRepository, singletonOf } from '@gitspace/runtime-workspace-do';
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema, type RuntimeGitCheckpoint, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { WorkspaceReportSchema, WorkspaceStatusSummarySchema, type WorkspaceReport, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
-import { createWorkspaceNotesTable } from './workspace-notes.js';
+import { createNotesTables } from './workspace-notes.js';
 
 /** What a workspace object knows about itself: its identity, lifecycle, branch and phase, and the project lifecycle its
  * write policy needs. Runtime access is decided from this record alone; the project authority is read once to seed it. */
@@ -38,12 +38,16 @@ export function createWorkspaceMetadataTables(storage: DurableObjectStorage): vo
   storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_automation_turns(request_id TEXT PRIMARY KEY, started INTEGER NOT NULL DEFAULT 0)');
   // Who started each turn of this workspace and every prompt each turn took, its steers included (turn-starters.ts).
   storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_starters(request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
-  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL, via_note TEXT, note_author TEXT)');
-  // A prompt a holder sent from a note names the note and its writer, whom the turn's commits credit (workspace-notes.ts).
-  const promptColumns = storage.sql.exec<{ name: string }>('PRAGMA table_info(turn_prompts)').toArray();
-  if (!promptColumns.some(column => column.name === 'via_note')) storage.sql.exec('ALTER TABLE turn_prompts ADD COLUMN via_note TEXT');
-  if (!promptColumns.some(column => column.name === 'note_author')) storage.sql.exec('ALTER TABLE turn_prompts ADD COLUMN note_author TEXT');
-  createWorkspaceNotesTable(storage);
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompts(request_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, principal_id TEXT NOT NULL, via TEXT, device_id TEXT, at INTEGER NOT NULL)');
+  // The notes a holder's prompt carried and their writers, whom the turn's commits credit (workspace-notes.ts).
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS turn_prompt_notes(request_id TEXT NOT NULL, note_id TEXT NOT NULL, author TEXT NOT NULL, PRIMARY KEY (request_id, note_id))');
+  // One-time: a prompt sent from a note kept the note and its writer on its own row (`via_note`, `note_author`).
+  if (storage.sql.exec<{ name: string }>('PRAGMA table_info(turn_prompts)').toArray().some(column => column.name === 'note_author')) {
+    storage.sql.exec('INSERT OR IGNORE INTO turn_prompt_notes(request_id, note_id, author) SELECT request_id, via_note, note_author FROM turn_prompts WHERE via_note IS NOT NULL AND note_author IS NOT NULL');
+    storage.sql.exec('ALTER TABLE turn_prompts DROP COLUMN via_note');
+    storage.sql.exec('ALTER TABLE turn_prompts DROP COLUMN note_author');
+  }
+  createNotesTables(storage);
 }
 
 /** A workspace created from another workspace starts each repository the two share from that workspace's whole

@@ -3,7 +3,7 @@ import type { AskBlock, TransportBlock, TurnBlock } from '@gitspace/blocks';
 import type { SessionControlView, StackStatus } from '@gitspace/protocol';
 import type { AgentSessionRenderState, SessionHistoryPage, SessionHistoryPageRequest } from '@gitspace/protocol-agent';
 import type { RuntimeMessageDecision, SessionControlView as RuntimeSessionControlView } from '@gitspace/protocol-runtime/session-controls';
-import type { CommentAnchor, SentAnswer } from '@gitspace/protocol-runtime/comments';
+import type { CommentAnchor, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
 import type { WorkspaceStatusColor, WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import type { RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
@@ -192,8 +192,9 @@ export interface GitSpaceShellProps {
   /** `text` names each attachment with an `<attachment … />` tag (`chatAttachmentTag`); the files are already in the
    * drive. `decisions`: the decisions staged in the composer that go with the message; `comments`: the ids of the
    * staged comments that go with it, whose lines and data the workspace adds after `text`; `answers`: the staged
-   * answers that go with it, which the workspace records as their questions' answers and adds after `text`. */
-  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly string[], answers?: readonly SentAnswer[]) => void | Promise<void>;
+   * answers that go with it, which the workspace records as their questions' answers and adds after `text`; `notes`: the
+   * workspace notes the person included, each with the text they send for it, which the account adds after `text`. */
+  onSend?: (text: string, behavior?: SendBehavior, draft?: Pick<WorkspaceDraftCapture, 'draftRevision' | 'text'>, decisions?: RuntimeMessageDecision[], comments?: readonly string[], answers?: readonly SentAnswer[], notes?: readonly IncludedNote[]) => void | Promise<void>;
   draft?: WorkspaceDraftBinding;
   /** Present when composer attachments may be uploaded into the session's drive under `uploads/<date>/`. */
   artifactUpload?: ArtifactUploadClient;
@@ -243,8 +244,10 @@ export interface GitSpaceShellProps {
   chatter?: ReactNode;
   /** A workspace's handle: its holders and the handle menu, in the header after its status. */
   handle?: ReactNode;
-  /** A workspace's notes, beside the composer (above it on narrow screens). */
+  /** A workspace's current notes, in a strip above the composer. */
   notes?: ReactNode;
+  /** In place of the composer: the note bar of someone who does not hold the workspace's handle. */
+  noteBar?: ReactNode;
   /** Signed-in user shown in the sidebar footer. */
   user?: { name: string; handle?: string | null };
   /** Machine-local model provider auth state; drives the composer's not-connected notice. */
@@ -417,7 +420,7 @@ function RetryCountdown({ retry }: { retry: { at: string; error: string } }) {
 }
 
 // ── Agent canvas ──
-function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes }: {
+function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, turns, transcript, history, transport, onSend, draft, artifactUpload, sessionCommand, pending, error, providers, skills, access, notes, noteBar }: {
   workspace: AgentScopeView;
   mainAgent: GitSpaceShellProps['mainAgent'];
   sessionControls?: SessionControlsProps;
@@ -439,6 +442,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   skills?: readonly SkillView[];
   access?: { card: ReactNode; notice: string };
   notes?: ReactNode;
+  noteBar?: ReactNode;
 }) {
   const shape = useShape();
   // An archived workspace's agent is gone; its banner offers a ghost of it instead.
@@ -567,7 +571,6 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
           : <TurnTranscript turns={turns} transport={transport} tail={<OutgoingMessages outbox={outbox} />} payer={sessionControls?.value.payer ? <PayerLine payer={sessionControls.value.payer} providers={providers} /> : null} />}
     </ScrollArea>
     <div ref={composerOverlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
-      <div className="flex w-full max-w-5xl flex-col-reverse items-center gap-3 md:flex-row md:items-end md:justify-center">
       <div className="w-full max-w-xl">
         {standaloneAsk && pendingAsk && sessionControls
           ? <div data-question={pendingAsk.id} className={`${shape.container} pointer-events-auto mb-2 flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bg-surface-3 p-3 shadow-surface-3`}>
@@ -579,6 +582,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
               <AskBlockView key={standaloneAsk.id} item={standaloneAsk} plainPrompt />
             </div>
           : null}
+        {notes}
         {access
           ? <>
               <p role="status" className={`${shape.container} pointer-events-auto mb-2 bg-surface-3 px-3 py-2 text-caption text-muted-foreground shadow-surface-1`}>{access.notice}</p>
@@ -595,10 +599,8 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
                   : ghostWorkspace ? <button type="button" onClick={() => summonGhost(ghostWorkspace)} className="ghost-ask inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium"><GhostGlyph size={14} />Ask a ghost</button> : null}
                 {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
               </div>
-            : <Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} />}
+            : noteBar ?? <Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} />}
         <BranchLine branch={workspace.branch} />
-      </div>
-      {notes}
       </div>
     </div>
   </div>;
@@ -872,7 +874,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, user, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, user, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const beside = useContext(BoardBesideContext);
@@ -1113,7 +1115,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
             <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined}>
               <div className="conversation-stage">
-                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={workspace.kind === 'workspace' ? notes : undefined} /></GhostMainTranscript.Provider>
+                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={workspace.kind === 'workspace' ? notes : undefined} noteBar={workspace.kind === 'workspace' ? noteBar : undefined} /></GhostMainTranscript.Provider>
               </div>
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}

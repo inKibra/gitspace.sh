@@ -6,13 +6,17 @@
 // is in the conversation. Comments and answers to the workspace's questions are staged in the workspace (its staged
 // comments and answers, comments/CommentLayer.tsx and `stageAnswer`), not here: their chips show what the workspace
 // staged, and the send carries them for the workspace to add to the message; it answers the questions as it takes it.
+// So are the workspace notes a holder included (notes.tsx): each chip holds the holder's edit of its note, which the
+// workspace keeps as they type, and the send carries the notes and those texts for the account to add as "Note from
+// <writer>" lines.
 import { Button } from '@gitspace/ui';
-import { answerShown, answersMessage, commentExcerpt, commentsMessage, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
+import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
 import { RuntimeMessageDecisionSchema, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
-import { Annotation, CheckCircle, GitPullRequest, MessageChatCircle, MessageQuestionCircle, XClose } from '@untitledui/icons';
+import { Annotation, CheckCircle, GitPullRequest, MessageChatCircle, MessageQuestionCircle, StickerSquare, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactNode, type SVGProps } from 'react';
 import { BlockActionsProvider, type BlockActions, type BlockState } from '../blocks/BlockActions.js';
 import { CommentLayer } from '../comments/context.js';
+import { WorkspaceNotes, type IncludedNoteDraft } from '../notes-context.js';
 import { QuestionCardsContext } from '../QuestionCards.js';
 
 export type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
@@ -21,12 +25,15 @@ export interface StagedChip {
   /** One chip per key: staging the same key again replaces the chip in place. */
   key: string;
   /** comment: a staged comment of the workspace; its key is the comment's id. question: the workspace's staged answer
-   * to one of its questions; its key is the question's id. */
-  kind: 'decision' | 'answer' | 'review' | 'message' | 'comment' | 'question';
+   * to one of its questions; its key is the question's id. note: a workspace note the person included; its key is the
+   * note's id. */
+  kind: 'decision' | 'answer' | 'review' | 'message' | 'comment' | 'question' | 'note';
   label: string;
   detail?: string;
   /** Sent with the chip's line as JSON when not null. */
   payload: JsonValue;
+  /** A note's chip: the text the message carries for it, and how the person changes it. */
+  edit?: { text: string; set(text: string): void };
 }
 
 /** The block a chip came from, and the key its `/staged/<key>` and `/sent/<key>` state use. */
@@ -40,25 +47,30 @@ export interface StagedBlock {
 /** A staged answer as a send carries it: the answer, and its question's prompt for the message's line. */
 export interface ShownAnswer { prompt: string; sent: SentAnswer }
 
+/** An included note as a send carries it: the note and the text the person sends for it, and its writer and quote for
+ * the message's line (`notesMessage`). */
+export interface ShownNote extends IncludedNote { writer: string; quote: string | null }
+
 export interface ComposerStaging {
   chips: readonly StagedChip[];
   stage(chip: StagedChip, block?: StagedBlock): void;
   /** Removes the chip; its block shows it as no longer staged. A comment's chip takes the comment back, an answer's
-   * chip the answer, and its question's card opens again. */
+   * chip the answer, and its question's card opens again; a note's chip takes the note back. */
   unstage(key: string): void;
   /** The workspace's staged answers to its open questions. */
   answers: readonly StagedAnswer[];
   /** Stages an answer to the workspace's open question `questionId` for the next message, replacing one staged before. */
   stageAnswer(questionId: string, answer: SentAnswer['answer']): Promise<void>;
-  /** The message a send of `text` delivers: the text, the chips' lines, the staged answers' lines and data, then the
-   * staged comments' lines and data. */
+  /** The message a send of `text` delivers: the text, the chips' lines, the included notes' lines, the staged answers'
+   * lines and data, then the staged comments' lines and data. */
   message(text: string): string;
-  /** Sends `text` with the staged chips as one message through `send`, with the staged decisions, comments and
-   * answers; once it went, the chips leave the composer and their blocks show them sent. A failed send keeps the chips. */
-  deliver(text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[]) => Promise<void>): Promise<void>;
+  /** Sends `text` with the staged chips as one message through `send`, with the staged decisions, comments, answers and
+   * included notes; once it went, the chips leave the composer and their blocks show them sent. A failed send keeps the
+   * chips. */
+  deliver(text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>): Promise<void>;
 }
 
-const SENT: Record<StagedChip['kind'], string> = { decision: 'Decided', answer: 'Answered', review: 'Review batch', message: 'Message', comment: 'Comment', question: 'Answer' };
+const SENT: Record<StagedChip['kind'], string> = { decision: 'Decided', answer: 'Answered', review: 'Review batch', message: 'Message', comment: 'Comment', question: 'Answer', note: 'Note' };
 const CHIP: Record<StagedChip['kind'], { label: string; icon: ComponentType<SVGProps<SVGSVGElement>> }> = {
   decision: { label: 'Decision', icon: CheckCircle },
   answer: { label: 'Answer', icon: MessageQuestionCircle },
@@ -66,8 +78,10 @@ const CHIP: Record<StagedChip['kind'], { label: string; icon: ComponentType<SVGP
   message: { label: 'Message', icon: MessageChatCircle },
   comment: { label: 'Comment', icon: Annotation },
   question: { label: 'Answer', icon: MessageQuestionCircle },
+  note: { label: 'Note', icon: StickerSquare },
 };
 const NO_ANSWERS: readonly StagedAnswer[] = [];
+const NO_NOTES: readonly IncludedNoteDraft[] = [];
 const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 function chipHead(chip: StagedChip): string {
@@ -75,9 +89,9 @@ function chipHead(chip: StagedChip): string {
 }
 
 /** The message a send delivers: the person's text, then each chip's line, with its payload as JSON when it has one.
- * Comment chips have no line here: the workspace adds the comments. */
+ * Comment and note chips have no line here: the workspace adds the comments, the account the notes. */
 export function stagedMessage(text: string, chips: readonly StagedChip[]): string {
-  const lines = chips.flatMap((chip) => chip.kind === 'comment' ? [] : [chip.payload === null ? chipHead(chip) : `${chipHead(chip)}\n~~~json\n${JSON.stringify(chip.payload, null, 2)}\n~~~`]);
+  const lines = chips.flatMap((chip) => chip.kind === 'comment' || chip.kind === 'note' ? [] : [chip.payload === null ? chipHead(chip) : `${chipHead(chip)}\n~~~json\n${JSON.stringify(chip.payload, null, 2)}\n~~~`]);
   return [text.trim(), lines.join('\n')].filter(Boolean).join('\n\n');
 }
 
@@ -127,6 +141,15 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   }), [answers, cards?.questions]);
   const latestAnswers = useRef(shown);
   latestAnswers.current = shown;
+  // The workspace notes the person included, with the text they send for each, as the send carries them.
+  const workspaceNotes = useContext(WorkspaceNotes);
+  const included = workspaceNotes?.included ?? NO_NOTES;
+  const notes = useMemo(() => included.map(({ note, writer, text }): ShownNote => ({ noteId: note.noteId, text, writer, quote: note.anchor?.quote ?? null })), [included]);
+  const latestNotes = useRef(notes);
+  latestNotes.current = notes;
+  const takeBack = workspaceNotes?.takeBack;
+  const setIncludedText = workspaceNotes?.setIncludedText;
+  const flushEdits = workspaceNotes?.flushEdits;
 
   const stage = useCallback((chip: StagedChip, block?: StagedBlock) => {
     const previous = current.current.find((item) => item.chip.key === chip.key);
@@ -145,20 +168,27 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
 
   const unstage = useCallback((key: string) => {
     if (remove && latestComments.current.some((comment) => comment.id === key)) { void remove(key); return; }
+    if (takeBack && latestNotes.current.some((note) => note.noteId === key)) { void takeBack(key); return; }
     if (request && latestAnswers.current.some((answer) => answer.sent.questionId === key)) { void request({ type: 'unstageAnswer', questionId: key }); return; }
     const item = current.current.find((candidate) => candidate.chip.key === key);
     if (!item) return;
     item.block?.state.setStaged(item.block.key, null);
     current.current = current.current.filter((candidate) => candidate !== item);
     setStaged(current.current);
-  }, [remove, request]);
+  }, [remove, request, takeBack]);
 
-  const message = useCallback((text: string) => commentsMessage(answersMessage(stagedMessage(text, current.current.map((item) => item.chip)), latestAnswers.current), latestComments.current), []);
+  const message = useCallback((text: string) => {
+    const lines = stagedMessage(text, current.current.map((item) => item.chip));
+    return commentsMessage(answersMessage(latestNotes.current.length ? notesMessage(lines, latestNotes.current) : lines, latestAnswers.current), latestComments.current);
+  }, []);
 
-  const deliver = useCallback(async (text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[]) => Promise<void>) => {
+  const deliver = useCallback(async (text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>) => {
     const going = current.current;
+    if (latestNotes.current.some((note) => !note.text.trim())) throw new Error('A note in your message has no text: write it, or remove the note');
+    // The workspace keeps the notes' edits before the message marks the notes sent.
+    await flushEdits?.();
     const decisions = going.flatMap((item) => item.chip.kind === 'decision' ? [messageDecision(item.chip)] : []);
-    await send(stagedMessage(text, going.map((item) => item.chip)), decisions, latestComments.current, latestAnswers.current);
+    await send(stagedMessage(text, going.map((item) => item.chip)), decisions, latestComments.current, latestAnswers.current, latestNotes.current);
     for (const { chip, block } of going) {
       block?.state.setStaged(block.key, null);
       block?.state.setSent(block.key, chip.label);
@@ -166,13 +196,17 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
     }
     current.current = current.current.filter((item) => !going.includes(item));
     setStaged(current.current);
-  }, []);
+  }, [flushEdits]);
 
   const chips = useMemo(() => [
     ...staged.map((item) => item.chip),
     ...shown.map(({ prompt, sent }): StagedChip => ({ key: sent.questionId, kind: 'question', label: commentExcerpt(answerShown(sent.answer), 60), detail: `to “${commentExcerpt(prompt, 40)}”`, payload: null })),
     ...comments.map((comment): StagedChip => ({ key: comment.id, kind: 'comment', label: commentExcerpt(comment.note, 60), detail: `on “${commentExcerpt(comment.anchor.quote, 40)}”`, payload: null })),
-  ], [staged, shown, comments]);
+    ...notes.map((note): StagedChip => ({
+      key: note.noteId, kind: 'note', label: `${note.writer}: ${commentExcerpt(note.text, 60)}`, ...(note.quote ? { detail: `on “${commentExcerpt(note.quote, 40)}”` } : {}), payload: null,
+      ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
+    })),
+  ], [staged, shown, comments, notes, setIncludedText]);
   const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, stageAnswer, message, deliver }), [chips, stage, unstage, answers, stageAnswer, message, deliver]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
@@ -182,21 +216,32 @@ export function useComposerStaging(): ComposerStaging | null {
   return useContext(ComposerStagingContext);
 }
 
-/** The chips above the composer's input, each removable. */
+/** The chips above the composer's input, each removable; a note's chip opens a box for the text the message carries
+ * for it. */
 export function StagedChips({ staging, disabled }: { staging: ComposerStaging; disabled?: boolean }) {
+  const [editing, setEditing] = useState<string | null>(null);
   if (!staging.chips.length) return null;
-  return <ul aria-label="Staged in your message" className="flex flex-wrap gap-1.5">{staging.chips.map((chip) => {
-    const { label, icon: Icon } = CHIP[chip.kind];
-    return <li key={chip.key} aria-label={`${label} ${chip.label}`} className="flex min-w-0 max-w-full items-center gap-1">
-      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface-1 px-2 py-1 text-caption">
+  const edited = staging.chips.find((chip) => chip.key === editing)?.edit;
+  return <div className="flex flex-col gap-1.5">
+    <ul aria-label="Staged in your message" className="flex flex-wrap gap-1.5">{staging.chips.map((chip) => {
+      const { label, icon: Icon } = CHIP[chip.kind];
+      const face = <>
         <Icon className="shrink-0" width={13} height={13} aria-hidden />
         <strong className="shrink-0 font-medium">{label}</strong>
         <span className="min-w-0 truncate">· {chip.label}</span>
         {chip.detail ? <span className="min-w-0 truncate text-muted-foreground">· {chip.detail}</span> : null}
-      </span>
-      <Button variant="ghost" size="icon-compact" aria-label={`Remove ${label.toLowerCase()} ${chip.label}`} disabled={disabled} onClick={() => staging.unstage(chip.key)}><XClose width={14} height={14} /></Button>
-    </li>;
-  })}</ul>;
+      </>;
+      return <li key={chip.key} aria-label={`${label} ${chip.label}`} className="flex min-w-0 max-w-full items-center gap-1">
+        {chip.edit
+          ? <button type="button" aria-label={`Edit ${label.toLowerCase()} ${chip.label}`} aria-expanded={editing === chip.key} onClick={() => setEditing((key) => key === chip.key ? null : chip.key)}
+              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-caption hover:bg-hover ${editing === chip.key ? 'border-foreground/40 bg-surface-2' : 'border-border bg-surface-1'}`}>{face}</button>
+          : <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-surface-1 px-2 py-1 text-caption">{face}</span>}
+        <Button variant="ghost" size="icon-compact" aria-label={`Remove ${label.toLowerCase()} ${chip.label}`} disabled={disabled} onClick={() => staging.unstage(chip.key)}><XClose width={14} height={14} /></Button>
+      </li>;
+    })}</ul>
+    {edited ? <textarea aria-label="What the agent reads for this note" value={edited.text} rows={3} onChange={(event) => edited.set(event.currentTarget.value)}
+      className="w-full resize-y rounded-md border border-border bg-surface-2 px-2 py-1 text-caption text-foreground outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" /> : null}
+  </div>;
 }
 
 /** What a workspace surface (the chat, the Goal, the Change Guide) does with its blocks' actions. */

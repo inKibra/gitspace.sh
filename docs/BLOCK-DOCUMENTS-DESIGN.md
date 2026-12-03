@@ -92,6 +92,13 @@ the messages drops the comments with them).
 Review threads (`inspector_review_*`, `space_review`) are retired: existing threads stay readable, read-only, on their
 old anchors; new comments use this layer.
 
+**Notes are comments by people who don't hold the workspace** (docs/TEAMS-DESIGN.md §6). They use the same anchors
+(`turn` documents only) and the same gestures on the same rows of the comment window, labelled "+ Note", and show in
+the margin like comments. They are not transcript things: a note and its person-to-person thread live in the workspace
+object (`turn_notes`, `turn_note_replies`), keep the turn they were written on, and reach the agent only when a holder
+includes one in a message, as the holder's edited text after "Note from <writer>" (`notesMessage`), before the staged
+answers' and comments' lines.
+
 ## 5. Typed blocks
 
 - `Requirement`: title, description (Markdown), status, evidence; drawn from the requirement row. The agent marks it

@@ -2,7 +2,8 @@
 // the handle's actions and the Environment by scope; the conversation with every prompt labelled by its sender, which
 // credential paid each turn, the handle changes, a handle request arriving for the holders, the phase moves the agent
 // made itself (or was refused) as whoever started the turn, and the pull request's commits with their attribution;
-// the composer for a holder, or notes for everyone else, with the notes beside it.
+// the current turn's notes in the app's strip above the composer (notes.tsx), and the composer for a holder, with the
+// notes they included as chips, or the note bar for everyone else.
 import { PhaseMenuItems } from '../AppSidebar.js';
 import { TranscriptItemView } from '../chat/TranscriptItemView.js';
 import { PHASE_LABEL, PHASES, workspaceStatusLabel } from '../GitSpaceShell.js';
@@ -10,11 +11,16 @@ import { GhostGlyph } from '../ghost/ghost-parts.js';
 import { PrChips, StatusBadge } from '../sidebar/parts.js';
 import { phaseRefusal } from '../sidebar/stack-rules.js';
 import type { TranscriptItem } from '@gitspace/blocks';
-import { badgeColors, Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger, InputMessage, ScrollArea, SidebarInsetTopbar, Tooltip } from '@gitspace/ui';
-import { Attachment01, ChevronDown, ClipboardCheck, CpuChip01, DotsHorizontal, Expand06, GitBranch01, GitCommit, LayoutRight, MessageChatCircle, Pencil01, Send01, StickerSquare, Terminal, Trash01, XClose } from '@untitledui/icons';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { badgeColors, Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger, InputMessage, ScrollArea, SidebarInsetTopbar, Tooltip, useShape } from '@gitspace/ui';
+import type { WorkspaceNote } from '@gitspace/protocol/rpc-contract';
+import { Attachment01, ChevronDown, ClipboardCheck, CpuChip01, DotsHorizontal, Expand06, GitBranch01, GitCommit, LayoutRight, MessageChatCircle, StickerSquare, Terminal, XClose } from '@untitledui/icons';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { ComposerStagingProvider, StagedChips, useComposerStaging } from '../chat/staging.js';
+import { NOTE_BOX } from '../note-card.js';
+import { NotesStrip } from '../notes.js';
+import { WorkspaceNotes, type WorkspaceNotesValue } from '../notes-context.js';
 import { actorLabel, CARD_ITEMS, COMMITS, PHASE_MOVES, principalOf, PROJECTS, TEAM, userOf, WORKSPACES, type Note, type Phase, type PhaseMove, type Prompt } from './data.js';
-import { EnvironmentPopover, payerLine, payerOf } from './environment.js';
+import { EnvironmentPopover, payerLine, payerOf, type Payer } from './environment.js';
 import { HandleRequestRow, UNDO_MS, type Held } from './inbox.js';
 import { names, type Row } from './model.js';
 import { ResolvedRow } from './parts.js';
@@ -40,7 +46,6 @@ function LabelledPrompt({ prompt, viewer }: { prompt: Prompt; viewer: string }) 
   const item: TranscriptItem = { id: prompt.id, type: 'message', role: 'user', at: minutesAgo(prompt.minutesAgo), text: prompt.text };
   return <div data-prompt={prompt.id} className="flex flex-col gap-1">
     <span className="flex items-center justify-end gap-1.5 text-[11.5px] text-muted-foreground">
-      {prompt.via ? <span className="inline-flex items-center gap-1"><StickerSquare width={11} height={11} strokeWidth={1.75} />note from {actorLabel(prompt.via)}, sent by</span> : null}
       <Avatar userId={sender.id} size={16} /><span className="font-medium text-foreground">{label}</span>
       {prompt.client && sender.kind === 'person' ? <Tooltip content={`${prompt.client} acts as ${sender.first}: ${sender.first}’s project role, narrowed by its MCP grant, under ${sender.first}’s handle`} side="top"><span data-client="" className="rounded-full px-1.5 text-[10.5px] shadow-[inset_0_0_0_1px_var(--border)]">MCP · {sender.first}’s handle</span></Tooltip> : null}
       {sender.kind === 'bot' ? <span className="rounded-full px-1.5 text-[10.5px] shadow-[inset_0_0_0_1px_var(--border)]">bot · over MCP</span> : null}
@@ -119,69 +124,112 @@ function PhaseMoveEvent({ move, projectId, viewer }: { move: PhaseMove; projectI
   </p>;
 }
 
-/** What the notes panel can do to a note: send it (it becomes the holder's prompt), dismiss it (the writer is told),
- * edit it, or delete it (the writer's own leave no trace; a Lead's deleting someone else's is audited). */
-export interface NoteActions { onSend(note: Note): void; onDismiss(note: Note): void; onEdit(note: Note, text: string): void; onDelete(note: Note): void }
-
-function IconAct({ label, tip, onClick, children }: { label: string; tip: string; onClick(): void; children: ReactNode }) {
-  return <Tooltip content={tip} side="top"><Button variant="ghost" size="icon-compact" aria-label={label} onClick={onClick}>{children}</Button></Tooltip>;
+/** What a person does to a workspace's notes (TEAMS-DESIGN §6): leave one, edit or delete their own while it's open,
+ * reply under any; a holder includes one in their next message (and edits its text there), takes it back, dismisses or
+ * deletes it; a Lead deletes any (audited). */
+export interface NoteActions {
+  onAdd(text: string): void; onEdit(note: Note, text: string): void; onDelete(note: Note): void; onReply(note: Note, text: string): void;
+  onDismiss(note: Note): void; onInclude(note: Note): void; onTakeBack(note: Note): void; onIncludedText(note: Note, text: string): void;
 }
 
-/** Notes beside the composer: left by anyone in the project, bots too. The writer edits or deletes their own while it's
- * open; a holder sends it to the agent or dismisses it; a Lead (an Owner is Lead everywhere) deletes any. They don't
- * expire; archiving the workspace closes them. Past notes lists the sent and dismissed ones with who did it. */
-function NotesPanel({ notes, row, actions }: { notes: readonly Note[]; row: Row; actions: NoteActions }) {
-  const api = useMock();
-  const me = api.viewer.id;
-  const [past, setPast] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+/** The mock's turns: the current one (since the last message from a person) and an earlier one. The app draws an
+ * earlier turn's notes in the chat's margin, which the mock does not draw. */
+const CONVERSATION = 'mock';
+const CURRENT_TURN = 'mock:turn:current';
+const EARLIER_TURN = 'mock:turn:earlier';
+
+/** A mock note as the app reads it from `workspace.notes.list`; a quoted one is on the agent's answer `answerId`. */
+function workspaceNote(note: Note, answerId: string): WorkspaceNote {
+  const turnId = note.turn === 'current' ? CURRENT_TURN : EARLIER_TURN;
+  return {
+    noteId: note.id, author: note.from, via: null, text: note.text, turn: { conversationId: CONVERSATION, turnId },
+    anchor: note.quote ? { document: { kind: 'turn', conversationId: CONVERSATION, turnId }, target: { kind: 'entity', ref: answerId }, quote: note.quote } : null,
+    createdAt: minutesAgo(note.since), editedAt: note.edited ? minutesAgo(0) : null, state: note.state, decidedBy: note.by ?? null,
+    includedText: note.state === 'included' ? note.includedText ?? null : null, decidedAt: note.by ? minutesAgo(0) : null,
+    replies: note.replies.map((reply) => ({ replyId: reply.id, author: reply.from, via: null, text: reply.text, createdAt: minutesAgo(reply.since) })),
+  };
+}
+
+/** The notes context the app's strip, cards and chips read, over the mock's notes and actions. The mock keeps a chip's
+ * edit as it is typed, so no edit waits. */
+function mockNotes(notes: readonly Note[], row: Row, me: string, answerId: string, actions: NoteActions): WorkspaceNotesValue {
+  const note = (noteId: string): Note => {
+    const found = notes.find((each) => each.id === noteId);
+    if (!found) throw new Error('That note is gone');
+    return found;
+  };
   const archived = row.workspace.archived;
-  const lead = projectRoleOf(me, row.workspace.projectId)?.fixed === true;
-  const open = notes.filter((note) => note.state === 'open');
-  const done = notes.filter((note) => note.state !== 'open');
-  return <aside data-notes="" className="flex max-h-[60vh] w-full flex-col gap-1.5 overflow-y-auto rounded-2xl border border-border bg-background/95 p-2.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.3)] backdrop-blur">
-    <span className="flex flex-wrap items-center gap-x-1.5 px-0.5 text-[11.5px] font-medium text-foreground">
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><StickerSquare width={13} height={13} strokeWidth={1.75} />Notes · {open.length}</span>
-      <span className="font-normal text-muted-foreground">{archived ? 'closed with the workspace' : row.mine ? 'send or dismiss' : 'a holder sends or dismisses them'}</span>
-      <button type="button" data-past-toggle="" aria-pressed={past} onClick={() => setPast((value) => !value)} className={`ml-auto rounded-md px-1.5 text-[11px] font-medium ${past ? 'bg-active text-foreground' : 'text-muted-foreground hover:bg-hover'}`}>Past · {done.length}</button>
-    </span>
-    {open.length ? open.map((note) => {
-      const writer = note.from === me;
-      return <div key={note.id} data-note={note.id} className={`flex min-w-0 items-start gap-2 rounded-xl bg-surface-2 px-2 py-1.5 ${archived ? 'opacity-60' : ''}`}>
-        <Avatar userId={note.from} size={16} />
-        {editing?.id === note.id ? <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <textarea aria-label="Edit note" value={editing.text} onChange={(event) => setEditing({ id: note.id, text: event.target.value })} className="min-h-14 w-full resize-none rounded-lg bg-background px-2 py-1 text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)] outline-none" />
-          <span className="flex justify-end gap-1"><Button variant="ghost" size="compact" onClick={() => setEditing(null)}>Cancel</Button><Button variant="primary" size="compact" onClick={() => { actions.onEdit(note, editing.text.trim() || note.text); setEditing(null); }}>Save</Button></span>
-        </span> : <span className="min-w-0 flex-1 text-[12px] leading-snug text-foreground/90"><span className="font-medium">{actorLabel(note.from)}</span> · {note.text}{note.edited ? <span className="text-muted-foreground"> (edited)</span> : null}</span>}
-        {archived || editing?.id === note.id ? null : <span className="flex shrink-0 items-center">
-          {writer ? <IconAct label="Edit your note" tip="Edit · until a holder sends it" onClick={() => setEditing({ id: note.id, text: note.text })}><Pencil01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {writer ? <IconAct label="Delete your note" tip="Delete · leaves no trace" onClick={() => actions.onDelete(note)}><Trash01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {row.mine && !writer ? <IconAct label={`Send ${principalOf(note.from).first}’s note to the agent`} tip="Send to the agent as your prompt, marked as their note" onClick={() => actions.onSend(note)}><Send01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {row.mine && !writer ? <IconAct label={`Dismiss ${principalOf(note.from).first}’s note`} tip={`Dismiss · ${principalOf(note.from).first} sees “Dismissed by ${api.viewer.first}”`} onClick={() => actions.onDismiss(note)}><XClose width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-          {lead && !writer ? <IconAct label={`Delete ${principalOf(note.from).first}’s note`} tip="Delete as Lead · recorded in the audit log" onClick={() => actions.onDelete(note)}><Trash01 width={13} height={13} strokeWidth={1.75} /></IconAct> : null}
-        </span>}
-      </div>;
-    }) : <p className="px-0.5 text-[11.5px] text-muted-foreground">No open notes</p>}
-    {past ? <div data-past-notes="" className="flex flex-col gap-1 border-t border-border pt-1.5">
-      {done.length ? done.map((note) => <div key={note.id} data-past-note={note.id} className="flex min-w-0 items-start gap-2 px-1 py-0.5 text-[11.5px] text-muted-foreground">
-        <Avatar userId={note.from} size={14} />
-        <span className="min-w-0 flex-1"><span className="text-foreground/80">{actorLabel(note.from)}</span> · {note.text}<span className="block font-medium" style={{ color: note.state === 'sent' ? badgeColors.green : badgeColors.gray }}>{note.state === 'sent' ? 'Sent' : 'Dismissed'} by {note.by ? principalOf(note.by).first : '—'}</span></span>
-      </div>) : <p className="px-0.5 text-[11.5px] text-muted-foreground">Nothing sent or dismissed yet</p>}
-    </div> : null}
-    <p className="px-0.5 text-[10.5px] text-muted-foreground">{archived ? 'Archiving closed these notes.' : 'Notes don’t expire: they stay through phase moves and handle changes, and a new holder inherits them.'}</p>
-  </aside>;
+  return {
+    notes: notes.map((each) => workspaceNote(each, answerId)), me, holders: row.holders, holding: row.mine, archived,
+    writing: !archived && !row.mine && row.holders.length > 0, posting: true, lead: projectRoleOf(me, row.workspace.projectId)?.fixed === true,
+    nameOf: actorLabel,
+    current: (each) => each.turn?.turnId === CURRENT_TURN,
+    included: notes.filter((each) => each.state === 'included' && each.by === me)
+      .map((each) => ({ note: workspaceNote(each, answerId), writer: actorLabel(each.from), text: each.includedText ?? each.text })),
+    add: async (text) => actions.onAdd(text),
+    edit: async (noteId, text) => actions.onEdit(note(noteId), text),
+    remove: async (noteId) => actions.onDelete(note(noteId)),
+    reply: async (noteId, text) => actions.onReply(note(noteId), text),
+    dismiss: async (noteId) => actions.onDismiss(note(noteId)),
+    include: async (noteId) => actions.onInclude(note(noteId)),
+    takeBack: async (noteId) => actions.onTakeBack(note(noteId)),
+    setIncludedText: (noteId, text) => actions.onIncludedText(note(noteId), text),
+    flushEdits: async () => undefined,
+  };
 }
 
-export function WorkspacePane({ row, rows, board, done, held, now, notes, prompts, onNote, onSendNote, onDismissNote, onEditNote, onDeleteNote, onPrompt, onAnswer, onUndo, onMovePhase, onExpand, onClose, onAskGhost }: {
+/** The app's note bar (notes.tsx) in place of the composer for someone who does not hold a held workspace: who holds
+ * it, Ask for handle, and a box for a note to them. */
+function MockNoteBar({ row, onAdd }: { row: Row; onAdd(text: string): void }) {
+  const api = useMock();
+  const shape = useShape();
+  const [draft, setDraft] = useState('');
+  const first = names(row.holders.map((id) => principalOf(id).first));
+  const add = (): void => { if (draft.trim()) { onAdd(draft.trim()); setDraft(''); } };
+  return <div data-note-bar="" className={`${shape.container} pointer-events-auto flex flex-col gap-2 bg-surface-3 p-2.5 shadow-surface-3`}>
+    <p className="flex flex-wrap items-center gap-x-1.5 px-0.5 text-caption text-muted-foreground">
+      <span><span className="font-medium text-foreground">{names(row.holders.map((id) => actorLabel(id)))}</span> {row.holders.length > 1 ? 'hold' : 'holds'} this workspace</span>
+      <span aria-hidden>·</span>
+      <button type="button" onClick={() => api.ask(row.id)} className="font-medium text-foreground underline-offset-2 hover:underline">Ask for handle</button>
+    </p>
+    <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
+      <textarea aria-label="New note" value={draft} rows={2} placeholder={`Leave a note for ${first}…`} onChange={(event) => setDraft(event.currentTarget.value)} className={`${NOTE_BOX} min-h-12 bg-background text-body`} />
+      <Button variant="primary" size="compact" type="submit" className="shrink-0" disabled={!draft.trim()}>Add note</Button>
+    </form>
+  </div>;
+}
+
+/** The composer: a holder's prompt goes with the notes they included, each as "Note from <writer>" with their edit;
+ * someone else's text in a workspace nobody holds is a note for whoever claims it. */
+function MockComposer({ row, placeholder, payer, onPrompt, onAdd }: { row: Row; placeholder: string; payer: Payer; onPrompt(text: string, notes: readonly string[]): void; onAdd(text: string): void }) {
+  const staging = useComposerStaging();
+  const notes = useContext(WorkspaceNotes);
+  const [draft, setDraft] = useState('');
+  return <div className="flex flex-col gap-1.5">
+    {staging ? <StagedChips staging={staging} /> : null}
+    <InputMessage data-slot="input-message" value={draft} onValueChange={setDraft} placeholder={placeholder}
+      onSend={() => {
+        if (!draft.trim()) return;
+        if (row.mine) onPrompt(staging?.message(draft.trim()) ?? draft.trim(), notes?.included.map((each) => each.note.noteId) ?? []);
+        else onAdd(draft.trim());
+        setDraft('');
+      }}
+      leftSlot={() => row.mine ? <>
+        <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files"><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
+        <Tooltip content={payerLine(payer)} side="top"><Button variant="ghost" size="compact" type="button" aria-label="Model"><CpuChip01 width={14} height={14} strokeWidth={1.5} />sonnet-4.5 · {payer.userId ? `${userOf(payer.userId).first}’s` : 'team'}</Button></Tooltip>
+      </> : <span className="inline-flex items-center gap-1 px-1.5 text-[11.5px] text-muted-foreground"><StickerSquare width={13} height={13} strokeWidth={1.75} />Note</span>}
+      rightSlot={<Button variant="ghost" size="icon-compact" type="button" aria-label="More agent controls"><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
+  </div>;
+}
+
+export function WorkspacePane({ row, rows, board, done, held, now, notes, prompts, noteActions, onPrompt, onAnswer, onUndo, onMovePhase, onExpand, onClose, onAskGhost }: {
   row: Row; rows: readonly Row[]; board: boolean; done: ReadonlySet<string>; held: Held; now: number; notes: readonly Note[]; prompts: readonly Prompt[];
-  onNote(text: string): void; onSendNote(note: Note): void; onDismissNote(note: Note): void; onEditNote(note: Note, text: string): void; onDeleteNote(note: Note): void; onPrompt(text: string): void;
+  noteActions: NoteActions; onPrompt(text: string, notes: readonly string[]): void;
   onAnswer(id: string, label: string): void; onUndo(id: string): void; onMovePhase(phase: Phase): void; onExpand(): void; onClose(): void; onAskGhost(): void;
 }) {
-  const noteActions: NoteActions = { onSend: onSendNote, onDismiss: onDismissNote, onEdit: onEditNote, onDelete: onDeleteNote };
   useRoles();
   const api = useMock();
   const me = api.viewer.id;
-  const [draft, setDraft] = useState('');
   const [initialHolders] = useState(() => row.workspace.holders);
   const project = PROJECTS.find((candidate) => candidate.id === row.workspace.projectId);
   const rule = (item: Row) => ({ id: item.id, name: item.name, phase: item.phase, dependsOn: item.dependsOn, relatedTo: item.relatedTo, stackedOn: item.stackedOn });
@@ -313,24 +361,17 @@ export function WorkspacePane({ row, rows, board, done, held, now, notes, prompt
           </section> : null}
         </div>
       </ScrollArea>
-      <div ref={overlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
-        <div className="pointer-events-none flex w-full max-w-5xl items-end justify-center gap-3 [&>*]:pointer-events-auto">
-          <div className="flex w-full max-w-xl flex-col gap-1.5">
-            {row.mine ? null : <p data-no-handle="" className="mx-auto flex items-center gap-1.5 rounded-full bg-background/95 px-3 py-1 text-[11.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border)]">
-              {row.holders.length ? `${row.holders.map((id) => principalOf(id).kind === 'bot' ? actorLabel(id) : principalOf(id).first).join(' and ')} ${row.holders.length > 1 ? 'hold' : 'holds'} the handle · you can comment, leave notes, post in Chatter or ask a ghost` : 'Free · claim it to prompt; notes wait for whoever claims it'}
-            </p>}
-            <InputMessage data-slot="input-message" value={draft} onValueChange={setDraft} placeholder={placeholder}
-              onSend={() => { if (!draft.trim()) return; if (row.mine) onPrompt(draft.trim()); else onNote(draft.trim()); setDraft(''); }}
-              leftSlot={() => row.mine ? <>
-                <Button variant="ghost" size="icon-compact" type="button" aria-label="Attach files"><Attachment01 width={16} height={16} strokeWidth={1.5} /></Button>
-                <Tooltip content={payerLine(payer)} side="top"><Button variant="ghost" size="compact" type="button" aria-label="Model"><CpuChip01 width={14} height={14} strokeWidth={1.5} />sonnet-4.5 · {payer.userId ? `${userOf(payer.userId).first}’s` : 'team'}</Button></Tooltip>
-              </> : <span className="inline-flex items-center gap-1 px-1.5 text-[11.5px] text-muted-foreground"><StickerSquare width={13} height={13} strokeWidth={1.75} />Note</span>}
-              rightSlot={<Button variant="ghost" size="icon-compact" type="button" aria-label="More agent controls"><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
+      <WorkspaceNotes.Provider value={mockNotes(notes, row, me, said.id, noteActions)}><ComposerStagingProvider>
+        <div ref={overlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
+          <div className="pointer-events-none flex w-full max-w-xl flex-col [&>*]:pointer-events-auto">
+            <NotesStrip workspaceId={row.id} />
+            {!row.mine && row.holders.length ? <MockNoteBar row={row} onAdd={noteActions.onAdd} /> : <div className="flex flex-col gap-1.5">
+              {row.mine ? null : <p data-no-handle="" className="mx-auto flex items-center gap-1.5 rounded-full bg-background/95 px-3 py-1 text-[11.5px] text-muted-foreground shadow-[inset_0_0_0_1px_var(--border)]">Free · claim it to prompt; notes wait for whoever claims it</p>}
+              <MockComposer row={row} placeholder={placeholder} payer={payer} onPrompt={onPrompt} onAdd={noteActions.onAdd} />
+            </div>}
           </div>
-          {notes.length || !row.mine ? <div className="hidden w-72 shrink-0 xl:block"><NotesPanel notes={notes} row={row} actions={noteActions} /></div> : null}
         </div>
-      </div>
-      {notes.length || !row.mine ? <div className="pointer-events-auto absolute right-4 top-3 z-20 w-72 xl:hidden"><NotesPanel notes={notes} row={row} actions={noteActions} /></div> : null}
+      </ComposerStagingProvider></WorkspaceNotes.Provider>
     </div>
   </div>;
 }
