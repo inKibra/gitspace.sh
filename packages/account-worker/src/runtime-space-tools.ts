@@ -9,6 +9,8 @@ import {
 } from '@gitspace/protocol';
 import { guideVisualGaps } from '@gitspace/protocol/guide-walkthrough';
 import { RuntimeIdentitySchema, RuntimeJsonSchema } from '@gitspace/protocol-runtime';
+import { readInspectorContext } from './account-inspector-data.js';
+import { guideState } from './cloud-repository.js';
 
 export const runtimeSpaceToolNames: readonly string[] = ['space_goal', 'space_workflow', 'space_rubric', 'space_journal', 'space_guide', 'space_review'];
 
@@ -75,7 +77,9 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
       const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target}`);
       const workspace = { projectId: identity.projectId, workspaceId: target };
       await space.runtimeEnsureGuideCommits(workspace, { baseCommit: parsed.guide.baseCommit, headCommit: parsed.guide.headCommit });
-      const stored = await publish('change-guide', await context.putChangeGuide(parsed, await space.runtimeWorkspaceStatePin(workspace)));
+      const pin = await space.runtimeWorkspaceStatePin(workspace);
+      const state = pin && await guideState(env, await readInspectorContext(env, env.ACCOUNT_ID, target, identity.projectId), parsed.guide, pin);
+      const stored = await publish('change-guide', await context.putChangeGuide(parsed, state));
       const toAdd = guideVisualGaps(guide);
       return toAdd.length > 0 ? { toAdd, ...stored } : stored;
     }

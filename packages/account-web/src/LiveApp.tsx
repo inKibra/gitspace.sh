@@ -1438,7 +1438,7 @@ export function useAccountWorkActions(account: NonNullable<ContextType<typeof Ac
     const canonical = await inspectTarget(spaceId);
     if (canonical.workspace.lifecycle === 'active' && !await confirmLeaving(canonical)) return null;
     return mutate(rpcClient.workspace.archive({
-      projectId: canonical.workspace.projectId, spaceId, expectedGeneration: canonical.placement?.generation ?? null,
+      projectId: canonical.workspace.projectId, spaceId, expectedGeneration: canonical.placement?.generation ?? 0,
     }));
   };
   /** Waits for one of a project's operations to end, read again every second, and resolves to what it changed in the

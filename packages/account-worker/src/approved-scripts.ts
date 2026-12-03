@@ -52,8 +52,28 @@ const stateSchema = z.enum(SCRIPT_VERSION_STATES);
 const forwardsSchema = z.array(ScriptForwardSchema);
 const iso = (at: number | null): string | null => at === null ? null : new Date(at).toISOString();
 
+/** What a decider's secret refusal reads of a version: the secrets it needs, where it was submitted and by whom (a bot
+ * submitter's own secrets are the ones its runs get). */
+export interface ScriptSecretUse {
+  readonly secrets: readonly string[];
+  readonly projectId: string;
+  readonly workspaceId: string | null;
+  readonly submittedBy: string;
+}
 /** Why the secrets a version needs refuse a decider, naming the first, or null; bound to that decider by the caller. */
-export type ScriptSecretRefusal = (secrets: readonly string[], projectId: string, workspaceId: string | null) => string | null;
+export type ScriptSecretRefusal = (version: ScriptSecretUse) => string | null;
+
+function secretUse(version: VersionRow): ScriptSecretUse {
+  return { secrets: ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, projectId: version.project_id, workspaceId: version.workspace_id, submittedBy: version.submitted_by };
+}
+
+/** A conversation that submits scripts: its project, its workspace (null for the project's base) and its id, which is
+ * unique only within that workspace (every workspace's main conversation is `1`). */
+export interface ScriptConversation {
+  readonly projectId: string;
+  readonly workspaceId: string | null;
+  readonly conversationId: string;
+}
 
 /** A version as submitted: its content, hashes and where it came from. */
 export interface ScriptSubmission {
@@ -144,10 +164,10 @@ export class ScriptLibrary {
     return resolveByName(rows.map((row) => scriptOfView(this.viewOf(row))), context, request);
   }
 
-  /** The scripts holding a version submitted from conversation `conversationId`, with all their versions. */
-  submittedFrom(conversationId: string): ApprovedScriptView[] {
-    return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE id IN (SELECT script_id FROM approved_script_versions WHERE conversation_id = ?) ORDER BY name', conversationId)
-      .toArray().map((row) => this.viewOf(row));
+  /** The scripts holding a version submitted from `conversation`, with all their versions. */
+  submittedFrom(conversation: ScriptConversation): ApprovedScriptView[] {
+    return this.storage.sql.exec<ScriptRow>('SELECT * FROM approved_scripts WHERE id IN (SELECT script_id FROM approved_script_versions WHERE project_id = ? AND workspace_id IS ? AND conversation_id = ?) ORDER BY name',
+      conversation.projectId, conversation.workspaceId, conversation.conversationId).toArray().map((row) => this.viewOf(row));
   }
 
   /** Records a run of version `n` sent to a machine as `attemptId`, running. A call retried with the same attempt gets
@@ -341,7 +361,7 @@ export class ScriptLibrary {
       if (version.version_hash !== input.versionHash) throw new Error(`${script.name} v${version.n} changed since it was reviewed: review it again`);
       if (version.state !== 'pending' && version.state !== 'approved') throw new Error(`${script.name} v${version.n} is ${version.state}, not waiting for approval`);
       const refused = scopeRoleRefusal(input.decider, input.scope, input.projectName)
-        ?? input.secretRefusal(ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, version.project_id, version.workspace_id);
+        ?? input.secretRefusal(secretUse(version));
       if (refused !== null) throw new Error(refused);
       const scopeId = input.scope === 'team' ? '' : input.scope === 'project' ? version.project_id : input.decider.personalFor ?? '';
       const current = this.viewOf(script);
@@ -400,10 +420,9 @@ export class ScriptLibrary {
    * it needs passes them. */
   approvers(input: { readonly scriptId: string; readonly n: number; readonly scope: ScriptScopeKind; readonly projectName: string; readonly candidates: readonly { readonly decider: ScriptDecider; readonly secretRefusal: ScriptSecretRefusal }[] }): string[] {
     const script = this.requireScript(input.scriptId);
-    const version = this.requireVersion(script, input.n);
-    const secrets = ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets;
+    const use = secretUse(this.requireVersion(script, input.n));
     return input.candidates.filter(({ decider, secretRefusal }) => scopeRoleRefusal(decider, input.scope, input.projectName) === null
-      && secretRefusal(secrets, version.project_id, version.workspace_id) === null).map(({ decider }) => decider.principalId);
+      && secretRefusal(use) === null).map(({ decider }) => decider.principalId);
   }
 
   /** Forwards pending version `n` to `to` for `scope` (TEAMS-DESIGN §14): by someone whose role decides that scope but
@@ -420,7 +439,7 @@ export class ScriptLibrary {
       const { script, version } = this.decidable(input);
       if (version.state !== 'pending') throw new Error(`${script.name} v${version.n} is ${version.state}, not waiting for a decision`);
       const byRole = scopeRoleRefusal(input.decider, input.scope, input.projectName) === null
-        && input.secretRefusal(ScriptManifestSchema.parse(JSON.parse(version.manifest_json)).secrets, version.project_id, version.workspace_id) !== null;
+        && input.secretRefusal(secretUse(version)) !== null;
       if (!input.holds && !byRole) throw new Error('Only a holder of the workspace, or someone whose role decides this scope but who can’t use one of its secrets, forwards a script');
       const phrase = scopePhrase(scopeOfView({ scope: input.scope, scopeId: input.scope === 'team' ? '' : input.scope === 'project' ? version.project_id : input.decider.personalFor ?? input.decider.principalId }), { person: input.name, project: () => input.projectName });
       const outside = input.to.find((principalId) => !input.approvers.includes(principalId));
@@ -495,6 +514,7 @@ export class ScriptLibrary {
     const script = this.requireScript(input.scriptId);
     if (script.revoked_at !== null) throw new Error(`${script.name} is revoked`);
     const version = this.requireVersion(script, input.n);
+    if (input.scope === 'project' && input.projectId === undefined) throw new Error(`Name ${script.name} v${version.n}’s project (projectId ${version.project_id}) to decide it for the project`);
     if (input.scope === 'project' && input.projectId !== version.project_id) throw new Error(`${script.name} v${version.n} was submitted in another project: name that project to decide it for the project`);
     return { script, version };
   }

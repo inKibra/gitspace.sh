@@ -350,15 +350,19 @@ describe('every repository\'s instructions', () => {
 });
 
 describe('a directory\'s AGENTS.md chain', () => {
-  it('reads each directory\'s AGENTS.md from below the repository root down, the root\'s only when its text was cut, and refuses a directory in no repository', async () => {
+  it('reads each directory\'s AGENTS.md from below the repository root down, the root\'s only when its text was cut, says whether the directory is in the commit, and refuses a directory in no repository', async () => {
     const store = artifacts();
     store.commit('workspace', { 'AGENTS.md': 'Menu rules.', 'src/AGENTS.md': 'Source rules.', 'src/oven/AGENTS.md': 'Oven rules.', 'src/oven/bake.ts': 'export {};' });
     store.commit('repo-ledger', { 'AGENTS.md': 'l'.repeat(40_000) });
     const loader = createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: store.ref }, { folder: 'ledger', repository: 'repo-ledger', ref: store.ref }] });
-    expect(await loader.directory('menu/src/oven')).toEqual({ folder: 'menu', chain: [{ dir: 'menu/src', text: 'Source rules.' }, { dir: 'menu/src/oven', text: 'Oven rules.' }] });
-    expect(await loader.directory('menu/missing')).toEqual({ folder: 'menu', chain: [] });
-    expect(await loader.directory('ledger')).toEqual({ folder: 'ledger', chain: [{ dir: 'ledger', text: 'l'.repeat(40_000) }] });
-    expect(await loader.directory('.')).toEqual({ folder: null, chain: [] });
+    expect(await loader.directory('menu/src/oven')).toEqual({ folder: 'menu', chain: [{ dir: 'menu/src', text: 'Source rules.' }, { dir: 'menu/src/oven', text: 'Oven rules.' }], missing: false });
+    expect(await loader.directory('menu/missing')).toEqual({ folder: 'menu', chain: [], missing: true });
+    // A path doubled under itself (the rc.90 run's src/oven/…/src/oven) is missing below its last real directory.
+    expect(await loader.directory('menu/src/oven/menu/src/oven')).toEqual({ folder: 'menu', chain: [{ dir: 'menu/src', text: 'Source rules.' }, { dir: 'menu/src/oven', text: 'Oven rules.' }], missing: true });
+    // A file is not a directory.
+    expect((await loader.directory('menu/src/oven/bake.ts')).missing).toBe(true);
+    expect(await loader.directory('ledger')).toEqual({ folder: 'ledger', chain: [{ dir: 'ledger', text: 'l'.repeat(40_000) }], missing: false });
+    expect(await loader.directory('.')).toEqual({ folder: null, chain: [], missing: false });
     await expect(loader.directory('docs')).rejects.toThrow('docs is in no repository of the workspace');
   });
 });

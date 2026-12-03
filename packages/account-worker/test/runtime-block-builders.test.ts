@@ -25,13 +25,14 @@ const LIB_HEAD: Record<string, string> = { ...LIB_BASE, 'src/index.ts': 'export 
 /**
  * A cloud workspace whose branch made one commit on the project's `main`: its Artifacts history, trees and blobs (each
  * commit's root tree keyed by the commit, readable only from its repository), and the runtime checkpoint the Inspector
- * reads, its worktree at HEAD. With `lib`, the workspace state also holds the `lib` repository's checkpoint, whose
- * branch made one commit on `main` in its own cloud repository.
+ * reads, its worktree at HEAD. With `lib`, the project has a second repository `lib` on `main`, and the workspace state
+ * also holds its checkpoint, whose branch made one commit on `main` in its own cloud repository.
  */
 async function workspaceFixture(repositories?: WorkspaceRepository[], { lib = false } = {}) {
   const projectId = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-  const created = await authority.bootstrap({ id: projectId, name: 'Config', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+  const projectRepositories = lib ? [{ id: 'origin', url: null, path: 'app', baseBranch: 'main' }, { id: 'lib', url: null, path: 'lib', baseBranch: 'main' }] : undefined;
+  const created = await authority.bootstrap({ id: projectId, name: 'Config', repositoryReference: null, baseBranch: 'main', repositories: projectRepositories, createdBy: 'user' });
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(created.revision, 'active'));
   const workspaceId = `space-${crypto.randomUUID()}`;
   await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Parser', branch: 'parser', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });

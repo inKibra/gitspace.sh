@@ -3,7 +3,6 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
-import { reviewedAnnotations } from '../src/annotations.js';
 import { ASSISTANT_ALLOW, ASSISTANT_DENY, assistantCandidate, buildReadOnlyCatalog, buildToolCatalog, excluded, isReadOnly } from '../src/catalog.js';
 import { createGitSpaceMcpHandler } from '../src/index.js';
 
@@ -39,11 +38,11 @@ describe('shared tool catalog', () => {
     expect(expected).toContain('gitspace_needs_you_list');
   });
 
-  test('a mutation never appears, even annotated read-only', () => {
-    const annotatedMutations = [...gitspaceContract.procedures].filter(([path, procedure]) => procedure._def.kind === 'mutation' && reviewedAnnotations[path]?.readOnlyHint === true);
-    expect(annotatedMutations.length).toBeGreaterThan(0);
+  test('a mutation never appears, whatever its annotation', () => {
+    const mutations = [...gitspaceContract.procedures].filter(([, procedure]) => procedure._def.kind === 'mutation');
+    expect(mutations.length).toBeGreaterThan(0);
     const paths = new Set(buildReadOnlyCatalog(fullGrant).map((entry) => entry.path));
-    for (const [path] of annotatedMutations) {
+    for (const [path] of mutations) {
       expect(isReadOnly(path)).toBe(false);
       expect(paths.has(path)).toBe(false);
     }
@@ -63,5 +62,11 @@ describe('shared tool catalog', () => {
     expect(candidates.filter((path) => ASSISTANT_ALLOW[path] && ASSISTANT_DENY[path])).toEqual([]);
     const reviewed = [...Object.keys(ASSISTANT_ALLOW), ...Object.keys(ASSISTANT_DENY)];
     expect(reviewed.filter((path) => !assistantCandidate(path))).toEqual([]);
+  });
+
+  test('lists no Change Guide worksheet or Inspector service tool, which the account never served', () => {
+    const names = buildToolCatalog(fullGrant).map((entry) => entry.name);
+    expect(names.filter((name) => /^gitspace_inspector_(guide_(analyze|submit)|services_)/u.test(name))).toEqual([]);
+    expect(names).toEqual(expect.arrayContaining(['gitspace_inspector_guide_put', 'gitspace_runtime_services']));
   });
 });

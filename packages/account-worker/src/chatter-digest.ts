@@ -259,10 +259,11 @@ export async function projectDecider(env: Env, projectId: string): Promise<Diges
   const { profile } = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).resolveCloudInference(projectId);
   return profileDecider(env, profile, projectId);
 }
-/** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate. */
+/** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate (the account's id
+ * for decisions no workspace asks). */
 export async function profileDecider(env: Env, profile: InferenceProfile, workspaceId: string): Promise<DigestDecide> {
-  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }, { gatewayFetch }] = await Promise.all([
-    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'),
+  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }, { gatewayFetch }, { accountCreditMeter }] = await Promise.all([
+    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'), import('./gitspace-credits.js'),
   ]);
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const held = new Map<string, { credentialId: string }>();
@@ -275,6 +276,7 @@ export async function profileDecider(env: Env, profile: InferenceProfile, worksp
       recordFailure: failure => vault.cloudCredentialFailure(failure),
       recordSpend: spend => vault.recordSpend(spend),
       catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
+      meter: accountCreditMeter(env, workspaceId === env.ACCOUNT_ID ? null : workspaceId),
     },
   });
   await catalog.refresh({ allowNetwork: true });

@@ -367,8 +367,8 @@ describe('The drawing brief', () => {
     expect(requiredBlockAsks(markdown).map((ask) => ask.id)).toEqual(['cache']);
   });
 
-  it('stays within its budget of 4,500 characters', () => {
-    expect(UI_BLOCK_BRIEF.length).toBeLessThanOrEqual(4500);
+  it('stays within its budget of 5,500 characters', () => {
+    expect(UI_BLOCK_BRIEF.length).toBeLessThanOrEqual(5500);
   });
 
   it('asks for a required AskCard on decisions, names the example reply, prefers specific blocks and Copy as Markdown', () => {

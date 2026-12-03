@@ -502,7 +502,8 @@ export type ChangeGuideReviewerState = z.infer<typeof changeGuideReviewerStateSc
 
 /** The workspace state a guide revision was written at: the state's version, and each repository's head, merge base
  * and base ref. The guide's `headCommit`, `baseCommit` and `baseRef` are its first repository's; another repository has
- * its head at that version, and no base until guides compare more than one repository. */
+ * its head at that version and the merge base with its own base branch. Revisions put before those bases were recorded
+ * hold null for every repository after the first, as does a repository without a commit. */
 export const changeGuideStateSchema = z.object({
   version: z.number().int().nonnegative(),
   repositories: z.record(z.string().min(1), z.object({
@@ -587,37 +588,6 @@ export const changeGuideDraftSchema = changeGuideDraftShape.superRefine(refineGu
 export type ChangeGuideDraft = z.infer<typeof changeGuideDraftSchema>;
 /** A guide as an agent writes it: the host records who wrote it. */
 export const changeGuideAgentDraftSchema = changeGuideDraftShape.omit({ createdBy: true }).superRefine(refineGuideDraft);
-
-export const changeGuideWorksheetClusterSchema = z.object({
-  id: idSchema,
-  contentHash: z.string().regex(/^[a-f0-9]{12}$/u),
-  kind: z.enum(['core', 'data-model', 'surface', 'tests', 'sweep', 'supporting']),
-  files: z.array(repositoryPathSchema).min(1).max(2_048),
-  order: z.number().int().positive(),
-  readingCost: z.number().nonnegative(),
-  stale: z.boolean(),
-  beat: z.object({ component: z.number().int().positive(), sequence: z.number().int().positive(), total: z.number().int().positive() }).strict().nullable(),
-  journal: z.array(z.object({
-    entryId: idSchema,
-    phase: z.string().trim().max(128).nullable(),
-    title: shortTextSchema,
-    body: textSchema,
-    outcome: z.string().trim().max(16_384).nullable(),
-    decisions: z.array(textSchema).max(256),
-    requirementsAdvanced: z.array(idSchema).max(512),
-  }).strict()).max(512),
-  cachedSection: changeGuideSectionSchema.nullable(),
-}).strict();
-export type ChangeGuideWorksheetCluster = z.infer<typeof changeGuideWorksheetClusterSchema>;
-
-export const changeGuideWorksheetSchema = inspectorIdentitySchema.extend({
-  headCommit: gitObjectIdSchema,
-  baseRef: z.string().trim().min(1).max(512),
-  guideRevision: z.number().int().nonnegative(),
-  clusters: z.array(changeGuideWorksheetClusterSchema).max(2_048),
-  covered: z.boolean(),
-}).strict();
-export type ChangeGuideWorksheet = z.infer<typeof changeGuideWorksheetSchema>;
 
 const anchorPath = repositoryPathSchema.describe('Repository path of the file.');
 const anchorGeneration = generationSchema.describe('The workspace generation the anchor was made at.');
@@ -818,21 +788,6 @@ export const removeChangeGuideSectionInputSchema = inspectorIdentitySchema.exten
 export const moveChangeGuideSectionInputSchema = inspectorIdentitySchema.extend({
   expectedRevision: guideSectionRevisionSchema, sectionId: idSchema.describe('The section to move.'), position: guideSectionPositionSchema, createdBy: idSchema.describe('Who wrote this revision.'),
 }).strict();
-export const analyzeChangeGuideInputSchema = inspectorIdentitySchema.extend({
-  expectedGeneration: generationSchema,
-  baseRef: z.string().trim().min(1).max(512),
-}).strict();
-export const submitChangeGuideInputSchema = inspectorIdentitySchema.extend({
-  expectedRevision: z.number().int().nonnegative(),
-  expectedGeneration: generationSchema,
-  headCommit: gitObjectIdSchema,
-  baseRef: z.string().trim().min(1).max(512),
-  baseCommit: gitObjectIdSchema,
-  title: shortTextSchema,
-  sections: z.array(changeGuideSectionSchema).max(512).refine(orderedUnique, 'Change Guide section ids must be unique'),
-  createdBy: idSchema,
-  ...changeGuideNarrativeFields,
-}).strict().superRefine(refineGuideDraft);
 export const markGuideSectionReadInputSchema = inspectorIdentitySchema.extend({ revision: revisionSchema.describe('The guide revision read.'), headCommit: gitObjectIdSchema.describe('That revision\'s head commit.'), sectionId: idSchema.describe('The section read.'), reviewerId: idSchema.describe('Who read it.') }).strict();
 export const setGuideApprovalInputSchema = inspectorIdentitySchema.extend({
   revision: revisionSchema, headCommit: gitObjectIdSchema, reviewerId: idSchema,
@@ -860,8 +815,6 @@ export type PutChangeGuideInput = z.infer<typeof putChangeGuideInputSchema>;
 export type PutChangeGuideSectionInput = z.infer<typeof putChangeGuideSectionInputSchema>;
 export type RemoveChangeGuideSectionInput = z.infer<typeof removeChangeGuideSectionInputSchema>;
 export type MoveChangeGuideSectionInput = z.infer<typeof moveChangeGuideSectionInputSchema>;
-export type AnalyzeChangeGuideInput = z.infer<typeof analyzeChangeGuideInputSchema>;
-export type SubmitChangeGuideInput = z.infer<typeof submitChangeGuideInputSchema>;
 export type MarkGuideSectionReadInput = z.infer<typeof markGuideSectionReadInputSchema>;
 export type SetGuideApprovalInput = z.infer<typeof setGuideApprovalInputSchema>;
 export type ReviewAnchorContext = z.infer<typeof reviewAnchorContextSchema>;
@@ -884,8 +837,6 @@ export const RepositoryStatusEntryCodec = asWireCodec(repositoryStatusEntrySchem
 export const RepositoryFileViewCodec = asWireCodec(repositoryFileViewSchema, 'gitspace/repository-file-view/v1');
 export const RepositoryDiffViewCodec = asWireCodec(repositoryDiffViewSchema, 'gitspace/repository-diff-view/v2');
 export const ReviewThreadViewCodec = asWireCodec(reviewThreadViewSchema, 'gitspace/review-thread-view/v1');
-export const ServiceViewCodec = asWireCodec(serviceViewSchema, 'gitspace/service-view/v1');
-export const ChangeGuideWorksheetCodec = asWireCodec(changeGuideWorksheetSchema, 'gitspace/change-guide-worksheet/v1');
 export const PutGoalInputCodec = asWireCodec(putGoalInputSchema, 'gitspace/put-goal-input/v1');
 export const AttachRequirementEvidenceInputCodec = asWireCodec(attachRequirementEvidenceInputSchema, 'gitspace/attach-requirement-evidence-input/v1');
 export const SetRequirementAcceptanceInputCodec = asWireCodec(setRequirementAcceptanceInputSchema, 'gitspace/set-requirement-acceptance-input/v1');
@@ -900,8 +851,6 @@ export const PutChangeGuideInputCodec = asWireCodec(putChangeGuideInputSchema, '
 export const PutChangeGuideSectionInputCodec = asWireCodec(putChangeGuideSectionInputSchema, 'gitspace/put-change-guide-section-input/v1');
 export const RemoveChangeGuideSectionInputCodec = asWireCodec(removeChangeGuideSectionInputSchema, 'gitspace/remove-change-guide-section-input/v1');
 export const MoveChangeGuideSectionInputCodec = asWireCodec(moveChangeGuideSectionInputSchema, 'gitspace/move-change-guide-section-input/v1');
-export const AnalyzeChangeGuideInputCodec = asWireCodec(analyzeChangeGuideInputSchema, 'gitspace/analyze-change-guide-input/v1');
-export const SubmitChangeGuideInputCodec = asWireCodec(submitChangeGuideInputSchema, 'gitspace/submit-change-guide-input/v1');
 export const MarkGuideSectionReadInputCodec = asWireCodec(markGuideSectionReadInputSchema, 'gitspace/mark-guide-section-read-input/v1');
 export const SetGuideApprovalInputCodec = asWireCodec(setGuideApprovalInputSchema, 'gitspace/set-guide-approval-input/v1');
 export const RepositoryReadRequestCodec = asWireCodec(repositoryReadRequestSchema, 'gitspace/repository-read-request/v1');

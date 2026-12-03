@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
+import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { CheckoutLease } from './github-credential-helper.js';
 
@@ -26,6 +26,13 @@ export type ScriptSecrets = (attachment: CheckoutLease, attemptId: string) => Pr
  * Asking throws the account's refusal. */
 export type ScriptPromptEvent = { readonly event: 'ask'; readonly step: number; readonly name: string; readonly link: RuntimeScriptPromptLink | null; readonly token: string }
   | { readonly event: 'expired' | 'done'; readonly step: number };
+
+/** `runtime.script.prompt`'s input for `event` of the run dispatched as `attemptId`: the checkout's lease fields and
+ * none of the rest of its attachment, which the strict schema refuses. */
+export function scriptPromptInput(attachment: CheckoutLease, attemptId: string, event: ScriptPromptEvent): RuntimeScriptPromptInput {
+  const { projectId, workspaceId, machineId, attachmentId, generation } = attachment;
+  return RuntimeScriptPromptInputSchema.parse({ projectId, workspaceId, machineId, attachmentId, generation, attemptId, ...event });
+}
 
 /** The answers the account sends this machine for its runs' prompts (`/runtime/script-input`), each handed to the one
  * step waiting for it with the same token; any other is dropped. */
@@ -137,8 +144,9 @@ export function promptLink(text: string): RuntimeScriptPromptLink | null {
  * Serves one run's prompts on `socketPath`. A name the version doesn't declare, or asked the wrong way (`prompt-link`
  * for anything but a link prompt), is refused with exit 2. Each prompt the shim asks is one step: the account is told
  * (`ask`), then the step waits up to `ttlMs` for the account's answer. An answer is joined to `delivered` (redacted
- * from anything printed later) and written only to the asking command; a decline or the deadline ends the run with
- * why (`stop`), and the deadline is reported (`expired`). A link prompt also finishes when its command ends (`done`).
+ * from anything printed later) and written only to the asking command; a decline, the deadline or an ask the account
+ * refused ends the run with why (`stop`), and the deadline is reported (`expired`). A link prompt also finishes when its
+ * command ends (`done`).
  */
 async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDispatch; local: LocalAttachment; runId: string; label: string; declared: ReadonlyArray<{ name: string; kind: string }>; options: ApprovedScriptOptions; stop: (reason: string) => void }): Promise<() => Promise<void>> {
   const { prompts } = input.options;
@@ -200,7 +208,11 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
               reply({ value: prompt.kind === 'link' ? '' : outcome.value });
             }
           } catch (error) {
-            reply({ error: error instanceof Error ? error.message : String(error), exit: 2 });
+            // The ask never reached a person: the command fails with why, and so does the run, so a script that ignores
+            // the command's exit status doesn't go on with an empty answer.
+            const reason = `GitSpace could not ask for ${prompt.name}: ${error instanceof Error ? error.message : String(error)}`;
+            reply({ error: reason, exit: 2 });
+            input.stop(reason);
           } finally {
             waiting.cancel();
           }
@@ -224,7 +236,8 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
 /** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, then runs it with
  * `bash --noprofile --norc` from a private directory removed afterwards, in the dispatch's `cwd`, its environment the
  * checkout's plus the typed inputs, the run's secrets, the run's `gitspace` command first on `PATH` and its socket
- * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined or not answered in time stops the run, which fails with why.
+ * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined, not answered in time or refused by the account stops the run,
+ * which fails with why.
  * Answers "Ran <name> v<n> #<hash>", the exit code and the output with every delivered value redacted. */
 export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, options: ApprovedScriptOptions): Promise<ExecutorContent> {
   const args = RuntimeScriptDispatchArgumentsSchema.parse(dispatch.args);

@@ -1,7 +1,8 @@
 import { accountObject } from './account-objects.js';
-import { ArtifactsCodeStore, artifactsProjectRepository, cloudRepositoryOf } from '@gitspace/runtime-workspace-do';
-import { artifactsRepositoryOf, locate, workspacePathOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import { RuntimeIdentitySchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
+import { ArtifactsCodeStore, cloudRepositoryOf, projectCode } from '@gitspace/runtime-workspace-do';
+import { artifactsRepositoryOf, locate, workspaceLayoutOf, workspacePathOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { projectRepositories, type CloudProjectSummary } from '@gitspace/protocol/project-authority';
+import { RuntimeIdentitySchema, type RuntimeGitCheckpoint, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
 import {
   repositoryDiffViewSchema, repositoryFileViewSchema, repositoryStatusEntrySchema, repositoryTreeEntrySchema,
@@ -37,6 +38,8 @@ interface RepositoryCheckout {
   checkpoint: Pick<RuntimeGitCheckpoint, 'conflicts' | 'lfs'>;
   headCommit: string;
   baseCommit: string;
+  /** The branch base mode compares against; null in every other mode and in a pinned checkout. */
+  baseRef: string | null;
   /** Null before the repository's first commit. */
   head: string | null;
   index: string;
@@ -116,14 +119,15 @@ async function inventory(objects: GitObjects, root: string | null, path: string 
 /**
  * The merge base of `head` and the tip of `branch`, null when no repository holds the branch. A machine's
  * remote-tracking name (`origin/<name>`) names the same branch. The branch is read from the checkout's repository, else
- * from `others`, and history is walked across them: a workspace repository holds only the branches it pushed.
+ * from `others`, and history is walked across them: a workspace repository holds only the branches it pushed. `HEAD`,
+ * the origin's default branch, is read from `others` only: a workspace repository's HEAD is its own branch.
  */
 async function mergeBaseWith(env: Env, objects: GitObjects, others: readonly string[], head: string, branch: string): Promise<string | null> {
   const name = branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch;
   const store = new ArtifactsCodeStore(env.ARTIFACTS);
   const repositories = [objects.repository, ...others];
   let tip: string | null = null;
-  for (const repository of repositories) {
+  for (const repository of name === 'HEAD' ? others : repositories) {
     tip = await store.resolveRef(repository, name);
     if (tip) break;
   }
@@ -143,28 +147,43 @@ async function mergeBaseWith(env: Env, objects: GitObjects, others: readonly str
   });
 }
 
+/** `repo`'s base branch in the project (`'HEAD'`: its origin's default branch) and the project-level copy of it
+ * (`projectCode`), which holds that branch as imported from the origin. */
+function projectBaseOf(project: CloudProjectSummary, repo: WorkspaceRepository): { branch: string; repository: string } {
+  const available = projectRepositories(project);
+  const entry = available.find(candidate => candidate.id === repo.repoId);
+  if (!entry) throw new Error(`Repository ${repo.repoId} at ${repo.path} is not a repository of project ${project.id}`);
+  return { branch: entry.baseBranch, repository: projectCode(project.id, { list: workspaceLayoutOf(available), repoId: repo.repoId }).repository };
+}
+
+/** The merge base of `head` and `branch` in `repo`, read from its workspace copy (`objects`) and its project copy. A
+ * branch neither holds is an error naming the repository and the branch. */
+async function repositoryBase(env: Env, project: CloudProjectSummary, repo: WorkspaceRepository, objects: GitObjects, head: string, branch: string): Promise<string> {
+  const found = await mergeBaseWith(env, objects, [projectBaseOf(project, repo).repository], head, branch);
+  if (found !== null) return found;
+  const named = branch === 'HEAD' ? 'The default branch' : `Base branch ${branch}`;
+  throw new Error(`${named} of repository ${repo.repoId} at ${repo.path} is in neither this workspace's nor the project's cloud repository`);
+}
+
 /**
- * One repository's checkout at its checkpoint. Base mode compares against the merge base of HEAD and `baseRef`, the
- * project's base branch unless a caller names one. The project's copy of origin's branches is the first repository's;
- * another repository reads the branch from its own cloud repository, and compares against its HEAD when that lacks it.
+ * One repository's checkout at its checkpoint. Base mode compares against the merge base of HEAD and `baseRef` when a
+ * caller names one, else the repository's own base branch in the project (`projectBaseOf`), each repository read from
+ * its workspace copy and its project copy. A base workspace compares its HEAD with itself.
  */
 async function readRepositoryCheckout(
-  env: Env, source: InspectorCloudContext, mode: RepositoryMode, baseRef: string | null, repo: WorkspaceRepository, first: boolean, checkpoint: RuntimeGitCheckpoint, objects: GitObjects,
+  env: Env, source: InspectorCloudContext, mode: RepositoryMode, baseRef: string | null, repo: WorkspaceRepository, checkpoint: RuntimeGitCheckpoint, objects: GitObjects,
 ): Promise<RepositoryCheckout> {
   // A just-initialized scratch workspace has no HEAD yet: its initial index commit stands in for it.
   const headCommit = checkpoint.headCommit ?? checkpoint.indexCommit;
-  let baseCommit = headCommit;
-  if (mode === 'base' && source.workspace.kind !== 'base' && checkpoint.headCommit) {
-    const branch = baseRef ?? source.project.baseBranch;
-    const found = await mergeBaseWith(env, objects, first ? [artifactsProjectRepository(source.project.id)] : [], checkpoint.headCommit, branch);
-    if (found === null && first) throw new Error(`Base branch ${branch} is in neither this workspace's nor the project's cloud repository`);
-    baseCommit = found ?? headCommit;
-  }
+  const branch = mode === 'base' ? baseRef ?? projectBaseOf(source.project, repo).branch : null;
+  const baseCommit = branch !== null && source.workspace.kind !== 'base' && checkpoint.headCommit
+    ? await repositoryBase(env, source.project, repo, objects, checkpoint.headCommit, branch)
+    : headCommit;
   const [head, base] = await Promise.all([
     checkpoint.headCommit === null ? null : objects.commitTree(checkpoint.headCommit),
     mode === 'base' ? objects.commitTree(baseCommit) : null,
   ]);
-  return { repo, objects, checkpoint, headCommit, baseCommit, head, index: checkpoint.indexTree, worktree: checkpoint.worktreeTree, base: mode === 'base' ? base : head };
+  return { repo, objects, checkpoint, headCommit, baseCommit, baseRef: branch, head, index: checkpoint.indexTree, worktree: checkpoint.worktreeTree, base: mode === 'base' ? base : head };
 }
 
 /** Runs `use` with one Artifacts handle per repository named, all released afterwards. */
@@ -185,7 +204,7 @@ export async function withCloudCheckout<T>(
   const held = list.filter(repo => Object.hasOwn(repositories, repo.repoId));
   return withObjects(env, held.map(repo => cloudRepositoryOf(list, source.workspace.id, repo, repositories)), async objects => read({
     source, list, generation: source.placement?.generation ?? 0,
-    repositories: await Promise.all(held.map((repo, index) => readRepositoryCheckout(env, source, mode, baseRef, repo, repo === list[0], repositories[repo.repoId]!.checkpoint, objects[index]!))),
+    repositories: await Promise.all(held.map((repo, index) => readRepositoryCheckout(env, source, mode, baseRef, repo, repositories[repo.repoId]!.checkpoint, objects[index]!))),
   }));
 }
 
@@ -200,7 +219,7 @@ export async function withPinnedCloudCheckout<T>(env: Env, source: InspectorClou
       const { base: baseCommit, head: headCommit } = commits[repo.repoId]!;
       const handle = objects[index]!;
       const [head, base] = await Promise.all([handle.commitTree(headCommit), handle.commitTree(baseCommit)]);
-      return { repo, objects: handle, checkpoint: {}, headCommit, baseCommit, head, index: head, worktree: head, base };
+      return { repo, objects: handle, checkpoint: {}, headCommit, baseCommit, baseRef: null, head, index: head, worktree: head, base };
     })),
   }));
 }
@@ -232,6 +251,37 @@ export function guideCommits(source: InspectorCloudContext, guide: GuideCommits,
   return commits;
 }
 
+/**
+ * The workspace state a Change Guide put at `workspace.pin` records. The first repository's head, base and base ref are
+ * the guide's own. Every other repository's head is its head at the pin, and its base the merge base of that head and
+ * its base branch in the project, found as base mode finds it (`repositoryBase`); a repository without a commit has
+ * neither base nor base ref.
+ */
+export async function guideState(
+  env: Env, source: InspectorCloudContext, guide: { headCommit: string; baseCommit: string; baseRef: string }, workspace: { firstRepoId: string; pin: WorkspaceStatePin },
+): Promise<ChangeGuideState> {
+  const list = workspaceRepositories(source.workspace);
+  const entries = Object.entries(workspace.pin.repositories);
+  const others = entries.flatMap(([repoId, entry]) => {
+    const repo = list.find(candidate => candidate.repoId === repoId);
+    if (!repo) throw new Error(`Repository ${repoId} at ${entry.path} is in the workspace state but not in the workspace`);
+    return repoId === workspace.firstRepoId || entry.head === null ? [] : [{ repo, head: entry.head }];
+  });
+  type Recorded = ChangeGuideState['repositories'][string];
+  const bases = await withObjects(env, others.map(({ repo }) => artifactsRepositoryOf(list, source.workspace.id, repo.repoId)), objects => Promise.all(others.map(async ({ repo, head }, index): Promise<[string, Recorded]> => {
+    const branch = projectBaseOf(source.project, repo).branch;
+    const base = source.workspace.kind === 'base' ? head : await repositoryBase(env, source.project, repo, objects[index]!, head, branch);
+    return [repo.repoId, { head, base, baseRef: branch }];
+  })));
+  const recorded = new Map(bases);
+  return {
+    version: workspace.pin.stateVersion,
+    repositories: Object.fromEntries(entries.map(([repoId, entry]) => [repoId, repoId === workspace.firstRepoId
+      ? { head: guide.headCommit, base: guide.baseCommit, baseRef: guide.baseRef }
+      : recorded.get(repoId) ?? { head: entry.head, base: null, baseRef: null }])),
+  };
+}
+
 /** `withPinnedCloudCheckout` for a Change Guide's commits. A read that fails while a repository's cloud copy lacks one
  * of them (a guide stored before guide puts published their commits) says which, and how to bring it there. */
 export async function withGuideCheckout<T>(env: Env, source: InspectorCloudContext, commits: PinnedCommits, read: (checkout: CloudCheckout) => Promise<T>): Promise<T> {
@@ -256,6 +306,14 @@ function checkoutOf(checkout: CloudCheckout, repo: WorkspaceRepository): Reposit
   const at = checkout.repositories.find(entry => entry.repo === repo);
   if (!at) throw new Error(`Repository ${repo.repoId} at ${repo.path} has no cloud checkout`);
   return at;
+}
+
+/** The branch a base-mode checkout compares the repository holding `path` against: the first repository's for the
+ * whole workspace. */
+export function cloudBaseRef(checkout: CloudCheckout, path: string | null): string {
+  const { baseRef } = selections(checkout, path)[0]!.at;
+  if (baseRef === null) throw new Error('Only a base-mode checkout compares against a base branch');
+  return baseRef;
 }
 
 /** A repository checkout and the repository path selected in it, null for its root. */

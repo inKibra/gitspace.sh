@@ -55,7 +55,7 @@ describe('the assistant\'s agent (A4)', () => {
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
     expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [] });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'read_skill', 'suggest_change']);
+    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'read_skill', 'find_changes', 'suggest_change']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
     expect(rows.reduce((sum, row) => sum + row.requests, 0)).toBe(spentBefore + 1);
     expect(rows.find((row) => row.model === 'openai/fake')).toMatchObject({ workspaceId: '' });

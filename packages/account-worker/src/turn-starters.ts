@@ -81,8 +81,9 @@ const CO_AUTHORS = 64;
 /**
  * Who the commits of the turn `actor` acts in credit (TEAMS-DESIGN §9): its starter as `principal`, their author, and
  * the other people who prompted the turn and the writers of notes sent as its prompts as `coAuthors`, in the order they
- * first prompted or were sent, each with their personal Git identity (`settings.git`). A turn the system started
- * credits no one: its commits keep the checkout's identity.
+ * first prompted or were sent, each with their personal Git identity (`settings.git`). A starter with none authors as
+ * their GitSpace identity (`gitSpaceIdentity`), so a commit never lacks an author; a co-author with none gets no
+ * trailer. A turn the system started credits no one: its commits keep the checkout's identity.
  */
 export async function turnCommitCredits(env: Env, storage: DurableObjectStorage, actor: ActingPerson): Promise<Pick<RuntimeToolDispatch, 'principal' | 'coAuthors'>> {
   if (actor.system || actor.turnId === null) return {};
@@ -93,13 +94,22 @@ export async function turnCommitCredits(env: Env, storage: DurableObjectStorage,
     ) WHERE principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(row) LIMIT ?`,
     actor.turnId, actor.turnId, actor.principalId, SYSTEM_ACTOR, CO_AUTHORS,
   ).toArray();
-  const person = async (principalId: string): Promise<RuntimeTurnPerson> => {
-    const { git } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');
+  const person = async (principalId: string, fallback: boolean): Promise<RuntimeTurnPerson> => {
+    const { git, profile } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');
     const identity = RuntimeGitIdentitySchema.safeParse({ name: git.authorName, email: git.authorEmail });
-    return { principalId, git: identity.success ? identity.data : null };
+    if (identity.success) return { principalId, git: identity.data };
+    return { principalId, git: fallback ? gitSpaceIdentity(principalId, profile, new URL(env.ACCOUNT_URL).host) : null };
   };
-  const [principal, coAuthors] = await Promise.all([person(actor.principalId), Promise.all(prompters.map(row => person(row.principal_id)))]);
+  const [principal, coAuthors] = await Promise.all([person(actor.principalId, true), Promise.all(prompters.map(row => person(row.principal_id, false)))]);
   return { principal, coAuthors };
+}
+
+/** A person's GitSpace commit identity, for one with no personal Git identity: their profile name (else their handle,
+ * else their id) at `<handle or id>@users.<account host>`, as a bot's is `<handle>@bots.<account host>` (Q-B7). */
+function gitSpaceIdentity(principalId: string, profile: { readonly displayName: string; readonly handle: string | null }, host: string): { name: string; email: string } {
+  const local = profile.handle ?? principalId;
+  const name = profile.displayName.replace(/[<>\r\n\0]/gu, '').trim().slice(0, 160) || local;
+  return { name, email: `${local}@users.${host}` };
 }
 
 /** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, a person off the team

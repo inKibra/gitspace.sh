@@ -9,7 +9,8 @@ import type { ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
-import { answerAdmitted, askStepUp, clientCaller, deviceAllows, procedurePolicyRefusal, slackPersonCaller, type Caller } from './account-cloud-rpc.js';
+import { answerAdmitted, askStepUp, clientCaller, deviceRefusal, procedurePolicyRefusal, slackPersonCaller, type Caller } from './account-cloud-rpc.js';
+import { readRpcEnvelope } from '@gitspace/protocol/rpc-envelope';
 import { slackDeviceId } from './slack-app.js';
 
 /** Who the assistant acts for: a Slack user of the installed team, or the person an MCP client's device acts for. */
@@ -34,10 +35,10 @@ type Admitted = { status: 'ok'; caller: Caller } | { status: 'refused'; code: st
 
 /** The caller `actor`'s calls run as. A Slack user is read for as the active person they are mapped to by a link or
  * by their confirmed email; a change (`writes`, a Do it) needs a link that person confirmed in GitSpace. An MCP
- * client's device must still be granted, with the capabilities and scope `calls` need. */
-export async function assistantCaller(env: Env, actor: AssistantActor, calls: readonly AssistantCall[], writes: boolean): Promise<Admitted> {
+ * client's device must still be granted. The calls are then checked with `deviceRefusal`. */
+export async function assistantCaller(env: Env, actor: AssistantActor, writes: boolean): Promise<Admitted> {
   if (actor.surface === 'mcp') {
-    const admitted = await clientCaller(env, actor.deviceId, calls);
+    const admitted = await clientCaller(env, actor.deviceId);
     return admitted.status === 'ok' ? { status: 'ok', caller: admitted.value } : { status: 'refused', code: admitted.error.code, message: admitted.error.message };
   }
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
@@ -52,29 +53,33 @@ export async function assistantCaller(env: Env, actor: AssistantActor, calls: re
   return { status: 'ok', caller: slackPersonCaller(deviceId, asker.viewer) };
 }
 
-/** Runs `calls` as `actor` (`assistantCaller`), through the procedure policy, as one batch. A `PROCEDURE_STEP_UP` call
- * goes alone and waits on the person's passkey confirmation; asked again after it ran, it is answered once. */
+/** Runs `calls` as `actor` (`assistantCaller`), through the device rule (`deviceRefusal`) and the procedure policy, as
+ * one batch, read once as the handler reads it (`readRpcEnvelope`). A `PROCEDURE_STEP_UP` call goes alone and waits on
+ * the person's passkey confirmation; asked again after it ran, it is answered once. */
 export async function runAssistantCalls(env: Env, actor: AssistantActor, calls: readonly AssistantCall[]): Promise<AssistantOutcome> {
   if (calls.length === 0 || calls.length > MAX_CALLS) return { status: 'refused', code: 'RPC_ENVELOPE_INVALID', message: `The assistant makes 1 to ${MAX_CALLS} calls at once` };
+  const envelope = readRpcEnvelope(stringify(calls.length === 1 ? { v: 1, path: calls[0]?.path, input: calls[0]?.input } : { v: 1, batch: calls.map((call, position) => ({ v: 1, id: String(position), path: call.path, input: call.input })) }), MAX_CALLS);
+  if (envelope === null) return { status: 'refused', code: 'RPC_ENVELOPE_INVALID', message: 'The assistant\'s calls are not a valid RPC request' };
+  const { items } = envelope;
   let writes = false;
-  for (const call of calls) {
+  for (const call of items) {
     const procedure = gitspaceContract.procedures.get(call.path);
     if (procedure === undefined || accountRpcAuthority(call.path) !== 'cloud') return { status: 'refused', code: 'RPC_PROCEDURE_UNKNOWN', message: `The assistant cannot call ${call.path}` };
     if (procedure._def.kind !== 'query') writes = true;
   }
-  const admitted = await assistantCaller(env, actor, calls, writes);
+  const admitted = await assistantCaller(env, actor, writes);
   if (admitted.status === 'refused') return admitted;
   const { caller } = admitted;
-  if (!deviceAllows(caller.device, calls)) return { status: 'refused', code: 'RPC_FORBIDDEN', message: `${caller.device.label} does not have the permission for this` };
-  const body = stringify(calls.length === 1 ? { v: 1, ...calls[0] } : { v: 1, batch: calls.map((call, position) => ({ id: String(position), ...call })) });
-  const stepped = calls.flatMap((call) => {
+  const outside = await deviceRefusal(env, env.ACCOUNT_ID, caller, items);
+  if (outside !== null) return { status: 'refused', code: 'RPC_FORBIDDEN', message: outside };
+  const stepped = items.flatMap((call) => {
     const stepUp = procedureStepUp(call.path, call.input);
     return stepUp ? [{ item: call, stepUp }] : [];
   })[0];
-  if (stepped === undefined) return { status: 'answered', response: await answerAdmitted(env, env.ACCOUNT_ID, { body, contentType: CONTENT_TYPE }, calls, caller, null) };
-  if (calls.length > 1) return { status: 'refused', code: 'STEP_UP_SEPARATE_BATCH', message: `${stepped.item.path} is confirmed with a passkey, so it is made on its own` };
-  const refused = await procedurePolicyRefusal(env, env.ACCOUNT_ID, calls, caller);
+  if (stepped === undefined) return { status: 'answered', response: await answerAdmitted(env, env.ACCOUNT_ID, envelope, CONTENT_TYPE, caller, null) };
+  if (items.length > 1) return { status: 'refused', code: 'STEP_UP_SEPARATE_BATCH', message: `${stepped.item.path} is confirmed with a passkey, so it is made on its own` };
+  const refused = await procedurePolicyRefusal(env, env.ACCOUNT_ID, items, caller);
   if (refused) return { status: 'refused', ...refused };
-  const asked = await askStepUp(env, env.ACCOUNT_ID, { body, contentType: CONTENT_TYPE, item: stepped.item, stepUp: stepped.stepUp }, caller);
+  const asked = await askStepUp(env, env.ACCOUNT_ID, { body: envelope.body, contentType: CONTENT_TYPE, item: stepped.item, stepUp: stepped.stepUp }, caller);
   return 'answered' in asked ? { status: 'answered', response: asked.answered } : { status: 'confirm', confirmation: asked.pending };
 }

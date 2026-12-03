@@ -364,7 +364,8 @@ projects you see, **Edit**, **Promote** and **Revoke**.
   submitting workspace (for a bot holder, its sponsor, into the bot's library, Q-V7); **For the project**, its Leads and
   every Owner and Admin (Q-V6); **For the team**, Owners and Admins. Bots never approve. Nobody approves a script using
   a secret its rule wouldn't give them in the submitting project, whether or not they hold the workspace; the card
-  names the secret. A holder, or a decider refused only by a secret, can **Forward** it to people who can approve it,
+  names the secret. A bot's own secret, in a script the bot submitted, is approved only by its sponsor. A holder, or a
+  decider refused only by a secret, can **Forward** it to people who can approve it,
   whose Needs you then shows it. The first approval fixes the scope; a wider scope later copies the version there
   (**Promote**), and narrowing is revoke and resubmit (Q-V5). Decline needs a reason, Ask for changes a note.
 - **Running:** `script run` by name: the person's own script while they hold the workspace, then the project's, then

@@ -10,6 +10,7 @@ import {
   scopeChangeRefusal,
   scopeRoleRefusal,
   scriptContentHash,
+  scriptDeclarationRefusal,
   scriptVersionHash,
   undeclaredVariables,
   widerScope,
@@ -97,6 +98,20 @@ describe('declaration', () => {
   it('refuses a name declared twice', () => {
     expect(ScriptDeclarationSchema.safeParse({ ...declaration, manifest: { ...declaration.manifest, secrets: ['FIXTURES'] } }).success).toBe(false);
   });
+
+  /** The refusal for `declaration` with `manifest` changed. */
+  const refusal = (manifest: Partial<ScriptDeclaration['manifest']>) => {
+    const parsed = ScriptDeclarationSchema.safeParse({ ...declaration, manifest: { ...declaration.manifest, ...manifest } });
+    if (parsed.success) throw new Error('The declaration was accepted');
+    return scriptDeclarationRefusal(parsed.error);
+  };
+  it('names the field a refused name is in, as the script tool names it, and the name rule', () => {
+    const rule = 'must be UPPER_SNAKE_CASE: a capital letter, then capital letters, digits and underscores';
+    expect(refusal({ secrets: ['database_url'] })).toBe(`The script is invalid at secrets[0]: ${rule}`);
+    expect(refusal({ inputs: [{ name: 'fixtures', kind: 'enum', values: ['tickets'] }] })).toBe(`The script is invalid at inputs[0].name: ${rule}`);
+    expect(refusal({ prompts: [{ name: 'Otp', label: 'One-time password', kind: 'password', answeredBy: 'scope' }] })).toBe(`The script is invalid at prompts[0].name: ${rule}`);
+    expect(refusal({ secrets: ['FIXTURES'] })).toBe('The script is invalid: FIXTURES is declared twice');
+  });
 });
 
 describe('inputRefusal', () => {
@@ -169,6 +184,7 @@ describe('approverSecretRefusal', () => {
   const views: Readonly<Record<string, ScriptSecretView>> = {
     DATABASE_URL: { secret: { scope: 'project', scopeId: 'crumb', name: 'DATABASE_URL', kind: 'secret' }, rule: leadsAndEngineers },
     PUBLISH_TOKEN: { secret: { scope: 'personal', scopeId: 'deps-bot', name: 'PUBLISH_TOKEN', kind: 'token', ownerKind: 'bot' }, rule: sponsorRule, sponsor: 'maya' },
+    DEPLOY_TOKEN: { secret: { scope: 'personal', scopeId: 'deps-bot', name: 'DEPLOY_TOKEN', kind: 'token', ownerKind: 'bot' }, rule: { ...sponsorRule, whileHolding: true, delivery: { kind: 'scripts' } }, sponsor: 'maya' },
   };
   const actor = (principalId: string, projectRole: string | null): SecretActor => ({ principalId, kind: 'person', accountRole: 'member', projectRole, holding: false, device: 'browser' });
   const refusal = (decider: SecretActor, secrets: readonly string[]): string | null => approverSecretRefusal({
@@ -184,6 +200,11 @@ describe('approverSecretRefusal', () => {
   it('a sponsor-delivered bot secret is approvable only by the sponsor', () => {
     expect(refusal(actor('maya', 'lead'), ['PUBLISH_TOKEN'])).toBeNull();
     expect(refusal(actor('theo', 'lead'), ['PUBLISH_TOKEN'])).toBe('PUBLISH_TOKEN is Deps bot’s own; only its sponsor approves a script that uses it');
+  });
+
+  it('a bot’s own secret given only to approved scripts is approvable only by its sponsor', () => {
+    expect(refusal(actor('maya', 'lead'), ['DEPLOY_TOKEN'])).toBeNull();
+    expect(refusal(actor('theo', 'lead'), ['DEPLOY_TOKEN'])).toBe('DEPLOY_TOKEN is Deps bot’s own; only its sponsor approves a script that uses it');
   });
 
   it('refuses a secret that isn’t set', () => {

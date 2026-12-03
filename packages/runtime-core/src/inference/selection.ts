@@ -1,4 +1,5 @@
 import type { AnyModel } from '@earendil-works/pi-ai';
+import type { CreditSettleRequest } from '@gitspace/protocol/credits';
 import { z } from 'zod';
 
 const usageWindowSchema = z.object({ usedFraction: z.number().min(0).max(1), resetsAt: z.number().optional() });
@@ -34,8 +35,9 @@ export type AccountFailure = { profileId: string; credentialId: string; kind: Ex
 /** Who and where a request ran for (TEAMS-DESIGN §7): `principalId` started its turn (`system` for a turn no one
  * started), in `projectId`'s `workspaceId`. */
 export type SpendAttribution = { principalId: string; projectId: string; workspaceId: string };
-/** One successful request's spending on an account: `profileId` is the profile it served, `input` counts cached prompt
- * tokens too; `attribution` is absent for a request outside a workspace turn. */
+/** One request's spending on an account (a successful one's, or a GitSpace attempt's settled charge, marked up):
+ * `profileId` is the profile it served, `input` counts cached prompt tokens too; `attribution` is absent for a request
+ * outside a workspace turn. */
 export type CredentialSpend = { profileId: string; credentialId: string; model: string; input: number; output: number; costUsd: number; attribution?: SpendAttribution };
 export type VaultAccess = {
   /** The profile's accounts, then the own accounts of `people` that the profile lets pay (`providers.personal`). */
@@ -46,10 +48,20 @@ export type VaultAccess = {
   /** Takes the account out until `until` or a short backoff, or until it is signed in again (`until` Infinity); answers
    * its label and when it is usable again. */
   recordFailure(input: AccountFailure): Promise<{ label: string; until: number }>;
-  /** Adds a successful request's spending to its account's day (`credential_spend`). */
+  /** Adds a request's spending to its account's day (`credential_spend`): a successful one's, and every GitSpace
+   * attempt's charge as it was settled. */
   recordSpend(input: CredentialSpend): Promise<void>;
   /** The profile's source models (`ProfileCatalog`); `refresh` reads providers past their cache. */
   catalog(profileId: string, refresh?: boolean): Promise<Readonly<Record<string, readonly AnyModel[]>>>;
+  /** The platform's credit ledger, for GitSpace attempts; a catalog without one runs no GitSpace model. */
+  meter?: CreditMeter;
+};
+/** A GitSpace attempt's hold and charge on the platform's credit ledger (`@gitspace/protocol/credits`), under its ledger
+ * id. `reserve` throws the refusal sentence when the attempt may not spend. `settle` keeps a settle the platform did not
+ * take and sends it again until it does; it throws only when it could not keep it. */
+export type CreditMeter = {
+  reserve(hold: { id: string; model: string; amountMicros: number }): Promise<void>;
+  settle(charge: CreditSettleRequest): Promise<void>;
 };
 /** Who may pay a request with their own accounts (TEAMS-DESIGN §7): `actor`, the person it runs as (null: the system);
  * `people`, the actor and the workspace's handle holders, none for the system; `sticky`, the owned account that last

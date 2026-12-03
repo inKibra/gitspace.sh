@@ -1,9 +1,10 @@
-// The GitSpace assistant's tools (map §4c, §4d, Q6). The model sees four: `find_tools` searches the asker's reviewed
+// The GitSpace assistant's tools (map §4c, §4d, Q6). The model sees five: `find_tools` searches the asker's reviewed
 // read-only catalog (`buildReadOnlyCatalog`), `call_tool` calls one of those tools as the asker (`runAssistantCalls`:
-// their procedure policy, and an MCP client's grant), `read_skill` reads an assistant playbook, and `suggest_change`
-// records a change for the asker to make themselves. Nothing here makes a change: a tool outside the read-only catalog
-// is never called, and a suggestion is only kept in the thread. Each call is kept in the thread's ledger (tool,
-// arguments, outcome and result size); results reach the model cut at ASSISTANT_RESULT_BYTES.
+// their procedure policy, and an MCP client's grant), `read_skill` reads an assistant playbook, `find_changes` searches
+// the tools of the asker's grant it may suggest (`unsuggestable`), and `suggest_change` records a change for the asker
+// to make themselves. Nothing here makes a change: a tool outside the read-only catalog is never called, and a
+// suggestion is only kept in the thread. Each call is kept in the thread's ledger (tool, arguments, outcome and result
+// size); results reach the model cut at ASSISTANT_RESULT_BYTES.
 import { parse } from 'devalue';
 import { z } from 'zod';
 import type { Tool, ToolCall } from '@earendil-works/pi-ai';
@@ -51,7 +52,7 @@ const CallToolSchema = z.object({
 });
 const ReadSkillSchema = z.object({ name: z.string().min(1).describe('The playbook\'s name.') });
 const SuggestChangeSchema = z.object({
-  tool: z.string().min(1).describe('The GitSpace tool that makes the change (gitspace_…), as find_tools gives it.'),
+  tool: z.string().min(1).describe('The GitSpace tool that makes the change (gitspace_…), as find_changes gives it.'),
   arguments: ArgumentsSchema.optional().describe('Its input, as its inputSchema takes it.'),
   why: z.string().min(1).describe('One sentence the asker reads: why this change.'),
 });
@@ -98,13 +99,27 @@ const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.lite
  * so the assistant could not follow it (`assistant-tasks.ts`). */
 const ConversationPromptSchema = z.object({ conversationId: z.string(), command: z.object({ type: z.literal('prompt') }) });
 
+/** Why the assistant never suggests `entry`, whatever its arguments, or null when it may: it is not the assistant
+ * itself, changes something, runs in the cloud and does not decide as the person. `suggest_change`'s other checks read
+ * the arguments. */
+function unsuggestable(entry: CatalogEntry, readable: ReadonlyMap<string, CatalogEntry>): string | null {
+  if (entry.path === 'assistant.ask') return 'The assistant does not suggest asking itself.';
+  if (readable.has(entry.name) || entry.tool.annotations?.readOnlyHint === true) return `${entry.name} only reads: call it with call_tool.`;
+  if (accountRpcAuthority(entry.path) !== 'cloud') return `${entry.name} runs on a machine the asker chooses; they make it in GitSpace.`;
+  if (requiresOperatorDecision(entry.path)) return `${entry.name} decides as the person: they do it in GitSpace.`;
+  return null;
+}
+
 /** The assistant's tools for `actor`, the person `principalId`, whose device grants `grant`. */
 export function createAssistantTools(input: { env: Env; actor: AssistantActor; principalId: string; grant: CatalogGrant; ledger: AssistantLedger }): AssistantTools {
   const { env, actor, principalId, grant, ledger } = input;
   const readable = new Map(buildReadOnlyCatalog(grant).map((entry) => [entry.name, entry]));
   let catalog: Map<string, CatalogEntry> | null = null;
-  /** Every tool the asker's grant may call, read on the first suggestion. */
+  /** Every tool the asker's grant may call, read on first use. */
   const everything = () => catalog ??= new Map(buildToolCatalog(grant).map((entry) => [entry.name, entry]));
+  let changeable: Map<string, CatalogEntry> | null = null;
+  /** The tools of `everything` the assistant may suggest (`unsuggestable`), read on the first search for one. */
+  const changes = () => changeable ??= new Map([...everything()].filter(([, entry]) => unsuggestable(entry, readable) === null));
   const suggestions: AssistantSuggested[] = [];
   const record = async (tool: string, args: unknown, outcome: AssistantCall['outcome'], text: string): Promise<AssistantToolResult> => {
     await ledger.recordCall(principalId, { tool, args, outcome, resultBytes: new TextEncoder().encode(text).byteLength, runId: null });
@@ -115,14 +130,17 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: suggest it with suggest_change.`, parameters: runtimeToolParameters(CallToolSchema) },
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
-    { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool that changes something, and its arguments. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
+    { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
+    { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
   ];
 
-  async function findTools(raw: unknown): Promise<AssistantToolResult> {
+  /** `tool`'s search of `entries`: an exact name, else the best matches of its words, each with its inputSchema while
+   * the result stays under ASSISTANT_RESULT_BYTES. */
+  async function search(tool: 'find_tools' | 'find_changes', entries: ReadonlyMap<string, CatalogEntry>, raw: unknown): Promise<AssistantToolResult> {
     const { query } = FindToolsSchema.parse(raw);
-    const exact = readable.get(query.trim());
-    const ranked = exact !== undefined ? [exact] : rankTools([...readable.values()], query, FOUND_TOOLS);
-    if (ranked.length === 0) return record('find_tools', { query }, 'ok', `No GitSpace tool you may call matches "${query}". Try other words.`);
+    const exact = entries.get(query.trim());
+    const ranked = exact !== undefined ? [exact] : rankTools([...entries.values()], query, FOUND_TOOLS);
+    if (ranked.length === 0) return record(tool, { query }, 'ok', `No GitSpace tool you may ${tool === 'find_tools' ? 'call' : 'suggest'} matches "${query}". Try other words.`);
     const found: unknown[] = [];
     let bytes = 0;
     for (const entry of ranked) {
@@ -130,7 +148,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       bytes += whole.length;
       found.push(bytes <= ASSISTANT_RESULT_BYTES - 512 ? JSON.parse(whole) : { name: entry.name, description: entry.tool.description });
     }
-    return record('find_tools', { query }, 'ok', JSON.stringify(found));
+    return record(tool, { query }, 'ok', JSON.stringify(found));
   }
 
   async function callTool(raw: unknown): Promise<AssistantToolResult> {
@@ -183,10 +201,9 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     // thread's suggestions.
     const refuse = (why: string) => record('suggest_change', { tool }, 'refused', why);
     const entry = everything().get(tool);
-    if (entry === undefined) return refuse(`There is no GitSpace tool ${tool} the asker may call.`);
-    if (entry.path === 'assistant.ask') return refuse('The assistant does not suggest asking itself.');
-    if (readable.has(tool) || entry.tool.annotations?.readOnlyHint === true) return refuse(`${tool} only reads: call it with call_tool.`);
-    if (accountRpcAuthority(entry.path) !== 'cloud') return refuse(`${tool} runs on a machine the asker chooses; they make it in GitSpace.`);
+    if (entry === undefined) return refuse(`There is no GitSpace tool ${tool} the asker may call. Find one with find_changes.`);
+    const never = unsuggestable(entry, readable);
+    if (never !== null) return refuse(never);
     if (JSON.stringify(args).length > ASSISTANT_ARGS_CHARACTERS) return refuse(`These arguments are longer than ${ASSISTANT_ARGS_CHARACTERS} characters; the asker makes this change in GitSpace.`);
     let decoded: unknown;
     try { decoded = procedureJsonRepresentation(entry.path).decodeInput(args); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
@@ -207,11 +224,12 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     suggestions,
     async run(call) {
       const args = argumentsOf(call.arguments);
-      if (call.name === 'find_tools') return findTools(args);
+      if (call.name === 'find_tools') return search('find_tools', readable, args);
       if (call.name === 'call_tool') return callTool(args);
       if (call.name === 'read_skill') return readSkill(args);
+      if (call.name === 'find_changes') return search('find_changes', changes(), args);
       if (call.name === 'suggest_change') return suggestChange(args);
-      return { text: `There is no tool ${call.name}: use find_tools, call_tool, read_skill or suggest_change.`, isError: true };
+      return { text: `There is no tool ${call.name}: use find_tools, call_tool, read_skill, find_changes or suggest_change.`, isError: true };
     },
   };
 }

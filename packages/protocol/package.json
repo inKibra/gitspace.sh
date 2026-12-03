@@ -41,6 +41,7 @@
     "./skills-contract": "./src/skills-contract.ts",
     "./project-authority": "./src/project-authority.ts",
     "./rpc-contract": "./src/rpc-contract.ts",
+    "./rpc-envelope": "./src/rpc-envelope.ts",
     "./resource-uri": "./src/resource-uri.ts",
     "./json-representation": "./src/json-representation.ts",
     "./default-skills": "./src/default-skills.ts",

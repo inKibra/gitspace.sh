@@ -202,15 +202,13 @@ describe('SpaceContextDO', () => {
 
   it('records the workspace state a guide is put at, carries it through section edits and reviews, and reads a guide without one as stateless', async () => {
     const name = 'inspector-guide-state';
-    const libHead = 'c'.repeat(40);
-    const entry = (path: string, commit: string) => ({ path, branch: 'main', head: commit, checkpoint: { checkpointRef: 'refs/gitspace/fixture', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit } });
-    const workspace = { firstRepoId: 'origin', pin: { stateVersion: 4, repositories: { origin: entry('.', movedHead), lib: entry('lib', libHead) } } };
+    const [libHead, libBase] = ['c'.repeat(40), 'd'.repeat(40)];
     const section = { id: 'store', title: 'Store', kind: 'risk' as const, explanation: 'Stores.', why: '', exhibits: [], requirementIds: [] };
     const guide = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Pinned', createdBy: 'narrator-a', sections: [section] };
-    // The guide's own commits are the first repository's; another repository has its head at the version.
-    const state = { version: 4, repositories: { origin: { head, base: movedHead, baseRef: 'main' }, lib: { head: libHead, base: null, baseRef: null } } };
+    // Each repository's head, merge base and base branch (`guideState`).
+    const state = { version: 4, repositories: { origin: { head, base: movedHead, baseRef: 'main' }, lib: { head: libHead, base: libBase, baseRef: 'trunk' } } };
 
-    expect((await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide }, workspace))).state).toStrictEqual(state);
+    expect((await inside(name, (context) => context.putChangeGuide({ ...identity, expectedRevision: 0, guide }, state))).state).toStrictEqual(state);
     expect((await inside(name, (context) => context.getChangeGuide(identity)))?.state).toStrictEqual(state);
     const edited = await inside(name, (context) => context.putChangeGuideSection({ ...identity, expectedRevision: 1, section: { ...section, explanation: 'Stores twice.' }, createdBy: 'narrator-b' }));
     expect(edited).toMatchObject({ revision: 2, headCommit: head, baseCommit: movedHead, state });

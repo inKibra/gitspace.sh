@@ -28,6 +28,8 @@ afterEach(() => vi.restoreAllMocks());
 
 const commit = (digit: string) => digit.repeat(40);
 const noAttach = async (): Promise<never> => { throw new Error('Unexpected machine attach'); };
+/** No runtime here sends a GitSpace request, so none holds a settle. */
+const noHeldSettles = { hold: async () => {}, flush: async () => {} };
 
 /** Artifacts is the only service outside the account: refs per repository, forks (with the commit a new workspace starts
  * from), branch writes and deletions. */
@@ -175,7 +177,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await client.runtime.snapshot(identity)).toMatchObject({ status: 'ok', value: { ...identity, documents: { 'gitspace.workspace': { phase: 'plan' } } } });
     expect(await env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`).runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('1'), branch: 'feature/cloud' });
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), async (instance: SpaceAuthorityDO, state) => {
-      const reopened = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance);
+      const reopened = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance, noHeldSettles);
       expect((await reopened.snapshot()).documents['gitspace.workspace']).toMatchObject({ phase: 'plan' });
       await reopened.wake();
       await reopened.harness.close(BACKGROUND_CONTEXT);
@@ -614,7 +616,9 @@ describe('cloud workspace lifecycle with no machines', () => {
       if (!definition) throw new Error('Workspace definition is missing');
       return definition;
     };
-    const archive = () => run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: null }));
+    // A workspace with no placement is at generation 0, as its Inspector reads count it; a stale generation is refused.
+    expect(await client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 1 })).toMatchObject({ status: 'error', error: { data: { message: 'Workspace generation conflict: expected 1, actual 0' } } });
+    const archive = () => run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: 0 }));
     expect(await archive()).toMatchObject({ kind: 'workspace.archive', workspaceId, state: 'succeeded' });
     expect(await current()).toMatchObject({ lifecycle: 'archived' });
     // A machine's released checkout of it is no longer needed; a workspace the project never held is not answered for.
@@ -664,7 +668,7 @@ describe('cloud workspace lifecycle with no machines', () => {
       { name: 'Billing export', phase: 'ship' }, { name: 'Billing docs', phase: 'code', on: 'Billing export' },
       { name: 'Billing emails', phase: 'review', on: 'Billing export' }, { name: 'Billing copy', phase: 'plan', on: 'Billing docs' },
     ]);
-    const archived = await run(client.workspace.archive({ projectId: project.id, spaceId: id('Billing export'), expectedGeneration: null }));
+    const archived = await run(client.workspace.archive({ projectId: project.id, spaceId: id('Billing export'), expectedGeneration: 0 }));
     expect(archived.state).toBe('succeeded');
     // Billing emails is furthest along, so it heads the stack; Billing docs moves onto it, Billing copy stays on Billing docs.
     expect(named(archived.restack?.moved ?? [])).toEqual([
@@ -688,7 +692,7 @@ describe('cloud workspace lifecycle with no machines', () => {
       { name: 'Receipts', phase: 'plan', on: 'Invoices' }, { name: 'Refunds', phase: 'code', on: 'Invoices' }, { name: 'Search index', phase: 'code' },
     ]);
     // The Undo is queued while the archive has not run yet: it runs after it and puts everything back.
-    const queued = await client.workspace.archive({ projectId: project.id, spaceId: id('Invoices'), expectedGeneration: null });
+    const queued = await client.workspace.archive({ projectId: project.id, spaceId: id('Invoices'), expectedGeneration: 0 });
     if (queued.status === 'error') throw queued.error;
     const undo = await client.workspace.restore({ spaceId: id('Invoices'), expectedGeneration: 0, undoArchive: queued.value.id });
     if (undo.status === 'error') throw undo.error;
@@ -707,7 +711,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await parents()).toMatchObject({ Invoices: 'Ledger', Receipts: 'Invoices', Refunds: 'Invoices' });
 
     const before = await parents();
-    const lone = await run(client.workspace.archive({ projectId: project.id, spaceId: id('Search index'), expectedGeneration: null }));
+    const lone = await run(client.workspace.archive({ projectId: project.id, spaceId: id('Search index'), expectedGeneration: 0 }));
     expect(lone.restack).toEqual({ moved: [], kept: [] });
     expect(await parents()).toEqual(before);
   }, 60_000);
@@ -799,7 +803,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     // As the sidebar's Archive does: read the workspace and its placement first, then archive at that generation.
     const view = await client.inspector.view({ projectId: project.id, workspaceId });
     if (view.status === 'error') throw view.error;
-    expect(await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: view.value.placement?.generation ?? null }))).toMatchObject({ kind: 'workspace.archive', state: 'succeeded' });
+    expect(await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: view.value.placement?.generation ?? 0 }))).toMatchObject({ kind: 'workspace.archive', state: 'succeeded' });
     expect((await authority.listWorkspaces()).find(workspace => workspace.id === workspaceId)).toMatchObject({ lifecycle: 'archived' });
     // The machine syncing it is let go; the workspace stays paused, its rows kept.
     expect(detached).toHaveBeenCalledWith('syncing-machine', workspaceId);
@@ -936,7 +940,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect((await authority.listWorkspaces()).find(workspace => workspace.kind === 'base')).toMatchObject({ branch: 'develop', sourceRef: 'develop', sourceCommit: commit('2') });
     expect(artifacts.refs.get(`workspace-${project.id} refs/heads/develop`)).toBe(commit('2'));
     await runInDurableObject(space, async (instance: SpaceAuthorityDO, state) => {
-      const reopened = await createAccountWorkspaceRuntime(state, env, RuntimeIdentitySchema.parse(identity), async () => {}, noAttach, instance);
+      const reopened = await createAccountWorkspaceRuntime(state, env, RuntimeIdentitySchema.parse(identity), async () => {}, noAttach, instance, noHeldSettles);
       expect(await reopened.cloudFiles.initializeSnapshot()).toMatchObject({ branch: 'develop', headCommit: commit('2') });
       await reopened.wake();
       await reopened.harness.close(BACKGROUND_CONTEXT);
@@ -1068,7 +1072,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const space = env.SPACE_AUTHORITY.getByName(`${userId}:${identity.workspaceId}`);
     await runInDurableObject(space, async (instance: SpaceAuthorityDO, state) => {
       const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${project.id}`);
-      const runtime = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance);
+      const runtime = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance, noHeldSettles);
       expect((await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).toBe('review');
       await runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'plan' }, true);
       expect((await authority.listWorkspaces()).find(workspace => workspace.id === identity.workspaceId)?.phase).toBe('plan');
@@ -1098,7 +1102,7 @@ describe('cloud workspace lifecycle with no machines', () => {
       ]);
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
-      const reopened = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance);
+      const reopened = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, noAttach, instance, noHeldSettles);
       expect((await reopened.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).toBe('code');
       await reopened.wake();
       await reopened.harness.close(BACKGROUND_CONTEXT);
@@ -1113,7 +1117,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const planned = (await ready(client.workspace.create({ projectId: project.id, name: 'Gift codes', branch: 'gift-codes', phase: 'plan', sourceKind: 'workspace', sourceRef: draft }))).workspace.id;
     const phaseOf = async (id: string) => (await authority.getWorkspace(id))?.phase;
     const inRuntime = (workspaceId: string, body: (runtime: WorkspaceRuntime) => Promise<void>) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`), async (instance: SpaceAuthorityDO, state) => {
-      const runtime = await createAccountWorkspaceRuntime(state, env, RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId }), async () => {}, noAttach, instance);
+      const runtime = await createAccountWorkspaceRuntime(state, env, RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId }), async () => {}, noAttach, instance, noHeldSettles);
       try { await body(runtime); } finally { await runtime.wake(); await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
 

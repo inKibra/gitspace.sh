@@ -152,7 +152,12 @@ describe('the script tool', () => {
         expect(await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -c "$TABLE_NAME"' }))
           .toContain('The script reads TABLE_NAME, which it declares as no secret, input or prompt');
         expect(await script(engineer.principalId, { ...submission, inputs: [{ name: 'TABLE_NAME', kind: 'pattern', pattern: '.*', example: 'menu' }] }))
-          .toContain('The script is invalid: TABLE_NAME’s pattern accepts free text');
+          .toContain('The script is invalid at inputs[0]: TABLE_NAME’s pattern accepts free text');
+        // A name that isn't UPPER_SNAKE_CASE is refused at its field, with the rule.
+        expect(await script(engineer.principalId, { ...submission, inputs: [{ name: 'table_name', kind: 'enum', values: ['menu'] }] }))
+          .toContain('The script is invalid at inputs[0].name: must be UPPER_SNAKE_CASE');
+        expect(await script(engineer.principalId, { ...submission, prompts: [{ name: 'confirm_code', label: 'Confirm code', kind: 'code', answeredBy: 'holder' }] }))
+          .toContain('The script is invalid at prompts[0].name: must be UPPER_SNAKE_CASE');
         expect((await secrets().scriptList({ projects: [place.projectId], principals: [] })).filter(entry => entry.scope === 'project' && entry.scopeId === place.projectId)).toEqual([]);
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
@@ -197,6 +202,60 @@ describe('the script tool', () => {
         const { scriptId } = Submitted.parse(JSON.parse(await script(engineer.principalId, submission)));
         await call(owner, 'scripts.requestChanges', { scriptId, n: 1, scope: 'project', projectId: place.projectId, note: 'Seed only the menu table' });
         expect(count(await turn(engineer.principalId), 'asked for changes to seed-staging-db v1: Seed only the menu table.')).toBe(1);
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }, 30_000);
+
+  it('tells a decision only to the workspace whose conversation submitted it, though every workspace’s main conversation has the same id', async () => {
+    const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
+    const place = await project([[engineer, 'engineer']]);
+    await secret(place.projectId, 'DATABASE_URL', ['engineer'], ['admin']);
+    const other = { projectId: place.projectId, workspaceId: `${place.projectId}-ws2` };
+    await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${place.projectId}`).putWorkspace({ id: other.workspaceId, projectId: place.projectId, kind: 'worktree', name: 'Oven', branch: 'oven', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await index().putWorkspaceLocation(other.workspaceId, place.projectId);
+    // One workspace object at a time: an object's storage is unreachable from inside another's.
+    const submitted = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`scripts:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const submitter = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await submitter.script(engineer.principalId, submission)));
+        const versionHash = (await secrets().script(scriptId))?.versions[0]?.versionHash ?? '';
+        const approve = { scriptId, n: 1, versionHash, scope: 'project', revokeOld: true, projectId: place.projectId };
+        const stepUp = procedureStepUp('scripts.approve', approve);
+        if (!stepUp) throw new Error('scripts.approve takes a step-up');
+        await call(owner, 'scripts.approve', approve, await recoveryProof(owner, stepUp.action));
+        expect(count(await submitter.turn(engineer.principalId), 'seed-staging-db v1 was approved')).toBe(1);
+        return { scriptId, conversationId: submitter.conversationId };
+      } finally { await submitter.runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`scripts:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const bystander = await fixture(instance, ctx, other);
+      try {
+        expect(bystander.conversationId).toBe(submitted.conversationId);
+        // The other workspace's agent submits the next version of the same script, from its own conversation `1`.
+        expect(Submitted.parse(JSON.parse(await bystander.script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -f seed-oven.sql' })))).toMatchObject({ scriptId: submitted.scriptId, n: 2 });
+        expect(count(await bystander.turn(engineer.principalId), 'seed-staging-db v1 was approved')).toBe(0);
+      } finally { await bystander.runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }, 60_000);
+
+  it('names a bot’s sponsor as the approver of its script using only the bot’s own secret, and raises the row for them alone', async () => {
+    const [owner, sponsor] = await Promise.all([caller('owner'), caller('admin')]);
+    const place = await project();
+    const input = { name: 'Oven bot', handle: `o${crypto.randomUUID().slice(0, 8)}-bot`, description: 'Calibrates ovens', sponsorId: sponsor.principalId, projects: [] };
+    const stepUp = procedureStepUp('bots.create', input);
+    if (!stepUp) throw new Error('bots.create takes a step-up');
+    const bot = z.object({ principalId: z.string() }).parse(await call(owner, 'bots.create', input, await recoveryProof(owner, stepUp.action))).principalId;
+    await index().putProjectMember({ projectId: place.projectId, principalId: bot, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await secrets().putBotSecret({ bot, name: 'OVEN_API_TOKEN', description: 'The oven’s API', value: 'bot-own-value', updatedBy: sponsor.principalId });
+    await secrets().setBotSecretRule({ bot, name: 'OVEN_API_TOKEN', rule: { accountRoles: [], projectRoles: [], whileHolding: false, delivery: { kind: 'sponsor' }, shellForbidden: false }, updatedBy: sponsor.principalId });
+    const sponsorName = (await env.CREDENTIALS.getByName(env.ACCOUNT_ID).teamPeople()).find(person => person.principalId === sponsor.principalId);
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`scripts:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, script } = await fixture(instance, ctx, place);
+      try {
+        const submitted = Submitted.parse(JSON.parse(await script(bot, { ...submission, name: 'oven-calibrate', body: 'curl -H "$OVEN_API_TOKEN" oven.local', secrets: ['OVEN_API_TOKEN'] })));
+        expect(submitted.approvers).toEqual([sponsorName?.displayName ?? sponsorName?.email ?? sponsor.principalId]);
+        expect(await rowsOf(sponsor, submitted.scriptId)).toEqual([{ scriptId: submitted.scriptId, forwarded: false, refusal: null }]);
+        expect(await rowsOf(owner, submitted.scriptId)).toEqual([]);
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }, 30_000);

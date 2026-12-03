@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptInput } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
-import { ScriptInputInbox, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
+import { ScriptInputInbox, scriptPromptInput, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
 import { machineOperationalTools } from '../src/runtime-operations.js';
 
 function git(cwd: string, ...args: string[]): void {
@@ -23,16 +23,18 @@ const unexpected = (): never => { throw new Error('Unexpected dependency access'
 type Answering = (event: ScriptPromptEvent) => RuntimeScriptInput['answer'] | null;
 
 /** A checkout with a `sub` folder, the machine's operations whose script secrets answer `secrets` and record each pull,
- * whose prompts are told to the fake account (`reported`, tokens left out) and answered by `answering` through
- * `/runtime/script-input` as the relay carries it (each push's status in `pushes`), and `send(tool, attemptId, args)`
- * dispatching one operation to it. A step waits `ttlMs` for its answer. */
-async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000) {
+ * whose prompts are told to the fake account (`runtime.script.prompt`'s input in `sent`; `reported`, tokens left out)
+ * and answered by `answering` through `/runtime/script-input` as the relay carries it (each push's status in `pushes`),
+ * and `send(tool, attemptId, args)` dispatching one operation to it. A step waits `ttlMs` for its answer. With
+ * `refusal`, the account refuses every ask with it. */
+async function machine(secrets: Record<string, string>, answering: Answering = () => null, ttlMs = 30_000, refusal: string | null = null) {
   const root = mkdtempSync(join(tmpdir(), 'approved-script-'));
   const repo = join(root, 'repo');
   git(root, 'init', '-q', '-b', 'main', repo);
   mkdirSync(join(repo, 'sub'));
   const pulled: string[] = [];
   const reported: object[] = [];
+  const sent: object[] = [];
   const pushes: number[] = [];
   const inbox = new ScriptInputInbox();
   const push = async (body: object) => {
@@ -46,8 +48,10 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
     async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
     scriptPrompts: {
       inbox, ttlMs,
-      async report(_attachment, _attemptId, event) {
+      async report(attachment, attemptId, event) {
+        sent.push(scriptPromptInput(attachment, attemptId, event));
         if (event.event !== 'ask') { reported.push(event); return; }
+        if (refusal !== null) throw new Error(refusal);
         const { token, ...shown } = event;
         reported.push(shown);
         const answer = answering(event);
@@ -74,7 +78,7 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
   };
-  return { repo, pulled, reported, pushes, send, close };
+  return { repo, pulled, reported, sent, pushes, send, close };
 }
 
 const run = async (body: string, inputs: Record<string, string> = {}, contentHash?: string, prompts?: ReadonlyArray<{ name: string; kind: string }>) => ({
@@ -163,4 +167,20 @@ test('a declined prompt stops the run with why; an unanswered one reaches its de
     await expect(unanswered.send('script', 'attempt-expired', await run(body, {}, undefined, [{ name: 'OTP', kind: 'password' }]))).rejects.toThrow('seed-staging-db v2 stopped: nobody answered OTP in time');
     expect(unanswered.reported).toEqual([{ event: 'ask', step: 0, name: 'OTP', link: null }, { event: 'expired', step: 0 }]);
   } finally { await unanswered.close(); }
+}, 30_000);
+
+test('an ask reaches the account with exactly runtime.script.prompt’s fields, though the machine holds the whole attachment; an ask the account refuses fails the run with why instead of answering empty', async () => {
+  const code = `code-${randomUUID()}`;
+  const m = await machine({}, () => ({ value: code }));
+  try {
+    const output = await m.send('script', 'attempt-ask', await run('V=$(gitspace prompt OTP)\necho "got=$V"', {}, undefined, [{ name: 'OTP', kind: 'code' }]));
+    expect(output).toContain('got=[redacted]');
+    expect(m.sent).toEqual([{ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, attemptId: 'attempt-ask', event: 'ask', step: 0, name: 'OTP', link: null, token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u) }]);
+  } finally { await m.close(); }
+  const refused = await machine({}, () => ({ value: code }), 30_000, 'seed-staging-db v2 is no longer approved');
+  try {
+    // The script ignores the command's exit status, as the rc.90 run's did.
+    const body = 'V=$(gitspace prompt OTP)\necho "got code $V"';
+    await expect(refused.send('script', 'attempt-refused', await run(body, {}, undefined, [{ name: 'OTP', kind: 'code' }]))).rejects.toThrow('seed-staging-db v2 stopped: GitSpace could not ask for OTP: seed-staging-db v2 is no longer approved');
+  } finally { await refused.close(); }
 }, 30_000);

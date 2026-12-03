@@ -286,3 +286,29 @@ it('admits a bot-anchored client only through the vault’s own sign-in paths, a
   const memberInvite = invitation(member, bot, { kind: 'project', projectId }, ['rpc.read']);
   expect(await signIns(member, 'create', bot, { expectedRevision: 0, label: 'x', invite: memberInvite, kind: 'client-secret' })).toMatchObject({ status: 'error', error: { code: 'ACCOUNT_ROLE_FORBIDDEN' } });
 });
+
+it('lets a bot’s project sign-in create a workspace in its project, and nothing outside it', async () => {
+  const [owner, admin] = await Promise.all([caller('owner'), caller('admin')]);
+  const projectId = await project();
+  const otherId = `project-${crypto.randomUUID()}`;
+  const otherAuthority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${otherId}`);
+  const other = await otherAuthority.bootstrap({ id: otherId, name: `Elsewhere ${otherId.slice(8, 16)}`, repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await otherAuthority.setProjectLifecycle(other.revision, 'active'));
+  const bot = await releaseBot(owner, admin.principalId, projectId, 'engineer');
+  // The bot is an Engineer in both projects; only its sign-in's slice keeps it to the first.
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: otherId, principalId: bot, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  const invite = invitation(admin, bot, { kind: 'project', projectId }, ['rpc.read', 'rpc.write'], 'release-ci');
+  const create = { expectedRevision: accepted(await signIns(admin, 'status', bot)).revision, label: 'release-ci', invite, kind: 'client-secret' };
+  const created = accepted(await signIns(admin, 'create', bot, create, await recoveryProof(admin, { purpose: 'bot.client-secret', targets: [bot, invite.invite.inviteId] })));
+  const clientId = created.connections.find((connection) => connection.connectionId === created.connectionId)?.clientId ?? '';
+  const access = z.string().parse((await token({ grant_type: 'client_credentials', client_id: clientId, client_secret: created.token ?? '' })).json.access_token);
+  const workspace = (into: string) => callTool(access, 'gitspace_workspace_create', { projectId: into, name: `Release ${crypto.randomUUID().slice(0, 6)}`, branch: `release-${crypto.randomUUID().slice(0, 6)}`, sourceKind: 'base', sourceRef: '' });
+  const made = await workspace(projectId);
+  expect(made.text).not.toContain('RPC_FORBIDDEN');
+  expect(made.text).toContain(`\\"projectId\\":\\"${projectId}\\"`);
+  expect(made.text).toContain('\\"workspace\\":{\\"id\\"');
+  expect((await workspace(otherId)).text).toContain('RPC_FORBIDDEN');
+  const listed = await callTool(access, 'gitspace_project_list', { lifecycle: 'all' });
+  expect(listed.text).toContain(projectId);
+  expect(listed.text).not.toContain(otherId);
+});

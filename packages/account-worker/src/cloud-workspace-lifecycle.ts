@@ -445,11 +445,12 @@ export async function retryCloudWorkspaceCreation(env: Env, userId: string, work
   return { workspace, operation };
 }
 
-/** A legacy space held open by a machine is the only placement that can fence a cloud workspace lifecycle change. */
-async function requireReleasedPlacement(env: Env, userId: string, workspaceId: string, expectedGeneration: number | null, absent: number | null): Promise<number> {
+/** A legacy space held open by a machine is the only placement that can fence a cloud workspace lifecycle change. A
+ * workspace with no placement is at generation 0, as every Inspector read and `workspace.restore` count it. */
+async function requireReleasedPlacement(env: Env, userId: string, workspaceId: string, expectedGeneration: number): Promise<number> {
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`);
   const placement = await space.get();
-  const generation = placement?.generation ?? absent;
+  const generation = placement?.generation ?? 0;
   if (generation !== expectedGeneration) throw new Error(`Workspace generation conflict: expected ${expectedGeneration}, actual ${generation}`);
   return requireCloudPlacement(env, userId, workspaceId);
 }
@@ -464,13 +465,13 @@ async function requireCloudPlacement(env: Env, userId: string, workspaceId: stri
 
 /** Queues archiving a workspace. The workspace object turns read-only and stops its runtime (working conversations
  * stop, caches are asked to detach) before it tells its project. */
-export async function archiveCloudWorkspace(env: Env, userId: string, input: { projectId: string; spaceId: string; expectedGeneration: number | null }): Promise<CloudProjectOperation> {
+export async function archiveCloudWorkspace(env: Env, userId: string, input: { projectId: string; spaceId: string; expectedGeneration: number }): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, input.projectId);
   const definition = await authority.getWorkspace(input.spaceId);
   if (!definition || definition.projectId !== input.projectId || definition.kind !== 'worktree' || definition.lifecycle === 'deleting') throw new CloudLifecycleTargetMissing('workspace', input.spaceId);
   if (definition.lifecycle !== 'active' && definition.lifecycle !== 'failed' && definition.lifecycle !== 'archived') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; retry or delete its creation instead`);
   // A paused workspace refuses every read, its placement too; it is archived without starting (`archivePaused`).
-  if (!(await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).storageBreakerStatus()).quarantined) await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration, null);
+  if (!(await accountObject(env.SPACE_AUTHORITY, `${userId}:${definition.id}`).storageBreakerStatus()).quarantined) await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration);
   return queueOperation(authority, { projectId: input.projectId, workspaceId: definition.id, kind: 'workspace.archive', steps: labelled(['Stop workspace runtime and archive workspace']), summary: definition.name });
 }
 
@@ -487,7 +488,7 @@ async function runWorkspaceArchive({ env, userId, authority, operation }: Queued
  * the archive while it still runs, and then puts back the stack moves the archive made that nobody changed since. */
 export async function restoreCloudWorkspace(env: Env, userId: string, input: { spaceId: string; expectedGeneration: number; undoArchive?: string }): Promise<CloudProjectOperation> {
   const { authority, definition } = await requireWorktree(env, userId, input.spaceId);
-  await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration, 0);
+  await requireReleasedPlacement(env, userId, definition.id, input.expectedGeneration);
   if (definition.lifecycle !== 'archived' && definition.lifecycle !== 'active') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an archived workspace can be restored`);
   if (input.undoArchive === undefined) return queueOperation(authority, { projectId: definition.projectId, workspaceId: definition.id, kind: 'workspace.restore', steps: labelled(['Restore workspace']), summary: definition.name });
   const archive = (await authority.visibleOperations()).find(operation => operation.id === input.undoArchive && operation.kind === 'workspace.archive' && operation.workspaceId === definition.id);
@@ -903,7 +904,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
     case 'open':
       // The agent runs in this workspace's cloud runtime, so it is already open unless archived.
       if (definition.lifecycle === 'archived') throw new Error('Archived workspaces must be restored before opening');
-      await requireReleasedPlacement(env, userId, definition.id, request.expectedGeneration, 0);
+      await requireReleasedPlacement(env, userId, definition.id, request.expectedGeneration);
       return definition;
     case 'setRelations': {
       if (definition.revision !== request.expectedRevision) throw new Error(`Workspace revision conflict: expected ${request.expectedRevision}, actual ${definition.revision}`);

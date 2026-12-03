@@ -18,7 +18,9 @@ export const RuntimeIdentitySchema = z.object(identity);
 export const RuntimeContentSchema = z.discriminatedUnion('type', [z.object({ type: z.literal('text'), text: z.string() }), z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() })]);
 /** A personal Git identity (`settings.git`) a commit names; `<`, `>` and line breaks would break its ident line or trailer. */
 export const RuntimeGitIdentitySchema = z.strictObject({ name: z.string().regex(/^[^<>\r\n\0]{1,160}$/u), email: z.string().regex(/^[^<>\s\0]{1,254}$/u) });
-/** A person a turn's commits credit; `git` is null when they have no complete personal Git identity. */
+/** A person a turn's commits credit; `git` is null for a co-author with no complete personal Git identity. A starter
+ * without one gets their GitSpace identity (`<handle or id>@users.<account host>`) from a current cloud, so only an
+ * older cloud sends a starter's as null. */
 export const RuntimeTurnPersonSchema = z.strictObject({ principalId: z.string().min(1), git: RuntimeGitIdentitySchema.nullable() });
 export type RuntimeTurnPerson = z.infer<typeof RuntimeTurnPersonSchema>;
 /** How a dispatch's command reaches GitHub (TEAMS-DESIGN §11). `person`: the machine asks the account for a token by the

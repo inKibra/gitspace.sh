@@ -14,8 +14,7 @@ import {
   type VerifiedDevice,
 } from '@gitspace/protocol';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
-import { parse as parseDevalue } from 'devalue';
-import { z } from 'zod';
+import { readRpcEnvelope } from '@gitspace/protocol/rpc-envelope';
 
 export interface SignedRpcHandlerOptions {
   /** The result-rpc fetch handler; receives the verified caller through `callerFor(request)`. */
@@ -41,21 +40,8 @@ function transportError(status: number, code: string, message: string): Response
   return Response.json({ error: { code, message } }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-const envelopeItemSchema = z.object({ path: z.string().min(1), input: z.unknown() });
-const envelopeSchema = z.union([
-  z.object({ v: z.literal(1), path: z.string().min(1), input: z.unknown() }).transform((single) => [{ path: single.path, input: single.input }]),
-  z.object({ v: z.literal(1), batch: z.array(envelopeItemSchema) }).transform((batch) => batch.batch),
-]);
-
-/** Procedure paths and inputs named by a result-rpc request body, without decoding inputs. */
-function envelopeItems(body: string): Array<{ path: string; input: unknown }> | null {
-  try {
-    const parsed = envelopeSchema.safeParse(parseDevalue(body));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
+/** result-rpc's default `maxBatchItems`, which the machine's handler (`createGitSpaceRpcHandler`) runs with. */
+const MAX_BATCH_ITEMS = 20;
 
 /**
  * Authenticates every `/rpc` request with a device signature, then authorizes
@@ -93,8 +79,11 @@ export function createSignedRpcHandler(options: SignedRpcHandlerOptions) {
     // A future-dated signature stays valid until timestamp + window, so retention is anchored there.
     nonces[header.nonce] = Math.max(now, header.timestamp);
 
-    const items = envelopeItems(new TextDecoder().decode(body));
-    if (!items) return transportError(400, 'RPC_ENVELOPE_INVALID', 'Request envelope could not be read');
+    // The handler is given the envelope this check read (`envelope.body`), never the signed body itself, so it runs
+    // exactly the calls checked here.
+    const envelope = readRpcEnvelope(new TextDecoder().decode(body), MAX_BATCH_ITEMS);
+    if (!envelope) return transportError(400, 'RPC_ENVELOPE_INVALID', 'Request envelope could not be read');
+    const { items } = envelope;
     for (const item of items) {
       const kind = options.procedureKind(item.path);
       if (!kind) return transportError(404, 'RPC_PROCEDURE_UNKNOWN', `Unknown procedure ${item.path}`);
@@ -120,7 +109,9 @@ export function createSignedRpcHandler(options: SignedRpcHandlerOptions) {
       }
     }
 
-    const inner = new Request(request.url, { method: request.method, headers: request.headers, body: body.length > 0 ? body : null, signal: request.signal });
+    const headers = new Headers(request.headers);
+    headers.delete('content-length');
+    const inner = new Request(request.url, { method: request.method, headers, body: envelope.body, signal: request.signal });
     callers.set(inner, { deviceId: device.deviceId, kind: device.kind, label: device.label, scope: device.scope, capabilities: device.capabilities });
     return options.handler(inner);
   };

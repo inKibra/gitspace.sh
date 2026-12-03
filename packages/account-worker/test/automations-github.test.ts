@@ -430,7 +430,7 @@ describe('automations on GitHub events', () => {
     // Each turn ends as its workspace reports, freeing its slot.
     await automations.runTurnChanged({ projectId, workspaceId: reviewId, requestId: `automation:${review?.id}`, state: 'ended', outcome: 'finished', text: 'Reviewed.' });
     const placement = await env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${reviewId}`).get();
-    await completedOperation(env, await archiveCloudWorkspace(env, env.ACCOUNT_ID, { projectId, spaceId: reviewId, expectedGeneration: placement?.generation ?? null }));
+    await completedOperation(env, await archiveCloudWorkspace(env, env.ACCOUNT_ID, { projectId, spaceId: reviewId, expectedGeneration: placement?.generation ?? 0 }));
     expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(reviewId)).toMatchObject({ lifecycle: 'archived' });
 
     const reviewComment = (number: number, head: string, body: string) => ({ action: 'created', sender: { login: 'dana' }, pull_request: pull(number, { author: 'bradleat', head }), comment: { html_url: `https://github.com/inKibra/pantry/pull/${number}#discussion_r3`, body, user: { login: 'dana' } } });

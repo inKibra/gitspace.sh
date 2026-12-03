@@ -14,9 +14,12 @@ import { WorkingDirectoryDoc, chainAddenda, cwdChain, entering, markTold, nextEn
  * set before it (restored by `rewind`) and the checkpoint's output (returned again on a replay); `open` the checkpoints
  * still in context, oldest first. Both are absent from anchors stored before checkpoints had a directory. */
 const Anchors = defineDoc<{ entries: Record<string, string>; children: Record<string, string>; states?: Record<string, DirectoryState & { output: string }>; open?: string[] }>({ kind: 'gitspace.context-anchors', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ entries: {}, children: {} }), checkpointWhen: boundedReplay });
-/** A `cd` or `checkpoint {cwd}` result: the directory, then what entering it told. */
-function described(cwd: string | null, told: readonly Addendum[]): string {
-  return [`Working directory: ${cwd ?? 'the workspace root'}. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.`, ...told.map(item => item.text)].join('\n\n');
+/** What `cd` and `checkpoint {cwd}` answer on entering `cwd`: the directory, a note when it isn't in the committed tree
+ * (`missing`: a mistyped path, or a folder made since the last commit), and the chain files it tells. */
+function described(cwd: string | null, entered: DirectoryChain, told: readonly Addendum[]): string {
+  const working = `Working directory: ${cwd ?? 'the workspace root'}. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.`;
+  const note = entered.missing && cwd !== null ? `\nNote: ${cwd} isn't in the committed tree (fine if you created it since the last commit); check the path if not.` : '';
+  return [`${working}${note}`, ...told.map(item => item.text)].join('\n\n');
 }
 export type ConversationToolOptions = { harness: Harness; storage: Storage; lifecycle: ConversationLifecycle; backgroundAgentTask: BackgroundAgentTask; refreshDefinitions?(target: Conversation): Promise<void>; tools?: Pick<ToolServices, 'directoryChain'> } & Pick<SessionControlServices, 'admitInference' | 'configureModel' | 'catalog'>;
 export function createConversationTools(options: ConversationToolOptions) {
@@ -181,7 +184,7 @@ export function createConversationTools(options: ConversationToolOptions) {
           const addenda = await tx.doc(ContextAddendaDoc, target.id);
           const told = entering(entered, previous, ((await tx.doc(Anchors, target.id)).open ?? []).length > 0, addenda.told);
           markTold(addenda, told, entry);
-          const text = described(cwd, told);
+          const text = described(cwd, entered, told);
           Object.assign(doc, { cwd, folder: entered.folder, lastCd: { attemptId: input.attemptId, output: text } });
           return text;
         }, context);
@@ -207,7 +210,7 @@ export function createConversationTools(options: ConversationToolOptions) {
           const told = entering(entered, doc.folder, true, addenda.told);
           markTold(addenda, told, Number(entry.id) + 1);
           Object.assign(doc, { cwd, folder: entered.folder });
-          text = `${text}\n\n${described(cwd, told)}`;
+          text = `${text}\n\n${described(cwd, entered, told)}`;
         }
         anchors.states = { ...anchors.states, [anchor]: { ...saved, output: text } };
         return text;

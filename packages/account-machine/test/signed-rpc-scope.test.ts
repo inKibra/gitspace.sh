@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { stringify } from 'devalue';
+import { parse, stringify } from 'devalue';
 import { createSignedRpcFetch, RPC_DEVICE_HEADER, signRpcRequest, type DeviceCapability, type DeviceScope, type VerifiedDevice } from '@gitspace/protocol';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
 import { createSignedRpcHandler } from '../src/signed-rpc.js';
@@ -50,8 +50,8 @@ it('requires fleet and deployment control before dispatching sandbox creation wi
     workspaceProject: () => null,
   });
   const invoke = async (inputs: Record<string, unknown>[]) => {
-    const batch = inputs.map(input => ({ path: 'machine.createSandbox', input }));
-    const body = new TextEncoder().encode(stringify(inputs.length === 1 ? { v: 1, ...batch[0] } : { v: 1, batch }));
+    const batch = inputs.map((input, position) => ({ v: 1, id: String(position), path: 'machine.createSandbox', input }));
+    const body = new TextEncoder().encode(stringify(inputs.length === 1 ? { v: 1, path: 'machine.createSandbox', input: inputs[0] } : { v: 1, batch }));
     return handler(new Request('https://machine.test/rpc', { method: 'POST', body, headers: { [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: id, method: 'POST', path: '/rpc', body, signingPrivateKey: key }) } }));
   };
   const custom = { image: { kind: 'custom', image: `ghcr.io/tenant/custom@sha256:${'a'.repeat(64)}` } };
@@ -116,4 +116,31 @@ it('accepts signatures within 60 seconds of the machine clock and asks the signe
   expect(await late.json()).toMatchObject({ error: { code: 'REQUEST_EXPIRED' } });
   // Only a valid signature learns that its clock is off.
   expect(await (await invoke(-65_000, ed25519.utils.randomSecretKey())).json()).toMatchObject({ error: { code: 'RPC_SIGNATURE_INVALID' } });
+});
+
+it('hands the handler only the calls it checked: a decoy call hiding a batch, or a path with a batch, is refused', async () => {
+  const key = ed25519.utils.randomSecretKey();
+  const id = crypto.randomUUID();
+  const handled: unknown[] = [];
+  const handler = createSignedRpcHandler({
+    handler: async (request) => {
+      handled.push(parse(await request.text()));
+      return new Response(null, { status: 204 });
+    },
+    lookupDevice: async () => ({ deviceId: id, kind: 'client', label: 'reader', scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, signingPublicKey: ed25519.getPublicKey(key), generation: 1, boundAt: Date.now(), expiresAt: null } satisfies VerifiedDevice),
+    procedureKind: path => path === 'space.view' ? 'query' : 'mutation',
+    workspaceProject: () => null,
+  });
+  const invoke = async (envelope: unknown) => {
+    const body = new TextEncoder().encode(stringify(envelope));
+    return handler(new Request('https://machine.test/rpc', { method: 'POST', body, headers: { [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: id, method: 'POST', path: '/rpc', body, signingPrivateKey: key }) } }));
+  };
+  const write = { v: 1, id: '1', path: 'environment.putValue', input: { spaceId: 'own', scope: 'global', name: 'X', value: 'one' } };
+  // result-rpc reads a body whose `input` its wire codec refuses (a boxed string) as a batch.
+  expect((await invoke({ v: 1, path: 'space.view', input: new String('x'), batch: [write] })).status).toBe(400);
+  expect((await invoke({ v: 1, path: 'space.view', input: { projectId: 'a', workspaceId: null }, batch: [write] })).status).toBe(400);
+  expect((await invoke({ v: 1, batch: [write] })).status).toBe(403);
+  expect(handled).toEqual([]);
+  expect((await invoke({ v: 1, path: 'space.view', input: { projectId: 'a', workspaceId: null } })).status).toBe(204);
+  expect(handled).toEqual([{ v: 1, path: 'space.view', input: { projectId: 'a', workspaceId: null } }]);
 });

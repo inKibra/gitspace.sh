@@ -52,11 +52,6 @@ import {
   inspectorRepositoryStatusContract,
   inspectorRepositoryFileContract,
   inspectorRepositoryDiffContract,
-  inspectorAnalyzeChangeGuideContract,
-  inspectorSubmitChangeGuideContract,
-  inspectorServicesContract,
-  startWorkspaceServiceContract,
-  stopWorkspaceServiceContract
 } from '@gitspace/protocol/rpc-contract';
 import { credentialProtocolBase64, type GitSpaceRpcContext } from '@gitspace/protocol';
 import { encodeTranscriptEventChunks } from '@gitspace/protocol/transcript';
@@ -66,13 +61,14 @@ import { InspectorConflictError, InspectorStateError } from './space-context.js'
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
-import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
+import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, guideState, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
+import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, type ResourcePreviewFrame } from '@gitspace/protocol/resource-uri';
 import type { InspectorCloudContext } from './account-inspector-data.js';
 import type { ProjectViewer } from './project-authority.js';
 
-const LIVE_REPOSITORY_UNAVAILABLE = 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.';
+const LIVE_REPOSITORY_UNAVAILABLE = 'The live repository is unavailable. Open the workspace explicitly to use this operation.';
 
 /** A repository file as it is now in the workspace, or as it was at `commit`. */
 async function repositoryFileAt(env: Env, userId: string, source: InspectorCloudContext, path: string, commit: string | null) {
@@ -370,7 +366,8 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       const source = await visibleContext(input.input.spaceId, input.input.projectId, input.expectedGeneration);
       // The guide's diffs are read from the workspace's cloud repository: its commits are there before it is stored.
       await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`).runtimeEnsureGuideCommits({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, { baseCommit: input.input.guide.baseCommit, headCommit: input.input.guide.headCommit });
-      const value = await source.context.putChangeGuide({ ...input.input, ...source.identity }, await workspaceStatePin(source.identity));
+      const workspace = await workspaceStatePin(source.identity);
+      const value = await source.context.putChangeGuide({ ...input.input, ...source.identity }, workspace && await guideState(env, source, input.input.guide, workspace));
       await source.authority.appendEvent({ scope: 'workspace', entity: 'change-guide', entityId: source.identity.spaceId, revision: value.revision, operation: 'updated', payload: { spaceId: source.identity.spaceId } });
       return ok(value);
     } catch (error) {
@@ -626,7 +623,11 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         return ok(await withPinnedCloudCheckout(env, source, guideCommits(source, guide, since), checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
       }
       if (guide.baseCommit === null) return err(errors.InspectorState({ resource: 'change-guide', message: 'This Change Guide predates recorded base commits. Regenerate it to see its diffs.' }));
-      return ok(await withGuideCheckout(env, source, guideCommits(source, guide), checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
+      const commits = guideCommits(source, guide);
+      // Guides put before each repository's base was recorded hold only the first repository's.
+      const holder = locate(workspaceRepositories(source.workspace), input.path)?.repo;
+      if (holder && !Object.hasOwn(commits, holder.repoId)) return err(errors.InspectorState({ resource: 'change-guide', message: `This Change Guide records no base for repository ${holder.repoId}. Put the guide again to see its diffs there.` }));
+      return ok(await withGuideCheckout(env, source, commits, checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
@@ -784,11 +785,6 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'read Inspector repository diff', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  const analyzeGuide = server.implement(inspectorAnalyzeChangeGuideContract).handler(({ errors }) => err(errors.InspectorState({ resource: 'runtime', message: 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.' })));
-  const submitGuide = server.implement(inspectorSubmitChangeGuideContract).handler(({ errors }) => err(errors.InspectorState({ resource: 'runtime', message: 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.' })));
-  const listServices = server.implement(inspectorServicesContract).handler(({ errors }) => err(errors.InspectorState({ resource: 'runtime', message: 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.' })));
-  const startService = server.implement(startWorkspaceServiceContract).handler(({ errors }) => err(errors.InspectorState({ resource: 'runtime', message: 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.' })));
-  const stopService = server.implement(stopWorkspaceServiceContract).handler(({ errors }) => err(errors.InspectorState({ resource: 'runtime', message: 'Live repository and services are unavailable. Open the workspace explicitly to use this operation.' })));
   return {
     view, transcript, transcriptPage, transcriptContent, availability, overview,
     goal: { put: putGoal, attachEvidence },
@@ -797,7 +793,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     rubric: { put: putRubric, appendJudgment },
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
     guide: {
-      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, analyze: analyzeGuide, submit: submitGuide, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
+      put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },
     },
     review: { list: threads },
@@ -807,6 +803,5 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     },
     resources: { read: readResource, readPage: readResourcePage },
     repository: { tree: repositoryTree, treePage: repositoryTreePage, status: repositoryStatus, file: repositoryFile, diff: repositoryDiff },
-    services: { list: listServices, start: startService, stop: stopService },
   };
 }

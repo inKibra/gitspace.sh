@@ -274,7 +274,7 @@ async function creditsModels(key: string, gatewayFetch?: typeof fetch) {
     profileId: 'profile', workspaceId: 'workspace', modelsStore: new InMemoryModelsStore(), gate: createRequestGate(),
     run: remote(createAttemptRunner(gatewayFetch ? { gatewayFetch } : {})),
     pins: { async read() { return null; }, async write() {} },
-    vault: { async list() { return [account]; }, async resolve() { return { id: 'credits', provider: 'gitspace', revision: 1, credential: { type: 'api_key', key } }; }, async recordFailure() { return { label: 'credits', until: 0 }; }, async recordSpend() {}, async catalog() { return {}; } },
+    vault: { async list() { return [account]; }, async resolve() { return { id: 'credits', provider: 'gitspace', revision: 1, credential: { type: 'api_key', key } }; }, async recordFailure() { return { label: 'credits', until: 0 }; }, async recordSpend() {}, async catalog() { return {}; }, meter: { async reserve() {}, async settle() {} } },
   });
 }
 

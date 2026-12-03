@@ -52,8 +52,6 @@ import {
   AppendJournalEntryInputCodec,
   AppendRubricJudgmentInputCodec,
   AttachRequirementEvidenceInputCodec,
-  AnalyzeChangeGuideInputCodec,
-  ChangeGuideWorksheetCodec,
   ChangeGuideViewCodec,
   ChangeGuideRevisionSummaryCodec,
   EndJournalPhaseInputCodec,
@@ -76,10 +74,8 @@ import {
   RepositoryTreeEntryCodec,
   ReviewThreadViewCodec,
   RubricViewCodec,
-  ServiceViewCodec,
   SetGuideApprovalInputCodec,
   SetRequirementAcceptanceInputCodec,
-  SubmitChangeGuideInputCodec,
   StartJournalPhaseInputCodec,
   WaiveWorkflowGateInputCodec,
   WorkflowViewCodec,
@@ -762,7 +758,7 @@ export const spaceViewContract = gitspaceRpc
  * which `project.operation` reads and the space view lists while it runs, fails or has just finished. */
 export const archiveWorkspaceContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, spaceId: wire.string, expectedGeneration: wire.nullable(wire.number) }))
+  .input(wire.object({ projectId: wire.string, spaceId: wire.string, expectedGeneration: wire.number }))
   .output(ProjectOperationViewCodec).errors({ WorkspaceFailure: rpcErrors.workspaceFailure, WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed }).mutation();
 
 /** `undoArchive`, an archive operation of this workspace: the restore is that archive's Undo. It queues behind the
@@ -3424,27 +3420,6 @@ export const inspectorReviewThreadsContract = gitspaceRpc
   .errors(inspectorReadErrors)
   .query();
 
-export const inspectorServicesContract = gitspaceRpc
-  .procedure()
-  .input(inspectorSpaceRequestCodec)
-  .output(wire.array(ServiceViewCodec))
-  .errors(inspectorReadErrors)
-  .query();
-
-export const startWorkspaceServiceContract = gitspaceRpc
-  .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), serviceName: wire.string }))
-  .output(ServiceViewCodec)
-  .errors(inspectorMutationErrors)
-  .mutation();
-
-export const stopWorkspaceServiceContract = gitspaceRpc
-  .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), serviceName: wire.string }))
-  .output(ServiceViewCodec)
-  .errors(inspectorMutationErrors)
-  .mutation();
-
 export const InspectorArtifactContentCodec = wire.union([
   wire.object({
     type: wire.literal('metadata'),
@@ -3773,20 +3748,6 @@ export const inspectorRemoveChangeGuideSectionContract = gitspaceRpc
 export const inspectorMoveChangeGuideSectionContract = gitspaceRpc
   .procedure()
   .input(wire.object({ expectedGeneration: wire.integer({ min: 0 }), input: MoveChangeGuideSectionInputCodec }))
-  .output(ChangeGuideViewCodec)
-  .errors(inspectorMutationErrors)
-  .mutation();
-
-export const inspectorAnalyzeChangeGuideContract = gitspaceRpc
-  .procedure()
-  .input(AnalyzeChangeGuideInputCodec)
-  .output(ChangeGuideWorksheetCodec)
-  .errors(inspectorReadErrors)
-  .mutation();
-
-export const inspectorSubmitChangeGuideContract = gitspaceRpc
-  .procedure()
-  .input(SubmitChangeGuideInputCodec)
   .output(ChangeGuideViewCodec)
   .errors(inspectorMutationErrors)
   .mutation();
@@ -4229,8 +4190,6 @@ export const gitspaceContract = gitspaceRpc.contract({
       putSection: inspectorPutChangeGuideSectionContract,
       removeSection: inspectorRemoveChangeGuideSectionContract,
       moveSection: inspectorMoveChangeGuideSectionContract,
-      analyze: inspectorAnalyzeChangeGuideContract,
-      submit: inspectorSubmitChangeGuideContract,
       markSectionRead: inspectorMarkGuideSectionReadContract,
       setApproval: inspectorSetGuideApprovalContract,
       diff: inspectorGuideDiffContract,
@@ -4257,7 +4216,6 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: inspectorListArtifactsContract, copyToProject: inspectorCopyArtifactsContract, delete: inspectorDeleteArtifactsContract,
       shares: { list: inspectorListArtifactSharesContract, create: inspectorCreateArtifactShareContract, revoke: inspectorRevokeArtifactShareContract },
     },
-    services: { list: inspectorServicesContract, start: startWorkspaceServiceContract, stop: stopWorkspaceServiceContract },
   },
   project: {
     list: listProjectsContract,

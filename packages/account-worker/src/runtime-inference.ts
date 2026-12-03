@@ -16,6 +16,7 @@ import { workersAiDecisions } from './workers-ai-decisions.js';
 import { acrossRelease } from './release-worker.js';
 import { AdmissionActorSchema, holdersOf, inferenceKey as key, type AdmissionActor } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { creditMeter, type CreditSettleOutbox } from './gitspace-credits.js';
 
 export type RuntimeModelHelperInput = { operation: 'completion' | 'judge'; args: z.infer<typeof RuntimeJsonSchema>; conversationId: string; signal?: AbortSignal };
 export type RuntimeModelHelper = (input: RuntimeModelHelperInput) => Promise<z.infer<typeof RuntimeJsonSchema>>;
@@ -60,10 +61,16 @@ const PayerSchema = z.object({ provider: z.string(), principalId: z.string().nul
 
 /** Only the Workspace DO calls this factory; no bearer or refresh token enters runtime state. `retrying` names the
  * conversations whose generation or compaction a reset interrupted and pi retries when the runtime opens.
- * `promptActor`: the actor of a recorded prompt by its request id, null for a request no prompt made. */
-export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner, promptActor: (requestId: string) => AdmissionActor | null) {
+ * `promptActor`: the actor of a recorded prompt by its request id, null for a request no prompt made. `creditSettles`
+ * keeps this workspace's GitSpace settles the platform has not taken; they are sent again as it opens, at each
+ * admission and by its alarm. */
+export async function createCloudRuntimeInference(ctx: DurableObjectState, env: Env, identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>, retrying: readonly string[], run: AttemptRunner, promptActor: (requestId: string) => AdmissionActor | null, creditSettles: Pick<CreditSettleOutbox, 'hold' | 'flush'>) {
   // A stub per call: this outlives any one, and one that saw an error stays broken.
   const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  const meter = creditMeter(env, identity.workspaceId, (request, holdExpiresAt) => creditSettles.hold(request, holdExpiresAt));
+  /** Sends the held settles that are due, in the background. */
+  const resend = () => { void creditSettles.flush().catch((error: unknown) => console.error(JSON.stringify({ event: 'credit_settles_unsent', message: error instanceof Error ? error.message : String(error) }))); };
+  resend();
   const scopes = new WeakMap<AbortSignal, { admission: Admission; models: Models }>();
   /** Requests a hook stopped, by signal, and why: the request fails with that reason instead of running. */
   const refusals = new WeakMap<AbortSignal, string>();
@@ -116,6 +123,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         // The vault method is new in this release.
         recordSpend: input => acrossRelease(() => vault().recordSpend(input)),
         catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault().cloudProfileCatalog(profileId, refresh))),
+        meter,
       } });
       catalogs.set(id, pending);
       void pending.catch(() => { if (catalogs.get(id) === pending) catalogs.delete(id); });
@@ -230,6 +238,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       return { inferenceCatalogs: settled.flatMap(result => result.status === 'fulfilled' ? [result.value.getAllModels()] : []) };
     },
     async admitInference(input: { conversationId: string; requestId: string; parentConversationId?: string; selection?: ModelSelectionIntent }) {
+      resend();
       const admissionKey = key('admission', input.conversationId, input.requestId);
       const existing = await ctx.storage.get<unknown>(admissionKey);
       let admission: Admission;

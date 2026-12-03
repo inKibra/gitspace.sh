@@ -28,6 +28,7 @@ import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
+import type { ProjectRepository } from '@gitspace/protocol/project-authority';
 import { personalCredentialsId } from '@gitspace/protocol/inference';
 import { z } from 'zod';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
@@ -326,7 +327,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     await runInDurableObject(placement, async (instance: SpaceAuthorityDO, state) => {
       state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_code_snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1), checkpoint TEXT NOT NULL)');
       state.storage.sql.exec('INSERT INTO runtime_code_snapshot(singleton,checkpoint) VALUES(1,?)', JSON.stringify(checkpoint));
-      const runtime = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, async () => { throw new Error('Unexpected machine attach'); }, instance);
+      const runtime = await createAccountWorkspaceRuntime(state, env, identity, async () => {}, async () => { throw new Error('Unexpected machine attach'); }, instance, { hold: async () => {}, flush: async () => {} });
       const root = await runtime.harness.root(BACKGROUND_CONTEXT);
       const anchor = await root.commit(tx => tx.appendEntry(root.id, { kind: 'test.anchor' }), BACKGROUND_CONTEXT);
       const other = await root.fork(anchor.id, { ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
@@ -810,7 +811,7 @@ describe('account cloud RPC without machines', () => {
     expect((await SELF.fetch(reader.request(single('machine.createSandbox', custom)))).status).toBe(403);
     expect((await SELF.fetch(reader.request(single('machine.createSandbox', { image: { kind: 'platform-default' } })))).status).toBe(403);
     expect((await SELF.fetch(reader.request({ v: 1, batch: [
-      { id: 'machines', path: 'machines', input: {} }, { id: 'create', path: 'machine.createSandbox', input: custom },
+      { v: 1, id: 'machines', path: 'machines', input: {} }, { v: 1, id: 'create', path: 'machine.createSandbox', input: custom },
     ] }))).status).toBe(403);
     const owner = await account(['rpc.read', 'deployment.control']);
     expect((await SELF.fetch(owner.request(single('machine.createSandbox', custom)))).status).toBe(403);
@@ -1453,11 +1454,11 @@ describe('cloud projects and workspace relations with no machines', () => {
   });
 });
 
-async function inspectorWorkspace(userId: string, repositoryReference: string | null = null) {
+async function inspectorWorkspace(userId: string, repositoryReference: string | null = null, repositories?: ProjectRepository[]) {
   const projectId = `project-${crypto.randomUUID()}`;
   const spaceId = `space-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
-  const project = await authority.bootstrap({ id: projectId, name: `Saved inspection ${projectId}`, repositoryReference, baseBranch: 'main', createdBy: 'human' });
+  const project = await authority.bootstrap({ id: projectId, name: `Saved inspection ${projectId}`, repositoryReference, baseBranch: 'main', repositories, createdBy: 'human' });
   await env.USER_PROJECTS.getByName(userId).put(await authority.setProjectLifecycle(project.revision, 'active'));
   for (const [id, kind] of [[projectId, 'base'], [spaceId, 'worktree']] as const) {
     await authority.putWorkspace({ id, projectId, kind, name: kind === 'base' ? 'Project' : 'Review', branch: kind === 'base' ? 'main' : 'review', phase: kind === 'base' ? null : 'review', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
@@ -1567,7 +1568,7 @@ describe('machine-independent Inspector', () => {
 
   it('reads each repository in the workspace state at its mount: tree, status, diff and file, and a guide at each repository\'s pinned commits', async () => {
     const fixture = await account();
-    const { projectId, authority } = await inspectorWorkspace(fixture.userId);
+    const { projectId, authority } = await inspectorWorkspace(fixture.userId, null, [{ id: 'origin', url: null, path: 'app', baseBranch: 'main' }, { id: 'lib', url: null, path: 'lib', baseBranch: 'main' }]);
     const repositories = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'vendor/lib' }];
     const spaceId = `space-${crypto.randomUUID()}`;
     await authority.putWorkspace({ id: spaceId, projectId, kind: 'worktree', name: 'Both', branch: 'review', phase: 'review', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, repositories, expectedRevision: 0 });
@@ -1584,7 +1585,10 @@ describe('machine-independent Inspector', () => {
     };
     const commits: Record<string, Record<string, string>> = { [originRepository]: { [originBase]: tree('a'), [originHead]: tree('b') }, [libRepository]: { [libHead]: tree('d'), [libNext]: tree('f') } };
     const blobs: Record<string, string> = Object.fromEntries(['Readme\n', 'Readme\nmore\n', 'Readme\nedited\n', 'export const lib = 1;\n', 'export const lib = 2;\n', 'New\n', 'export const lib = 3;\n'].map((text, index) => [blob(index), text]));
-    flatTreeReader((root, repository) => trees[repository]?.[root], oid => blobs[oid], (repository, hash) => commits[repository]?.[hash]);
+    flatTreeReader((root, repository) => trees[repository]?.[root], oid => blobs[oid], (repository, hash) => commits[repository]?.[hash], hash => hash === libNext ? [libHead] : []);
+    // lib's project copy holds its base branch at libHead.
+    const projectLib = artifactsRepositoryOf([{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }], projectId, 'lib');
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (repository, ref) => repository === projectLib && ref === 'main' ? libHead : null);
     everyCommitInCloud();
     await seedCheckpoint(placement, checkpointAt(spaceId, 'review', originHead, tree('c')));
     const seedLib = (version: number, head: string, worktree: string) => runInDurableObject(placement, (_instance, state) => {
@@ -1619,7 +1623,7 @@ describe('machine-independent Inspector', () => {
     expect(value(await client.inspector.repository.file({ ...read, path: 'vendor/lib/src/lib.ts' }))).toMatchObject({ content: 'export const lib = 2;\n', headCommit: libHead, status: 'modified' });
     expect(value(await client.inspector.repository.file({ ...read, path: 'vendor/lib/src/lib.ts', commit: libHead }))).toMatchObject({ content: 'export const lib = 1;\n', commitId: libHead });
 
-    // A guide records each repository's head at the state version it is written at.
+    // A guide records each repository's head at the state version it is written at, and its base.
     const guide = { headCommit: originHead, baseRef: 'main', baseCommit: originBase, title: 'Two repositories', createdBy: 'narrator', sections: [{ id: 'both', title: 'Both', kind: 'behavior', explanation: 'Edits both.', why: '', requirementIds: [], exhibits: ['app/README.md', 'vendor/lib/src/lib.ts'].map(path => ({ path, blobId: null, note: 'Changed.', slowRead: false })) }] };
     const guideDiff = async (input: object) => parse(await (await SELF.fetch(fixture.request(single('inspector.guide.diff', { spaceId, expectedGeneration: 0, ...input })))).text());
     expect(parse(await (await SELF.fetch(fixture.request(single('inspector.guide.put', { expectedGeneration: 0, input: { projectId, spaceId, expectedRevision: 0, guide } })))).text())).toMatchObject({ status: 'ok' });
@@ -1633,11 +1637,77 @@ describe('machine-independent Inspector', () => {
     expect(since).toMatchObject({ files: [{ path: 'vendor/lib/src/lib.ts', status: 'modified' }] });
     expect(since.patch).toContain('-export const lib = 1;\n+export const lib = 3;');
   });
+
+  /** A workspace of two repositories: `app` on the project's base branch `main`, and `crumb`, whose base branch is
+   * `trunk`. Each has one commit after its base. Neither workspace copy holds its base branch; the project copies hold
+   * `main`, and `trunk` when `trunkHeld`. */
+  async function trunkWorkspace(trunkHeld: boolean) {
+    const fixture = await account();
+    const layout = [{ repoId: 'origin', path: 'app' }, { repoId: 'crumb', path: 'crumb' }];
+    const { projectId, authority } = await inspectorWorkspace(fixture.userId, null, [{ id: 'origin', url: null, path: 'app', baseBranch: 'main' }, { id: 'crumb', url: null, path: 'crumb', baseBranch: 'trunk' }]);
+    const spaceId = `space-${crypto.randomUUID()}`;
+    await authority.putWorkspace({ id: spaceId, projectId, kind: 'worktree', name: 'Trunk', branch: 'trunk-check', phase: 'review', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, repositories: layout, expectedRevision: 0 });
+    await env.USER_PROJECTS.getByName(fixture.userId).putWorkspaceLocation(spaceId, projectId);
+    await authority.putArtifactScope({ id: `artifacts-${spaceId}`, workspaceId: spaceId, expectedGeneration: 0, generation: 0, manifestHash: null, committedAt: new Date().toISOString() });
+    const placement = env.SPACE_AUTHORITY.getByName(`${fixture.userId}:${spaceId}`);
+    const [appRepository, crumbRepository] = [`workspace-${spaceId}`, artifactsRepositoryOf(layout, spaceId, 'crumb')];
+    const [projectApp, projectCrumb] = [`project-${projectId}`, artifactsRepositoryOf(layout, projectId, 'crumb')];
+    const [tree, blob] = [(digit: string) => digit.repeat(40), (index: number) => `f${index}`.padEnd(40, '0')];
+    const [appBase, appHead, crumbBase, crumbHead] = [tree('4'), tree('5'), tree('6'), tree('7')];
+    const trees: Record<string, Record<string, Record<string, string>>> = {
+      [appRepository]: { [tree('a')]: { 'README.md': blob(0) }, [tree('b')]: { 'README.md': blob(1) } },
+      [crumbRepository]: { [tree('c')]: { 'README.md': blob(2) }, [tree('d')]: { 'README.md': blob(3) } },
+    };
+    const commits: Record<string, Record<string, string>> = { [appRepository]: { [appBase]: tree('a'), [appHead]: tree('b') }, [crumbRepository]: { [crumbBase]: tree('c'), [crumbHead]: tree('d') } };
+    const blobs: Record<string, string> = Object.fromEntries(['Bakery\n', 'Bakery\ncrust\n', 'Crumb\n', 'Crumb\n- trunk change\n'].map((text, index) => [blob(index), text]));
+    const parents: Record<string, string[]> = { [appHead]: [appBase], [crumbHead]: [crumbBase] };
+    flatTreeReader((root, repository) => trees[repository]?.[root], oid => blobs[oid], (repository, hash) => commits[repository]?.[hash], hash => parents[hash] ?? []);
+    vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockImplementation(async (repository, ref) => repository === projectApp && ref === 'main' ? appBase : repository === projectCrumb && ref === 'trunk' && trunkHeld ? crumbBase : null);
+    everyCommitInCloud();
+    // Both repositories' changes are committed: the worktrees are their heads' trees.
+    await seedCheckpoint(placement, checkpointAt(spaceId, 'trunk-check', appHead, tree('b')));
+    await runInDurableObject(placement, (_instance, state) => {
+      state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_workspace_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, repositories_json TEXT NOT NULL)');
+      state.storage.sql.exec('INSERT OR REPLACE INTO runtime_workspace_state(singleton,version,repositories_json) VALUES(1,1,?)', JSON.stringify({ crumb: { path: 'crumb', branch: 'trunk-check', head: crumbHead, checkpoint: checkpointAt(spaceId, 'trunk-check', crumbHead, tree('d')) } }));
+    });
+    const guide = { headCommit: appHead, baseRef: 'main', baseCommit: appBase, title: 'Two bases', createdBy: 'narrator', sections: [{ id: 'both', title: 'Both', kind: 'behavior', explanation: 'Edits both.', why: '', requirementIds: [], exhibits: ['app/README.md', 'crumb/README.md'].map(path => ({ path, blobId: null, note: 'Changed.', slowRead: false })) }] };
+    const call = async (procedure: string, input: object) => parse(await (await SELF.fetch(fixture.request(single(procedure, input)))).text());
+    return { client: inspectorClient(fixture), projectId, spaceId, appBase, crumbBase, crumbHead, guide, call };
+  }
+
+  it('compares each repository with the merge base of its own base branch, read from its project copy', async () => {
+    const { client, spaceId, crumbBase } = await trunkWorkspace(true);
+    const read = { spaceId, expectedGeneration: 0, mode: 'base', baseRef: null } as const;
+    const whole = await client.inspector.repository.diff({ ...read, path: null });
+    if (whole.status === 'error') throw whole.error;
+    expect(whole.value.files.map(file => file.path)).toEqual(['app/README.md', 'crumb/README.md']);
+    expect(whole.value.patch).toContain(' Crumb\n+- trunk change\n');
+    const crumb = await client.inspector.repository.diff({ ...read, path: 'crumb' });
+    if (crumb.status === 'error') throw crumb.error;
+    expect(crumb.value).toMatchObject({ baseCommit: crumbBase, files: [{ path: 'crumb/README.md', status: 'modified' }] });
+  });
+
+  it('records every repository\'s head, base and base branch in a Change Guide and diffs each against its own', async () => {
+    const { projectId, spaceId, appBase, crumbBase, crumbHead, guide, call } = await trunkWorkspace(true);
+    const put = await call('inspector.guide.put', { expectedGeneration: 0, input: { projectId, spaceId, expectedRevision: 0, guide } });
+    expect(put).toMatchObject({ status: 'ok', value: { state: { repositories: { origin: { base: appBase, baseRef: 'main' }, crumb: { head: crumbHead, base: crumbBase, baseRef: 'trunk' } } } } });
+    const diff = await call('inspector.guide.diff', { spaceId, expectedGeneration: 0, path: 'crumb/README.md' });
+    expect(diff).toMatchObject({ status: 'ok', value: { files: [{ path: 'crumb/README.md', status: 'modified' }] } });
+    expect(diff.value.patch).toContain(' Crumb\n+- trunk change\n');
+  });
+
+  it('refuses a base diff and a guide when a repository\'s base branch is in neither cloud copy, naming the repository and branch', async () => {
+    const { client, projectId, spaceId, guide, call } = await trunkWorkspace(false);
+    const missing = 'Base branch trunk of repository crumb at crumb is in neither this workspace\'s nor the project\'s cloud repository';
+    const diff = await client.inspector.repository.diff({ spaceId, expectedGeneration: 0, mode: 'base', path: 'crumb', baseRef: null });
+    expect(diff).toMatchObject({ status: 'error', error: { data: { message: missing } } });
+    expect(await call('inspector.guide.put', { expectedGeneration: 0, input: { projectId, spaceId, expectedRevision: 0, guide } })).toMatchObject({ status: 'error', error: { data: { message: missing } } });
+  });
 });
 
 /** An Artifacts reader over flat path-to-blob maps per root tree; a directory reads as a tree whose id is `root:dir/`.
- * `commits` gives a commit's root tree in a repository. */
-function flatTreeReader(files: (tree: string, repository: string) => Record<string, string> | undefined, blob: (oid: string) => string | undefined, commits: (repository: string, hash: string) => string | undefined = () => undefined) {
+ * `commits` gives a commit's root tree in a repository, and `parents` a commit's parents. */
+function flatTreeReader(files: (tree: string, repository: string) => Record<string, string> | undefined, blob: (oid: string) => string | undefined, commits: (repository: string, hash: string) => string | undefined = () => undefined, parents: (hash: string) => string[] = () => []) {
   const identity = { name: 'Fixture', email: 'fixture@example.invalid' };
   vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(repository => ({
     readTree: async oid => {
@@ -1655,7 +1725,7 @@ function flatTreeReader(files: (tree: string, repository: string) => Record<stri
     readBlob: async oid => { const text = blob(oid); return text === undefined ? null : new Blob([text]); },
     readCommit: async hash => {
       const treeHash = commits(repository, hash);
-      return treeHash === undefined ? null : { hash, treeHash, message: hash, author: identity, committer: identity, parents: [], authoredAt: 1, committedAt: 1 };
+      return treeHash === undefined ? null : { hash, treeHash, message: hash, author: identity, committer: identity, parents: parents(hash), authoredAt: 1, committedAt: 1 };
     },
     log: async () => [],
     close: async () => {},
@@ -2336,7 +2406,7 @@ describe('project actions by project role', () => {
     const led = await inspectorWorkspace(owner.userId);
     const viewed = await inspectorWorkspace(owner.userId);
     const fixture = await member([[led.projectId, 'lead'], [viewed.projectId, 'viewer']]);
-    const rename = (workspaceId: string, id: string) => ({ id, path: 'workspace.rename', input: { workspaceId, name: 'Renamed' } });
+    const rename = (workspaceId: string, id: string) => ({ v: 1, id, path: 'workspace.rename', input: { workspaceId, name: 'Renamed' } });
     const indexReads = vi.spyOn(UserProjectIndexDO.prototype, 'projectAccess');
     const refused = refusal(`Your project role in ${name(viewed.projectId)} (Viewer) can't claim workspaces`);
     expect(await send(fixture, { v: 1, batch: [rename(led.spaceId, 'a'), rename(viewed.spaceId, 'b')] })).toEqual(refused);

@@ -1996,14 +1996,15 @@ const BRIEF_SHAPES: readonly { component: string; options?: string; props: Recor
 export const UI_BLOCK_BRIEF = [
   'Blocks: GitSpace draws blocks you write in Markdown, in chat and every Markdown field (goal, journal, Change Guide, plan step). Draw when a picture says it better than prose: a sentence first, then the block; one idea per block. Draw even when the person will paste the result elsewhere: every block has Copy as Markdown.',
   `When to draw:
-- a fix: CallDiff (code path before and after), StateFlow (state between services)
+- a flow: Mermaid only for a static one, a few boxes and arrows with nothing to step through. One that moves, or that a change touches, has its own block: FlowMap (how a request or data travels between parts, what a change rewires; steps light the paths in order), StateFlow (state changing as a call travels service to service, played step by step), CallDiff (one request's call stack before and after a change), Sequence (a narrated walkthrough)
 - numbers: Stats (headlines), MetricDelta (before → after), Chart (kind "line" over time)
-- options: Tradeoffs; a schema change: SchemaDiff; events: Timeline; a walkthrough: Sequence
-- a diagram: Mermaid (a few boxes) or Svg (theme colours only: currentColor, var(--border)…)
+- options: Tradeoffs; a schema change: SchemaDiff; events: Timeline
+- a drawing: ${FENCE}svg for what the blocks can't show: layout, geometry, a mockup, anything spatial
 - answering comments: Reply
 Prefer these specific blocks to a Table.
 AskCard ask=required when they say they'll decide ("I'll make the call", "let me pick"), even if they also ask your pick, or you're blocked on their choice: compare, recommend one, end with it (example reply "Options compared, then the person decides"). Asked only for your pick? Recommend and continue.
 Show real data with builders: \`tools.blocks({ op })\`, op diff, excerpt, changeSet, commandRun or testReport, returns a ready fence; paste it, add notes.`,
+  `Drawings (${FENCE}svg): the viewBox is in px (1 unit ≈ 1 px); text 13–14, captions 11; at most 760 wide, the chat column. Colour only with currentColor and var(--foreground), var(--muted-foreground) for secondary text, var(--border), var(--focus-ring) for a highlight, var(--success), var(--warning), var(--destructive), var(--chart-1) to var(--chart-3); var(--muted) and var(--accent) are grey fills, never text. Paint no background, so it reads in light and dark. Plan the layout before writing it: panel widths, row heights, and text at about 0.55 × font size per character, so nothing overlaps. One idea per drawing or panel: short labels inside, the explanation in prose around it.`,
   `Short form: a fence naming one component holds just its props, as one JSON object:
 ${FENCE}gitspace-ui CallDiff id=cache-path
 {"title":"…","lines":[…]}

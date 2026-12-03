@@ -1157,10 +1157,6 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "inspector.guide.analyze": {
-    "readOnlyHint": true,
-    "openWorldHint": false
-  },
   "inspector.guide.markSectionRead": {
     "readOnlyHint": false,
     "destructiveHint": false,
@@ -1225,12 +1221,6 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "inspector.guide.submit": {
-    "readOnlyHint": false,
-    "destructiveHint": true,
-    "idempotentHint": false,
-    "openWorldHint": false
-  },
   "inspector.journal.append": {
     "readOnlyHint": false,
     "destructiveHint": false,
@@ -1292,22 +1282,6 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "destructiveHint": true,
     "idempotentHint": false,
     "openWorldHint": false
-  },
-  "inspector.services.list": {
-    "readOnlyHint": true,
-    "openWorldHint": false
-  },
-  "inspector.services.start": {
-    "readOnlyHint": false,
-    "destructiveHint": true,
-    "idempotentHint": false,
-    "openWorldHint": true
-  },
-  "inspector.services.stop": {
-    "readOnlyHint": false,
-    "destructiveHint": true,
-    "idempotentHint": false,
-    "openWorldHint": true
   },
   "inspector.transcriptContent": {
     "readOnlyHint": true,

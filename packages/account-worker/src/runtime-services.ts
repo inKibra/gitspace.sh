@@ -1606,14 +1606,17 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       return [{ key: 'phase', version: `${phase}:${current?.n ?? 0}`, text: phaseAddendum(phase, current?.snapshot.variants?.phases?.[phase]) }];
     } }, { name: 'approved scripts', read: async input => {
       // Each decision on a version this conversation submitted (approved, declined, changes asked, revoked), said once
-      // per version and state, so it reaches the agent with its next request.
+      // per version and state, so it reaches the agent with its next request. A conversation is named by its workspace
+      // too: every workspace's main conversation is `1`.
       if (await ctx.storage.get(scriptSubmitterKey(input.conversationId)) === undefined) return [];
-      const scripts = await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).scriptsSubmittedFrom(input.conversationId));
+      const conversation = { projectId: identity.projectId, workspaceId: identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId, conversationId: input.conversationId };
+      const scripts = await acrossRelease(() => accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).scriptsSubmittedIn(conversation));
       const projectName = scripts.length === 0 ? identity.projectId : (await acrossRelease(() => authority().getProject()))?.name ?? identity.projectId;
       const said: Addendum[] = [];
       for (const script of scripts) {
         for (const version of script.versions) {
-          if (version.conversationId !== input.conversationId || version.state === 'pending' || version.decidedBy === null) continue;
+          if (version.projectId !== conversation.projectId || version.workspaceId !== conversation.workspaceId || version.conversationId !== conversation.conversationId
+            || version.state === 'pending' || version.decidedBy === null) continue;
           const who = await personName(version.decidedBy) || version.decidedBy;
           const named = `${script.name} v${version.n}`;
           const owner = script.scope === 'personal' ? await personName(script.scopeId) || script.scopeId : '';

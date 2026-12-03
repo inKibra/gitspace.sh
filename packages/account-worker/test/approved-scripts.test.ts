@@ -104,6 +104,10 @@ it('lets each scope be decided only by its deciders: a holder for themselves, a 
   expect(await approve(lead, await approval(forProject.scriptId, 1, 'project', place.projectId))).toContain('"approved"');
   // An Admin outside the project decides for it too (`account.instructions`).
   const another = await submit(place, { scope: 'project' });
+  // Without its project named, the refusal asks for it rather than saying it was submitted in another project.
+  const unnamed = await approve(admin, { ...await approval(another.scriptId, 1, 'team', place.projectId), scope: 'project' });
+  expect(unnamed).toContain(`Name ${(await scriptOf(another.scriptId)).name} v1’s project (projectId ${place.projectId}) to decide it for the project`);
+  expect(unnamed).not.toContain('another project');
   expect(await approve(admin, await approval(another.scriptId, 1, 'project', place.projectId))).toContain('"approved"');
 
   const forMe = await submit(place, { scope: 'personal', submittedBy: holder.principalId });

@@ -36,7 +36,7 @@ export type RuntimeInstructionLoader = {
   /** The repository holding the workspace directory `cwd` (`.` for the root) and the AGENTS.md of each of its
    * directories from below its root down to `cwd`, at its current commit, outermost first, named by workspace path; the
    * root's own too when the instructions cut its root files short. A directory without one, or not in the commit, adds
-   * none. Throws for a directory in no repository but the workspace root. */
+   * none; `missing` says `cwd` isn't in the commit. Throws for a directory in no repository but the workspace root. */
   directory(cwd: string): Promise<DirectoryChain>;
 };
 
@@ -346,21 +346,30 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
       const found = locate(sources.map(item => ({ repoId: item.folder, path: item.folder })), cwd);
       const source = found && sources.find(item => item.folder === found.repo.path);
       if (!found || !source) {
-        if (cwd === '.') return { folder: null, chain: [] };
+        if (cwd === '.') return { folder: null, chain: [], missing: false };
         throw new Error(`${cwd} is in no repository of the workspace`);
       }
       const commit = await snapshot(source);
-      if (!commit) return { folder: source.folder, chain: [] };
+      if (!commit) return { folder: source.folder, chain: [], missing: false };
       const parts = found.repoPath === '.' ? [] : found.repoPath.split('/');
+      // cwd's directories in the commit's tree (memoized by oid), outermost first, down to the first one it lacks.
+      const levels: TreeEntry[][] = [];
+      let entries = await tree(source, await rootTree(source, commit));
+      for (const part of parts) {
+        const entry = entries.find(item => item.name === part && item.type === 'tree');
+        if (!entry) break;
+        entries = await tree(source, entry.hash);
+        levels.push(entries);
+      }
       const truncated = /^\[(?:truncated: |\S+ is \d+ bytes, too large)/mu.test(await rootText(source, commit));
-      const dirs = [...truncated ? [''] : [], ...parts.map((_, index) => parts.slice(0, index + 1).join('/'))];
+      const dirs = [...truncated ? [''] : [], ...levels.flatMap((level, index) => level.some(item => item.name === 'AGENTS.md' && item.type !== 'tree') ? [parts.slice(0, index + 1).join('/')] : [])];
       const read = await Promise.all(dirs.map(async path => {
         const shown = path ? inFolder(source.folder, path) : source.folder;
         const blob = await options.code.readFile(source.repository, commit, path ? `${path}/AGENTS.md` : 'AGENTS.md');
         if (!blob) return [];
         return [{ dir: shown, text: blob.size > ROOT_FILE_BYTES ? `[AGENTS.md is ${blob.size} bytes, too large to include; read ${shown}/AGENTS.md]` : await blob.text() }];
       }));
-      return { folder: source.folder, chain: read.flat() };
+      return { folder: source.folder, chain: read.flat(), missing: levels.length < parts.length };
     },
   };
 }

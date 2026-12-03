@@ -74,7 +74,7 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
     };
     let runtime: WorkspaceRuntime | undefined;
     const attachRequests: string[] = [];
-    const services = createRuntimeServices({ ctx, env, identity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions, rootFileChanges: async () => [], directory: async cwd => ({ folder: '.', chain: cwd === 'src/nested' ? [{ dir: cwd, text: 'NESTED RULES' }] : [] }) }, async requestAttachment(machineId) {
+    const services = createRuntimeServices({ ctx, env, identity, environment, images: { store: async image => image, load: async image => image }, runtime: () => { if (!runtime) throw new Error('Runtime not initialized'); return runtime; }, schedule: async () => {}, model: unsupported, generateImage: unsupported, webSearch: unsupported, decide, judge: unsupported, profileId: async () => 'conversation-profile', instructionLoader: { read: unsupported, loadInstructions, rootFileChanges: async () => [], directory: async cwd => ({ folder: '.', chain: cwd === 'src/nested' ? [{ dir: cwd, text: 'NESTED RULES' }] : [], missing: false }) }, async requestAttachment(machineId) {
       if (!runtime) throw new Error('Runtime not initialized');
       attachRequests.push(machineId);
       return runtime.attachments.requestCache({ ...identity, machineId: RuntimeMachineIdSchema.parse(machineId), checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities] }, true);
@@ -572,6 +572,17 @@ test('a bash dispatch credits its turn\'s starter and other prompters by their G
       attach(['bash', 'commit-attribution']);
       await recordPrompt(ctx.storage, runtime, { requestId: 'automation:nightly', text: 'Nightly run', steer: false, actor: SYSTEM_TURN_ACTOR, ...identity }, () => run(String(root.id), 'automation:nightly'));
       expect(await sent()).toEqual({ principal: undefined, coAuthors: undefined });
+      // A starter with no Git identity authors as their GitSpace identity, so the commit has an author; as a
+      // co-author they still get no trailer.
+      const silentSettings = env.USER_SETTINGS.getByName(silent);
+      const before = await silentSettings.get('test');
+      expect((await silentSettings.update('test', { expectedRevision: before.revision, onboardingComplete: true, profile: { ...before.profile, displayName: 'Sam Silent' }, git: before.git, defaults: before.defaults })).status).toBe('ok');
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-silent', text: 'Commit it', steer: false, actor: { principalId: silent, via: null, deviceId: 'device-silent' }, ...identity }, () => run(String(root.id), 'turn-silent'));
+      ctx.storage.sql.exec('INSERT INTO turn_prompts(request_id, turn_id, principal_id, via, device_id, at) VALUES (?, ?, ?, NULL, NULL, ?)', 'steer-silent-engineer', 'turn-silent', people.engineer, Date.now() + 1);
+      expect(await sent()).toEqual({
+        principal: { principalId: silent, git: { name: 'Sam Silent', email: `${silent}@users.${new URL(env.ACCOUNT_URL).host}` } },
+        coAuthors: [{ principalId: people.engineer, git: { name: 'Eli Engineer', email: `${people.engineer}@example.invalid` } }],
+      });
     } finally { machine.mockRestore(); await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });

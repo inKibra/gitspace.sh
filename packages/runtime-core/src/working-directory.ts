@@ -6,8 +6,9 @@ import { boundedReplay } from './documents.js';
 
 /** A workspace directory's instructions: the folder of the repository holding it (null outside every repository), and
  * the AGENTS.md of each directory from below that repository's root down to it, outermost first (the root's too when
- * the system instructions cut it short). `dir` is workspace-relative. */
-export type DirectoryChain = { folder: string | null; chain: readonly { dir: string; text: string }[] };
+ * the system instructions cut it short). `dir` is workspace-relative. `missing`: the directory isn't in its repository's
+ * committed tree at the workspace head (it may still exist on the machine, uncommitted or empty). */
+export type DirectoryChain = { folder: string | null; chain: readonly { dir: string; text: string }[]; missing: boolean };
 /** The chain of `cwd`, a workspace-relative directory (`.` for the root); throws when it is in no repository. */
 export type DirectoryChainService = (cwd: string, context: Context) => Promise<DirectoryChain>;
 
@@ -61,7 +62,7 @@ export function chainAddenda(chain: DirectoryChain['chain']): Addendum[] {
 
 /** The chain of a session cwd: none for /tmp, or without a chain service. */
 export async function cwdChain(service: DirectoryChainService | undefined, cwd: string | null, context: Context): Promise<DirectoryChain> {
-  if (!service || cwd?.startsWith('/')) return { folder: null, chain: [] };
+  if (!service || cwd?.startsWith('/')) return { folder: null, chain: [], missing: false };
   return service(cwd ?? '.', context);
 }
 

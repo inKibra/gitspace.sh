@@ -4,11 +4,14 @@ import { isModelType } from '@earendil-works/pi-ai';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import type { Credential, ProviderResponse } from '@earendil-works/pi-ai';
 import { limitContextWindows } from './catalog.js';
-import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution } from './selection.js';
+import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution, type CreditMeter } from './selection.js';
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
 import { contextWindowLimits } from './admission.js';
 import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, requestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
 import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
+import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { estimatedInputTokens, holdMicros, settlement, type ReportedUsage } from './metering.js';
+import type { GatewayTags } from './gitspace.js';
 import type { WebSearchAnswer, WebSearchRequest } from './web-search.js';
 import { fitRequestImages, imageLimits } from './image-limits.js';
 import { personalCredentialsId, type InferenceProfile } from '@gitspace/protocol/inference';
@@ -28,6 +31,7 @@ export * from './image-requests.js';
 export * from './attempts.js';
 export * from './gitspace.js';
 export * from './web-search.js';
+export * from './metering.js';
 export * from './account-models.js';
 export { claudeCode, XxHash64, type ClaudeCodeTransport } from './claude-code-request.js';
 export { imageDimensions } from './image-limits.js';
@@ -74,8 +78,19 @@ export type VaultModels = ProfileModels & {
 };
 /** One request on one account. It reports the provider's answer, error statuses included (pi's `onResponse` misses a
  * rejected Anthropic request), so a failure knows the provider's reset. It holds a gate permit from before its body is
- * built until the provider answers (`fetch` settles, or the runner reports the response); `release` frees it sooner. */
-type Attempt = { fetch: typeof fetch; observe(response: ProviderResponse): void; release(): void; status?: number; headers: Readonly<Record<string, string>> };
+ * built until the provider answers (`fetch` settles, or the runner reports the response); `release` frees it sooner.
+ * A GitSpace attempt carries the ledger id of its hold (`gateway`). */
+type Attempt = { fetch: typeof fetch; observe(response: ProviderResponse): void; release(): void; status?: number; headers: Readonly<Record<string, string>>; gateway?: GatewayTags };
+/** What a request is estimated to send and may receive, for a GitSpace hold. */
+type RequestSize = () => { inputTokens: number; maxTokens: number };
+/** A chat request's size: its estimated input, and output up to its `maxTokens`, else the model's. */
+function sized(model: Model<Api>, context: Context, maxTokens: number | undefined): RequestSize {
+  return () => ({ inputTokens: estimatedInputTokens(context), maxTokens: maxTokens ?? model.maxTokens });
+}
+/** A GitSpace attempt's hold: its ledger id, the input it was estimated at, and the meter that settles it. */
+type Hold = { id: string; inputTokens: number; meter: CreditMeter };
+/** The header naming AI Gateway's log of a request. */
+const GATEWAY_LOG_HEADER = 'cf-aig-log-id';
 const credentialHeader = /^(?:authorization|proxy-authorization|x-api-key|api-key|x-goog-api-key|x-amz-security-token|cookie|host|chatgpt-account-id)$/iu;
 
 function rejectOverrides(options: unknown): void {
@@ -115,8 +130,6 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
   let catalogRows: ProfileCatalog = {};
   const listed = profileProviders(settings, (options.providers ?? inferenceProviderSource()).map(provider => withCatalogRows(provider, () => catalogRows[provider.id])));
   const run = options.run ?? createAttemptRunner({ providers: () => listed, ...(options.gatewayFetch ? { gatewayFetch: options.gatewayFetch } : {}) });
-  /** A GitSpace attempt's gateway tags: its ledger id, `gitspace:<workspace or account>:<uuid>`. */
-  const gatewayTags = (model: AnyModel) => model.provider === GITSPACE_PROVIDER ? { gateway: { reservation: `gitspace:${options.workspaceId}:${crypto.randomUUID()}` } } : {};
   const catalog = (list: readonly Provider[]) => {
     const models = createModels({ authContext: noAmbientAuth, modelsStore: options.modelsStore });
     for (const provider of list) models.setProvider({ ...provider, auth: { apiKey: { name: 'Public catalog', resolve: async () => ({ auth: { apiKey: 'catalog-only' }, source: 'Public catalog' }) } } });
@@ -204,9 +217,10 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       const people = account.owner === undefined ? undefined : (await rotation?.payers(providerId))?.people ?? [];
       return bind(await resolveCredential(providerId, account, people, false, signal));
     }
-    async function startAttempt(signal?: AbortSignal): Promise<Attempt> {
+    async function startAttempt(signal?: AbortSignal, hold?: Hold): Promise<Attempt> {
       let permit: RequestPermit | undefined = await options.gate.acquire(signal);
       const attempt: Attempt = {
+        ...(hold ? { gateway: { reservation: hold.id } } : {}),
         headers: {},
         observe(response) { attempt.status = response.status; attempt.headers = response.headers; },
         release() { permit?.release(); permit = undefined; },
@@ -242,16 +256,48 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       await options.vault.recordFailure({ profileId: storeOf(candidate.owner), credentialId: candidate.id, kind: 'signIn', reason: signIn });
       return { ...candidate, signIn };
     }
-    /** `candidate` served `model`'s call: the rotation learns it, and its spending joins the account's day. A failed
-     * spend write is logged, never the call's failure. */
-    async function settled(model: AnyModel, candidate: CredentialAccount, result: unknown): Promise<void> {
-      await rotation?.paid(model.provider, candidate);
-      const usage = SpendingSchema.safeParse(result).data?.usage;
-      void options.vault.recordSpend({ profileId: options.profileId, credentialId: candidate.id, model: `${model.provider}/${model.id}`,
-        input: usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0, output: usage?.output ?? 0, costUsd: usage?.cost.total ?? 0, ...(attribution ? { attribution } : {}) })
+    /** Adds a call's spending to `candidate`'s day. A failed spend write is logged, never the call's failure. */
+    function spent(model: AnyModel, candidate: CredentialAccount, input: number, output: number, costUsd: number): void {
+      void options.vault.recordSpend({ profileId: options.profileId, credentialId: candidate.id, model: `${model.provider}/${model.id}`, input, output, costUsd, ...(attribution ? { attribution } : {}) })
         .catch((error: unknown) => console.warn(JSON.stringify({ event: 'credential_spend_unrecorded', provider: model.provider, model: model.id, message: error instanceof Error ? error.message : String(error) })));
     }
-    async function* streamAttempts(model: AnyModel, invoke: (credential: ResolvedCredential, attempt: Attempt, subscription: boolean) => AsyncIterable<AssistantMessageEvent>, signal?: AbortSignal): AsyncGenerator<AssistantMessageEvent> {
+    /** `candidate` served `model`'s call: the rotation learns it, and its spending joins the account's day. A GitSpace
+     * call's spending is its charge, recorded as it was settled (`charge`). */
+    async function settled(model: AnyModel, candidate: CredentialAccount, result: unknown): Promise<void> {
+      await rotation?.paid(model.provider, candidate);
+      if (model.provider === GITSPACE_PROVIDER) return;
+      const usage = SpendingSchema.safeParse(result).data?.usage;
+      spent(model, candidate, usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0, usage?.output ?? 0, usage?.cost.total ?? 0);
+    }
+    /**
+     * An attempt on `candidate`, holding a gate permit: a GitSpace one first reserves its hold on the platform's credit
+     * ledger, under a ledger id of its own (`gitspace:<workspace>:<uuid>`) that its request carries. A refused hold throws
+     * its sentence before anything is sent, so no account is rotated or put out, and pi does not retry it.
+     */
+    async function begin(model: AnyModel, candidate: CredentialAccount, size: RequestSize, signal?: AbortSignal): Promise<{ attempt: Attempt; hold: Hold | undefined }> {
+      let hold: Hold | undefined;
+      if (model.provider === GITSPACE_PROVIDER) {
+        const meter = options.vault.meter;
+        if (!meter) throw new Error('GitSpace models are not metered in this catalog, so it does not run them');
+        const { inputTokens, maxTokens } = size();
+        hold = { id: `gitspace:${options.workspaceId}:${crypto.randomUUID()}`, inputTokens, meter };
+        await meter.reserve({ id: hold.id, model: model.id, amountMicros: holdMicros(model, inputTokens, maxTokens) });
+      }
+      try { return { attempt: await startAttempt(signal, hold), hold }; }
+      catch (error) {
+        if (hold) await charge(model, candidate, hold, { done: false, usage: undefined, outputCharacters: 0 }, {});
+        throw error;
+      }
+    }
+    /** Settles a GitSpace attempt's hold as it ended (`settlement`), naming the Gateway's log of it, and records the charge
+     * as `candidate`'s spending. A settle the meter could not keep is logged, never the call's failure. */
+    async function charge(model: AnyModel, candidate: CredentialAccount, hold: Hold, ending: { done: boolean; usage: ReportedUsage | undefined; outputCharacters: number }, headers: Readonly<Record<string, string>>): Promise<void> {
+      const settle = settlement({ id: hold.id, model, ...ending, inputTokens: hold.inputTokens, gatewayLogId: headers[GATEWAY_LOG_HEADER] ?? null });
+      try { await hold.meter.settle(settle); }
+      catch (error) { console.error(JSON.stringify({ event: 'credit_settle_failed', id: hold.id, model: model.id, debitMicros: settle.debitMicros, message: error instanceof Error ? error.message : String(error) })); }
+      if (settle.debitMicros > 0) spent(model, candidate, settle.usage.input + settle.usage.cacheRead + settle.usage.cacheWrite, settle.usage.output, settle.debitMicros / 1_000_000);
+    }
+    async function* streamAttempts(model: AnyModel, size: RequestSize, invoke: (credential: ResolvedCredential, attempt: Attempt, subscription: boolean) => AsyncIterable<AssistantMessageEvent>, signal?: AbortSignal): AsyncGenerator<AssistantMessageEvent> {
       canonical(model);
       const providerName = providerById.get(model.provider)?.name ?? model.provider;
       const payers = await rotation?.payers(model.provider);
@@ -276,20 +322,27 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
             throw error;
           }
           await pins.write(model.provider, pin);
-          const attempt = await startAttempt(signal);
+          const { attempt, hold } = await begin(model, candidate, size, signal);
           let published = false;
           let failure: Extract<AssistantMessageEvent, { type: 'error' }> | undefined;
           let done: AssistantMessage | undefined;
+          // The output received, for a GitSpace charge when the attempt reports no usage.
+          let characters = 0;
           const deferred: AssistantMessageEvent[] = [];
           try {
             for await (const event of invoke(credential, attempt, candidate.type === 'oauth' && PER_TOKEN_SIGN_INS[candidate.provider] !== true)) {
               if (event.type === 'error') { failure = event; break; }
               if (event.type === 'done') done = event.message;
+              if (event.type === 'text_delta' || event.type === 'thinking_delta' || event.type === 'toolcall_delta') characters += event.delta.length;
               if (event.type === 'start') { deferred.push(event); continue; }
               if (!published) { for (const start of deferred) yield start; deferred.length = 0; published = true; }
               yield event;
             }
-          } finally { attempt.release(); }
+          } finally {
+            attempt.release();
+            // Every ending is settled: finished, failed, aborted, or the stream given up by its reader.
+            if (hold) await charge(model, candidate, hold, { done: done !== undefined, usage: (done ?? failure?.error)?.usage, outputCharacters: characters }, attempt.headers);
+          }
           if (!failure) { await settled(model, candidate, done); return; }
           const message = failure.error.errorMessage ?? '';
           const policy = classifyAuthFailure(message, attempt.status);
@@ -314,7 +367,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
         }
       }
     }
-    async function resultAttempts<T extends { stopReason: string; errorMessage?: string }>(model: AnyModel, invoke: (credential: ResolvedCredential, attempt: Attempt) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    async function resultAttempts<T extends { stopReason: string; errorMessage?: string }>(model: AnyModel, size: RequestSize, invoke: (credential: ResolvedCredential, attempt: Attempt) => Promise<T>, signal?: AbortSignal): Promise<T> {
       canonical(model);
       const providerName = providerById.get(model.provider)?.name ?? model.provider;
       const payers = await rotation?.payers(model.provider);
@@ -339,10 +392,15 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
             throw error;
           }
           await pins.write(model.provider, pin);
-          const attempt = await startAttempt(signal);
+          const { attempt, hold } = await begin(model, candidate, size, signal);
           let result: T;
-          try { result = await invoke(credential, attempt); }
-          finally { attempt.release(); }
+          let answered: T | undefined;
+          try { result = await invoke(credential, attempt); answered = result; }
+          finally {
+            attempt.release();
+            // A result reports usage or none; without it, what it answered is the output estimated.
+            if (hold) await charge(model, candidate, hold, { done: answered !== undefined && answered.stopReason !== 'error', usage: SpendingSchema.safeParse(answered).data?.usage, outputCharacters: answered === undefined || answered.stopReason === 'error' ? 0 : JSON.stringify(answered).length }, attempt.headers);
+          }
           if (result.stopReason !== 'error') { await settled(model, candidate, result); return result; }
           const message = result.errorMessage ?? '';
           const policy = classifyAuthFailure(message, attempt.status);
@@ -363,7 +421,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     }
     /** One web search attempt on the account `resultAttempts` chose, sent by the runner. */
     async function searched(model: Model<Api>, search: WebSearchRequest, credential: ResolvedCredential, attempt: Attempt, signal?: AbortSignal): Promise<{ stopReason: 'stop'; found: WebSearchAnswer } | { stopReason: 'error'; errorMessage: string }> {
-      const sent: WebSearchAttempt = { method: 'webSearch', model, search, credential, settings, claude: session, ...gatewayTags(model) };
+      const sent: WebSearchAttempt = { method: 'webSearch', model, search, credential, settings, claude: session, ...(attempt.gateway ? { gateway: attempt.gateway } : {}) };
       try {
         for await (const event of run(sent, signal)) {
           attempt.release();
@@ -404,7 +462,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     function attempted(method: ModelAttempt['method'], model: Model<Api>, context: Context, request?: { signal?: AbortSignal; onResponse?: (response: ProviderResponse, model: Model<Api>) => unknown }) {
       const fitted = fitRequestImages(context, imageLimits(model));
       return async function* (credential: ResolvedCredential, attempt: Attempt, subscription: boolean): AsyncGenerator<AssistantMessageEvent> {
-        const sent: ModelAttempt = { method, model: subscription ? subscriptionModel(model) : model, context: fitted, options: attemptOptions(request), credential, settings, fastMode, claude: session, ...gatewayTags(model) };
+        const sent: ModelAttempt = { method, model: subscription ? subscriptionModel(model) : model, context: fitted, options: attemptOptions(request), credential, settings, fastMode, claude: session, ...(attempt.gateway ? { gateway: attempt.gateway } : {}) };
         const startedAt = Date.now();
         let events = 0;
         let characters = 0;
@@ -467,18 +525,18 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       logout: async () => { throw new Error('Logout requires the signed profile management endpoint'); },
       refresh,
       stream<T extends Api>(model: Model<T>, context: Context, request?: ModelsApiStreamOptions<T>) {
-        return lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, attempted('stream', model, context, request), request?.signal); });
+        return lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('stream', model, context, request), request?.signal); });
       },
       complete: (model, context, request) => facade.stream(model, context, request).result(),
-      streamSimple: (model, context, request) => lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, attempted('streamSimple', model, context, request), request?.signal); }),
+      streamSimple: (model, context, request) => lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('streamSimple', model, context, request), request?.signal); }),
       completeSimple: (model, context, request) => facade.streamSimple(model, context, request).result(),
       streamDeferred: (model, handle, request) => lazyStream(model, async () => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); return (await bound(model.provider, pin, request?.signal)).streamDeferred(model, handle, { ...request, fetch: cloudFetch }); }),
       fetchDeferred: (model, handle, request) => facade.streamDeferred(model, handle, request).result(),
       cancelDeferred: async (model, handle, request) => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); await (await bound(model.provider, pin, request?.signal)).cancelDeferred(model, handle, { ...request, fetch: cloudFetch }); },
-      generateImages: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, (credential, attempt) => bind(credential).generateImages(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
-      classify: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, (credential, attempt) => bind(credential).classify(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
+      generateImages: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).generateImages(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
+      classify: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).classify(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
       async webSearch(model, search, signal) {
-        const outcome = await resultAttempts(model, (credential, attempt) => searched(model, search, credential, attempt, signal), signal);
+        const outcome = await resultAttempts(model, () => ({ inputTokens: estimateTextTokens(search.query), maxTokens: model.maxTokens }), (credential, attempt) => searched(model, search, credential, attempt, signal), signal);
         if (outcome.stopReason === 'error') throw new Error(outcome.errorMessage);
         return outcome.found;
       },

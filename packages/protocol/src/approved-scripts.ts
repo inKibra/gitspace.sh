@@ -13,7 +13,7 @@ export const SCRIPT_ENUM_MAX_VALUES = 32;
 export const SCRIPT_PATTERN_MAX = 256;
 
 const VARIABLE = /^[A-Z][A-Z0-9_]*$/u;
-const variableName = z.string().regex(VARIABLE).max(128);
+const variableName = z.string().regex(VARIABLE, 'must be UPPER_SNAKE_CASE: a capital letter, then capital letters, digits and underscores').max(128);
 const inputValue = z.string().min(1).max(SCRIPT_INPUT_VALUE_MAX);
 
 /** Strings a typed input must never accept: free text reaches a shell, so a pattern that takes these is refused. */
@@ -93,6 +93,16 @@ export const ScriptDeclarationSchema = z.object({
   manifest: ScriptManifestSchema,
 }).strict();
 export type ScriptDeclaration = z.infer<typeof ScriptDeclarationSchema>;
+
+/** A refused declaration's sentence: its first problem, at the field it is in as the `script` tool names it
+ * (`inputs[0].name`, without `manifest.`). */
+export function scriptDeclarationRefusal(error: Pick<z.ZodError, 'issues'>): string {
+  const issue = error.issues[0];
+  if (issue === undefined) return 'The script is invalid';
+  const path = (issue.path[0] === 'manifest' ? issue.path.slice(1) : issue.path)
+    .map((key, index) => typeof key === 'number' ? `[${key}]` : `${index === 0 ? '' : '.'}${String(key)}`).join('');
+  return path === '' ? `The script is invalid: ${issue.message}` : `The script is invalid at ${path}: ${issue.message}`;
+}
 
 async function sha256(text: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
@@ -256,8 +266,9 @@ export interface ScriptSecretView {
 }
 
 /** Why `decider` may not approve a version needing `secrets` in `projectId`: the first secret they couldn't use
- * themselves, named (the mock's sentence), or null. A bot's sponsor-delivered secret is approvable only by its sponsor.
- * Holding is not required: a decider approves from anywhere, and each run is checked again. */
+ * themselves, named (the mock's sentence), or null. A bot's own secret, whatever its delivery, is approvable only by its
+ * sponsor, who decides for the bot (a bot never approves). Holding is not required: a decider approves from anywhere,
+ * and each run is checked again. */
 export function approverSecretRefusal(input: {
   readonly secrets: readonly string[];
   readonly decider: SecretActor;
@@ -272,7 +283,7 @@ export function approverSecretRefusal(input: {
     const found = input.view(name);
     if (found === null) return `${name} isn’t set for ${names.project(projectId)}, so nobody can approve a script that uses it`;
     const { secret, rule } = found;
-    if (secret.scope === 'personal' && secret.ownerKind === 'bot' && rule.delivery.kind === 'sponsor') {
+    if (secret.scope === 'personal' && secret.ownerKind === 'bot') {
       if (found.sponsor !== decider.principalId) return `${name} is ${names.person(secret.scopeId)}’s own; only its sponsor approves a script that uses it`;
       continue;
     }

@@ -427,13 +427,16 @@ test('persisted conversation effort predating role effort remains an explicit ov
 
 /** Three repositories, app/, lib/ and web/, each in its folder; their nested AGENTS.md files by directory. */
 const AGENTS: Readonly<Record<string, string>> = { 'app/src': 'APP SRC RULES', 'app/src/ui': 'UI RULES', 'lib/core': 'LIB CORE RULES', 'web/pages': 'WEB PAGES RULES' };
+/** Each repository's committed directories, by workspace path. */
+const COMMITTED: Readonly<Record<string, true>> = { app: true, 'app/src': true, 'app/src/ui': true, lib: true, 'lib/core': true, web: true, 'web/pages': true };
 const chains: DirectoryChainService = async cwd => {
-  if (cwd === '.') return { folder: null, chain: [] };
+  if (cwd === '.') return { folder: null, chain: [], missing: false };
   const [folder, ...rest] = cwd.split('/');
   if (!folder || !['app', 'lib', 'web'].includes(folder)) throw new Error(`${cwd} is in no repository of the workspace`);
   const dirs = rest.map((_, index) => [folder, ...rest.slice(0, index + 1)].join('/'));
-  return { folder, chain: dirs.flatMap(dir => AGENTS[dir] ? [{ dir, text: AGENTS[dir] }] : []) };
+  return { folder, chain: dirs.flatMap(dir => AGENTS[dir] ? [{ dir, text: AGENTS[dir] }] : []), missing: COMMITTED[cwd] === undefined };
 };
+const NOTE = 'isn\'t in the committed tree (fine if you created it since the last commit); check the path if not.';
 /** A conversation tool's text result, called as the root conversation's owner task. */
 async function textOf(f: { invoke: ToolServices['invoke']; ownerId: TaskId; root: { id: ConversationId } }, tool: string, args: JsonValue, attemptId: string = crypto.randomUUID(), conversationId = String(f.root.id)) {
   const result = await f.invoke({ tool, args, conversationId, taskId: String(f.ownerId), attemptId, requestId: crypto.randomUUID(), replay: 'safe' });
@@ -459,6 +462,13 @@ test('cd tells a directory\'s AGENTS.md chain once, replays its output, resolves
     const scratch = await textOf(f, 'cd', { path: '/tmp/scratch' });
     expect(scratch).toBe('Working directory: /tmp/scratch. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.');
     expect((await f.harness.snapshot(WorkingDirectoryDoc, f.root.id, context))?.cwd).toBe('/tmp/scratch');
+    // A directory missing from the committed tree is entered, with a note; one in it has none.
+    expect(entered).not.toContain(NOTE);
+    await textOf(f, 'cd', {});
+    expect(await textOf(f, 'cd', { path: 'app/src/ui' })).not.toContain(NOTE);
+    const doubled = await textOf(f, 'cd', { path: 'app/src/ui' });
+    expect(doubled).toContain(`Working directory: app/src/ui/app/src/ui. bash and proc start run there when a call names no cwd; a cwd a call names is relative to the workspace root.\nNote: app/src/ui/app/src/ui ${NOTE}`);
+    expect((await f.harness.snapshot(WorkingDirectoryDoc, f.root.id, context))?.cwd).toBe('app/src/ui/app/src/ui');
     // A subagent has its own working directory and its own record of what it was told.
     const { output } = await f.spawned({ op: 'spawn', task: 'Look around', name: 'looker' });
     expect(await textOf(f, 'cd', { path: 'app/src' }, undefined, output.conversationId)).toContain('APP SRC RULES');
@@ -474,6 +484,11 @@ test('checkpoint {cwd} moves there and tells its chain; rewind drops it, restore
     expect(opened).toContain('Working directory: app/src/ui.');
     expect(opened).toContain('UI RULES');
     expect(await cwd()).toBe('app/src/ui');
+    expect(opened).not.toContain(NOTE);
+    const unseen = await textOf(f, 'checkpoint', { goal: 'New folder', cwd: 'new' });
+    expect(unseen).toContain(`Note: app/src/ui/new ${NOTE}`);
+    expect(await cwd()).toBe('app/src/ui/new');
+    await textOf(f, 'rewind', { checkpoint: z.object({ checkpoint: z.string() }).parse(JSON.parse(unseen.split('\n\n')[0]!)).checkpoint, report: 'New folder done' });
     expect(await textOf(f, 'rewind', { checkpoint, report: 'UI FIXED REPORT' })).toBe('Context rewound; immutable history retained.');
     expect(await cwd()).toBeNull();
     await f.root.submit({ type: 'input', content: 'continue', requestId: 'after-rewind' }, context);

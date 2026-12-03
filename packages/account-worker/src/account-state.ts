@@ -3,7 +3,8 @@ import { runtimeBrowserKey, runtimeBrowserPublicKey } from './runtime-browser.js
 import { ServiceAssertionBodySchema, signServiceAssertion, type ServiceAssertionBody } from '@gitspace/protocol/service-access';
 import { z } from 'zod';
 import { tenantPlatformJson } from './tenant-platform.js';
-import { CreditsOfferSchema, type CreditsOffer } from '@gitspace/protocol/credits';
+import { CreditsOfferSchema, type CreditsOffer, type CreditSettleRequest } from '@gitspace/protocol/credits';
+import { CreditSettleOutbox } from './gitspace-credits.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import { BudgetedDurableObject, StorageIncidentReportSchema, StorageIncidentSchema, type StorageIncident, type StorageIncidentReport } from './storage-quarantine.js';
@@ -101,12 +102,29 @@ export class AccountStateDO extends BudgetedDurableObject {
      : { status: 'blocked' };
  }
 
+ /** GitSpace settles of the assistant, ghosts and decisions the platform has not taken yet; this object's alarm is
+  * theirs alone. */
+ private readonly creditSettles: CreditSettleOutbox;
+
  constructor(ctx: DurableObjectState, env: Env) {
    super(ctx, env);
    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS account_identity (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), created_at INTEGER NOT NULL)');
    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO account_identity(singleton,created_at) VALUES(1,?)', Date.now());
    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS filed_issues (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT NOT NULL, state TEXT NOT NULL, filed_at TEXT NOT NULL, row TEXT NOT NULL)');
    this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS filed_issues_by_time ON filed_issues(state, filed_at)');
+   this.creditSettles = new CreditSettleOutbox(this.ctx.storage.sql, env, async at => {
+     if (at === null) await this.ctx.storage.deleteAlarm();
+     else if (await this.ctx.storage.getAlarm() !== at) await this.ctx.storage.setAlarm(at);
+   });
+ }
+
+ /** Keeps a GitSpace settle the platform did not take, to send again (`CreditSettleOutbox`). */
+ async holdCreditSettle(request: CreditSettleRequest, holdExpiresAt: number): Promise<void> {
+   await this.creditSettles.hold(request, holdExpiresAt);
+ }
+
+ async alarm(): Promise<void> {
+   await this.creditSettles.flush();
  }
  get(userId: string): AccountRecord | null {
    if (userId !== this.env.ACCOUNT_ID) return null;

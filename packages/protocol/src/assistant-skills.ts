@@ -2,7 +2,8 @@ import { gitSpaceSkill } from './default-skills.js';
 
 /** The GitSpace assistant's built-in playbooks, keyed `assistant-<topic>`. They are separate from `DEFAULT_SKILLS`,
  * which are installed on machines and listed on a workspace's Skills page. Each names the GitSpace MCP tools it uses;
- * every one is a read-only tool. */
+ * every one is a read-only tool. A change is found with `find_changes` and suggested with `suggest_change`, never
+ * named here. */
 export const ASSISTANT_SKILLS: Readonly<Record<string, string>> = {
   'assistant-waiting': gitSpaceSkill('assistant-waiting', 'Answer what is waiting on the asker or blocked: questions, approvals, failing automations and notices.', `
 1. Call \`gitspace_needs_you_list\` for what no one workspace owns: failing automations, blocked bots and the asker's notices.
@@ -30,6 +31,12 @@ Say which workspace owns the pull request and what happened last. When no worksp
 3. For the likely matches, \`gitspace_inspector_overview\` gives each one's goal, and \`gitspace_workspace_notes_list\` its notes.
 
 Name every workspace that matches, with its project, and say why it matched. When none matches, say which projects were searched.`),
+  'assistant-suggest-change': gitSpaceSkill('assistant-suggest-change', 'Suggest a change the asker asks for: find the tool that makes it, read the values its arguments need, and keep it for the asker to make.', `
+1. \`find_changes\` with the asker's words ("archive workspace", "rename project") lists the tools that make such a change, each with its inputSchema; search a tool's exact name for one listed without its schema.
+2. Read every value its arguments need with \`call_tool\`, never guessing one: \`gitspace_project_list\` with \`lifecycle: 'active'\` gives project ids and each project's \`revision\` (an \`expectedRevision\`); \`gitspace_inspector_view\` with \`workspaceId: null\` lists a project's workspaces, and with a workspace id gives its definition's \`revision\` and \`placement\`, whose \`generation\` is an \`expectedGeneration\` (0 when \`placement\` is null).
+3. \`suggest_change\` with the tool, those arguments and one sentence why. A refusal says what to fix. A secret value never goes in a suggestion: the asker enters it in GitSpace.
+
+Say what you suggested and that the asker makes it; never say it was done.`),
 };
 
 /** The `name` and `description` of a skill's front matter, or null when it has none. */

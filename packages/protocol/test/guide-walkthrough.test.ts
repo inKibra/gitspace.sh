@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { z } from 'zod';
 import { NARRATOR_EXAMPLE, DEFAULT_SKILLS } from '../src/default-skills.js';
 import { builtWalkthrough, guidePart, guideVisualGaps, walkthroughIssues, type GuideParts } from '../src/guide-walkthrough.js';
-import { changeGuideAgentDraftSchema, changeGuideViewSchema, submitChangeGuideInputSchema } from '../src/inspector-contract.js';
+import { changeGuideAgentDraftSchema, changeGuideViewSchema, putChangeGuideInputSchema } from '../src/inspector-contract.js';
 
 const fence = '```';
 const numbers = JSON.stringify({ root: 'block', elements: { block: { type: 'Stats', id: 'hits', props: { tiles: [{ label: 'Hits', value: 9 }] }, children: [] } }, state: {} });
@@ -162,7 +162,7 @@ describe('Change Guide walkthrough', () => {
       message: expect.stringContaining('walkthrough/elements/tour/props/frames/0/content/ref: no section, diagram, exhibit or block element "section:gone"'),
     }]);
     const notSequence = { root: 'card', elements: { card: { type: 'Card', props: { title: 'x' }, children: [] } } };
-    expect(submitChangeGuideInputSchema.safeParse({ ...draft, projectId: 'p', spaceId: 's', expectedRevision: 0, expectedGeneration: 0, createdBy: 'agent', walkthrough: notSequence }).error?.issues[0]?.path).toEqual(['walkthrough', 'root']);
+    expect(putChangeGuideInputSchema.safeParse({ projectId: 'p', spaceId: 's', expectedRevision: 0, guide: { ...draft, createdBy: 'agent', walkthrough: notSequence } }).error?.issues[0]?.path).toEqual(['guide', 'walkthrough', 'root']);
     const stored = { ...draft, projectId: 'p', spaceId: 's', revision: 1, reviewerStates: [], createdAt: '2026-11-17T00:00:00.000Z', createdBy: 'agent', walkthrough: walk({ ref: 'section:gone' }, { ref: 'diagram:parse' }) };
     expect(changeGuideViewSchema.safeParse(stored).success).toBe(true);
   });

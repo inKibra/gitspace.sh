@@ -25,6 +25,7 @@ import { questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgu
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
+import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
 import { claimMcpHostCall, savedToolDispatch } from './runtime-services.js';
 import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
@@ -120,11 +121,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   private seeding: Promise<WorkspaceMetadata> | undefined;
   /** Tabs learn of a committed change without the writer waiting for them. */
   private readonly liveNotify = (notices: LiveNotice[]) => { this.ctx.waitUntil(notifyBrowsers(this.env, notices)); };
+  /** GitSpace settles of this workspace's requests the platform has not taken yet; alarm owner `credit-settles`. */
+  private readonly creditSettles: CreditSettleOutbox;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, this.liveNotify);
     this.environment = new SpaceEnvironmentStore(ctx.storage, this.changes);
     this.createTables();
+    this.creditSettles = new CreditSettleOutbox(ctx.storage.sql, env, at => this.scheduleAlarm('credit-settles', at));
     this.starts = createRuntimeStarts(ctx.storage.sql);
     this.directory = new DirectoryPublisher(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -154,7 +158,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS runtime_qa_items; DROP TABLE IF EXISTS runtime_qa_moved');
     // Owners of earlier releases have no handler: their wakes would fire forever.
-    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments')");
+    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles')");
+    createCreditSettleTable(this.ctx.storage.sql);
     createWorkspaceMetadataTables(this.ctx.storage);
   }
 
@@ -194,6 +199,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (due.some(row => row.owner === 'presence')) await this.applyPresence();
     if (due.some(row => row.owner === 'presence-notice')) await this.noticeOfflineMachines();
     if (due.some(row => row.owner === 'assignments')) await this.publishMachineAssignments();
+    if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     const wake = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
     if (wake && wake.timestamp <= Date.now()) {
       await this.scheduleAlarm('runtime', null);
@@ -524,7 +530,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** Agents request attachments through the same path a person's cache request takes. */
   private openRuntime(identity: RuntimeIdentity): Promise<WorkspaceRuntime> {
-    return createAccountWorkspaceRuntime(this.ctx, this.env, identity, timestamp => this.scheduleAlarm('runtime', timestamp), machineId => this.runtimeCacheAttachmentRequest({ ...identity, machineId }), this);
+    return createAccountWorkspaceRuntime(this.ctx, this.env, identity, timestamp => this.scheduleAlarm('runtime', timestamp), machineId => this.runtimeCacheAttachmentRequest({ ...identity, machineId }), this, this.creditSettles);
   }
 
   /** A machine whose heartbeat lapsed is reported offline before its attachments are read. */
@@ -834,6 +840,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const attached = await this.runtimeAttachedMachines();
     const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
     for (const machineId of attached) await fleet.detachMachineWorkspace(machineId, tombstone.workspaceId);
+    // Held GitSpace settles outlive the workspace: the account's state object keeps sending them. Its method is new in
+    // this release.
+    await this.creditSettles.handOver((request, holdExpiresAt) => acrossRelease(() => accountObject(this.env.ACCOUNT_STATE, 'account').holdCreditSettle(request, holdExpiresAt)));
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.createTables();

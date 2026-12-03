@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
 import { gatewayFetch } from './gateway-fetch.js';
+import { accountCreditMeter } from './gitspace-credits.js';
 import type { AssistantMessage, Context, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
@@ -371,6 +372,7 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
       recordFailure: failure => vault.cloudCredentialFailure(failure),
       recordSpend: spend => vault.recordSpend(spend),
       catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
+      meter: accountCreditMeter(env, opening.workspaceId),
     },
   });
   await catalog.refresh({ allowNetwork: true });

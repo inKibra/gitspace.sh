@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { LifecycleRunRequestSchema } from '@gitspace/protocol-environment';
-import { RuntimeEnvironmentArgumentsSchema, RuntimeBashArgumentsSchema, RuntimeAgentsArgumentsSchema, runtimeOperationIsReadOnly } from './tool-arguments.js';
+import { RuntimeEnvironmentArgumentsSchema, RuntimeBashArgumentsSchema, RuntimeAgentsArgumentsSchema, RuntimeScriptArgumentsSchema, runtimeOperationIsReadOnly } from './tool-arguments.js';
 import { RuntimeDispatchSelectionSchema } from './scheduling.js';
 
 const job = { projectId: 'project', workspaceId: 'workspace', jobId: 'job', taskId: 'task', conversationId: 'conversation', requestId: 'request' };
@@ -43,4 +43,10 @@ test('agent lifecycle advertised fields exhaust the lifecycle and dispatch owner
     const consumed = [...lifecycleKeys.filter(key => !isChecks || key !== 'phase'), ...dispatchKeys, 'method'];
     expect(Object.keys(schema.shape).sort()).toEqual(consumed.sort());
   }
+});
+
+test('script submit tells the agent the name rule for every kind of name it declares', () => {
+  const submit = RuntimeScriptArgumentsSchema.options.find(schema => schema.shape.method.safeParse('submit').success);
+  if (submit === undefined || !('secrets' in submit.shape)) throw new Error('No script submit arguments');
+  for (const field of [submit.shape.secrets, submit.shape.inputs, submit.shape.prompts]) expect(field.description).toContain('UPPER_SNAKE_CASE');
 });

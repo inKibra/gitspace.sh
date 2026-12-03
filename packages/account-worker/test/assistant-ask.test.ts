@@ -6,10 +6,11 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { buildReadOnlyCatalog } from '@gitspace/mcp-server/catalog';
 import { STEP_UP_CONFIRM } from '@gitspace/protocol/confirmations';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
 import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, project, rpc, teamModel, toolResults, vault, type TestClient } from './assistant-fixtures.js';
+import { client, PROMPTING, project, rpc, teamModel, toolResults, vault, type TestClient } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const AnswerSchema = z.object({
@@ -84,6 +85,44 @@ describe('assistant.ask (A11)', () => {
     // Made by the client itself, the change waits on the person's passkey as any client's would.
     const made = await rpc(maya, 'project.archive', archive);
     expect(made).toMatchObject({ status: 403, body: { error: { code: STEP_UP_CONFIRM } } });
+  });
+
+  it('finds the tool that makes an asked-for change and suggests it with arguments read from GitSpace, unprompted; the client makes it', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId);
+    const workspaceId = `w-oven-${crypto.randomUUID()}`;
+    await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Oven check', branch: 'oven-check', phase: null, sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(workspaceId, projectId);
+    const FoundSchema = z.array(z.object({ name: z.string(), inputSchema: z.object({ required: z.array(z.string()) }).optional() }));
+    const ViewSchema = z.object({ placement: z.object({ generation: z.number() }).nullable() });
+    // The model is told only the workspace: it takes the tool find_changes ranks first and reads what its schema needs.
+    let found: z.infer<typeof FoundSchema> = [];
+    const model = await teamModel('other', [
+      () => ({ calls: [{ name: 'find_changes', arguments: { query: 'archive workspace' } }] }),
+      (body) => {
+        found = FoundSchema.parse(JSON.parse(toolResults(body).at(-1) ?? ''));
+        return { calls: [{ name: 'call_tool', arguments: { name: 'gitspace_inspector_view', arguments: { projectId, workspaceId } } }] };
+      },
+      (body) => {
+        const { placement } = ViewSchema.parse(JSON.parse(toolResults(body).at(-1) ?? ''));
+        return { calls: [{ name: 'suggest_change', arguments: { tool: found[0]?.name ?? '', arguments: { projectId, spaceId: workspaceId, expectedGeneration: placement?.generation ?? 0 }, why: 'Its work is done.' } }] };
+      },
+      () => ({ text: 'I suggested archiving Oven check.' }),
+    ]);
+    const answered = await ask(maya, 'archive the Oven check workspace');
+    // Only tools that change something, never one the assistant may call; past the result limit a match comes without its
+    // schema.
+    const readOnly = new Set(buildReadOnlyCatalog({ capabilities: PROMPTING, scope: { kind: 'user' } }).map((entry) => entry.name));
+    expect(found[0]?.name).toBe('gitspace_workspace_archive');
+    expect(found[0]?.inputSchema?.required).toEqual(expect.arrayContaining(['projectId', 'spaceId', 'expectedGeneration']));
+    expect(found.filter((entry) => readOnly.has(entry.name))).toEqual([]);
+    const archive = { projectId, spaceId: workspaceId, expectedGeneration: 0 };
+    expect(answered.suggestions).toEqual([{ tool: 'gitspace_workspace_archive', arguments: archive, why: 'Its work is done.' }]);
+    expect(toolResults(model.agent[3] ?? '').at(-1)).toContain('Kept for the asker to make themselves');
+    expect((await ledger(maya, answered.thread)).map((call) => [call.tool, call.outcome])).toEqual([['find_changes', 'ok'], ['gitspace_inspector_view', 'ok'], ['suggest_change', 'ok']]);
+    expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId)).toMatchObject({ lifecycle: 'active' });
+    // Made by the client as suggested, a workspace with no placement is archived at generation 0.
+    expect(await rpc(maya, 'workspace.archive', archive)).toMatchObject({ status: 200, body: { status: 'ok', value: { kind: 'workspace.archive', workspaceId } } });
   });
 
   it('refuses a denied tool and a tool that changes something, and changes nothing', async () => {

@@ -21,9 +21,9 @@ import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-/** `principalId` as a decider of a version submitted in `place`: their roles there, and whose library "For me" puts it
- * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it). Read now, so a new holder
- * decides a For-me request and one who let go no longer does. */
+/** `principalId` as a decider of a version submitted in `place`: their roles there, whose library "For me" puts it
+ * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it), and each bot's sponsor. Read
+ * now, so a new holder decides a For-me request and one who let go no longer does. */
 export async function scriptDeciderIn(env: Env, userId: string, people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }): Promise<ScriptDeciderContext> {
   const index = accountObject(env.USER_PROJECTS, userId);
   const user = await secretUserAmong(env, userId, people, { principalId, ...place });
@@ -34,7 +34,8 @@ export async function scriptDeciderIn(env: Env, userId: string, people: readonly
     if (bot.bot?.sponsor?.principalId !== principalId || bot.status !== 'active') continue;
     if ((await index.secretReach({ principalId: bot.principalId, accountRole: bot.accountRole, ...place })).holding) personalFor = bot.principalId;
   }
-  return { user, decider: { principalId, kind: user.actor.kind, accountRole: user.actor.accountRole, projectActions: access?.status === 'member' ? access.role.allowed : null, personalFor } };
+  const sponsors = Object.fromEntries(people.flatMap((bot): [string, string][] => bot.bot?.sponsor ? [[bot.principalId, bot.bot.sponsor.principalId]] : []));
+  return { user, sponsors, decider: { principalId, kind: user.actor.kind, accountRole: user.actor.accountRole, projectActions: access?.status === 'member' ? access.role.allowed : null, personalFor } };
 }
 
 /** Brings `script`'s Needs-you rows in line with its versions, as `by`: each pending version's row is raised (again,

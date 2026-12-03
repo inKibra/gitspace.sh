@@ -148,7 +148,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',
-  'inspector.artifacts.list', 'inspector.artifacts.shares.list', 'inspector.services.list',
+  'inspector.artifacts.list', 'inspector.artifacts.shares.list',
   'project.list', 'project.remote.checkInterval', 'project.operation',
   'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.notes.list',
 ].map((path) => [path, true]));

@@ -662,18 +662,10 @@ export class SpaceContextDO extends BudgetedDurableObject {
     }));
   }
 
-  /** `workspace`: the workspace state the guide is written at and the workspace's first repository, which the guide's
-   * commits are of; null in a workspace without a cloud copy, whose guide records no state. */
-  async putChangeGuide(input: PutChangeGuideInput, workspace: { firstRepoId: string; pin: WorkspaceStatePin } | null): Promise<ChangeGuideView> {
-    const fold = await attributedPrincipals(this.env);
-    const { guide } = input;
-    const state = workspace === null ? null : {
-      version: workspace.pin.stateVersion,
-      repositories: Object.fromEntries(Object.entries(workspace.pin.repositories).map(([repoId, entry]) => [repoId, repoId === workspace.firstRepoId
-        ? { head: guide.headCommit, base: guide.baseCommit, baseRef: guide.baseRef }
-        : { head: entry.head, base: null, baseRef: null }])),
-    };
-    return this.writeChangeGuide(input, fold, state);
+  /** `state`: the workspace state the guide is written at, each repository's head, base and base ref (`guideState`);
+   * null in a workspace without a cloud copy, whose guide records no state. */
+  async putChangeGuide(input: PutChangeGuideInput, state: ChangeGuideState | null): Promise<ChangeGuideView> {
+    return this.writeChangeGuide(input, await attributedPrincipals(this.env), state);
   }
 
   /** `state`: the workspace state the revision records (`state_version`, `state_commits`). */

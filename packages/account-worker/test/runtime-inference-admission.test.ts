@@ -20,6 +20,8 @@ import { workspaceAdmissions } from './admissions.js';
 const noImages = createAttemptRunner();
 /** No prompt was recorded: every admission here runs as the system. */
 const noPrompts = () => null;
+/** No test here sends a GitSpace request, so none holds a settle. */
+const noHeldSettles = { hold: async () => {}, flush: async () => {} };
 
 async function sessionFixture(runtime: Pick<SessionControlServices, 'admitInference'> & { session: Pick<SessionControlServices, 'catalog' | 'reload'> }) {
   const storage = new MemoryStorage();
@@ -73,7 +75,7 @@ describe('durable inference selection intent', () => {
     const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env;
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('A workspace runtime reads its models from the vault, never from the network'); });
     const identity = RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' });
-    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts);
+    const runtime = await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts, noHeldSettles);
     const catalog = await runtime.session.catalog();
     const first = catalog.models[0]!;
     const second = catalog.models.find(model => model.id !== first.id)!;
@@ -92,8 +94,8 @@ describe('durable inference selection intent', () => {
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'removed', selection: { kind: 'explicit', provider: 'openai', modelId: 'removed' } })).rejects.toThrow('openai/removed is not available');
     // A reopened instance knows a conversation's admitted model before any hook binds it only when it restored the
     // conversation as retrying: pi checks the model of a request a reset interrupted first.
-    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts)).models.getModel('openai', first.id)).toBeUndefined();
-    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages, noPrompts);
+    expect((await createCloudRuntimeInference(state, environment, identity, [], noImages, noPrompts, noHeldSettles)).models.getModel('openai', first.id)).toBeUndefined();
+    const recovered = await createCloudRuntimeInference(state, environment, identity, ['conversation'], noImages, noPrompts, noHeldSettles);
     expect(recovered.models.getModel('openai', first.id)).toMatchObject({ provider: 'openai', id: first.id });
     expect(await recovered.admitInference({ conversationId: 'conversation', requestId: 'first' })).toEqual(admitted);
     const recoveredCatalog = await recovered.session.catalog();
@@ -127,7 +129,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
     const historical = await runtime.session.catalog();
     expect(historical.models.some(model => model.provider === 'anthropic')).toBe(true);
     expect(historical.roles).toEqual([]);
@@ -165,7 +167,7 @@ describe('durable inference selection intent', () => {
       cloudResolveCredential: rejectMutation, cloudCredentialFailure: rejectMutation,
     };
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(rejectMutation);
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
     const catalog = await runtime.session.catalog();
     expect(catalog).toEqual({
       models: [{ provider: 'studio', id: 'custom-chat:0', name: 'Custom Chat', contextWindow: 32768, unavailable: null }],
@@ -195,6 +197,7 @@ describe('durable inference selection intent', () => {
       [],
       noImages,
       noPrompts,
+      noHeldSettles,
     );
     const f = await sessionFixture(runtime);
     try {
@@ -233,7 +236,7 @@ describe('durable inference selection intent', () => {
       cloudProfileCatalog: async () => '{}',
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
-    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts);
+    const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
     const model = (await runtime.session.catalog()).models[0]!;
     profile = { ...profile, settings: { 'modelRoles.default': `openai/${model.id}` } };
     // Each listed view asks the vault for its accounts once when the router lists available models.
