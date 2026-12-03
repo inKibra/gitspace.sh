@@ -38,3 +38,15 @@ describe('assistant skills', () => {
     for (const prompt of ASSISTANT_STARTER_PROMPTS) expect(Object.hasOwn(ASSISTANT_SKILLS, prompt.skill)).toBe(true);
   });
 });
+
+describe('default skills', () => {
+  test('lifecycle and services skills put the saved Environment revision first and the .gitspace/ lifecycle as legacy', () => {
+    const lifecycle = DEFAULT_SKILLS['workspace-lifecycle'];
+    expect(lifecycle).toContain('A project\'s setup is its saved Environment revision');
+    expect(lifecycle).toContain('The .gitspace/ lifecycle below applies only to projects without a saved revision (legacy)');
+    for (const id of ['workspace-lifecycle', 'workspace-services']) {
+      expect(DEFAULT_SKILLS[id]).toContain('environment.revisions.propose');
+      expect(DEFAULT_SKILLS[id]).toMatch(/never edit \.gitspace\/ files to grant yourself/i);
+    }
+  });
+});

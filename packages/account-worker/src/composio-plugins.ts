@@ -28,7 +28,7 @@ export interface ComposioPluginProvider {
 
 function requireApiKey(env: Env, accountApiKey?: string | null): string {
   const value = accountApiKey?.trim() || env.COMPOSIO_API_KEY?.trim();
-  if (!value) throw new Error('Composio is not configured. Add an API key in Settings → Connections.');
+  if (!value) throw new Error('Composio is not configured. Add an API key in Settings › Plugins.');
   return value;
 }
 

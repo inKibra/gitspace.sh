@@ -72,7 +72,7 @@ it('confirms with the recovery key instead, clearing the field', async () => {
 it('without an enrolled passkey says so and offers only the recovery key', async () => {
   await act(async () => root.render(<StepUpPrompt stepUp={stepUp({ passkeyAvailable: false })} onProof={vi.fn()} />));
   expect(button('Confirm with passkey')).toBeUndefined();
-  expect(container.textContent).toContain('No passkey is enrolled on this account yet. Enroll one under Settings → Connections → Passkeys');
+  expect(container.textContent).toContain('No passkey is enrolled on this account yet. Enroll one under Settings › Passkeys and devices');
   expect(container.querySelector('details')).toBeNull();
   expect(container.querySelector('input[placeholder="gsr_…"]')).not.toBeNull();
 });

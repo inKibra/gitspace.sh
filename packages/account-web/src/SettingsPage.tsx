@@ -591,7 +591,7 @@ function LegacyApiClients({ clients, onRevokeDevice }: { clients: readonly Devic
   </Group>;
 }
 
-/** One-time bearer values live only in this mounted Connections section. */
+/** One-time bearer values live only in this mounted MCP clients page. */
 export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpStatus, onMcpCreate, onMcpRotate, onMcpDisable, onMcpRegrant }: McpAccessActions & { projects: ReadonlyArray<{ id: string; name: string }> }) {
   const [view, setView] = useState<McpAccessView | null>(null);
   const [editing, setEditing] = useState<McpConnectionView | null>(null);

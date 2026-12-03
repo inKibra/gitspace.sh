@@ -156,7 +156,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
         <CardTitle>{view ? bot ? `Allow ${view.client.name} to use GitSpace as ${bot.name}?` : `Allow ${view.client.name} to use your GitSpace?` : 'Connect an app to GitSpace'}</CardTitle>
         <CardDescription>{bot
           ? `The app acts as ${bot.name}, with ${bot.name}’s roles and never more; the audit log names ${bot.name} and its sponsor. Revoke it on ${bot.name}’s sign-ins in Settings → People & roles.`
-          : 'An app asks to use your GitSpace account through MCP. It gets only what you allow here, and you can revoke it in Settings → Connections → MCP.'}</CardDescription>
+          : 'An app asks to use your GitSpace account through MCP. It gets only what you allow here, and you can revoke it in Settings › MCP clients.'}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         {loadError ? <p role="alert" className="text-body text-destructive [overflow-wrap:anywhere]">{loadError}</p>

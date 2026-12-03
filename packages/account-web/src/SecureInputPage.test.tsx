@@ -227,7 +227,7 @@ it('without an enrolled passkey it says so, opens with the recovery key, and ans
   stepUps.passkeyAvailable = false;
   await act(async () => root.render(<SecureInputPage id={id} />));
   await settle();
-  expect(container.textContent).toContain('No passkey is enrolled on this account yet. Enroll one under Settings → Connections → Passkeys');
+  expect(container.textContent).toContain('No passkey is enrolled on this account yet. Enroll one under Settings › Passkeys and devices');
   await type('gsr_open');
   await click('Confirm with recovery key');
   await settle();
@@ -247,7 +247,7 @@ it('without an enrolled passkey it says so, opens with the recovery key, and ans
 it('a step-up the account refuses on open says why and fetches a fresh challenge', async () => {
   api.handle = async () => Response.json({ status: 'error', error: { code: 'STEP_UP_ENROLL_REQUIRED', message: 'Enroll a passkey first' } }, { status: 403 });
   await render();
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe('This account has no passkey yet. Enroll one under Settings → Connections → Passkeys first, or confirm with your recovery key.');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('This account has no passkey yet. Enroll one under Settings › Passkeys and devices first, or confirm with your recovery key.');
   expect(stepUps.requested).toEqual([{ purpose: 'secure-input.open', targets: [id] }, { purpose: 'secure-input.open', targets: [id] }]);
   expect(field()).not.toBeNull();
 });

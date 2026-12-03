@@ -12,7 +12,7 @@ const RENEW_BEFORE_MS = 10_000;
 /** What each step-up refusal from the account means for the person confirming. */
 const STEP_UP_MESSAGES: Readonly<Record<string, string>> = {
   STEP_UP_REQUIRED: 'This action needs a confirmation with your passkey or recovery key.',
-  STEP_UP_ENROLL_REQUIRED: 'This account has no passkey yet. Enroll one under Settings → Connections → Passkeys first, or confirm with your recovery key.',
+  STEP_UP_ENROLL_REQUIRED: 'This account has no passkey yet. Enroll one under Settings › Passkeys and devices first, or confirm with your recovery key.',
   STEP_UP_INVALID: 'GitSpace could not verify that confirmation. Try again.',
   STEP_UP_EXPIRED: 'That confirmation expired. Confirm again.',
   STEP_UP_USED: 'That confirmation was already used. Confirm again.',
@@ -98,7 +98,7 @@ export function StepUpPrompt({ stepUp, onProof, recoveryOnly = false }: { stepUp
     <p className="text-caption text-muted-foreground">Your recovery key stays in this page. It is never saved or sent.</p>
   </form>;
   return <div className="flex flex-col gap-3" data-step-up>
-    {passkey ? null : <p className="text-caption text-muted-foreground [text-wrap:pretty]">No passkey is enrolled on this account yet. Enroll one under Settings → Connections → Passkeys, or confirm with your recovery key.</p>}
+    {passkey ? null : <p className="text-caption text-muted-foreground [text-wrap:pretty]">No passkey is enrolled on this account yet. Enroll one under Settings › Passkeys and devices, or confirm with your recovery key.</p>}
     {passkey && !recoveryOnly ? <Button type="button" variant="primary" className={TAP} loading={busy} disabled={!stepUp || busy} onClick={() => { if (stepUp) void run(stepUp.withPasskey()); }}>Confirm with passkey</Button> : null}
     {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
     {passkey

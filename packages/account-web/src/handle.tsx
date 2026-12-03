@@ -1,7 +1,8 @@
 // The workspace handle (TEAMS-DESIGN §6) as the web shows it: its holders' chips on rows, cards and the workspace
 // header, "Free · claim it" when no one holds it, and the header's one handle menu (Claim, Let go). Holders come on the
 // directory's status rows; the viewer's project role comes on the directory's projects, so a refused Claim stays
-// visible with `whyHandle`'s reason. Nothing here enforces the handle: driving does not read it yet.
+// visible with `whyHandle`'s reason. Nothing here enforces the handle: the server does (`handleRefusal` in
+// account-worker), and only while the account has two or more active people.
 import { Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger, MenuItem, Tooltip } from '@gitspace/ui';
 import { ChevronDown, Hand } from '@untitledui/icons';
 import { DEFAULT_PROJECT_ROLES, whyHandle, type ProjectRole } from '@gitspace/protocol/teams';
