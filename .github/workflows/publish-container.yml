@@ -48,7 +48,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=cloud-container
       - name: Exercise packaged Bun and machine executables with a clean home
         run: |
-          test "$(docker run --rm --entrypoint bun "$IMAGE" --version)" = '1.4.0'
+          test "$(docker run --rm --entrypoint bun "$IMAGE" --version)" = '1.4.4'
           docker run --rm --entrypoint bun "$IMAGE" /opt/gitspace/probe-image.js
       - name: Authenticate only for publication
         env:

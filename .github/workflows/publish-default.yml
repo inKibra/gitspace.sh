@@ -80,7 +80,7 @@ jobs:
           ref: ${{ needs.resolve.outputs.commit }}
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.0'
+          bun-version: '1.4.4'
       - name: Install Linux native build prerequisites
         if: runner.os == 'Linux'
         run: |
@@ -139,7 +139,7 @@ jobs:
           ref: ${{ needs.resolve.outputs.commit }}
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.0'
+          bun-version: '1.4.4'
       - uses: docker/setup-buildx-action@v3
       - name: Install release tooling
         run: bun install --frozen-lockfile
