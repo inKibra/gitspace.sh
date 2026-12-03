@@ -10,7 +10,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "strict": true,
-    "types": ["@cloudflare/workers-types"]
+    "types": ["@cloudflare/workers-types", "bun"]
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "worker.ts", "worker.test.ts"]
 }

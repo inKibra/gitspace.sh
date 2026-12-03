@@ -1,10 +1,12 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "gitspace-docs",
-  "main": "spiceflow/cloudflare-entrypoint",
+  "main": "./worker.ts",
   "compatibility_date": "2026-08-27",
   "compatibility_flags": ["nodejs_compat"],
   "routes": [
+    { "pattern": "docs.gitspace.sh/*", "zone_name": "gitspace.sh" },
+    { "pattern": "docs.gitspace.sh", "custom_domain": true },
     { "pattern": "gitspace.sh/docs*", "zone_name": "gitspace.sh" }
   ],
   "observability": {

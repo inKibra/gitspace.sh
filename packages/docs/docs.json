@@ -25,7 +25,7 @@
   },
   "navbar": {
     "links": [
-      { "label": "GitSpace", "href": "/" },
+      { "label": "GitSpace", "href": "https://gitspace.sh/" },
       { "type": "github", "href": "https://github.com/inKibra/gitspace.sh" }
     ],
     "primary": {
