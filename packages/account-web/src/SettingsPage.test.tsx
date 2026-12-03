@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type DeviceView, type LaunchProgressView, type UserSettings } from '@gitspace/protocol';
 import type { AccountRole } from '@gitspace/protocol/teams';
-import { deploymentStatusFixture } from './App.js';
-import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsPageProps } from './SettingsPage.js';
+import { deploymentStatusFixture, failedUpdateFixture } from './App.js';
+import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsMachineView, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './settings/pages.js';
 import { HandleContext, type HandleApi } from './handle.js';
 
@@ -157,6 +157,7 @@ it('keeps inference-owned runtime controls out of shared Advanced', () => {
 
 describe('SourceSettings', () => {
   const noop = async () => undefined;
+  const studioMachine: SettingsMachineView = { id: 'studio', label: 'Studio desk', state: 'online', kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null };
   /** Whether the Back to default button is disabled, read from its own opening tag. */
   const backToDefaultDisabled = (html: string): boolean => {
     const start = html.lastIndexOf('<button', html.indexOf('Back to default<'));
@@ -169,7 +170,7 @@ describe('SourceSettings', () => {
       worker: { sha: 'answering-worker', version: 'answering-worker' },
       platformWorker: { sha: 'platform-record', version: 'platform-record' },
     } };
-    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('answering-worker');
     expect(html).toContain('Platform record');
     expect(html).toContain('platform-record');
@@ -178,38 +179,38 @@ describe('SourceSettings', () => {
   it('offers Back to default only while a target runs something other than the default release', () => {
     const defaultRelease = deploymentStatusFixture.defaultRelease;
     const following = { ...deploymentStatusFixture, desired: { worker: null, machine: null, frontend: null, updatedAt: deploymentStatusFixture.desired.updatedAt } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={following} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={following} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
     const selectedDefault = { ...following, desired: { ...following.desired, worker: defaultRelease, frontend: defaultRelease } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={selectedDefault} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={selectedDefault} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
     const frontendTrial = { ...following, desired: { ...following.desired, frontend: 'frontend-release' } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={frontendTrial} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(false);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={frontendTrial} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(false);
   });
 
   it('follows Back to default as the launch of the default release, and shows its failure until the selections change', () => {
     const defaultRelease = deploymentStatusFixture.defaultRelease ?? '';
     const launch: LaunchProgressView = { launchId: 'launch-default', source: { kind: 'release', sha: defaultRelease }, targets: ['worker', 'machine', 'frontend'], sha: defaultRelease, phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-08-30T10:06:00.000Z', updatedAt: '2026-08-30T10:06:30.000Z' };
-    const running = renderToStaticMarkup(<SourceSettings deployment={{ ...deploymentStatusFixture, launch }} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const running = renderToStaticMarkup(<SourceSettings deployment={{ ...deploymentStatusFixture, launch }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(running).toContain('Going back to default');
     expect(backToDefaultDisabled(running)).toBe(true);
     const failed: DeploymentStatusView = { ...deploymentStatusFixture, launch: { ...launch, status: 'failed', error: 'Platform reported c0ffee unhealthy' } };
-    const shown = renderToStaticMarkup(<SourceSettings deployment={failed} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const shown = renderToStaticMarkup(<SourceSettings deployment={failed} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(shown).toContain('Back to default failed: Platform reported c0ffee unhealthy');
     expect(backToDefaultDisabled(shown)).toBe(false);
-    const relaunched = renderToStaticMarkup(<SourceSettings deployment={{ ...failed, desired: { ...failed.desired, updatedAt: '2026-08-30T10:07:00.000Z' } }} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const relaunched = renderToStaticMarkup(<SourceSettings deployment={{ ...failed, desired: { ...failed.desired, updatedAt: '2026-08-30T10:07:00.000Z' } }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(relaunched).not.toContain('Back to default failed');
   });
 
   it('shows a target a release was never launched to as not launched', () => {
     const release = deploymentStatusFixture.releases[0]!;
     const deployment: DeploymentStatusView = { ...deploymentStatusFixture, releases: [{ ...release, status: { ...release.status, worker: 'skipped', frontend: 'skipped' } }] };
-    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('Worker · not launched');
     expect(html).toContain('Frontend · not launched');
   });
 
   it('on a direct install shows that it upgrades from its deploy in place of Back to default, and the commit it was deployed with', () => {
     const install: DeploymentStatusView = { ...deploymentStatusFixture, upgrades: 'install', desired: { ...deploymentStatusFixture.desired, worker: null, machine: 'machine-trial', frontend: null } };
-    const html = renderToStaticMarkup(<SourceSettings deployment={install} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={install} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).not.toContain('Back to default');
     expect(html).toContain('>Upgrades<');
     expect(html).toContain(INSTALL_UPGRADES_SENTENCE);
@@ -218,14 +219,21 @@ describe('SourceSettings', () => {
     // An account that upgrades by launching, or does not say, keeps Back to default and has no Upgrades row.
     const launching: Array<DeploymentStatusView['upgrades']> = ['account', undefined];
     for (const upgrades of launching) {
-      const hosted = renderToStaticMarkup(<SourceSettings deployment={{ ...install, upgrades }} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+      const hosted = renderToStaticMarkup(<SourceSettings deployment={{ ...install, upgrades }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
       expect(hosted).toContain('Back to default');
       expect(hosted).not.toContain('>Upgrades<');
     }
   });
 
   it('says it asks this account what it runs while status loads', () => {
-    expect(renderToStaticMarkup(<SourceSettings deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />)).toContain('Asking this account what it runs.');
+    expect(renderToStaticMarkup(<SourceSettings deployment={null} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />)).toContain('Asking this account what it runs.');
+  });
+
+  it('names a machine that failed a release, with its reason, and shows it still runs its release', () => {
+    const html = renderToStaticMarkup(<SourceSettings deployment={failedUpdateFixture} machines={[studioMachine]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    expect(html).toContain('Studio desk failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
+    expect(html).toContain('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
+    expect(html).not.toContain('Machine studio');
   });
 
 });

@@ -14,6 +14,7 @@ import {
   machineProtocolInputSchema,
   type LaunchProgress,
   type MachineExecutionAdmission,
+  type MachineReleaseUpdate,
   type CanonicalHead,
   type DeploymentStatus,
   type ReleaseArtifact,
@@ -609,7 +610,18 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const releases = this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases ORDER BY created_at DESC, sha').toArray()
       .map((row) => this.parseRecord(row.record_json, desired.worker));
     const machineExecution: NonNullable<DeploymentStatus['machineExecution']> = {};
-    for (const machineId of currentIds) machineExecution[machineId] = await this.machineExecutionAdmission(machineId);
+    for (const machineId of currentIds) {
+      const admission = await this.machineExecutionAdmission(machineId);
+      const runningSha = machines[machineId]?.sha ?? null;
+      const target = admission.releaseSha === null || admission.releaseSha === runningSha ? null : admission.releaseSha;
+      const record = target === null ? undefined : releases.find((release) => release.sha === target);
+      // The machine's own report of failing the release it is asked to follow, kept on that release's record.
+      const failed = record?.status.machines[machineId] === 'failed';
+      const update: MachineReleaseUpdate | null = target === null ? null
+        : failed ? { sha: target, state: 'failed', error: record?.machineErrors?.[machineId] ?? null }
+        : { sha: target, state: 'updating', error: null };
+      machineExecution[machineId] = { ...admission, runningSha, update };
+    }
     const machineFeatures: NonNullable<DeploymentStatus['machineFeatures']> = {};
     for (const [machineId, report] of Object.entries(await this.machineReports())) if (currentIds.has(machineId) && report.features.length) machineFeatures[machineId] = report.features;
     const version = WORKER_VERSION ?? null;

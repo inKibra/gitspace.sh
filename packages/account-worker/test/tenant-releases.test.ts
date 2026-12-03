@@ -13,6 +13,7 @@ import {
   workerModuleKey,
   deploymentStatusSchema,
   INSTALL_UPGRADES_SENTENCE,
+  MACHINE_EXECUTION_PROTOCOL_VERSION,
   platformDeployRequestSchema,
   releaseRecordSchema,
   RELEASES_INSTALL_MANAGED,
@@ -302,6 +303,26 @@ describe('tenant releases', () => {
     await releases.launch({ sha: input.sha, targets: ['machine'] });
     expect(await record()).toMatchObject({ status: { machines: { 'machine-a': 'applied' } }, machineErrors: {}, machineLaunchedAt: expect.any(String) });
     expect((await record())?.status.machines['machine-b']).toBeUndefined();
+  });
+
+  it('reports a machine that failed the release it is asked to follow as running its old release, with the failed one and its reason', async () => {
+    const { userId, control } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const running = stageInput('machine-runs');
+    const taken = stageInput('machine-takes');
+    await control('deploy.stage', running);
+    await control('deploy.stage', taken);
+    await releases.launch({ sha: running.sha, targets: ['machine'] });
+    await releases.machineApplied('machine-a', { sha: running.sha, target: 'machine', generation: 'generation-a', status: 'applied' });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION });
+    await releases.launch({ sha: taken.sha, targets: ['machine'] });
+    const execution = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).machineExecution?.['machine-a'];
+    expect(await execution()).toMatchObject({ releaseSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'updating', error: null } });
+    await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' });
+    // `state` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
+    expect(await execution()).toMatchObject({ state: 'ready', releaseSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });
+    await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-b', status: 'applied' });
+    expect(await execution()).toMatchObject({ releaseSha: taken.sha, runningSha: taken.sha, update: null });
   });
 
   it('launching the selected release to machines again tells the machines, which is how one that failed it hears to try again', async () => {

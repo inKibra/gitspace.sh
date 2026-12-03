@@ -68,6 +68,26 @@ export function machineRollup(record: ReleaseRecordView): { status: ReleaseStatu
   return fleetRollup('Machines', Object.values(record.status.machines));
 }
 
+/** A release by its label, or its short sha when the account has no record of it. */
+export function releaseLabel(status: DeploymentStatusView, sha: string): string {
+  return status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
+}
+
+/** One machine's release as a person reads it: the release it runs, then its update to the release it is asked to
+ * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). An account Worker
+ * that reports no update falls back to the machine's admission: blocked with its reason, or updating. */
+export function machineReleaseText(status: DeploymentStatusView | null, machineId: string): { text: string; tone: 'muted' | 'warning' } {
+  const execution = status?.machineExecution?.[machineId];
+  const sha = execution?.runningSha ?? status?.current.machines[machineId]?.sha ?? null;
+  const on = status === null || sha === null ? 'Release unknown' : `On ${releaseLabel(status, sha)}`;
+  const update = execution?.update;
+  if (status && update?.state === 'failed') return { text: `${on} · Update to ${releaseLabel(status, update.sha)} failed: ${update.error ?? 'the machine reported no reason'}`, tone: 'warning' };
+  if (status && update?.state === 'updating') return { text: `${on} · Updating to ${releaseLabel(status, update.sha)}…`, tone: 'muted' };
+  if (execution?.state === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, tone: 'warning' };
+  if (execution?.state === 'updating') return { text: `${on} · updating`, tone: 'muted' };
+  return { text: on, tone: 'muted' };
+}
+
 /**
  * Whether the fleet is still moving toward `desired`: a launched target has
  * not applied yet, or a current fleet member that reported in still runs another

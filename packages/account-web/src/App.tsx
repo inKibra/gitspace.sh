@@ -79,6 +79,21 @@ export const deploymentStatusFixture: DeploymentStatusView = {
   canonical: { repository: 'https://github.com/inKibra/gitspace.sh.git', branch: 'develop', commit: 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00', checkedAt: '2026-08-30T10:01:00.000Z' },
 };
 
+const RC94 = '9494949494949494949494949494949494949494';
+const RC95 = '9595959595959595959595959595959595959595';
+const BUN_MISMATCH = 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0';
+/** `studio` is asked to follow v0.2.0-rc.95, failed it for its Bun, and runs v0.2.0-rc.94. */
+export const failedUpdateFixture: DeploymentStatusView = {
+  ...deploymentStatusFixture,
+  desired: { ...deploymentStatusFixture.desired, machine: RC95 },
+  current: { ...deploymentStatusFixture.current, machines: { studio: { sha: RC94, generation: 'gen-94' } } },
+  releases: [
+    { ...deploymentStatusFixture.releases[0]!, sha: RC95, label: 'v0.2.0-rc.95', status: { worker: 'applied', frontend: 'applied', machines: { studio: 'failed' } }, machineErrors: { studio: BUN_MISMATCH } },
+    { ...deploymentStatusFixture.releases[0]!, sha: RC94, label: 'v0.2.0-rc.94', status: { worker: 'applied', frontend: 'applied', machines: { studio: 'applied' } } },
+  ],
+  machineExecution: { studio: { version: 1, required: 1, state: 'ready', releaseSha: RC95, error: null, runningSha: RC94, update: { sha: RC95, state: 'failed', error: BUN_MISMATCH } } },
+};
+
 /** The running launch above as this browser followed it: install done, worker built and uploaded, machine building. */
 export const launchTrackFixture: LaunchTrack = {
   ...launchTrackFrom(deploymentStatusFixture.launch!),

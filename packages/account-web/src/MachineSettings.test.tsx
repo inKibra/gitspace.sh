@@ -6,12 +6,13 @@ import type { UserSettings } from '@gitspace/protocol';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
+import { failedUpdateFixture } from './App.js';
 import { MachineSettings } from './SettingsPage.js';
 
 const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: '2026-10-03T00:00:00.000Z', updatedBy: 'browser' };
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} {...overrides} />));
+  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
 }
 
 let container: HTMLDivElement;
@@ -169,4 +170,11 @@ it('lets an Admin give a team machine to a person, and lists people\'s own machi
   expect(buttons().filter((label) => label === 'Give to …')).toHaveLength(2);
   await button('Give to …');
   expect(container.textContent).toContain('Give Build box to …');
+});
+
+it('shows a machine that failed its release update with the reason and the release it runs, in warning style', async () => {
+  await render({ machines: [{ id: 'studio', label: 'Studio desk', state: 'online', kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null }], deployment: failedUpdateFixture });
+  const alert = Array.from(container.querySelectorAll('[role="alert"]')).find((element) => element.textContent?.includes('Update to'));
+  expect(alert?.textContent).toBe('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
+  expect(alert?.className).toContain('text-warning');
 });

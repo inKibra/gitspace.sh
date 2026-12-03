@@ -3,7 +3,7 @@ import type { FleetMachineDefinition } from '@gitspace/protocol/account-director
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { deploymentStatusFixture } from './App.js';
+import { deploymentStatusFixture, failedUpdateFixture } from './App.js';
 import { MachinesPage, type MachinesPageProps } from './MachinesPage.js';
 
 let root: Root;
@@ -85,4 +85,17 @@ it('shows the command sandbox each machine reports, and unknown for one whose re
   expect(card('mac')).toContain('Command sandbox: Seatbelt');
   expect(card('cloud')).toContain('Command sandbox: unavailable');
   expect(card('older')).toContain('Command sandbox: unknown');
+});
+
+it('shows a machine that failed its release update with the reason, in warning style, and one taking it as updating', async () => {
+  const render = (deployment: MachinesPageProps['deployment']) => act(() => root.render(<MachinesPage servers={[]} machines={[machine('studio', 'Studio desk', 'online', 'physical')]} placements={[]} workspaces={[]} projects={[]}
+    deployment={deployment} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+  await render(failedUpdateFixture);
+  const release = container.querySelector<HTMLElement>('[data-machine="studio"] [role="alert"]');
+  expect(release?.textContent).toBe('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
+  expect(release?.className).toContain('text-warning');
+  const execution = failedUpdateFixture.machineExecution!.studio!;
+  await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.releaseSha!, state: 'updating', error: null } } } });
+  expect(container.querySelector('[data-machine="studio"]')?.textContent).toContain('On v0.2.0-rc.94 · Updating to v0.2.0-rc.95…');
+  expect(container.querySelector('[data-machine="studio"] [role="alert"]')).toBeNull();
 });

@@ -357,6 +357,9 @@ export function commandSandboxLabel(sandbox: CommandSandbox | null): string {
   if (sandbox === 'unavailable') return 'unavailable';
   return `Landlock ABI ${sandbox.slice('landlock-abi-'.length)}`;
 }
+/** A machine's admission to agent execution. `state` is the execution protocol's: `ready` means the machine speaks
+ * the protocol this account requires, not that it runs `releaseSha`; `releaseSha` is the release it is asked to
+ * follow. */
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),
@@ -365,6 +368,22 @@ export const machineExecutionAdmissionSchema = z.object({
   error: z.string().nullable(),
 });
 export type MachineExecutionAdmission = z.infer<typeof machineExecutionAdmissionSchema>;
+/** A machine moving to a release it does not run yet: `updating` while it has not reported the release, `failed`
+ * with the machine's reason once it reported failing it. */
+export const machineReleaseUpdateSchema = z.object({
+  sha: z.string(),
+  state: z.enum(['updating', 'failed']),
+  error: z.string().nullable(),
+});
+export type MachineReleaseUpdate = z.infer<typeof machineReleaseUpdateSchema>;
+/** A machine's admission in deployment status, with the release it runs (`runningSha`, null when it reported none)
+ * and its update to `releaseSha` when it does not run that release (`update`, null when it does or follows none). Both
+ * are absent from an account Worker that predates them. */
+export const machineExecutionStatusSchema = machineExecutionAdmissionSchema.extend({
+  runningSha: z.string().nullable().optional(),
+  update: machineReleaseUpdateSchema.nullable().optional(),
+});
+export type MachineExecutionStatus = z.infer<typeof machineExecutionStatusSchema>;
 
 /** The latest launch, reported phase by phase by the machine that builds it and kept by the account. */
 /** A machine process started: any launch it was building and last reported before `startedAt` has no builder now. */
@@ -413,7 +432,7 @@ export const deploymentStatusSchema = z.object({
     machines: z.record(idSchema, z.object({ sha: z.string().nullable(), generation: z.string().nullable() })),
   }),
   releases: z.array(releaseRecordSchema),
-  machineExecution: z.record(idSchema, machineExecutionAdmissionSchema).optional(),
+  machineExecution: z.record(idSchema, machineExecutionStatusSchema).optional(),
   /** The features each current machine last reported (`MACHINE_FEATURES` of its build); a machine that reported none is absent. */
   machineFeatures: z.record(idSchema, z.array(z.string())).optional(),
   launch: launchProgressSchema.nullable(),

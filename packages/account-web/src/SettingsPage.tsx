@@ -60,7 +60,7 @@ import { ProvidersSection, type ProvidersSectionProps } from './ProvidersSection
 import type { OnboardingInferenceGate } from './InferencePage.js';
 import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
-import { desiredLabel, installManaged, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
+import { desiredLabel, installManaged, machineReleaseText, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
@@ -980,7 +980,7 @@ function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onC
   </div>;
 }
 
-export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions'>) {
+export function MachineSettings({ settings, onChange, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'settings' | 'onChange' | 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'>) {
   const shape = useShape();
   const [setup, setSetup] = useState(false);
   const [sandboxSetup, setSandboxSetup] = useState(false);
@@ -1044,12 +1044,14 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
         const image = cloudImages.find((item) => item.machineId === machine.id);
         const active = cloudImageOperationActive(image);
         const busy = pending.has(machine.id);
+        const release = machineReleaseText(deployment, machine.id);
         return <Card key={machine.id} size="compact">
           <CardMedia icon={machine.kind === 'sandbox' ? ICONS.server : ICONS.monitor} />
           <CardHeader>
             <CardTitle>{machine.label}</CardTitle>
             <CardDescription>{machine.kind === 'sandbox' ? 'Temporary cloud machine' : <span className="font-mono">{machine.id}</span>}{machine.notes ? <> · {machine.notes}</> : null}</CardDescription>
             {machine.error ? <p role="alert" className="text-caption text-destructive">{machine.error}</p> : null}
+            {deployment ? <p role={release.tone === 'warning' ? 'alert' : undefined} className={`text-caption ${release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}`}>{release.text}</p> : null}
             {machine.kind === 'sandbox' ? <div className="space-y-1 text-caption">
               <p className="break-all">Last confirmed image: <span className="font-mono">{image?.currentImage ?? 'Not yet confirmed'}</span></p>
               {image?.desiredImage && image.desiredImage !== image.currentImage ? <p className="break-all">Desired image: <span className="font-mono">{image.desiredImage}</span></p> : null}
@@ -1162,14 +1164,15 @@ export function HostnameSettings() {
 function RunningBadge({ sha, generation }: { sha: string | null; generation: string | null }) {
   return <Badge color={sha === null ? 'gray' : 'blue'}><span className="font-mono">{sha === null ? 'stable' : shortSha(sha)}{generation ? ` · ${generation.slice(0, 8)}` : ''}</span></Badge>;
 }
-function ReleaseRow({ release, desired, index }: { release: ReleaseRecordView; desired: boolean; index?: number }) {
+/** `machineName` names a machine by its label, or its id when it left the fleet. */
+function ReleaseRow({ release, desired, index, machineName }: { release: ReleaseRecordView; desired: boolean; index?: number; machineName(machineId: string): string }) {
   const machines = machineRollup(release);
   return <Card size="compact" index={index}>
     <CardHeader>
       <CardTitle>{release.label}{desired ? <Badge color="blue">Desired</Badge> : null}</CardTitle>
       <CardDescription><span className="font-mono">{shortSha(release.sha)}</span> · built {new Date(release.createdAt).toLocaleString()} · {releaseSourceText(release.source)}</CardDescription>
       {release.error ? <p role="alert" className="text-caption text-destructive">{release.error}</p> : null}
-      {Object.entries(release.machineErrors ?? {}).map(([machineId, error]) => <p key={machineId} role="alert" className="text-caption text-destructive">Machine <span className="font-mono">{machineId.slice(0, 10)}</span>: {error}</p>)}
+      {Object.entries(release.machineErrors ?? {}).map(([machineId, error]) => <p key={machineId} role="alert" className="text-caption text-destructive">{machineName(machineId)} failed: {error}</p>)}
     </CardHeader>
     <CardFooter>
       {release.artifacts.worker ? <Badge variant="dot" color={RELEASE_STATUS_COLOR[release.status.worker]}>{RELEASE_TARGET_LABEL.worker} · {RELEASE_STATUS_LABEL[release.status.worker]}</Badge> : null}
@@ -1180,8 +1183,9 @@ function ReleaseRow({ release, desired, index }: { release: ReleaseRecordView; d
 }
 /** Settings › Source. A direct install (`upgrades: 'install'`) upgrades by deploying: it shows an Upgrades row in place of
  * Back to default. */
-export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
+export function SourceSettings({ deployment, machines, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'machines' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
   if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking this account what it runs." /></Group>;
+  const machineName = (machineId: string) => machines.find((machine) => machine.id === machineId)?.label ?? machineId;
   const install = installManaged(deployment);
   const releases = [...deployment.releases].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   const defaultRelease = deployment.defaultRelease;
@@ -1208,10 +1212,13 @@ export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, 
     <Group title="Running"><SettingRows>
       <SettingRow title="Worker" description="The tenant worker answering this account, by its own version stamp."><Badge color={deployment.current.worker.sha === null ? 'gray' : 'blue'}><span className="font-mono">{deployment.current.worker.version ?? 'unknown'}</span></Badge></SettingRow>
       {deployment.current.platformWorker && deployment.current.platformWorker.version !== deployment.current.worker.version ? <SettingRow title="Platform record" description="The platform’s last recorded deployment differs from the Worker answering this request."><Badge color="gray"><span className="font-mono">{deployment.current.platformWorker.version ?? 'Not recorded'}</span></Badge></SettingRow> : null}
-      {Object.entries(deployment.current.machines).map(([machineId, running]) => <SettingRow key={machineId} title={machineId} description={`Machine ${running.sha ? shortSha(running.sha) : 'installed build'}`}><RunningBadge sha={running.sha} generation={running.generation} /></SettingRow>)}
+      {Object.entries(deployment.current.machines).map(([machineId, running]) => {
+        const release = machineReleaseText(deployment, machineId);
+        return <SettingRow key={machineId} title={machineName(machineId)} description={<span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : undefined}>{release.text}</span>}><RunningBadge sha={running.sha} generation={running.generation} /></SettingRow>;
+      })}
     </SettingRows></Group>
     {Object.entries(deployment.machineExecution ?? {}).filter(([, execution]) => execution.state !== 'ready').map(([machineId, execution]) => <Group key={machineId} title={execution.state === 'blocked' ? 'Machine update blocked' : 'Updating machine'}><SettingRows>
-      <SettingRow title={machineId} description={execution.error ?? `Updating to ${execution.releaseSha ? shortSha(execution.releaseSha) : 'the default release'} before agent execution. Workspaces, builds, and Launch remain available.`}><Badge color={execution.state === 'blocked' ? 'red' : 'blue'}>{execution.state === 'blocked' ? 'Needs attention' : 'Updating'}</Badge></SettingRow>
+      <SettingRow title={machineName(machineId)} description={execution.error ?? `Updating to ${execution.releaseSha ? shortSha(execution.releaseSha) : 'the default release'} before agent execution. Workspaces, builds, and Launch remain available.`}><Badge color={execution.state === 'blocked' ? 'red' : 'blue'}>{execution.state === 'blocked' ? 'Needs attention' : 'Updating'}</Badge></SettingRow>
     </SettingRows></Group>)}
     <Group title="Desired"><SettingRows>
       <SettingRow title="Default release" description={install ? 'The release this install was last deployed with. A target with no selection, and every new computer, follows it; a machine launch is a trial in front of it.'
@@ -1231,7 +1238,7 @@ export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, 
       </SettingRow>
     </SettingRows></Group>
     <Group title="Releases">{releases.length
-      ? <SettingRows>{releases.map((release) => <ReleaseRow key={release.sha} release={release} desired={RELEASE_TARGETS.some((target) => deployment.desired[target] === release.sha)} />)}</SettingRows>
+      ? <SettingRows>{releases.map((release) => <ReleaseRow key={release.sha} release={release} desired={RELEASE_TARGETS.some((target) => deployment.desired[target] === release.sha)} machineName={machineName} />)}</SettingRows>
       : <EmptyState icon={icon(Rocket02, 20)} title="No releases yet" description={install ? 'Each deploy of this install records the release it runs here.' : 'Launch GitSpace from a workspace of the GitSpace project to build one.'} />}</Group>
   </>;
 }

@@ -6,7 +6,7 @@ import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
 import type { ReactElement, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
-import { shortSha } from './release.js';
+import { machineReleaseText } from './release.js';
 
 type MachineState = FleetMachineDefinition['state'];
 const STATE_LABEL: Record<MachineState, string> = {
@@ -34,15 +34,6 @@ export interface MachinesPageProps {
   decisions?: ReactNode;
 }
 
-function releaseText(deployment: DeploymentStatusView | null, machineId: string): { text: string; failed: boolean } {
-  const sha = deployment?.current.machines[machineId]?.sha ?? null;
-  const execution = deployment?.machineExecution?.[machineId];
-  const on = sha === null ? 'Release unknown' : `On ${deployment?.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha)}`;
-  if (execution?.state === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, failed: true };
-  if (execution?.state === 'updating') return { text: `${on} · updating`, failed: false };
-  return { text: on, failed: false };
-}
-
 /** The account's machines as a live page: each machine's state, release, the workspaces placed on it and the MCP
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
 export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, decisions }: MachinesPageProps): ReactElement {
@@ -65,7 +56,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
           <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
             {machines.map((machine) => {
               const placed = runs(machine.id);
-              const release = releaseText(deployment, machine.id);
+              const release = machineReleaseText(deployment, machine.id);
               const Icon = machine.kind === 'sandbox' ? Server01 : Monitor01;
               return <Card key={machine.id} size="compact" data-machine={machine.id}>
                 <CardHeader>
@@ -80,7 +71,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                 <CardContent>
                   <div className="flex flex-col gap-1 text-caption">
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
-                    <span className={release.failed ? 'text-destructive' : 'text-muted-foreground'}>{release.text}</span>
+                    <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
                     <span className="text-muted-foreground">Command sandbox: {commandSandboxLabel(reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []))}</span>
                     <span className="font-medium text-foreground">{placed.length ? `Runs ${placed.length} ${placed.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
                     {placed.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpenWorkspace(run.projectId, run.workspaceId)}>{run.name}</button>)}
