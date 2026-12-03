@@ -4,7 +4,7 @@ import type { ServiceView } from '@gitspace/protocol/inspector-contract';
 import type { HostedRouteLease, HostedRoutes, HostedServiceRoute } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, stripGitSpaceCredentials, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from './workspace-hub.js';
-import { checkoutTerminalEnvironment, inheritedCommandEnvironment, type CheckoutRoots } from '@gitspace/runtime-machine';
+import { workspaceCommandEnvironment, type CheckoutRoots } from '@gitspace/runtime-machine';
 import { resolveServiceIngress, signedCallerServices, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 
 const MIN_SERVICE_PORT = 17_000;
@@ -219,14 +219,14 @@ export class WorkspaceServiceManager {
       });
     });
   }
-  /** A declared service's environment: the project's command environment in the checkout at `roots`
-   * (`checkoutTerminalEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
+  /** A declared service's environment: the workspace's command environment in the checkout at `roots`
+   * (`workspaceCommandEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
    * current revision names in its Signed callers, or with no revision of every declared service (`definitions`), named
    * from the declared port order either way. */
   async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
     const [revision, signedCallers] = await Promise.all([this.checkouts.environmentRevision(projectId), this.checkouts.signedCallers(projectId)]);
     const env: Record<string, string> = {
-      ...await checkoutTerminalEnvironment(roots, revision, inheritedCommandEnvironment()), ...definition.env,
+      ...await workspaceCommandEnvironment({ roots, revision, projectId, workspaceId }), ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
       ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers, definitions))),
     };

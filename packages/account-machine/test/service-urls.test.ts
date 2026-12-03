@@ -86,7 +86,7 @@ test('the workspace URL stays on the first machine to start a declared service u
     expect(await fetchVia(beta.manager, BETA, WEB)).toBeNull();
     expect(await fetchVia(beta.manager, BETA, 'web--beta-bbbb--workspace--test-srv.gssh.dev')).toBe('http beta');
 
-    const [pinned] = await machineProcessOperation({ services: beta.manager, reportProcessExit: async () => {} })(dispatch(BETA, { op: 'pin', name: 'web', source: 'declared' }), beta.local, AbortSignal.timeout(20_000));
+    const [pinned] = await machineProcessOperation({ services: beta.manager, reportProcessExit: async () => {}, environmentRevision: async () => null })(dispatch(BETA, { op: 'pin', name: 'web', source: 'declared' }), beta.local, AbortSignal.timeout(20_000));
     expect(pinned?.type === 'text' ? JSON.parse(pinned.text) : null).toMatchObject({ op: 'pin', url: `https://${WEB}` });
     expect(registry.pointers.get(WEB)).toMatchObject({ machineId: BETA, machineLabel: 'beta', serviceName: 'web', source: 'declared', portName: 'http', setBy: 'pin' });
     expect(registry.pointers.get(WEB_ADMIN)?.machineId).toBe(ALPHA);
@@ -118,7 +118,7 @@ test('an ad hoc process named like a declared service gets only its machine URL 
   const registry = new HostedRoutesFake([{ id: ALPHA, label: 'alpha' }]);
   const { trust, fetchVia } = await trustKeys();
   const alpha = await machine(root, registry, ALPHA, 'alpha', trust);
-  const proc = machineProcessOperation({ services: alpha.manager, reportProcessExit: async () => {} });
+  const proc = machineProcessOperation({ services: alpha.manager, reportProcessExit: async () => {}, environmentRevision: async () => null });
   const [allocated] = await alpha.manager.allocateDefinitionPorts('workspace', { name: 'adhoc', command: process.execPath, args: [], cwd: '.', env: {}, ports: [{ name: 'http', protocol: 'http' }], ingress: [] });
   if (!allocated) throw new Error('Missing allocated port');
   let restarted: WorkspaceServiceManager | null = null;

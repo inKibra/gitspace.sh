@@ -54,6 +54,7 @@ function readSnapshot<T, Value>(snapshot: SynchronizedValue<T> & { refetch(): Pr
   if (snapshot.value === undefined) return { state: 'pending' as const, refetch: snapshot.refetch };
   return { state: 'success' as const, value: select(snapshot.value), refetch: snapshot.refetch };
 }
+/** The settings of the principal this browser acts as: their own profile, Git author and defaults. */
 export function useAccountSettings() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);
   return readSnapshot(snapshot, (value) => value.user);
@@ -65,7 +66,14 @@ export interface Viewer { principalId: string; accountRole: AccountRole; owner: 
 export function useViewer(): Viewer | null {
   const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
   if (!value?.principalId || !value.accountId) return null;
-  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: value.user.profile.displayName.trim() || value.user.profile.handle } };
+  // A worker that sends no `owner` sends the Owner's settings as `user`.
+  const owner = value.owner ?? value.user.profile;
+  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: owner.displayName.trim() || owner.handle } };
+}
+/** The account's handle, from its Owner's profile: null until settings arrive or while none is reserved. */
+export function useAccountHandle(): string | null {
+  const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
+  return value ? (value.owner ?? value.user.profile).handle : null;
 }
 export function useAccountGitIdentity() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);

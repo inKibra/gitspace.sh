@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SynchronizationContext, useViewer } from './SynchronizationProvider.js';
+import { SynchronizationContext, useAccountHandle, useViewer } from './SynchronizationProvider.js';
 import { SynchronizationOwner } from './synchronization.js';
 
 const settings = vi.hoisted(() => ({ state: vi.fn() }));
@@ -19,7 +19,8 @@ let owner: SynchronizationOwner;
 
 function Shown() {
   const viewer = useViewer();
-  return <p>{viewer ? `${viewer.principalId} · ${viewer.owner.principalId} · ${viewer.owner.name ?? 'unnamed'}` : 'unknown'}</p>;
+  const handle = useAccountHandle();
+  return <p>{viewer ? `${viewer.principalId} · ${viewer.owner.principalId} · ${viewer.owner.name ?? 'unnamed'} · ${handle ?? 'no handle'}` : 'unknown'}</p>;
 }
 
 beforeEach(() => {
@@ -30,14 +31,21 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); owner.dispose(); container.remove(); vi.unstubAllGlobals(); });
 
+const own = { ...user, profile: { displayName: 'Mina Park', handle: null } };
 it.each([
-  ['the principal this browser acts as and the owner by their profile\'s display name', user, 'principal-member · principal-owner · Avery Quill'],
-  ['the owner by their handle when their profile has no display name', { ...user, profile: { displayName: ' ', handle: 'avery' } }, 'principal-member · principal-owner · avery'],
-  ['the owner unnamed when their profile has neither', { ...user, profile: { displayName: '', handle: null } }, 'principal-member · principal-owner · unnamed'],
-])('settings name the viewer: %s', async (_case, owned, shown) => {
-  settings.state.mockResolvedValue({ status: 'ok', value: { user: owned, runtime, git: null, accountId: 'principal-owner', principalId: 'principal-member' } });
+  ['the principal this browser acts as and the owner by their profile\'s display name', user.profile, 'principal-member · principal-owner · Avery Quill · avery'],
+  ['the owner by their handle when their profile has no display name', { displayName: ' ', handle: 'avery' }, 'principal-member · principal-owner · avery · avery'],
+  ['the owner unnamed when their profile has neither', { displayName: '', handle: null }, 'principal-member · principal-owner · unnamed · no handle'],
+])('settings name the viewer: %s', async (_case, ownerProfile, shown) => {
+  settings.state.mockResolvedValue({ status: 'ok', value: { user: own, runtime, git: null, accountId: 'principal-owner', principalId: 'principal-member', owner: ownerProfile } });
   await act(async () => root.render(<SynchronizationContext.Provider value={owner}><Shown /></SynchronizationContext.Provider>));
   await vi.waitFor(() => expect(container.textContent).toBe(shown));
+});
+
+it('takes the owner from `user` when settings come from a worker before `owner`, which sends the Owner\'s settings there', async () => {
+  settings.state.mockResolvedValue({ status: 'ok', value: { user, runtime, git: null, accountId: 'principal-owner', principalId: 'principal-member' } });
+  await act(async () => root.render(<SynchronizationContext.Provider value={owner}><Shown /></SynchronizationContext.Provider>));
+  await vi.waitFor(() => expect(container.textContent).toBe('principal-member · principal-owner · Avery Quill · avery'));
 });
 
 it('names no viewer when settings come from a worker before principals', async () => {

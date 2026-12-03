@@ -6,6 +6,7 @@ import { normalizeRemoteRepositoryUrl, projectRepositories, type ProjectReposito
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsRefDivergedError, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { atomicJson } from './machine-update.js';
+import { hardenedGitEnvironment } from './git-hardening.js';
 
 /** The origin refused a commit asked for by id: none of its refs reaches it. */
 class OriginCommitMissingError extends Error {}
@@ -37,7 +38,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
   run.signal?.throwIfAborted();
   const child = Bun.spawn(['git', ...args], {
     ...(run.cwd ? { cwd: run.cwd } : {}),
-    env: {
+    env: hardenedGitEnvironment({
       ...process.env,
       ...run.environment,
       GIT_TERMINAL_PROMPT: '0',
@@ -46,7 +47,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
       SSH_ASKPASS: '',
       SSH_ASKPASS_REQUIRE: 'never',
       GIT_SSH_COMMAND: `${run.environment.GIT_SSH_COMMAND ?? process.env.GIT_SSH_COMMAND ?? 'ssh'} -o BatchMode=yes`,
-    },
+    }),
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
@@ -97,7 +98,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
 
 /** Whether git exits 0: a question such as `merge-base --is-ancestor`, whose no is exit 1. */
 async function gitSucceeds(args: string[], cwd: string): Promise<boolean> {
-  return await Bun.spawn(['git', ...args], { cwd, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' }).exited === 0;
+  return await Bun.spawn(['git', ...args], { cwd, env: hardenedGitEnvironment(process.env), stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' }).exited === 0;
 }
 
 /** Bytes per unit of git's progress meter. */

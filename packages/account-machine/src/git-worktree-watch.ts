@@ -3,6 +3,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { coalesced } from './coalesced.js';
+import { hardenedGitEnvironment } from './git-hardening.js';
 
 export type GitWorktreeClock = { schedule(milliseconds: number, action: () => void): () => void };
 export const gitWorktreeClock: GitWorktreeClock = {
@@ -26,7 +27,7 @@ export function gitWorktreeDelay(clock: GitWorktreeClock, milliseconds: number, 
 
 async function watchGit(root: string, args: string[], input?: string): Promise<string> {
   const child = Bun.spawn(['git', ...args], {
-    cwd: root, stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe',
+    cwd: root, env: hardenedGitEnvironment(Bun.env), stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'pipe',
   });
   const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== 0 && !(code === 1 && (args[0] === 'config' || args[0] === 'check-ignore'))) throw new Error(`git ${args[0]}: ${error.trim()}`);

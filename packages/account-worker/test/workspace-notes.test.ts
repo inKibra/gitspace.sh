@@ -328,3 +328,60 @@ describe('workspace notes', () => {
     expect((await call(theo, 'workspace.notes.reply', { workspaceId: spaceId, noteId: first.noteId, text: 'x'.repeat(4001) })).text).toContain('Keep the reply to 4000 characters');
   });
 });
+
+describe('a person’s own profile', () => {
+  const Profile = z.object({ displayName: z.string(), handle: z.string().nullable() });
+  const Settings = z.object({ revision: z.number(), onboardingComplete: z.boolean(), profile: Profile, git: z.object({ authorName: z.string(), authorEmail: z.string() }), defaults: z.unknown() });
+  const State = z.object({ user: Settings, owner: Profile, accountId: z.string(), principalId: z.string() });
+  const People = z.array(z.object({ principalId: z.string(), displayName: z.string().nullable(), email: z.string().nullable() }));
+  const Audit = z.object({ entries: z.array(z.object({ action: z.string(), subject: z.string().nullable(), text: z.string() })) });
+
+  it('lets a Member name themself in their own settings, which people, note writers, messages and the audit log then show, and keeps the account handle and the Owner’s profile the Owner’s', async () => {
+    const { projectId, spaceId, placement, runtime, identity } = await workspace();
+    const owner = await ownerBrowser();
+    const ownerSettings = env.USER_SETTINGS.getByName(env.ACCOUNT_ID);
+    const before = await ownerSettings.get('fixture');
+    expect((await ownerSettings.update('fixture', { expectedRevision: before.revision, onboardingComplete: true, profile: { ...before.profile, displayName: 'RC Tester' }, git: before.git, defaults: before.defaults })).status).toBe('ok');
+    const ownerProfile = { displayName: 'RC Tester', handle: env.TENANT_ID };
+    // Mina joined by invitation: the people directory has her email and no name yet.
+    const [mina, maya] = await Promise.all([member(projectId, 'viewer', 'unnamed'), member(projectId, 'designer', 'Maya')]);
+    await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => {
+      state.storage.sql.exec('UPDATE principals SET display_name = NULL, email = ? WHERE principal_id = ?', 'mina@riverbend-bakery.example', mina.principalId);
+    });
+    const minaPerson = async () => (await ok(owner, 'people.list', {}, People)).find((person) => person.principalId === mina.principalId);
+
+    // Her settings are her own, empty, beside the Owner's profile with the account handle; the Owner's are unchanged.
+    expect(await ok(mina, 'settings.state', {}, State)).toMatchObject({ user: { profile: { displayName: '', handle: null } }, owner: ownerProfile, accountId: env.ACCOUNT_ID, principalId: mina.principalId });
+    expect(await ok(owner, 'settings.state', {}, State)).toMatchObject({ user: { profile: ownerProfile }, owner: ownerProfile, principalId: env.ACCOUNT_ID });
+    const written = await note(mina, 'workspace.notes.add', { workspaceId: spaceId, text: 'Mind the hold expiry' });
+    await claim(maya, spaceId);
+    const Included = z.object({ note: Note, writer: z.string() });
+    expect(await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, Included)).toMatchObject({ writer: 'mina@riverbend-bakery.example' });
+
+    // The account handle is not hers to set: not through her settings, nor by reserving it, which an Admin's role allows
+    // and the handle refuses.
+    const own = (await ok(mina, 'settings.state', {}, State)).user;
+    expect((await call(mina, 'settings.update', { expectedRevision: own.revision, onboardingComplete: true, profile: { displayName: 'Mina Park', handle: env.TENANT_ID }, git: own.git, defaults: own.defaults })).text).toContain('Handle changes require settings.reserveHandle');
+    expect(await call(mina, 'settings.reserveHandle', { expectedRevision: own.revision, handle: env.TENANT_ID })).toMatchObject({ status: 403, text: expect.stringContaining('ACCOUNT_ROLE_FORBIDDEN') });
+    const admin = await ownerBrowser();
+    await actAs(admin.deviceId, `p-admin-${crypto.randomUUID()}`, 'admin');
+    const adminOwn = (await ok(admin, 'settings.state', {}, State)).user;
+    expect((await call(admin, 'settings.reserveHandle', { expectedRevision: adminOwn.revision, handle: env.TENANT_ID })).text).toContain('The account handle is the account’s: only its Owner sets it');
+    expect((await ok(admin, 'settings.state', {}, State)).user.profile.handle).toBeNull();
+
+    // She names herself: her settings, the people directory, the note's writer, the message that carries it and the
+    // audit log name her; the Owner's profile stays theirs.
+    expect(await ok(mina, 'settings.update', { expectedRevision: own.revision, onboardingComplete: true, profile: { displayName: 'Mina Park', handle: null }, git: own.git, defaults: own.defaults }, Settings)).toMatchObject({ profile: { displayName: 'Mina Park', handle: null } });
+    expect(await ok(mina, 'settings.state', {}, State)).toMatchObject({ user: { profile: { displayName: 'Mina Park', handle: null } }, owner: ownerProfile });
+    expect((await ownerSettings.get('fixture')).profile).toEqual(ownerProfile);
+    expect(await minaPerson()).toMatchObject({ displayName: 'Mina Park', email: 'mina@riverbend-bakery.example' });
+    expect(await ok(maya, 'workspace.notes.include', { workspaceId: spaceId, noteId: written.noteId }, Included)).toMatchObject({ writer: 'Mina Park' });
+    await placement.runtimeSession({ ...identity, command: { type: 'prompt', requestId: 'named', text: 'Go', notes: [{ noteId: written.noteId, text: 'Mind the hold expiry' }] } }, { canApprove: false, by: { principalId: maya.principalId, via: null, deviceId: maya.deviceId } });
+    expect(runtime.sessions).toEqual([{ type: 'prompt', requestId: 'named', text: 'Go\n\nNote from Mina Park:\nMind the hold expiry' }]);
+    // The audit log names her as the writer of a note a holder dismissed.
+    const dismissed = await note(mina, 'workspace.notes.add', { workspaceId: spaceId, text: 'Not this one' });
+    await note(maya, 'workspace.notes.dismiss', { workspaceId: spaceId, noteId: dismissed.noteId });
+    const rows = (await ok(owner, 'audit.list', { filter: { group: 'comment' } }, Audit)).entries.filter((row) => row.subject === mina.principalId);
+    expect(rows.map((row) => [row.action, row.text])).toEqual([['note.dismiss', expect.stringContaining('Dismissed Mina Park’s note in')]]);
+  });
+});

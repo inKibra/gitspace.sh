@@ -64,7 +64,7 @@ function OwnInference() {
 }
 
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
-  profile: { group: 'you', icon: glyph(User01), description: 'Your name, GitSpace handle and appearance, shared by every machine, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
+  profile: { group: 'you', icon: glyph(User01), description: 'Your name and appearance, shared by every machine, the account’s GitSpace handle, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
   git: { group: 'you', icon: glyph(GitBranch01), description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.', Page: GitSettings, Actions: SaveChanges },
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you like agents to work for you: tone, habits, what to ask first. An agent gets them as a message on the turns you start, not on automations’ turns; with several people, the latest message’s sender’s apply. Plain text, never a secret value.', Page: () => <MyAgentPreferences />, Actions: NoActions },
@@ -90,7 +90,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
 export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
-  // The viewer's own name; the settings' profile is the account's (its Owner's), not a Member's.
+  // The viewer's own name, as the account's people name them.
   const viewerName = useHandle()?.viewerName?.trim() || null;
   const you = `You · ${viewerName ?? 'you'}`;
   const entry = SETTINGS_PAGES[page];

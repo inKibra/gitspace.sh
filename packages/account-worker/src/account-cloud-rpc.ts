@@ -168,10 +168,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return ok(result.value);
     } catch (error) { return err(errors.OperationFailed({ operation: 'update user settings', message: message(error) })); }
   });
+  /** The handle is the account's, kept in the Owner's settings (principal `userId`): any other principal is refused,
+   * since the principal's own settings are the ones written. */
   const reserveHandle = server.implement(reserveUserHandleContract).handler(async ({ input, errors }) => {
     try {
       const handle = input.handle.trim().toLowerCase();
       if (!/^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(handle)) throw new Error('Handle must be 1 to 30 lowercase letters, numbers, or hyphens');
+      if (principalId !== userId) throw new Error('The account handle is the account’s: only its Owner sets it');
       const current = await settings.get(deviceId);
       if (current.profile.handle && current.profile.handle !== handle) throw new Error('GitSpace handles are permanent');
       if (handle !== env.TENANT_ID) throw new Error('Account handles are assigned by the platform and cannot be changed here');
@@ -208,8 +211,12 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return result.status === 'conflict' ? err(errors.SettingsConflict(result)) : ok(runtimeView(result.value));
     } catch (error) { return err(errors.OperationFailed({ operation: 'set runtime setting', message: message(error) })); }
   });
+  /** The principal's own settings as `user`, and the Owner's profile, which holds the account handle, as `owner`. */
   const settingsState = server.implement(settingsStateContract).handler(async ({ errors }) => {
-    try { return ok({ ...await accountSettings.snapshot(), accountId: userId, principalId, accountRole }); }
+    try {
+      const [account, own] = await Promise.all([accountSettings.snapshot(), principalId === userId ? null : settings.get(deviceId)]);
+      return ok({ ...account, user: own ?? account.user, owner: account.user.profile, accountId: userId, principalId, accountRole });
+    }
     catch (error) { return err(errors.OperationFailed({ operation: 'read settings', message: message(error) })); }
   });
   const getAgentPreferences = server.implement(getAgentPreferencesContract).handler(async ({ errors }) => {

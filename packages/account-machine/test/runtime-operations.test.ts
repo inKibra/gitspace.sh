@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, RuntimeToolResultSchema } from '@gitspace/protocol-runtime';
 import type { LifecycleRun, LifecycleRunRequest } from '@gitspace/protocol-environment';
-import { ExecutorJournal, MachineExecutor, runSupervisorCommand } from '@gitspace/runtime-machine';
+import { ExecutorJournal, MachineExecutor, runSupervisorCommand, workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { machineOperationalTools } from '../src/runtime-operations.js';
 import { installCommitHooks } from '../src/commit-attribution.js';
 import { ArtifactsGitRemote, type ArtifactsRepositoryBinding } from '../src/artifacts-git-remote.js';
@@ -363,6 +363,47 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
     expect(text).toBe('Exit code: 0\ngh=[redacted] shell=[redacted] mode=revision workspace=workspace dir=sub\nAda Lane <ada@example.invalid>|Bo Ruiz <bo@example.invalid>\n\n');
   } finally {
     journal.close();
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('proc start runs a process with the workspace command environment, as bash gets it, and nothing else of the machine\'s', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'machine-proc-environment-'));
+  const repo = join(root, 'repo');
+  git(root, 'init', '-q', '-b', 'main', repo);
+  const environmentRevision = async () => ({ n: 1, terminal: { env: { REVISION_MODE: 'revision' } } });
+  // The checkout's supervisor starts from this process, so it carries the variable; the process must not.
+  process.env.MACHINE_ONLY_VARIABLE = 'machine';
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision, get mcp() { return unexpected(); },
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
+    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
+  });
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const proc = async (args: object) => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main',
+      taskId: 't', requestId: 'request', attemptId: randomUUID(), tool: 'proc', args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const [result] = await operations.proc!(dispatch, local, AbortSignal.timeout(20_000));
+    return result?.type === 'text' ? result.text : '';
+  };
+  try {
+    await proc({ op: 'start', spec: { name: 'environment', application: '/usr/bin/env', pty: false, persist: false, env: { SPEC_VARIABLE: 'spec' } } });
+    const client = await daemonClientForProject(repo);
+    expect(await client.request({ op: 'wait', name: 'environment', for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
+    const logs = await client.request({ op: 'logs', name: 'environment', lines: 1_000 });
+    if (logs.op !== 'logs') throw new Error('Expected a logs response');
+    const seen = Object.fromEntries(logs.text.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    const base = await workspaceCommandEnvironment({ roots: { workspace: repo, firstRepository: repo }, revision: await environmentRevision(), projectId: 'project', workspaceId: 'workspace' });
+    expect(seen).toEqual({ ...base, SPEC_VARIABLE: 'spec' });
+    expect(seen).toMatchObject({ REVISION_MODE: 'revision', GITSPACE_WORKSPACE_ID: 'workspace', GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}` });
+    // It is still the workspace's own process.
+    expect(JSON.parse(await proc({ op: 'list' }))).toMatchObject([{ name: 'environment' }]);
+  } finally {
+    delete process.env.MACHINE_ONLY_VARIABLE;
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
     rmSync(root, { recursive: true, force: true });
   }

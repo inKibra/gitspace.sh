@@ -9,7 +9,7 @@ A launch builds one platform-neutral release: the machine and CLI JavaScript, pl
 ## 2. What exists today
 
 - **A machine build is almost entirely platform-neutral.** The Desktop build of `b3ec7e0f` holds `machine.js`, `host-runtime.js`, `machine-bootstrap.js`, `machine-update.js` and `machine-worker.js` (about 11 MB), `native/bin/rg` and `native/bin/git-lfs` (about 20 MB), and `machine-native.json` requiring Bun 1.4.0 and a glibc floor. No `.node` addons; nothing is compiled.
-- **The native files are upstream releases, pinned for all four platforms in one source file,** `packages/deployment/src/native-pins.ts`: Bun 1.4.0, ripgrep 14.1.1 and git-lfs 3.8.0 for darwin-arm64, darwin-x64, linux-arm64 and linux-x64. The per-platform build (`native-build.ts`, `release.ts`) reads its own platform's entries from it and checks the archive and the extracted executable against them.
+- **The native files are upstream releases, pinned for all four platforms in one source file,** `packages/deployment/src/native-pins.ts`: Bun 1.4.4, ripgrep 14.1.1 and git-lfs 3.8.0 for darwin-arm64, darwin-x64, linux-arm64 and linux-x64. The per-platform build (`native-build.ts`, `release.ts`) reads its own platform's entries from it and checks the archive and the extracted executable against them.
 - **Why a build is per platform today:** a build packs the natives of the platform it runs on, records its ABI from the host (`readelf` glibc versions on Linux, the build host's OS on macOS), and compiles the CLI with `bun build --compile`. `release.ts` refuses to build one platform on another for these reasons. A launch on Desktop therefore produces a Linux x64 build only, and a Mac paired to the account falls back to the pinned default release.
 - **Installers:** the global `gitspace.sh/install` reads one stable channel (it served a 2026-09-05 client that could not read today's pairing tokens until 2026-10-28, entry 105). The account installer (entry 107) serves the client of the account's pinned default, which is older than the account's own release.
 - **The machine runtime already runs JavaScript on a private Bun** (`release.ts`: "A private Bun preserves process.execPath for machine and supervisor children"); only the CLI is compiled.
@@ -61,7 +61,7 @@ Verification only: a small macOS and arm64 job installs a published release from
 3. Where the CLI uses `process.execPath` to start the host (a compiled CLI's path is `gitspace`; under the wrapper it is Bun).
 4. The ABI floors per platform, pinned once from the upstream files. **Checked (D0):** the twelve assets were downloaded with `curl`, hashed with `sha256sum` (the archive digests equal the ones already pinned from upstream's checksums), and each executable extracted (`unzip -p`, `tar -xzOf`) and hashed. Linux floor: the newest `GLIBC_` version `readelf --version-info` lists, null when `readelf -l` shows no interpreter (static). macOS floor: the Mach-O `LC_BUILD_VERSION` minos. Result, pinned in `native-pins.ts`:
 
-   | Platform | Bun 1.4.0 | ripgrep 14.1.1 | git-lfs 3.8.0 | Platform floor |
+   | Platform | Bun 1.4.4 (re-measured; 1.4.0's floors were the same) | ripgrep 14.1.1 | git-lfs 3.8.0 | Platform floor |
    |---|---|---|---|---|
    | darwin-arm64 | macOS 13.0 | macOS 13.0 | macOS 13.0 | macOS 13.0 |
    | darwin-x64 | macOS 13.0 | macOS 14.0 | macOS 13.0 | macOS 14.0 |

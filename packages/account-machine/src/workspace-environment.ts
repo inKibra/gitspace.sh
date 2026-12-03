@@ -16,7 +16,7 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyclePlanStep } from './workspace-hub.js';
 import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
-import { checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepository, machinePlatformEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 
 
@@ -394,7 +394,7 @@ export class WorkspaceEnvironmentManager {
         HOME: inherited.HOME ?? homedir(),
         PATH: `${join(tools, 'bin')}${inherited.PATH ? `:${inherited.PATH}` : ''}`,
         GITSPACE_MACHINE_TOOLS: tools,
-        GIT_TERMINAL_PROMPT: '0',
+        GIT_TERMINAL_PROMPT: '0', ...machinePlatformEnvironment(),
         GITSPACE_PROJECT_ID: current.projectId, GITSPACE_WORKSPACE_ID: spaceId, GITSPACE_MACHINE_ID: this.options.machineId,
         GITSPACE_WORKSPACE_GENERATION: '', GITSPACE_ENVIRONMENT_PROFILE: current.selectedProfile,
         GITSPACE_WORKSPACE_SOURCE_COMMIT: definition?.sourceCommit ?? '',

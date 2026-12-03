@@ -6,6 +6,7 @@ import type { WorkspaceCheckouts, WorkspaceTerminalView } from '../src/workspace
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import type { ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
+import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, signServiceAssertion } from '@gitspace/protocol/service-access';
 import { openServiceForward } from '../src/service-forward.js';
@@ -188,6 +189,29 @@ describe('WorkspaceServiceManager', () => {
     expect(envs.map(env => env.BUNDLE_MODE)).toEqual(['revision', 'revision']);
     expect(envs[0]?.PATH?.split(':')[0]).toBe(bin);
     expect(envs[1]?.PATH?.split(':')).not.toContain(bin);
+  });
+
+  it('starts a service on the workspace command environment: the workspace ids and the machine platform, beneath its own env and ports', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-service-base-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, '.gitspace'), { recursive: true });
+    writeFileSync(join(workspace, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'web', command: 'web', env: { REGION: 'service' }, ports: [{ name: 'web', protocol: 'http' }] }] }));
+    const revision = { n: 4, terminal: { env: { BUNDLE_MODE: 'revision' } } };
+    const envs: Record<string, string>[] = [];
+    const terminals = {
+      list: async () => [],
+      startService: async (spaceId: string, serviceName: string, _application: string, _args: string[], _cwd: string, env: Record<string, string>) => {
+        envs.push(env);
+        return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'exited', `gitspace:${spaceId}:service:${serviceName}`);
+      },
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-web', 'exited', 'gitspace:space-a:service:web'),
+    };
+    const manager = new WorkspaceServiceManager(checkouts(workspace, workspace, revision), terminals, 'machine-a', join(root, 'runtime'), null, null, new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+    try { await manager.start('space-a', 'web'); } finally { await manager.dispose(); }
+    const [env] = envs;
+    expect(env).toMatchObject(await workspaceCommandEnvironment({ roots: { workspace, firstRepository: workspace }, revision, projectId: 'project-a', workspaceId: 'space-a' }));
+    expect(env).toMatchObject({ GITSPACE_PROJECT_ID: 'project-a', GITSPACE_WORKSPACE_ID: 'space-a', GITSPACE_PLATFORM: process.platform, GITSPACE_ARCH: process.arch, GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}`, BUNDLE_MODE: 'revision', REGION: 'service', GITSPACE_SERVICE_NAME: 'web' });
   });
 
   it('tells a declared service every declared http port\'s workspace URL, and refuses invalid signed caller routes', async () => {

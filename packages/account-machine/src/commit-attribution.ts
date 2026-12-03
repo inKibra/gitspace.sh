@@ -10,18 +10,7 @@ import { join } from 'node:path';
 import type { RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import type { PersonGitHub } from './github-credential-helper.js';
 import { GITHUB_HELPER, GITHUB_HTTP_PATH } from './shared-git-identity.js';
-
-/** `environment` with `entries` after the `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` pairs it has. Git reads them over
- * every configuration file, the repository's included. */
-function withGitConfig(environment: Record<string, string>, entries: ReadonlyArray<readonly [key: string, value: string]>): Record<string, string> {
-  const count = Number(environment.GIT_CONFIG_COUNT ?? 0);
-  const added: Record<string, string> = { GIT_CONFIG_COUNT: String(count + entries.length) };
-  for (const [index, [key, value]] of entries.entries()) {
-    added[`GIT_CONFIG_KEY_${count + index}`] = key;
-    added[`GIT_CONFIG_VALUE_${count + index}`] = value;
-  }
-  return { ...environment, ...added };
-}
+import { withGitConfig } from './git-hardening.js';
 
 /**
  * `environment` for a command sent with `github`: `GH_TOKEN`, the token the account answered for the checkout's first

@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { daemonClientForProject, type DaemonBrokerClient, type DaemonRequest } from '@gitspace/supervisor';
+import { daemonClientForProject, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
-import { checkoutPath, checkpointRepositories, extraRepoId, runBashCommand, runSupervisorCommand, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import type { LocalHttpService, WorkspaceServiceManager } from './workspace-services.js';
 import { cacheServiceOperation, runningHttpService } from './cache-services.js';
@@ -16,10 +16,11 @@ import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
 import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
+import { hardenedGitEnvironment } from './git-hardening.js';
 
 
 async function runGit(cwd: string, args: string[], environment: Record<string, string>, signal: AbortSignal): Promise<string> {
-  const child = Bun.spawn(['git', ...args], { cwd, env: { ...Bun.env, ...environment, GIT_TERMINAL_PROMPT: '0' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal });
+  const child = Bun.spawn(['git', ...args], { cwd, env: hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_TERMINAL_PROMPT: '0' }), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== 0) throw new Error(`git ${args[0]} failed: ${stderr.trim() || `exited with ${code}`}`);
   return stdout.trim();
@@ -176,7 +177,9 @@ function reportExits(client: DaemonBrokerClient, started: DaemonSnapshot, identi
     .finally(() => watching.delete(key));
 }
 
-export function machineProcessOperation(options: { services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter }): ExecutorOperationHandler {
+/** `environmentRevision`: the project's command environment, which a started process's environment is built on
+ * (`workspaceCommandEnvironment`). */
+export function machineProcessOperation(options: { services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision'] }): ExecutorOperationHandler {
   const watching = new Set<string>();
   return async (dispatch, local, signal) => {
       const args = RuntimeProcArgumentsSchema.parse(dispatch.args);
@@ -205,7 +208,10 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
           const existing = await client.request({ op: 'describe', name: args.spec.name }, signal);
           if (existing.op !== 'describe' || !await workspaceProcessVisible(local.rootPath, existing)) throw new Error('Process name belongs to a private or out-of-workspace process');
         }
-        const spec = { ...args.spec, cwd: args.spec.cwd ? await checkoutPath(local.rootPath, args.spec.cwd) : local.rootPath };
+        // The process starts with the workspace's command environment, as an agent's `bash` does, and nothing else of
+        // the machine's; `visibility: 'public'` keeps it a workspace process (`workspaceProcessVisible`).
+        const base = await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
+        const spec: DaemonStartSpec = { ...args.spec, cwd: args.spec.cwd ? await checkoutPath(local.rootPath, args.spec.cwd) : local.rootPath, env: { ...base, ...args.spec.env }, inheritEnv: false, visibility: 'public' };
         const result = await mutate({ op: 'start', spec, owner });
         if (result.op !== 'start') throw new Error('Invalid supervisor start response');
         reportExits(client, result.daemon, { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId }, options.reportProcessExit, watching);

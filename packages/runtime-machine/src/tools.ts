@@ -1,16 +1,17 @@
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { z } from 'zod';
 import { RuntimeContentSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { ApplyPatchArgumentsSchema, applyTextEdits, prepareV4APatch, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeBashCommandArgumentsSchema, RuntimeFindArgumentsSchema, RuntimeGrepArgumentsSchema, RuntimeAstGrepArgumentsSchema, RuntimeAstEditArgumentsSchema, RuntimeAstResolveArgumentsSchema } from '@gitspace/protocol-runtime';
-import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { checkpointRepository, type LocalAttachment, type ExecutorJournal } from './journal.js';
 import { proposalPath, stageProposal, resolveProposal } from './ast-proposals.js';
-import { inheritedCommandEnvironment, type RunExecutorCommand } from './commands.js';
+import type { RunExecutorCommand } from './commands.js';
+import { checkoutPath, containedPath } from './checkout-path.js';
+import { workspaceCommandEnvironment } from './command-environment.js';
 import { machineRipgrepPath } from '../../deployment/src/native-runtime.js';
 import { searchRipgrepArguments, searchRipgrepOutput } from '../../protocol-runtime/src/search-ripgrep.js';
 import { materializeSearchSnapshot } from './search-snapshot.js';
@@ -22,32 +23,6 @@ export type ExecutorOperationHandler = (dispatch: RuntimeToolDispatch, local: Lo
 export type MachineToolOptions = { journal?: ExecutorJournal; runCommand: RunExecutorCommand; operations?: Record<string, ExecutorOperationHandler>; environmentRevision(projectId: string): Promise<EnvironmentRevisionTerminal | null> };
 const ProposalSchema = z.object({ changes: z.array(z.object({ path: z.string(), before: z.string(), after: z.string() })) });
 
-/** `path` resolved inside `root`, including through symlinks of the part that exists; `area` names `root` in errors. */
-async function containedPath(root: string, path: string, area: string): Promise<string> {
-  const canonicalRoot = await realpath(root);
-  const candidate = resolve(canonicalRoot, path);
-  const rel = relative(canonicalRoot, candidate);
-  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) throw new Error(`Path leaves authorized ${area}`);
-  let parent = candidate;
-  for (;;) {
-    try {
-      const resolved = await realpath(parent);
-      const fromRoot = relative(canonicalRoot, resolved);
-      if (fromRoot === '..' || fromRoot.startsWith('../') || isAbsolute(fromRoot)) throw new Error(`Symlink leaves authorized ${area}`);
-      return candidate;
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      const next = dirname(parent);
-      if (next === parent) throw error;
-      parent = next;
-    }
-  }
-}
-
-export function checkoutPath(root: string, path: string): Promise<string> {
-  return containedPath(root, path, 'checkout');
-}
-
 /** The machine's scratch space, open to file tools as it is to bash: agents keep work there that is not the checkout's. */
 export const MACHINE_TMP = '/tmp';
 
@@ -57,36 +32,6 @@ export async function machineFilePath(root: string, path: string): Promise<strin
   const inTmp = relative(MACHINE_TMP, resolve(path));
   if (inTmp === '..' || inTmp.startsWith('../') || isAbsolute(inTmp)) throw new Error(`Absolute paths must be inside ${MACHINE_TMP}; other paths are relative to the checkout`);
   return containedPath(MACHINE_TMP, inTmp, MACHINE_TMP);
-}
-
-/** A checkout's roots: the workspace root, and its first repository's root, where root files are read as the cloud
- * reads them. They are the same folder when the first repository is at `.`; with several repositories the workspace
- * root is a plain folder (multi-repo flag 6). */
-export type CheckoutRoots = { workspace: string; firstRepository: string };
-
-/**
- * Applies a command environment to `inherited`. A project with a saved Environment revision (`revision`) uses its
- * `terminal`, whose path entries are relative to the workspace root, so with several repositories an entry names its
- * repository's folder. A project with none (null) uses the checkout's `.gitspace/bundle.json` terminal section at the
- * first repository's root, its entries relative to that root; an unreadable or invalid bundle adds nothing.
- * Path entries must exist and resolve (through symlinks) inside their root or home; others are dropped.
- */
-export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision: EnvironmentRevisionTerminal | null, inherited: Record<string, string>): Promise<Record<string, string>> {
-  const rootPath = revision ? roots.workspace : roots.firstRepository;
-  const bundle = revision ? revision.terminal
-    : bundleTerminalSection(await checkoutPath(rootPath, '.gitspace/bundle.json').then(path => readFile(path, 'utf8')).catch(() => null));
-  const root = await realpath(rootPath).catch(() => null);
-  if (bundle === null || root === null) return { ...inherited };
-  const home = await realpath(inherited.HOME ?? homedir()).catch(() => null);
-  const path: string[] = [];
-  for (const entry of bundle.path ?? []) {
-    const base = entry.startsWith('~/') ? home : root;
-    if (base === null) continue;
-    const resolved = await realpath(join(base, entry.startsWith('~/') ? entry.slice(2) : entry)).catch(() => null);
-    const fromBase = resolved === null ? '..' : relative(base, resolved);
-    if (fromBase !== '..' && !fromBase.startsWith('../') && !isAbsolute(fromBase)) path.push(entry);
-  }
-  return terminalEnvironment({ checkoutRoot: root, home: home ?? '', inherited, bundle: { ...bundle, path } });
 }
 
 /** What the machine's `bash` operation adds to a command: `environment` turns the checkout's command environment (its
@@ -102,11 +47,11 @@ export interface CheckoutBash {
 }
 
 /** Runs `/bin/bash` with `bash.args` for a dispatch in its checkout's supervisor, as sequence 0 of its attempt
- * (background job controls find it by that name). The command environment is the checkout's
- * (`checkoutTerminalEnvironment`) with `GITSPACE_PROJECT_ID` and `GITSPACE_WORKSPACE_ID`, then `options.environment`'s.
+ * (background job controls find it by that name). The command environment is the workspace's
+ * (`workspaceCommandEnvironment`), then `options.environment`'s.
  * Answers `Exit code: N` and the output on the lines after it. */
 export async function runCheckoutBash(dispatch: RuntimeToolDispatch, local: LocalAttachment, signal: AbortSignal, bash: CheckoutBash, options: BashCommandOptions): Promise<ExecutorContent> {
-  const checkout = await checkoutTerminalEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, await options.environmentRevision(local.attachment.projectId), { ...inheritedCommandEnvironment(), GITSPACE_PROJECT_ID: local.attachment.projectId, GITSPACE_WORKSPACE_ID: local.attachment.workspaceId });
+  const checkout = await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
   const env = options.environment ? await options.environment(checkout) : checkout;
   const cwd = bash.cwd ? await machineFilePath(local.rootPath, bash.cwd) : local.rootPath;
   const result = await options.runCommand({ application: '/bin/bash', args: [...bash.args], cwd, project: local.rootPath, attemptId: dispatch.attemptId, sequence: 0, deadlineAt: dispatch.deadlineAt, signal, env, ...(bash.timeoutMs === undefined ? {} : { timeoutMs: bash.timeoutMs }) });

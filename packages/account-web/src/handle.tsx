@@ -18,8 +18,8 @@ import { workspaceStatuses, type WorkspaceStatuses } from './workspace-statuses.
  * decides), and the handle's calls; each call resolves to the holders after it. */
 export interface HandleApi {
   principalId: string;
-  /** The viewer's own name: the account profile's for the Owner (settings are the account's), else their display name
-   * or email among the account's people; null until the people arrive or when the Owner's profile names no one. */
+  /** The viewer's own name: the Owner's profile's for the Owner, else their display name or email among the account's
+   * people; null until the people arrive or when the Owner's profile names no one. */
   viewerName: string | null;
   nameOf(principalId: string): string;
   sponsors: ReadonlyMap<string, string | null>;

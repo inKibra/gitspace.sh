@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { daemonClientForProject } from '@gitspace/supervisor';
 import type { DaemonBrokerClient, DaemonResponse, DaemonSnapshot } from '@gitspace/supervisor';
 import { TOOL_RESULT_MAX_BYTES } from '@gitspace/protocol-runtime';
+import { inheritedCommandEnvironment } from './command-environment.js';
 
 /** `project` names the supervisor that owns the process (the checkout root); it defaults to `cwd`. */
 /** `timeoutMs` is the command's own limit: reaching it stops the process tree and returns the output with exit code 124,
@@ -15,16 +16,6 @@ export type RunExecutorCommand = (command: ExecutorCommand) => Promise<ExecutorC
 /** The most of a command's output kept: what a workspace keeps of one tool result, less room for the lines a tool adds
  * (its exit code, a timeout or cut note), so the whole text reaches the workspace's result store. */
 export const COMMAND_OUTPUT_MAX_BYTES = TOOL_RESULT_MAX_BYTES - 4096;
-
-/** Machine variables a supervised command may inherit; everything else is explicit. */
-export function inheritedCommandEnvironment(): Record<string, string> {
-  const environment: Record<string, string> = {};
-  for (const key of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
-    const value = process.env[key];
-    if (value !== undefined) environment[key] = value;
-  }
-  return environment;
-}
 
 /** The command's output from its `keepOutput` file, ending with a line naming what was cut when it passed the limit. */
 async function keptOutput(client: DaemonBrokerClient, name: string, path: string, daemon: DaemonSnapshot): Promise<string> {

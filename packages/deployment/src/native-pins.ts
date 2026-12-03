@@ -1,6 +1,6 @@
 import type { PortableNatives } from '@gitspace/protocol/machine-release';
 
-export const BUN_VERSION = '1.4.0';
+export const BUN_VERSION = '1.4.4';
 
 /**
  * The upstream native files every machine runs, per platform: the release asset as published (URL, SHA-256, size), the
@@ -13,9 +13,9 @@ export const BUN_VERSION = '1.4.0';
 export const NATIVE_PINS: PortableNatives = {
   'darwin-arm64': {
     bun: {
-      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-darwin-aarch64.zip',
-      sha256: 'c669e97f6164e1c96e0701748db98dfa77492908cbd8394c7557134a735de381', size: 25_568_657, member: 'bun-darwin-aarch64/bun',
-      executable: { sha256: '539598c775882420b9d8deb7dc14d845f20f7d26f5600c50ab067dde6ac3f3bf', size: 63_558_256 }, abi: { os: 'darwin', macos: '13.0' },
+      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip',
+      sha256: 'c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510', size: 40_323_673, member: 'bun-darwin-aarch64/bun',
+      executable: { sha256: '0a2237cdcfa0d16ef501d9acca9f0026309ef348bea7393a64e8d1e3609565cc', size: 88_660_864 }, abi: { os: 'darwin', macos: '13.0' },
     },
     rg: {
       version: '14.1.1', url: 'https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-aarch64-apple-darwin.tar.gz',
@@ -30,9 +30,9 @@ export const NATIVE_PINS: PortableNatives = {
   },
   'darwin-x64': {
     bun: {
-      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-darwin-x64-baseline.zip',
-      sha256: 'da9b9f1b4ba766c6f299711f38dfaa98623e1ed9c40896aa53db803c52ec1fa0', size: 28_579_695, member: 'bun-darwin-x64-baseline/bun',
-      executable: { sha256: 'ca8a18d0116d7b6b19f53bb0d8c48e487c0757cab4dc3f4f8cc5e43a44cd75d8', size: 70_704_544 }, abi: { os: 'darwin', macos: '13.0' },
+      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-x64-baseline.zip',
+      sha256: 'd4a155adfbfd09155eb3ba05c9e3a544f39297d7a68616d3c7759f67ab5c47dc', size: 43_442_607, member: 'bun-darwin-x64-baseline/bun',
+      executable: { sha256: 'c35307c7d45d65c5a385a58c4a6cb0bb9499e4e626abdee207c177a77ba666ab', size: 98_168_288 }, abi: { os: 'darwin', macos: '13.0' },
     },
     rg: {
       version: '14.1.1', url: 'https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-apple-darwin.tar.gz',
@@ -47,9 +47,9 @@ export const NATIVE_PINS: PortableNatives = {
   },
   'linux-arm64': {
     bun: {
-      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-aarch64.zip',
-      sha256: '4b1a332ee861983eb93bcfe6f770fff94e3e31b2c388bdaea3c8ed35e58eed0e', size: 36_641_863, member: 'bun-linux-aarch64/bun',
-      executable: { sha256: '086c4121c8738a8e0f5ed730e8a461bc3973b4444e372ddb77aef9a747fa2ae9', size: 80_600_240 }, abi: { os: 'linux', glibc: '2.17' },
+      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip',
+      sha256: 'baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e', size: 51_644_673, member: 'bun-linux-aarch64/bun',
+      executable: { sha256: '354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6', size: 107_339_768 }, abi: { os: 'linux', glibc: '2.17' },
     },
     rg: {
       version: '14.1.1', url: 'https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-aarch64-unknown-linux-gnu.tar.gz',
@@ -64,9 +64,9 @@ export const NATIVE_PINS: PortableNatives = {
   },
   'linux-x64': {
     bun: {
-      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-x64-baseline.zip',
-      sha256: '184fb4595f0d401a217cf7c78c1bc430ba83314dab7a8b94805babbf7fa7097f', size: 36_697_583, member: 'bun-linux-x64-baseline/bun',
-      executable: { sha256: '33d56b070be6a9e3da0ab013038b43d1645d0534ca811ecdba4472599117eb4b', size: 80_761_952 }, abi: { os: 'linux', glibc: '2.17' },
+      version: BUN_VERSION, url: 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip',
+      sha256: 'e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76', size: 51_794_559, member: 'bun-linux-x64-baseline/bun',
+      executable: { sha256: '10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235', size: 107_308_936 }, abi: { os: 'linux', glibc: '2.17' },
     },
     // Upstream's static musl executable: no glibc requirement.
     rg: {

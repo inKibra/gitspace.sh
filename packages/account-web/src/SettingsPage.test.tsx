@@ -16,7 +16,7 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'owner' };
   return state;
 });
-vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }) }));
+vi.mock('./SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'robin', name: 'Robin' } }), useAccountHandle: () => 'meadowlark' }));
 
 describe('Settings as a full page', () => {
   const stamp = '2026-11-30T00:00:00.000Z';

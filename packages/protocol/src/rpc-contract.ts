@@ -1960,16 +1960,18 @@ export const setRuntimeSettingContract = gitspaceRpc
   .mutation();
 
 const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
-/** Settings after `after`, bounded; read again on each `settings` live notice. */
-/** The settings a tab shows; read again on each `settings` live notice. `user` is the account owner's, whose principal is
- * `accountId`; `principalId` is the principal the requesting device acts as and `accountRole` its account role. Workers
- * before principals send none of them; workers before roles send no `accountRole`. */
+/** The settings a tab shows; read again on each `settings` live notice. `user` is the requesting principal's own settings
+ * (profile, Git author, defaults); `owner` is the profile of the account's Owner, whose principal is `accountId`, and its
+ * `handle` is the account's handle. `runtime` and `git` are the account's. `principalId` is the principal the requesting
+ * device acts as and `accountRole` its account role. Workers before `owner` send the Owner's settings as `user`; workers
+ * before principals send no `accountId` or `principalId`; workers before roles send no `accountRole`. */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.object({
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
+    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();

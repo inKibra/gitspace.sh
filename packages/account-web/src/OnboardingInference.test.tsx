@@ -11,8 +11,11 @@ import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import type { ProvidersSectionProps } from './ProvidersSection.js';
 import { OnboardingPage } from './SettingsPage.js';
 import { Toasts } from './toasts.js';
+import type * as Synchronization from './SynchronizationProvider.js';
 
 vi.mock('./rpc-client.js', () => ({ rpcClient: {} }));
+// The Owner sets the account up; settings from a worker that names no principals read as theirs.
+vi.mock('./SynchronizationProvider.js', async (importOriginal) => ({ ...await importOriginal<typeof Synchronization>(), useViewer: () => null, useAccountHandle: () => null }));
 
 const stamp = '2026-10-09T00:00:00.000Z';
 const settings: UserSettings = { version: 1, revision: 1, onboardingComplete: false, profile: { displayName: 'Brad', handle: 'brad' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };

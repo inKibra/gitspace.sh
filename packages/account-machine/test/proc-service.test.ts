@@ -24,7 +24,7 @@ test('proc ready.port becomes a private signed machine URL and stop releases its
   if (!allocated) throw new Error('Missing allocated port');
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: root, executionSecret: 'secret', prerequisitesComplete: true };
-  const handler = machineProcessOperation({ services: manager, reportProcessExit: async () => {} });
+  const handler = machineProcessOperation({ services: manager, reportProcessExit: async () => {}, environmentRevision: async () => null });
   const base = { version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: 'request', attemptId: 'attempt', tool: 'proc', deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe' };
   const signal = AbortSignal.timeout(30_000);
   const machinePart = `alpha-${new Bun.CryptoHasher('sha256').update('machine').digest('hex').slice(0, 4)}`;
@@ -79,7 +79,7 @@ test('a workspace process that exits on its own is reported to the account with 
   const root = await mkdtemp(join(tmpdir(), 'proc-exit-'));
   const manager = new WorkspaceServiceManager(noCheckouts, { list: async () => [], startService: async () => { throw new Error('unused'); }, stop: async () => { throw new Error('unused'); } }, 'machine', root, 'gssh.dev', 'test', new HostedRoutesFake([{ id: 'machine', label: 'alpha' }]).authority('machine'));
   const reported = Promise.withResolvers<Parameters<Parameters<typeof machineProcessOperation>[0]['reportProcessExit']>[0]>();
-  const handler = machineProcessOperation({ services: manager, reportProcessExit: async input => { reported.resolve(input); } });
+  const handler = machineProcessOperation({ services: manager, reportProcessExit: async input => { reported.resolve(input); }, environmentRevision: async () => null });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: root, executionSecret: 'secret', prerequisitesComplete: true };
   const dispatch = { version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: 'request', attemptId: 'attempt', tool: 'proc', deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe' };
@@ -97,9 +97,9 @@ test('a status check after a machine restart holds the exit wait again, so the e
   const root = await mkdtemp(join(tmpdir(), 'proc-recheck-'));
   const manager = new WorkspaceServiceManager(noCheckouts, { list: async () => [], startService: async () => { throw new Error('unused'); }, stop: async () => { throw new Error('unused'); } }, 'machine', root, 'gssh.dev', 'test', new HostedRoutesFake([{ id: 'machine', label: 'alpha' }]).authority('machine'));
   // The machine host before its restart held the wait; the one after it holds none until the workspace checks.
-  const before = machineProcessOperation({ services: manager, reportProcessExit: async () => {} });
+  const before = machineProcessOperation({ services: manager, reportProcessExit: async () => {}, environmentRevision: async () => null });
   const reported = Promise.withResolvers<Parameters<Parameters<typeof machineProcessOperation>[0]['reportProcessExit']>[0]>();
-  const after = machineProcessOperation({ services: manager, reportProcessExit: async input => { reported.resolve(input); } });
+  const after = machineProcessOperation({ services: manager, reportProcessExit: async input => { reported.resolve(input); }, environmentRevision: async () => null });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: root, executionSecret: 'secret', prerequisitesComplete: true };
   const dispatch = (args: unknown) => RuntimeToolDispatchSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: 'request', attemptId: 'attempt', tool: 'proc', deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe', args });

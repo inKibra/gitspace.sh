@@ -63,7 +63,7 @@ import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.j
 import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
-import { useViewer } from './SynchronizationProvider.js';
+import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
 import type { PasskeyListView, PasskeyView } from '@gitspace/protocol/passkey-access';
@@ -192,14 +192,23 @@ function subtleTabs(items: readonly string[], value: string, onChange: (value: s
 function replace<T extends keyof UserSettings>(settings: UserSettings, key: T, value: UserSettings[T]): UserSettings { return { ...settings, [key]: value }; }
 function icon(Icon: typeof Check, size = 16): ReactNode { return <Icon width={size} height={size} strokeWidth={1.5} />; }
 
+/** The viewer's own profile. The handle is the account's: its Owner (the principal `accountId`, or anyone on a worker
+ * that names no principals) reserves it here; anyone else sees it read only. */
 export function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
+  const viewer = useViewer();
+  const accountHandle = useAccountHandle();
+  const owner = viewer === null || viewer.principalId === viewer.owner.principalId;
   const update = (field: keyof UserSettings['profile'], value: string | null) => onChange(replace(settings, 'profile', { ...settings.profile, [field]: value }));
   return <Group title="Identity"><SettingRows>
     <SettingRow title="Display name" description="Shown on your machines and shared work."><TextField label="Display name" value={settings.profile.displayName} placeholder="Your name" onChange={(value) => update('displayName', value)} /></SettingRow>
-    <SettingRow title="GitSpace handle" description={settings.profile.handle ? 'Your permanent GitSpace account namespace.' : `Globally reserves your permanent ${installDomains().account} namespace.`}>
+    {owner ? <SettingRow title="GitSpace handle" description={settings.profile.handle ? 'Your permanent GitSpace account namespace.' : `Globally reserves your permanent ${installDomains().account} namespace.`}>
       <TextField label="GitSpace handle" value={settings.profile.handle ?? ''} placeholder="handle" disabled={settings.profile.handle !== null} onChange={(value) => update('handle', value.toLowerCase().replace(/[^a-z0-9-]/g, '') || null)} />
       <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
     </SettingRow>
+      : <SettingRow title="Account handle" description="The account’s, set by its Owner.">
+        <TextField label="Account handle" value={accountHandle ?? ''} placeholder="Not reserved" disabled onChange={() => undefined} />
+        <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
+      </SettingRow>}
     <SettingRow title="Appearance" description="Light, dark, or follow the system. Applies on every machine.">{subtleTabs(['system', 'light', 'dark'], settings.defaults.appearance, (value) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance: value as UserSettings['defaults']['appearance'] })), 'appearance')}</SettingRow>
     <SettingRow title="Account storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
   </SettingRows></Group>;
@@ -1141,10 +1150,12 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
     {machineProfileDecisions ?? null}
   </>;
 }
-export function HostnameSettings({ settings }: Pick<SettingsPageProps, 'settings'>) {
-  return <Group title="Account hostname">{settings.profile.handle
-    ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{settings.profile.handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your cloud account</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
-    : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`Choose a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
+/** The account's hostname, from its Owner's handle. */
+export function HostnameSettings() {
+  const handle = useAccountHandle();
+  return <Group title="Account hostname">{handle
+    ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your cloud account</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
+    : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`The account’s Owner chooses a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
 }
 
 /** `sha ?? 'stable'` plus the running generation, as one running-row badge. */

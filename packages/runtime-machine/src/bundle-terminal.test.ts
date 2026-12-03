@@ -5,15 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
-import { checkoutTerminalEnvironment, runBashCommand, type MachineToolOptions } from './tools.js';
+import { runBashCommand, type MachineToolOptions } from './tools.js';
+import { checkoutTerminalEnvironment, workspaceCommandEnvironment } from './command-environment.js';
 
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
 let revision: EnvironmentRevisionTerminal | null = null;
 const asked: string[] = [];
+/** The environment of the last command the tool ran. */
+let ran: Record<string, string> | undefined;
 // Like the supervisor launch (inheritEnv: false), the child sees exactly the environment the tool supplies.
 const options: MachineToolOptions = {
   runCommand: command => {
+    ran = command.env;
     const { promise, resolve } = Promise.withResolvers<{ exitCode: number; output: string }>();
     execFile(command.application, command.args, { cwd: command.cwd, env: command.env ?? {} }, (error, stdout, stderr) => {
       resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, output: stdout + stderr });
@@ -111,4 +115,17 @@ test('terminal.path keeps only existing directories whose real path stays inside
   const output = await bash(root, 'escape-tool; bundle-tool');
   expect(output).toContain('escape-tool: command not found');
   expect(output).toContain('bundle-tool ran');
+});
+
+test('bash runs with the workspace command environment: the machine variables it may inherit, the workspace ids and the machine platform, never GITSPACE_MACHINE_TOOLS', async () => {
+  const root = await checkout(null);
+  revision = { n: 2, terminal: { path: ['node_modules/.bin'], env: { BUNDLE_MODE: 'revision' } } };
+  // Lifecycle scripts get the legacy tools directory; an agent command never does, even from the machine's own environment.
+  process.env.GITSPACE_MACHINE_TOOLS = join(root, 'machine-tools');
+  try {
+    const output = await bash(root, 'echo "platform=$GITSPACE_PLATFORM arch=$GITSPACE_ARCH machine=$GITSPACE_MACHINE_PLATFORM ids=$GITSPACE_PROJECT_ID/$GITSPACE_WORKSPACE_ID tools=${GITSPACE_MACHINE_TOOLS-unset}"');
+    expect(output).toBe(`Exit code: 0\nplatform=${process.platform} arch=${process.arch} machine=${process.platform}-${process.arch} ids=project/workspace tools=unset\n`);
+    expect(ran).toEqual(await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision, projectId: 'project', workspaceId: 'workspace' }));
+    expect(ran).toMatchObject({ BUNDLE_MODE: 'revision', GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}` });
+  } finally { delete process.env.GITSPACE_MACHINE_TOOLS; }
 });

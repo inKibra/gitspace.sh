@@ -17,11 +17,11 @@ const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
   return state;
 });
-vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }) }));
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'robin', accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }), useAccountHandle: () => 'meadowlark' }));
 
 const stamp = '2026-11-30T00:00:00.000Z';
-// The account's settings, so its profile is the Owner's (Maya's); Robin's own name comes from the handle.
-const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: true, profile: { displayName: 'Maya Hart', handle: 'meadowlark' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
+// Robin's own settings; the nav names Robin through the handle, and the account handle is the Owner's (Maya's).
+const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: true, profile: { displayName: 'Robin M.', handle: null }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
 const props: SettingsPageProps = {

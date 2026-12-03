@@ -190,7 +190,10 @@ The runner supplies these identity variables as strings:
 | `GITSPACE_MACHINE_ID` | Authorized runner machine ID |
 | `GITSPACE_WORKSPACE_GENERATION` | Current checkout generation |
 | `GITSPACE_ENVIRONMENT_PROFILE` | Selected profile name |
-| `GITSPACE_MACHINE_TOOLS` | Private, stable machine tool directory; its `bin` directory takes precedence over tools on the inherited `PATH` |
+| `GITSPACE_MACHINE_TOOLS` | Private, stable machine tool directory; its `bin` directory takes precedence over tools on the inherited `PATH` in lifecycle scripts only. Agent commands, processes, services and terminals get neither the variable nor its `bin` |
+| `GITSPACE_PLATFORM` | The machine's operating system: `linux` or `darwin` |
+| `GITSPACE_ARCH` | The machine's architecture: `x64` or `arm64` |
+| `GITSPACE_MACHINE_PLATFORM` | The two joined, as the machine reports itself: `linux-x64`, `linux-arm64`, `darwin-x64` or `darwin-arm64`. Agent commands, processes, services and terminals get the three platform variables too |
 | `GITSPACE_SERVICE_URL_<NAME>` | Workspace URL (`https://…`) of each `http` port of each service in `.gitspace/services.json`. `<NAME>` is the port's URL name upper-cased, other characters as `_`: `GITSPACE_SERVICE_URL_WEB` for service `web`'s first `http` port, `GITSPACE_SERVICE_URL_WEB_ADMIN` for its port `admin` |
 | `GITSPACE_SERVICE_URLS_JSON` | The same URLs as a JSON object keyed by URL name (`{"web":"https://…","web-admin":"https://…"}`); `{}` without declared `http` ports |
 | `GITSPACE_LIFECYCLE_INGRESS` | `cloud/provision` and `workspace/materialize` only: where to write `ingress.json` (see [Signed callers](#signed-callers)) |
@@ -217,6 +220,8 @@ Bindings are strings for resource IDs, URLs, or `secret:NAME` references. They a
 Binding names start with a letter and contain letters, digits, underscores, periods, or hyphens, up to 128 characters. Values can contain up to 4,096 characters. Credential-like binding names require a `secret:NAME` reference. Private keys and URLs with embedded credentials reject. These checks catch common mistakes, not every possible secret.
 
 Scripts run on an authorized machine runner, not inside a Cloudflare Worker. They inherit the machine user's `HOME`, `PATH`, and ordinary environment. GitSpace prepends `GITSPACE_MACHINE_TOOLS/bin` to `PATH`; declared values and granted secrets override inherited values. Internal `GITSPACE_*` daemon bootstrap variables are excluded, and the runner supplies its own workspace metadata. Git uses the user's normal configuration; unattended runs disable its interactive prompting.
+
+Other workspace commands start from a narrower environment. An agent's commands and the processes it starts get only the machine's `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LC_ALL`, `TERM`, `TZ` and `XDG_*` directories, `GITSPACE_PROJECT_ID`, `GITSPACE_WORKSPACE_ID`, the platform variables, and the project's Environment command path and variables. Services and terminals get the same over the machine's ordinary environment. None of them sees `GITSPACE_MACHINE_TOOLS` or has its `bin` on `PATH`: a tool a script installs there is for later lifecycle scripts.
 
 Supervisor metadata and process descriptions store injected environment names, not their values. The running supervisor holds those values in memory for child starts and restarts. After the supervisor itself restarts, it cannot recover them from metadata or substitute ambient variables. Any surviving execution must stop before a new authorized start supplies fresh values. This does not authorize a lifecycle rerun.
 

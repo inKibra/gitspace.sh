@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { terminalStreamResource, type MachineLiveNotice } from '@gitspace/protocol';
 import { closeDaemonClients, daemonClientForProject } from '@gitspace/supervisor';
 import { WorkspaceHubTerminalCoordinator, type WorkspaceCheckouts } from '../src/workspace-hub.js';
+import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import type { TerminalSnapshot } from '../src/terminal-stream.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 
@@ -198,6 +199,25 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     const hub = await daemonClientForProject(cachePath);
     expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
     expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain('revision-tool:revision-env');
+  }, 20_000);
+
+  it('starts a user shell with the workspace command environment: the workspace ids and the machine platform over the project\'s terminal', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-workspace-hub-'));
+    roots.push(root);
+    const cachePath = join(root, 'workspace');
+    mkdirSync(cachePath, { recursive: true });
+    const revision = { n: 6, terminal: { env: { HUB_FIXTURE_GREETING: 'revision-env' } } };
+    const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]]), async () => {}, revision));
+    const terminal = await coordinator.createShell('workspace-a');
+    await coordinator.send('workspace-a', terminal.name, 'printf "seen:%s|%s|%s|%s|%s\\n" "$GITSPACE_PROJECT_ID" "$GITSPACE_WORKSPACE_ID" "$GITSPACE_MACHINE_PLATFORM" "$HUB_FIXTURE_GREETING" "${GITSPACE_MACHINE_TOOLS-unset}"; exit\r');
+    const hub = await daemonClientForProject(cachePath);
+    expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
+    expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain(`seen:project-a|workspace-a|${process.platform}-${process.arch}|revision-env|unset`);
+    // The shell's bindings are exactly the workspace command environment's.
+    const described = await hub.request({ op: 'describe', name: terminal.name });
+    if (described.op !== 'describe') throw new Error('Expected Hub describe response');
+    const expected = await workspaceCommandEnvironment({ roots: { workspace: cachePath, firstRepository: cachePath }, revision, projectId: 'project-a', workspaceId: 'workspace-a' });
+    expect(described.spec.envNames.toSorted()).toEqual(Object.keys(expected).toSorted());
   }, 20_000);
 
   it('announces each commit of an observed cache shell and its output, and stops observing what nobody watches', async () => {

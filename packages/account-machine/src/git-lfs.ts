@@ -8,6 +8,7 @@ import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-mach
 import { downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
 import { committedLfsInventory } from './git-lfs-inventory.js';
 import { cachedLfsObject, installLfsObject, verifiedLfsSource } from './git-lfs-cache.js';
+import { hardenedGitEnvironment } from './git-hardening.js';
 
 /** Read-only access: restores and hydration can neither pin nor upload. */
 export type MachineGitLfs = {
@@ -30,7 +31,7 @@ export type MachineGitLfsAccess = {
 /** Runs git in `root`; `signal` aborting kills it and rejects with the signal's reason. */
 async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
   signal?.throwIfAborted();
-  const child = Bun.spawn(['git', ...args], { cwd: root, env: { ...Bun.env, ...env }, stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn(['git', ...args], { cwd: root, env: hardenedGitEnvironment({ ...Bun.env, ...env }), stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   const output = Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text()]);
@@ -48,7 +49,7 @@ async function git(root: string, args: string[], env: Record<string, string> = {
 }
 async function* gitPayload(root: string, args: string[], env: Record<string, string> = {}, input?: string, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
   signal?.throwIfAborted();
-  const child = Bun.spawn(['git', ...args], { cwd: root, env: { ...Bun.env, ...env }, stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'ignore' });
+  const child = Bun.spawn(['git', ...args], { cwd: root, env: hardenedGitEnvironment({ ...Bun.env, ...env }), stdin: input === undefined ? 'ignore' : new Blob([input]), stdout: 'pipe', stderr: 'ignore' });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   try {

@@ -592,7 +592,7 @@ before execution; there is no silent legacy alias.
   release flow; an OMP-only release does not. This is the last revision before
   [the incompatible packfile migration](https://github.com/tobi/walgit/pull/53);
   moving the stock pin requires a coordinated storage migration.
-- Native compilation needs Bun 1.4.0, rustup toolchain 1.97.1, Git, C/C++ build
+- Native compilation needs Bun 1.4.4, rustup toolchain 1.97.1, Git, C/C++ build
   tools, protobuf compiler/development headers, cmake, clang, pkg-config,
   OpenSSL development headers, and binutils on Linux. Docker installs them on
   Ubuntu 22.04 to match the sandbox ABI; native distribution CI uses one runner

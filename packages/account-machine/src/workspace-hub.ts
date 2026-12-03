@@ -8,7 +8,7 @@ import { PROTECTED_LIFECYCLE_SOCKET, protectedLifecycleLive, protectedLifecycleW
 import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, type ProtectedTerminalBatch } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
-import { checkoutTerminalEnvironment, inheritedCommandEnvironment } from '@gitspace/runtime-machine';
+import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
   daemonClientForProject,
@@ -266,8 +266,8 @@ export class WorkspaceHubTerminalCoordinator {
     }
   }
 
-  /** A user shell in the space's ready checkout on this machine, with the project's command environment
-   * (`checkoutTerminalEnvironment`) applied. */
+  /** A user shell in the space's ready checkout on this machine, with the workspace's command environment
+   * (`workspaceCommandEnvironment`). */
   async createShell(spaceId: string): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
@@ -280,7 +280,7 @@ export class WorkspaceHubTerminalCoordinator {
       name: `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`,
       application: shell,
       args: [],
-      env: await checkoutTerminalEnvironment({ workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, { ...inheritedCommandEnvironment(), ...(projectId === null ? {} : { GITSPACE_PROJECT_ID: projectId }), GITSPACE_WORKSPACE_ID: spaceId }),
+      env: await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
       cwd: scope.space.rootPath,
       pty: true,
       restart: 'no',
