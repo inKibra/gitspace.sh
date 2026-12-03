@@ -3605,13 +3605,15 @@ export const inspectorRevokeArtifactShareContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), id: wire.string }))
   .output(wire.object({ revoked: wire.boolean })).errors(inspectorMutationErrors).mutation();
 
-/** A read-only link to one revision of a workspace's Change Guide. `public`: anyone with the link (a public GitHub
- * repository); `github`: readers sign in with GitHub and must be able to read `repository`. */
+/** A read-only link to one revision of a workspace's Change Guide, covering `repositories` (GitHub `owner/name`), led
+ * by `repository`, the workspace's first. `public`: anyone with the link (every repository public); `github`: readers
+ * sign in with GitHub and must be able to read every one. */
 export const GuideShareViewCodec = wire.object({
   id: wire.string,
   url: uriString,
   access: wire.enum(['public', 'github']),
   repository: wire.string,
+  repositories: wire.array(wire.string),
   guideRevision: wire.integer({ min: 0 }),
   headCommit: wire.string,
   createdAt: wire.string,

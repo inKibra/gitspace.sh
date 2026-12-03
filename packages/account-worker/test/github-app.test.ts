@@ -6,6 +6,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import type { GitHubProjectAccess } from '@gitspace/protocol/github';
 import { RuntimeAttachInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
+import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import { readInspectorContext } from '../src/account-inspector-data.js';
 import { withCloudCheckout } from '../src/cloud-repository.js';
 import { GitHubAppDO } from '../src/github-app.js';
@@ -735,6 +736,25 @@ describe('GitHub App', () => {
     expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-5');
   });
 
+  const read = (url: string, cookie?: string) => SELF.fetch(`${env.ACCOUNT_URL}/v1${url}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  const cookieOf = (response: Response, name: string) => response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))?.split(';')[0] ?? '';
+  /** A reader's GitHub sign-in from a shared guide's page with OAuth `code`: the sealed reader cookie it ends with. */
+  const signIn = async (url: string, code: string) => {
+    const started = await read(`${url}/sign-in`);
+    expect(started.status).toBe(303);
+    const authorize = new URL(started.headers.get('location') ?? '');
+    expect(`${authorize.origin}${authorize.pathname}`).toBe('https://github.com/login/oauth/authorize');
+    expect(authorize.searchParams.get('client_id')).toBe('Iv1.client');
+    const state = authorize.searchParams.get('state') ?? '';
+    const pending = cookieOf(started, '__Host-gitspace-guide-sign-in');
+    // A callback whose state is not the one this browser started is refused.
+    expect((await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?code=${code}&state=forged`, { redirect: 'manual', headers: { cookie: pending } })).status).toBe(400);
+    const returned = await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?code=${code}&state=${state}`, { redirect: 'manual', headers: { cookie: pending } });
+    expect(returned.status).toBe(303);
+    expect(returned.headers.get('location')).toBe(`${env.ACCOUNT_URL}${url}`);
+    return cookieOf(returned, '__Host-gitspace-guide-reader');
+  };
+
   it('shares a private repository’s guide only with GitHub readers who can read the repository', async () => {
     const tour = { root: 'tour', elements: { tour: { type: 'Sequence', props: { title: 'Search', frames: [{ content: { ref: 'section:search' }, say: 'Search arrives.' }, { content: { ref: 'exhibit:search:src/search.ts' }, say: 'Here it is.' }] }, children: [] } } };
     const key = await rsaKey('pkcs1');
@@ -802,23 +822,6 @@ describe('GitHub App', () => {
       } }, null);
       return { ...await createGuideShare(env, source, null), base, head, workspaceId, source };
     };
-    const read = (url: string, cookie?: string) => SELF.fetch(`${env.ACCOUNT_URL}/v1${url}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
-    const cookieOf = (response: Response, name: string) => response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))?.split(';')[0] ?? '';
-    const signIn = async (url: string, code: string) => {
-      const started = await read(`${url}/sign-in`);
-      expect(started.status).toBe(303);
-      const authorize = new URL(started.headers.get('location') ?? '');
-      expect(`${authorize.origin}${authorize.pathname}`).toBe('https://github.com/login/oauth/authorize');
-      expect(authorize.searchParams.get('client_id')).toBe('Iv1.client');
-      const state = authorize.searchParams.get('state') ?? '';
-      const pending = cookieOf(started, '__Host-gitspace-guide-sign-in');
-      // A callback whose state is not the one this browser started is refused.
-      expect((await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?code=${code}&state=forged`, { redirect: 'manual', headers: { cookie: pending } })).status).toBe(400);
-      const returned = await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?code=${code}&state=${state}`, { redirect: 'manual', headers: { cookie: pending } });
-      expect(returned.status).toBe(303);
-      expect(returned.headers.get('location')).toBe(`${env.ACCOUNT_URL}${url}`);
-      return cookieOf(returned, '__Host-gitspace-guide-reader');
-    };
 
     const shared = await share(pantry.id);
     expect(shared).toMatchObject({ access: 'github', repository: 'inKibra/Pantry', guideRevision: 1, headCommit: shared.head, expiresAt: null });
@@ -827,7 +830,7 @@ describe('GitHub App', () => {
     expect(shared.url).toBe(`${env.ACCOUNT_URL}${link}`);
     const anonymous = await read(link);
     expect(anonymous.status).toBe(401);
-    expect(await anonymous.json()).toEqual({ denied: 'sign-in', repository: shared.repository, signIn: `/v1${link}/sign-in`, login: null });
+    expect(await anonymous.json()).toEqual({ denied: 'sign-in', repository: shared.repository, repositories: ['inKibra/Pantry'], signIn: `/v1${link}/sign-in`, login: null });
 
     const member = await signIn(link, 'code-member');
     expect(member).not.toContain('user-token-member');
@@ -874,5 +877,121 @@ describe('GitHub App', () => {
     expect(publicGuide.status).toBe(200);
     // The guide's walkthrough travels with its share; its comments do not.
     expect(await publicGuide.json()).toMatchObject({ title: 'Pantry search', walkthrough: tour });
+  });
+
+  it('shares a guide of several repositories publicly only when every one is public, else with GitHub readers of all of them', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    installationApi(key, 91, 'inKibra', { names: ['inKibra/pantry'] });
+    expect(outcome(await setupCallback(91, 'install', await installState())).get('github')).toBe('installed');
+    const history = artifactsHistory();
+    // Each commit's tree is keyed by the commit itself; each repository's `src/search.ts` changes.
+    const trees: Record<string, ArtifactsTreeEntry[]> = {};
+    const blobs: Record<string, string> = { ['a'.repeat(40)]: 'export const app = 1;\n', ['b'.repeat(40)]: 'export const app = 2;\n', ['c'.repeat(40)]: 'export const lib = 1;\n', ['d'.repeat(40)]: 'export const lib = 2;\n' };
+    const snapshot = (commit: string, blob: string) => {
+      trees[commit] = [{ name: 'src', hash: `${commit}:src`, mode: '40000', type: 'tree' }];
+      trees[`${commit}:src`] = [{ name: 'search.ts', hash: blob, mode: '100644', type: 'blob' }];
+    };
+    vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(function (this: ArtifactsCodeStore, repository: string) {
+      return {
+        readTree: async (oid: string) => trees[oid] ?? null,
+        readBlob: async (oid: string) => blobs[oid] === undefined ? null : new Blob([blobs[oid]]),
+        readCommit: (hash: string) => this.readCommit(repository, hash),
+        log: (start: string, limit?: number) => this.log(repository, start, limit),
+        close: async () => {},
+      };
+    });
+    // `open` and `docs` are public; GitHub shows `pantry` only to a reader it lets read it.
+    const publicRepositories: Record<string, true> = { 'inkibra/open': true, 'inkibra/docs': true };
+    const readers: Record<string, { token: string; login: string; reads: string[] }> = {
+      'code-both': { token: 'user-token-both', login: 'both', reads: ['inkibra/pantry'] },
+      'code-open': { token: 'user-token-open', login: 'open-only', reads: [] },
+    };
+    network.use(
+      http.get('https://github.com/:owner/:name/info/refs', ({ params }) => Object.hasOwn(publicRepositories, `${String(params.owner)}/${String(params.name)}`.toLowerCase().replace(/\.git$/u, ''))
+        ? new HttpResponse('001e# service=git-upload-pack\n0000')
+        : new HttpResponse('Authentication required', { status: 401 })),
+      http.get(`${API}/repos/:owner/:name`, ({ params, request }) => {
+        const repository = `${String(params.owner)}/${String(params.name)}`.toLowerCase();
+        const reader = Object.values(readers).find((candidate) => candidate.token === bearer(request));
+        return reader && (Object.hasOwn(publicRepositories, repository) || reader.reads.includes(repository))
+          ? HttpResponse.json({ id: 1, private: !Object.hasOwn(publicRepositories, repository) })
+          : HttpResponse.json({ message: 'Not Found' }, { status: 404 });
+      }),
+      http.post('https://github.com/login/oauth/access_token', async ({ request }) => {
+        const reader = readers[z.object({ code: z.string() }).passthrough().parse(await request.json()).code];
+        return reader ? HttpResponse.json({ access_token: reader.token, expires_in: 28_800 }) : HttpResponse.json({ error: 'bad_verification_code' });
+      }),
+      http.get(`${API}/user`, ({ request }) => HttpResponse.json({ login: Object.values(readers).find((reader) => reader.token === bearer(request))?.login })),
+    );
+    /** A project of two repositories, `app` at `appUrl` and `lib` at `libUrl`, and a workspace whose guide shows a change in each. */
+    const share = async (appUrl: string, libUrl: string) => {
+      const projectId = crypto.randomUUID();
+      const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+      const created = await authority.bootstrap({ id: projectId, name: `Two ${projectId}`, repositoryReference: appUrl, baseBranch: 'main', createdBy: 'user',
+        repositories: [{ id: 'origin', url: appUrl, path: 'app', baseBranch: 'main' }, { id: 'lib', url: libUrl, path: 'lib', baseBranch: 'main' }] });
+      await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(await authority.setProjectLifecycle(created.revision, 'active'));
+      const workspaceId = `space-${crypto.randomUUID()}`;
+      const layout = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }];
+      await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Feature', branch: 'feature', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, repositories: layout, expectedRevision: 0 });
+      const [appRepository, libRepository] = [`workspace-${workspaceId}`, artifactsRepositoryOf(layout, workspaceId, 'lib')];
+      const appBase = history.commit([], appRepository);
+      const appHead = history.commit([appBase], appRepository);
+      const libBase = history.commit([], libRepository);
+      const libHead = history.commit([libBase], libRepository);
+      snapshot(appBase, 'a'.repeat(40)); snapshot(appHead, 'b'.repeat(40)); snapshot(libBase, 'c'.repeat(40)); snapshot(libHead, 'd'.repeat(40));
+      const source = await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId);
+      await source.context.putChangeGuide({ ...source.identity, expectedRevision: 0, guide: {
+        headCommit: appHead, baseRef: 'main', baseCommit: appBase, title: 'Two searches', createdBy: 'narrator',
+        sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', requirementIds: [],
+          exhibits: ['app/src/search.ts', 'lib/src/search.ts'].map((path) => ({ path, blobId: null, note: '', slowRead: false })) }],
+      } }, { version: 1, repositories: { origin: { head: appHead, base: appBase, baseRef: 'main' }, lib: { head: libHead, base: libBase, baseRef: 'main' } } });
+      const shared = await createGuideShare(env, source, null);
+      return { ...shared, link: new URL(shared.url).pathname, projectId, libBase, libHead };
+    };
+    const exhibit = (link: string, path: string, cookie?: string) => read(`${link}/diff?path=${encodeURIComponent(path)}`, cookie);
+
+    // Both public: anyone with the link reads the guide and both exhibits.
+    const open = await share('https://github.com/inKibra/open', 'https://github.com/inKibra/docs');
+    expect(open).toMatchObject({ access: 'public', repository: 'inKibra/open', repositories: ['inKibra/open', 'inKibra/docs'] });
+    expect((await read(open.link)).status).toBe(200);
+    expect((await exhibit(open.link, 'lib/src/search.ts')).status).toBe(200);
+
+    // The first public and the second private: readers sign in, and must be able to read both.
+    const mixed = await share('https://github.com/inKibra/open', 'git@github.com:inKibra/Pantry.git');
+    expect(mixed).toMatchObject({ access: 'github', repository: 'inKibra/open', repositories: ['inKibra/open', 'inKibra/Pantry'] });
+    expect(await (await read(mixed.link)).json()).toEqual({ denied: 'sign-in', repository: 'inKibra/open', repositories: ['inKibra/open', 'inKibra/Pantry'], signIn: `/v1${mixed.link}/sign-in`, login: null });
+    expect((await exhibit(mixed.link, 'app/src/search.ts')).status).toBe(401);
+    const openOnly = await signIn(mixed.link, 'code-open');
+    const refused = await read(mixed.link, openOnly);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ denied: 'no-access', repository: 'inKibra/Pantry', login: 'open-only' });
+    expect((await exhibit(mixed.link, 'app/src/search.ts', openOnly)).status).toBe(403);
+    expect((await exhibit(mixed.link, 'lib/src/search.ts', openOnly)).status).toBe(403);
+
+    // A reader of both reads the guide and each exhibit, each diffed at its own repository's commits.
+    const both = await signIn(mixed.link, 'code-both');
+    expect((await read(mixed.link, both)).status).toBe(200);
+    const diff = z.object({ patch: z.string(), files: z.array(z.object({ repoId: z.string(), baseCommit: z.string(), headCommit: z.string() })) });
+    const app = await exhibit(mixed.link, 'app/src/search.ts', both);
+    expect(app.status).toBe(200);
+    expect(diff.parse(await app.json()).patch).toContain('-export const app = 1;\n+export const app = 2;');
+    const lib = await exhibit(mixed.link, 'lib/src/search.ts', both);
+    expect(lib.status).toBe(200);
+    const libDiff = diff.parse(await lib.json());
+    expect(libDiff.patch).toContain('-export const lib = 1;\n+export const lib = 2;');
+    expect(libDiff.files).toEqual([{ repoId: 'lib', baseCommit: mixed.libBase, headCommit: mixed.libHead }]);
+
+    // A share stored before shares recorded every repository covers its first only: the second's exhibit is refused.
+    await runInDurableObject(env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${mixed.projectId}`), (_instance, state) => {
+      const [row] = state.storage.sql.exec<{ record_json: string }>('SELECT record_json FROM guide_shares WHERE token = ?', mixed.id).toArray();
+      const { guide: { repositories, ...guide }, ...record } = z.object({ guide: z.object({ repositories: z.array(z.string()) }).passthrough() }).passthrough().parse(JSON.parse(row!.record_json));
+      expect(repositories).toEqual(['inKibra/open', 'inKibra/Pantry']);
+      state.storage.sql.exec('UPDATE guide_shares SET record_json = ? WHERE token = ?', JSON.stringify({ ...record, guide }), mixed.id);
+    });
+    expect((await exhibit(mixed.link, 'app/src/search.ts', both)).status).toBe(200);
+    const uncovered = await exhibit(mixed.link, 'lib/src/search.ts', both);
+    expect(uncovered.status).toBe(403);
+    expect(await uncovered.json()).toEqual({ error: 'This file\'s repository is not covered by this link. Regenerate the share to include it.' });
   });
 });

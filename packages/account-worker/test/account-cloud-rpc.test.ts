@@ -34,6 +34,7 @@ import { z } from 'zod';
 import { LIFECYCLE_APPROVAL_CHOICES, RuntimeAttachInputSchema, RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeGitCheckpoint, type RuntimeLifecycleApprovalAnswer, type RuntimeLifecycleApprovalRequest, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { SpaceContextDO } from '../src/space-context.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
@@ -1666,25 +1667,62 @@ describe('machine-independent Inspector', () => {
     everyCommitInCloud();
     // Both repositories' changes are committed: the worktrees are their heads' trees.
     await seedCheckpoint(placement, checkpointAt(spaceId, 'trunk-check', appHead, tree('b')));
-    await runInDurableObject(placement, (_instance, state) => {
+    const seedCrumb = (version: number, head: string) => runInDurableObject(placement, (_instance, state) => {
       state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_workspace_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, repositories_json TEXT NOT NULL)');
-      state.storage.sql.exec('INSERT OR REPLACE INTO runtime_workspace_state(singleton,version,repositories_json) VALUES(1,1,?)', JSON.stringify({ crumb: { path: 'crumb', branch: 'trunk-check', head: crumbHead, checkpoint: checkpointAt(spaceId, 'trunk-check', crumbHead, tree('d')) } }));
+      state.storage.sql.exec('INSERT OR REPLACE INTO runtime_workspace_state(singleton,version,repositories_json) VALUES(1,?,?)', version, JSON.stringify({ crumb: { path: 'crumb', branch: 'trunk-check', head, checkpoint: checkpointAt(spaceId, 'trunk-check', head, tree('d')) } }));
     });
+    await seedCrumb(1, crumbHead);
     const guide = { headCommit: appHead, baseRef: 'main', baseCommit: appBase, title: 'Two bases', createdBy: 'narrator', sections: [{ id: 'both', title: 'Both', kind: 'behavior', explanation: 'Edits both.', why: '', requirementIds: [], exhibits: ['app/README.md', 'crumb/README.md'].map(path => ({ path, blobId: null, note: 'Changed.', slowRead: false })) }] };
     const call = async (procedure: string, input: object) => parse(await (await SELF.fetch(fixture.request(single(procedure, input)))).text());
-    return { client: inspectorClient(fixture), projectId, spaceId, appBase, crumbBase, crumbHead, guide, call };
+    return { client: inspectorClient(fixture), userId: fixture.userId, projectId, spaceId, placement, appBase, appHead, crumbBase, crumbHead, guide, call, seedCrumb };
   }
 
   it('compares each repository with the merge base of its own base branch, read from its project copy', async () => {
-    const { client, spaceId, crumbBase } = await trunkWorkspace(true);
+    const { client, spaceId, appBase, appHead, crumbBase, crumbHead } = await trunkWorkspace(true);
     const read = { spaceId, expectedGeneration: 0, mode: 'base', baseRef: null } as const;
     const whole = await client.inspector.repository.diff({ ...read, path: null });
     if (whole.status === 'error') throw whole.error;
     expect(whole.value.files.map(file => file.path)).toEqual(['app/README.md', 'crumb/README.md']);
     expect(whole.value.patch).toContain(' Crumb\n+- trunk change\n');
+    // Each file carries its own repository's commits; a diff of both repositories has no single pair.
+    expect(whole.value).toMatchObject({ baseCommit: null, headCommit: null, files: [
+      { path: 'app/README.md', repoId: 'origin', baseCommit: appBase, headCommit: appHead },
+      { path: 'crumb/README.md', repoId: 'crumb', baseCommit: crumbBase, headCommit: crumbHead },
+    ] });
     const crumb = await client.inspector.repository.diff({ ...read, path: 'crumb' });
     if (crumb.status === 'error') throw crumb.error;
-    expect(crumb.value).toMatchObject({ baseCommit: crumbBase, files: [{ path: 'crumb/README.md', status: 'modified' }] });
+    expect(crumb.value).toMatchObject({ baseCommit: crumbBase, headCommit: crumbHead, files: [{ path: 'crumb/README.md', status: 'modified', repoId: 'crumb', baseCommit: crumbBase, headCommit: crumbHead }] });
+  });
+
+  it('checks a review anchor against its own repository\'s HEAD, and an anchor without a repository against the first\'s', async () => {
+    const { client, userId, projectId, spaceId, placement, appBase, appHead, crumbBase, crumbHead, seedCrumb } = await trunkWorkspace(true);
+    const at = new Date().toISOString();
+    const line = { kind: 'line', generation: 0, blobId: null, side: 'head', startLine: 1, endLine: 1 };
+    // Threads as written before they were retired: one on the second repository's file naming it, one on the first's naming none.
+    const anchors = {
+      crumb: { ...line, path: 'crumb/README.md', repoId: 'crumb', baseCommit: crumbBase, headCommit: crumbHead },
+      legacy: { ...line, path: 'app/README.md', baseCommit: appBase, headCommit: appHead },
+    };
+    await runInDurableObject(env.SPACE_CONTEXT.getByName(JSON.stringify([userId, projectId, spaceId])), (context: SpaceContextDO, state) => {
+      context.listReviewThreads({ projectId, spaceId });
+      for (const [threadId, anchor] of Object.entries(anchors)) {
+        state.storage.sql.exec("INSERT INTO inspector_review_threads (thread_id, revision, anchor_json, decision, resolved, created_at, updated_at) VALUES (?, 1, ?, 'pending', 0, ?, ?)", threadId, JSON.stringify(anchor), at, at);
+      }
+    });
+    const states = async () => {
+      const listed = await client.inspector.review.list({ spaceId, expectedGeneration: 0 });
+      if (listed.status === 'error') throw listed.error;
+      return Object.fromEntries(listed.value.map(thread => [thread.id, [thread.anchorState, thread.staleReason]]));
+    };
+    expect(await states()).toEqual({ crumb: ['current', null], legacy: ['current', null] });
+    // The first repository commits: the second repository's anchor stays current; the anchor naming none is the first's.
+    const appNext = '8'.repeat(40);
+    await seedCheckpoint(placement, checkpointAt(spaceId, 'trunk-check', appNext));
+    expect(await states()).toEqual({ crumb: ['current', null], legacy: ['stale', `Anchor HEAD ${appHead} no longer matches ${appNext}`] });
+    // The second repository's HEAD moves: its anchor goes stale.
+    const crumbNext = '9'.repeat(40);
+    await seedCrumb(2, crumbNext);
+    expect((await states()).crumb).toEqual(['stale', `Anchor HEAD ${crumbHead} no longer matches ${crumbNext}, the HEAD of repository crumb`]);
   });
 
   it('records every repository\'s head, base and base branch in a Change Guide and diffs each against its own', async () => {

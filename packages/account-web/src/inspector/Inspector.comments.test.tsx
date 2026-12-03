@@ -30,7 +30,7 @@ vi.mock('@pierre/trees/react', () => ({
   FileTree: ({ model }: { model: { open(): void } }) => <button onClick={model.open}>Open file.ts</button>,
 }));
 const date = '2026-01-01T00:00:00.000Z';
-const diff: RepositoryDiffView = { spaceId: 'space', generation: 7, mode: 'base', path: 'file.ts', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), patch: 'diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new\n', files: [{ path: 'file.ts', oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40) }] };
+const diff: RepositoryDiffView = { spaceId: 'space', generation: 7, mode: 'base', path: 'file.ts', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), patch: 'diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new\n', files: [{ path: 'file.ts', oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40), repoId: 'origin', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }] };
 let root: Root;
 let container: HTMLDivElement;
 let props: InspectorProps;
@@ -57,7 +57,7 @@ beforeEach(() => {
   if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   props = {
-    overview: { projectId: 'project', spaceId: 'space', revision: 1, goal: null, workflow: null, rubric: null, journal: { entries: 0, openPhaseRunId: null, recent: [] }, review: { total: 0, unresolved: 0 }, changeGuide: { projectId: 'project', spaceId: 'space', revision: 1, headCommit: diff.headCommit, baseRef: 'main', baseCommit: 'c'.repeat(40), title: 'Guide', createdAt: date, createdBy: 'author', reviewerStates: [], sections: [{ id: 'section', title: 'Behavior', kind: 'behavior', explanation: 'Changed behavior', why: '', requirementIds: [], exhibits: [{ path: 'file.ts', blobId: null, note: '', slowRead: false }] }] } },
+    overview: { projectId: 'project', spaceId: 'space', revision: 1, goal: null, workflow: null, rubric: null, journal: { entries: 0, openPhaseRunId: null, recent: [] }, review: { total: 0, unresolved: 0 }, changeGuide: { projectId: 'project', spaceId: 'space', revision: 1, headCommit: diff.files[0]!.headCommit, baseRef: 'main', baseCommit: 'c'.repeat(40), title: 'Guide', createdAt: date, createdBy: 'author', reviewerStates: [], sections: [{ id: 'section', title: 'Behavior', kind: 'behavior', explanation: 'Changed behavior', why: '', requirementIds: [], exhibits: [{ path: 'file.ts', blobId: null, note: '', slowRead: false }] }] } },
     initialView: 'guide', workspaces: [], onSelectWorkspace() {}, repositoryEntries: [], repositoryMode: 'current', onRepositoryModeChange() {}, repositoryFile: null, repositoryDiff: null, journalEntries: [], threads: [], services: [], subagents: [],
     usage: { sessionId: null, report: null, status: 'idle', load() {}, refresh() {} }, agentSetup: { sessionId: null, report: null, status: 'idle', load: unavailable, refresh: unavailable, save: unavailable }, reviewerId: 'reviewer', onRequestArtifact: unavailable, onRequestRepositoryFile() {}, onRequestRepositoryDiff() {}, onLoadGuideDiff: async () => diff, onMarkGuideSectionRead: unavailable,
   };
@@ -67,7 +67,7 @@ afterEach(async () => { await act(() => root.unmount()); container.remove(); if 
 describe('Inspector review threads, retired', () => {
   const thread: ReviewThreadView = {
     projectId: 'project', spaceId: 'space', id: 'thread', revision: 2, anchorState: 'current', staleReason: null, decision: 'approved', resolved: true, createdAt: date, updatedAt: date,
-    anchor: { kind: 'line', path: 'file.ts', generation: 7, baseCommit: diff.baseCommit, headCommit: diff.headCommit, blobId: diff.files[0]!.oldBlobId, side: 'base', startLine: 1, endLine: 1 },
+    anchor: { kind: 'line', path: 'file.ts', generation: 7, baseCommit: diff.files[0]!.baseCommit, headCommit: diff.files[0]!.headCommit, blobId: diff.files[0]!.oldBlobId, side: 'base', startLine: 1, endLine: 1 },
     messages: [{ id: 'first', authorId: 'reviewer', body: 'Keep this context', createdAt: date }, { id: 'second', authorId: 'agent', body: 'Kept.', createdAt: date }],
   };
 

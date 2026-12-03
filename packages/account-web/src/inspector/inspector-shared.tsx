@@ -19,13 +19,20 @@ export function selectOptions(options: readonly { value: string; label: ReactNod
 export type ArtifactReference = Extract<EvidenceReference, { kind: 'artifact' }>;
 export type LoadStatus = 'loading' | 'loaded' | 'error' | undefined;
 type ToneColor = NonNullable<BadgeProps['color']>;
-type ThreadIdentity = Pick<Extract<ReviewAnchor, { kind: 'line' }>, 'generation' | 'baseCommit' | 'headCommit' | 'blobId'>;
+type ThreadIdentity = Pick<Extract<ReviewAnchor, { kind: 'line' }>, 'generation' | 'repoId' | 'baseCommit' | 'headCommit' | 'blobId'>;
 export interface ThreadSelection { path: string; side: 'base' | 'head'; startLine: number; endLine: number; identity: ThreadIdentity }
 export type ThreadIdentities = Record<'base' | 'head', ThreadIdentity>;
-export function diffIdentities(diff: RepositoryDiffView, path: string): ThreadIdentities {
+/** The identities lines of `path` in `diff` anchor to: the file's own repository's commits, or for a file the diff does
+ * not list, the diff's when it selects one repository. Undefined when neither names commits. */
+export function diffIdentities(diff: RepositoryDiffView, path: string): ThreadIdentities | undefined {
   const file = diff.files.find((entry) => entry.path === path);
-  const context = { generation: diff.generation, baseCommit: diff.baseCommit, headCommit: diff.headCommit };
-  return { base: { ...context, blobId: file?.oldBlobId ?? null }, head: { ...context, blobId: file?.newBlobId ?? null } };
+  if (file) {
+    const context = { generation: diff.generation, repoId: file.repoId, baseCommit: file.baseCommit, headCommit: file.headCommit };
+    return { base: { ...context, blobId: file.oldBlobId }, head: { ...context, blobId: file.newBlobId } };
+  }
+  if (diff.baseCommit === null || diff.headCommit === null) return undefined;
+  const context = { generation: diff.generation, baseCommit: diff.baseCommit, headCommit: diff.headCommit, blobId: null };
+  return { base: context, head: context };
 }
 export const RuntimeAvailability = createContext(true);
 /** The pane the Inspector is mounted in: beside the conversation, or at full width in its place. Absent where the

@@ -38,17 +38,21 @@ export function SharedGuide() {
   if (loaded.kind === 'error') return <div className="mx-auto max-w-xl p-8"><EmptyState title="Change Guide unavailable" description={loaded.message} /></div>;
   if (loaded.kind === 'denied') {
     const { denied } = loaded;
+    const all = new Intl.ListFormat('en', { type: 'conjunction' }).format(denied.repositories);
+    const several = denied.repositories.length > 1;
     return <div className="mx-auto max-w-xl p-8"><EmptyState
       title={denied.denied === 'sign-in' ? 'Sign in with GitHub to read this Change Guide' : 'No access to this Change Guide'}
       description={denied.denied === 'sign-in'
-        ? `It describes changes to the private repository ${denied.repository}. Anyone who can read that repository on GitHub can read the guide.`
-        : `${denied.login ?? 'This GitHub account'} cannot read ${denied.repository}. Ask for access to the repository, or sign in with another GitHub account.`}
+        ? several
+          ? `It describes changes to the repositories ${all}, not all of them public. Anyone who can read every one of them on GitHub can read the guide.`
+          : `It describes changes to the private repository ${all}. Anyone who can read that repository on GitHub can read the guide.`
+        : `${denied.login ?? 'This GitHub account'} cannot read ${denied.repository}.${several ? ` The guide needs read access to each of ${all}.` : ''} Ask for access to the repository, or sign in with another GitHub account.`}
       action={denied.signIn ? <Button variant="primary" asChild><a href={denied.signIn}>{denied.denied === 'sign-in' ? 'Sign in with GitHub' : 'Sign in again'}</a></Button> : undefined}
     /></div>;
   }
   const { guide } = loaded;
   return <div className="mx-auto flex min-h-dvh max-w-5xl flex-col">
     <GuideDocument guide={guide} workspace={null} captures={null} onLoadDiff={loadDiff}
-      kicker={`Change Guide · ${guide.repository} · shared ${new Date(guide.sharedAt).toLocaleDateString()}`} />
+      kicker={`Change Guide · ${(guide.repositories ?? [guide.repository]).join(', ')} · shared ${new Date(guide.sharedAt).toLocaleDateString()}`} />
   </div>;
 }

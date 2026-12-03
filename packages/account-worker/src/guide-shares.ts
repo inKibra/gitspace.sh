@@ -1,10 +1,12 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
-import { sharedGuideSchema, type SharedGuideDenied } from '@gitspace/protocol/inspector-contract';
+import { sharedGuideSchema, type ChangeGuideView, type SharedGuideDenied } from '@gitspace/protocol/inspector-contract';
 import type { GuideShareView } from '@gitspace/protocol/rpc-contract';
 import { readInspectorContext, type InspectorCloudContext } from './account-inspector-data.js';
 import { cloudRepositoryDiff, guideCommits, withGuideCheckout } from './cloud-repository.js';
+import { projectRepositories } from '@gitspace/protocol/project-authority';
+import { locate, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
 
 /** A stored share holds its guide; SQLite rows stay well under their 2 MB limit. */
@@ -28,31 +30,62 @@ export const guideShareRecordSchema = z.object({
 }).strict();
 export type GuideShareRecord = z.infer<typeof guideShareRecordSchema>;
 
+/** The repositories a share covers: every one it recorded, or for a share made before it recorded them, its first. */
+function sharedRepositories(record: GuideShareRecord): string[] {
+  return record.guide.repositories ?? [record.guide.repository];
+}
+
 /** A share as its owner sees it, with its absolute link on the account origin. */
 export function guideShareView(env: Env, projectId: string, record: GuideShareRecord): GuideShareView {
   return {
     id: record.token, url: new URL(`/shared-guides/${encodeURIComponent(projectId)}/${record.token}`, env.ACCOUNT_URL).href, access: record.access,
-    repository: record.guide.repository, guideRevision: record.guideRevision, headCommit: record.guide.headCommit,
+    repository: record.guide.repository, repositories: sharedRepositories(record), guideRevision: record.guideRevision, headCommit: record.guide.headCommit,
     createdAt: record.createdAt, expiresAt: record.expiresAt,
   };
 }
 
-/** Pins the workspace's current Change Guide, with the base commit its diffs compare against, behind a new link. Anyone
- * with the link reads a public repository's guide; a private one's readers sign in with GitHub. */
+/** The GitHub `owner/name` of workspace repository `repo` in the project's repository list; null when it is not on GitHub. */
+function githubNameOf(source: InspectorCloudContext, repo: WorkspaceRepository): string | null {
+  const url = projectRepositories(source.project).find(entry => entry.id === repo.repoId)?.url ?? null;
+  return url === null ? null : githubRepositoryOf(url);
+}
+
+/** The GitHub repositories a guide's content comes from, in workspace order: the first repository, whose commits the
+ * guide's legacy fields are; every repository its state records a head for; and every repository holding an exhibit.
+ * One not on GitHub refuses the share. */
+function guideRepositories(source: InspectorCloudContext, guide: Pick<ChangeGuideView, 'sections' | 'state'>): string[] {
+  const list = workspaceRepositories(source.workspace);
+  const used = new Set([list[0]!.repoId]);
+  for (const [repoId, entry] of Object.entries(guide.state?.repositories ?? {})) if (entry.head !== null) used.add(repoId);
+  for (const exhibit of guide.sections.flatMap(section => section.exhibits)) {
+    const found = locate(list, exhibit.path);
+    if (found) used.add(found.repo.repoId);
+  }
+  const names = list.filter(repo => used.has(repo.repoId)).map(repo => {
+    const name = githubNameOf(source, repo);
+    if (!name) throw new Error(`Only a Change Guide for GitHub repositories can be shared; repository ${repo.repoId} at ${repo.path} is not on GitHub`);
+    return name;
+  });
+  return names.filter((name, index) => names.findIndex(other => other.toLowerCase() === name.toLowerCase()) === index);
+}
+
+/** Pins the workspace's current Change Guide, with the base commits its diffs compare against, behind a new link. It
+ * covers every repository the guide's content comes from: anyone with the link reads it when all of them are public;
+ * otherwise readers sign in with GitHub and must be able to read every one. */
 export async function createGuideShare(env: Env, source: InspectorCloudContext, expiresAt: string | null): Promise<GuideShareView> {
   if (expiresAt !== null && !(Date.parse(expiresAt) > Date.now())) throw new Error('Choose an expiry in the future');
   const guide = await source.context.getChangeGuide(source.identity);
   if (!guide) throw new Error('This workspace has no Change Guide to share');
   const baseCommit = guide.baseCommit;
   if (baseCommit === null) throw new Error('This Change Guide predates recorded base commits. Regenerate it to share it.');
-  const repository = source.project.repositoryReference === null ? null : githubRepositoryOf(source.project.repositoryReference);
-  if (!repository) throw new Error('Only a Change Guide for a GitHub repository can be shared');
-  const isPublic = await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryIsPublic(repository);
+  const repositories = guideRepositories(source, guide);
+  const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
+  const visibility = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository)));
   const record = await source.authority.createGuideShare({
     token: base64url(crypto.getRandomValues(new Uint8Array(32))), workspaceId: source.workspace.id,
-    access: isPublic ? 'public' : 'github', guideRevision: guide.revision,
+    access: visibility.every(Boolean) ? 'public' : 'github', guideRevision: guide.revision,
     guide: {
-      repository, title: guide.title, baseRef: guide.baseRef, baseCommit, headCommit: guide.headCommit,
+      repository: repositories[0]!, repositories, title: guide.title, baseRef: guide.baseRef, baseCommit, headCommit: guide.headCommit,
       sections: guide.sections, sharedAt: new Date().toISOString(),
       ...(guide.intro === undefined ? {} : { intro: guide.intro }), ...(guide.map === undefined ? {} : { map: guide.map }),
       ...(guide.walkthrough === undefined ? {} : { walkthrough: guide.walkthrough }),
@@ -71,22 +104,25 @@ function cookie(request: Request, name: string): string | null {
   return null;
 }
 
-/** Null when the signed-in reader can read `repository` on GitHub. */
-async function readerDenied(request: Request, env: Env, repository: string, sharePath: string): Promise<SharedGuideDenied | null> {
+/** Null when the signed-in reader can read every one of `repositories` on GitHub; else the first they cannot. */
+async function readerDenied(request: Request, env: Env, repositories: readonly string[], sharePath: string): Promise<SharedGuideDenied | null> {
   const sealed = cookie(request, READER_COOKIE);
   const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   const signIn = `/v1${sharePath}/sign-in`;
-  if (!reader) return { denied: 'sign-in', repository, signIn, login: null };
-  try {
-    await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number() }) });
-    return null;
-  } catch (error) {
-    if (!(error instanceof GitHubApiError)) throw error;
-    // GitHub hides a repository the reader cannot see; a revoked or expired token must sign in again.
-    if (error.status === 401) return { denied: 'sign-in', repository, signIn, login: null };
-    if (error.status === 403 || error.status === 404) return { denied: 'no-access', repository, signIn, login: reader.login };
-    throw error;
+  const named = { repositories: [...repositories], signIn };
+  if (!reader) return { denied: 'sign-in', repository: repositories[0]!, ...named, login: null };
+  for (const repository of repositories) {
+    try {
+      await githubRequest(`/repos/${repository}`, { token: reader.token, schema: z.object({ id: z.number() }) });
+    } catch (error) {
+      if (!(error instanceof GitHubApiError)) throw error;
+      // GitHub hides a repository the reader cannot see; a revoked or expired token must sign in again.
+      if (error.status === 401) return { denied: 'sign-in', repository, ...named, login: null };
+      if (error.status === 403 || error.status === 404) return { denied: 'no-access', repository, ...named, login: reader.login };
+      throw error;
+    }
   }
+  return null;
 }
 
 /**
@@ -113,8 +149,9 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
     headers.append('set-cookie', `${SIGN_IN_COOKIE}=${state}.${encodeURIComponent(sharePath)}; Max-Age=${SIGN_IN_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Lax`);
     return new Response(null, { status: 303, headers });
   }
+  const covered = sharedRepositories(record);
   if (record.access === 'github') {
-    const denied = await readerDenied(request, env, record.guide.repository, sharePath);
+    const denied = await readerDenied(request, env, covered, sharePath);
     if (denied) return Response.json(denied, { status: denied.denied === 'sign-in' ? 401 : 403, headers: NO_STORE });
   }
   if (match[3] === undefined) return Response.json(record.guide, { headers: NO_STORE });
@@ -124,6 +161,12 @@ export async function serveGuideShare(request: Request, env: Env, url: URL): Pro
   }
   try {
     const source = await readInspectorContext(env, env.ACCOUNT_ID, record.workspaceId, projectId);
+    // Only exhibits of a repository the share covers: a share made before shares recorded every repository covers its first.
+    const found = locate(workspaceRepositories(source.workspace), path);
+    const repository = found && githubNameOf(source, found.repo);
+    if (!repository || !covered.some(name => name.toLowerCase() === repository.toLowerCase())) {
+      return Response.json({ error: 'This file\'s repository is not covered by this link. Regenerate the share to include it.' }, { status: 403, headers: NO_STORE });
+    }
     const diff = await withGuideCheckout(env, source, guideCommits(source, record.guide),
       checkout => cloudRepositoryDiff(env, env.ACCOUNT_ID, checkout, 'base', path));
     if (!await authority.getGuideShare(token)) return Response.json({ error: 'This link expired or was revoked' }, { status: 404, headers: NO_STORE });

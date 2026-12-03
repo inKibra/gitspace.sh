@@ -1359,9 +1359,15 @@ export function computeJournalDelta(start: JournalStateSnapshot, end: JournalSta
   };
 }
 
+/** A file, line or hunk anchor is stale once its head is no longer its repository's HEAD in `context`. An anchor without
+ * a repository, or a context without per-repository heads, compares with the first repository's HEAD. */
 function reviewAnchorStaleReason(anchor: z.infer<typeof reviewAnchorSchema>, context?: ReviewAnchorContext): string | null {
   if (!context || anchor.kind === 'workspace' || anchor.kind === 'artifact' || anchor.kind === 'plan-step') return null;
   const pinnedHead = anchor.kind === 'file' ? anchor.commitId : anchor.headCommit;
-  if (pinnedHead !== context.headCommit) return `Anchor HEAD ${pinnedHead} no longer matches ${context.headCommit}`;
-  return null;
+  if (anchor.repoId === undefined || context.repositories === undefined) {
+    return pinnedHead === context.headCommit ? null : `Anchor HEAD ${pinnedHead} no longer matches ${context.headCommit}`;
+  }
+  const current = context.repositories[anchor.repoId];
+  if (current === undefined) return `Repository ${anchor.repoId} has no HEAD in this workspace`;
+  return pinnedHead === current ? null : `Anchor HEAD ${pinnedHead} no longer matches ${current}, the HEAD of repository ${anchor.repoId}`;
 }

@@ -10,7 +10,7 @@ import {
 import { guideVisualGaps } from '@gitspace/protocol/guide-walkthrough';
 import { RuntimeIdentitySchema, RuntimeJsonSchema } from '@gitspace/protocol-runtime';
 import { readInspectorContext } from './account-inspector-data.js';
-import { guideState } from './cloud-repository.js';
+import { guideState, reviewAnchorContextOf } from './cloud-repository.js';
 
 export const runtimeSpaceToolNames: readonly string[] = ['space_goal', 'space_workflow', 'space_rubric', 'space_journal', 'space_guide', 'space_review'];
 
@@ -92,7 +92,8 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
     case 'space_guide.removeSection': return publish('change-guide', await context.removeChangeGuideSection(removeChangeGuideSectionInputSchema.parse({ ...args, createdBy: actorId })));
     case 'space_guide.moveSection': return publish('change-guide', await context.moveChangeGuideSection(moveChangeGuideSectionInputSchema.parse({ ...args, createdBy: actorId })));
     case 'space_guide.markRead': return publish('change-guide', await context.markGuideSectionRead(markGuideSectionReadInputSchema.parse({ ...args, reviewerId: actorId })));
-    case 'space_review.list': return context.listReviewThreads(owned, reviewContext);
+    // Omitted, the context is the workspace's current code: each repository's committed HEAD.
+    case 'space_review.list': return context.listReviewThreads(owned, reviewContext ?? await reviewAnchorContextOf(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, target, identity.projectId)));
     default: throw new Error('Unknown workspace authority operation');
   }
 }

@@ -61,7 +61,7 @@ import { InspectorConflictError, InspectorStateError } from './space-context.js'
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
-import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, guideState, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
+import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, guideState, reviewAnchorContextOf, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
 import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { canonicalDriveResourceUrl, createResourcePreview, parseResourceUri, type ResourcePreviewFrame } from '@gitspace/protocol/resource-uri';
@@ -205,7 +205,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   const threads = server.implement(inspectorReviewThreadsContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
-      return ok(await source.context.listReviewThreads(source.identity));
+      return ok(await source.context.listReviewThreads(source.identity, await reviewAnchorContextOf(env, userId, source)));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));

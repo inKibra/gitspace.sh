@@ -13,6 +13,8 @@ const textSchema = z.string().trim().min(1).max(16_384);
 const shortTextSchema = z.string().trim().min(1).max(512);
 const isoDateSchema = z.iso.datetime();
 const gitObjectIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
+/** A workspace repository's id (`projectRepositorySchema.id`). */
+const repoIdSchema = z.string().min(1).max(64);
 const artifactHashSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 const repositoryPathSchema = z.string().min(1).max(4_096).refine(
   (path) => !path.startsWith('/') && !path.includes('\\') && !path.includes('\0') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && part !== '.git'),
@@ -548,11 +550,14 @@ export const changeGuideRevisionSummarySchema = z.object({
 }).strict();
 export type ChangeGuideRevisionSummary = z.infer<typeof changeGuideRevisionSummarySchema>;
 
-/** A shared Change Guide as its public viewer reads it: the guide pinned at one revision, its repository, the merge
+/** A shared Change Guide as its public viewer reads it: the guide pinned at one revision, its repositories, the merge
  * base its diffs compare against, and its introduction and map (absent on links shared before guides had them). Its
- * captures stay in the workspace's drive. */
+ * captures stay in the workspace's drive. `repository`: the workspace's first repository, whose commits the legacy
+ * fields are. `repositories`: every GitHub repository (`owner/name`) the guide's exhibits and recorded state come from,
+ * the first first; absent on links shared before it was recorded, which cover `repository` only. */
 export const sharedGuideSchema = z.object({
   repository: z.string().trim().min(1).max(512),
+  repositories: z.array(z.string().trim().min(1).max(512)).min(1).max(64).optional(),
   title: shortTextSchema,
   baseRef: z.string().trim().min(1).max(512),
   baseCommit: gitObjectIdSchema,
@@ -565,10 +570,12 @@ export const sharedGuideSchema = z.object({
   state: changeGuideStateSchema.optional(),
 }).strict();
 export type SharedGuide = z.infer<typeof sharedGuideSchema>;
-/** Why a shared guide is not shown: sign in with GitHub first, or the signed-in reader cannot read the repository. */
+/** Why a shared guide is not shown: sign in with GitHub first, or the signed-in reader cannot read `repository`.
+ * `repositories`: every repository a reader must be able to read. */
 export const sharedGuideDeniedSchema = z.object({
   denied: z.enum(['sign-in', 'no-access']),
   repository: z.string(),
+  repositories: z.array(z.string()),
   signIn: z.string().nullable(),
   login: z.string().nullable(),
 }).strict();
@@ -594,19 +601,20 @@ const anchorGeneration = generationSchema.describe('The workspace generation the
 const anchorBlob = gitObjectIdSchema.nullable().describe('The file\'s blob; null when it was deleted.');
 const anchorBase = gitObjectIdSchema.describe('The diff\'s base commit.');
 const anchorHead = gitObjectIdSchema.describe('The diff\'s head commit.');
+const anchorRepository = repoIdSchema.optional().describe('The workspace repository holding the file, whose commits the anchor names; absent on anchors made before it was recorded, which name the first repository\'s.');
 export const reviewAnchorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('workspace').describe('The whole workspace.') }).strict(),
   z.object({
-    kind: z.literal('file').describe('A whole file.'), path: anchorPath, generation: anchorGeneration,
+    kind: z.literal('file').describe('A whole file.'), path: anchorPath, generation: anchorGeneration, repoId: anchorRepository,
     commitId: gitObjectIdSchema.describe('Commit holding that version of the file.'), blobId: anchorBlob,
   }).strict(),
   z.object({
-    kind: z.literal('line').describe('Lines of a diff.'), path: anchorPath, generation: anchorGeneration,
+    kind: z.literal('line').describe('Lines of a diff.'), path: anchorPath, generation: anchorGeneration, repoId: anchorRepository,
     baseCommit: anchorBase, headCommit: anchorHead, blobId: anchorBlob,
     side: z.enum(['base', 'head']).describe('Which side of the diff the lines are on.'), startLine: z.number().int().positive().describe('First line, one-based.'), endLine: z.number().int().positive().describe('Last line, at or after startLine.'),
   }).strict().refine((anchor) => anchor.endLine >= anchor.startLine, 'Review line range is inverted'),
   z.object({
-    kind: z.literal('hunk').describe('One hunk of a diff.'), path: anchorPath, generation: anchorGeneration,
+    kind: z.literal('hunk').describe('One hunk of a diff.'), path: anchorPath, generation: anchorGeneration, repoId: anchorRepository,
     baseCommit: anchorBase, headCommit: anchorHead, hunkHeader: z.string().trim().startsWith('@@').max(1_024).describe('The hunk\'s @@ header line.'),
   }).strict(),
   z.object({
@@ -679,6 +687,8 @@ export const repositoryFileViewSchema = z.object({
 }).strict();
 export type RepositoryFileView = z.infer<typeof repositoryFileViewSchema>;
 
+/** A changed file and the commits its repository's side of the diff compares: `repoId` names the workspace repository
+ * holding it, `baseCommit` and `headCommit` are that repository's. */
 export const repositoryDiffFileSchema = z.object({
   path: repositoryPathSchema,
   oldPath: repositoryPathSchema.nullable(),
@@ -688,15 +698,20 @@ export const repositoryDiffFileSchema = z.object({
   additions: z.number().int().nonnegative().nullable(),
   deletions: z.number().int().nonnegative().nullable(),
   binary: z.boolean(),
+  repoId: repoIdSchema,
+  baseCommit: gitObjectIdSchema,
+  headCommit: gitObjectIdSchema,
 }).strict();
+/** `baseCommit` and `headCommit`: the selected repository's when the diff selects one repository, null when it spans
+ * several; each file carries its own repository's. */
 export const repositoryDiffViewSchema = z.object({
   spaceId: idSchema,
   generation: generationSchema,
   mode: repositoryModeSchema,
   path: repositoryPathSchema.nullable(),
   patch: z.string(),
-  baseCommit: gitObjectIdSchema,
-  headCommit: gitObjectIdSchema,
+  baseCommit: gitObjectIdSchema.nullable(),
+  headCommit: gitObjectIdSchema.nullable(),
   files: z.array(repositoryDiffFileSchema),
 }).strict();
 export type RepositoryDiffView = z.infer<typeof repositoryDiffViewSchema>;
@@ -793,7 +808,13 @@ export const setGuideApprovalInputSchema = inspectorIdentitySchema.extend({
   revision: revisionSchema, headCommit: gitObjectIdSchema, reviewerId: idSchema,
   decision: z.enum(['pending', 'approved', 'changes-requested']), note: z.string().trim().max(8_192).nullable(),
 }).strict();
-export const reviewAnchorContextSchema = z.object({ generation: generationSchema.describe('The workspace generation.'), headCommit: gitObjectIdSchema.describe('The branch HEAD.') }).strict();
+/** `headCommit`: the workspace's first repository's HEAD, which anchors without a repository are checked against.
+ * `repositories`: every repository's HEAD by repository id; without it every anchor is checked against `headCommit`. */
+export const reviewAnchorContextSchema = z.object({
+  generation: generationSchema.describe('The workspace generation.'),
+  headCommit: gitObjectIdSchema.describe('The first repository\'s HEAD.'),
+  repositories: z.record(repoIdSchema, gitObjectIdSchema).optional().describe('Each repository\'s HEAD by repository id; omit to check every anchor against headCommit.'),
+}).strict();
 export const repositoryReadRequestSchema = inspectorIdentitySchema.extend({
   expectedGeneration: generationSchema,
   mode: repositoryModeSchema,
@@ -835,8 +856,8 @@ export const ChangeGuideRevisionSummaryCodec = asWireCodec(changeGuideRevisionSu
 export const RepositoryTreeEntryCodec = asWireCodec(repositoryTreeEntrySchema, 'gitspace/repository-tree-entry/v1');
 export const RepositoryStatusEntryCodec = asWireCodec(repositoryStatusEntrySchema, 'gitspace/repository-status-entry/v1');
 export const RepositoryFileViewCodec = asWireCodec(repositoryFileViewSchema, 'gitspace/repository-file-view/v1');
-export const RepositoryDiffViewCodec = asWireCodec(repositoryDiffViewSchema, 'gitspace/repository-diff-view/v2');
-export const ReviewThreadViewCodec = asWireCodec(reviewThreadViewSchema, 'gitspace/review-thread-view/v1');
+export const RepositoryDiffViewCodec = asWireCodec(repositoryDiffViewSchema, 'gitspace/repository-diff-view/v3');
+export const ReviewThreadViewCodec = asWireCodec(reviewThreadViewSchema, 'gitspace/review-thread-view/v2');
 export const PutGoalInputCodec = asWireCodec(putGoalInputSchema, 'gitspace/put-goal-input/v1');
 export const AttachRequirementEvidenceInputCodec = asWireCodec(attachRequirementEvidenceInputSchema, 'gitspace/attach-requirement-evidence-input/v1');
 export const SetRequirementAcceptanceInputCodec = asWireCodec(setRequirementAcceptanceInputSchema, 'gitspace/set-requirement-acceptance-input/v1');

@@ -35,7 +35,7 @@ vi.mock('@pierre/diffs', async (importOriginal) => {
 });
 
 const date = '2026-01-01T00:00:00.000Z';
-const diff: RepositoryDiffView = { spaceId: 'space', generation: 7, mode: 'base', path: 'src/parse.ts', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), patch: 'diff --git a/src/parse.ts b/src/parse.ts\n--- a/src/parse.ts\n+++ b/src/parse.ts\n@@ -1 +1 @@\n-old parse\n+new parse\n', files: [{ path: 'src/parse.ts', oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40) }] };
+const diff: RepositoryDiffView = { spaceId: 'space', generation: 7, mode: 'base', path: 'src/parse.ts', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), patch: 'diff --git a/src/parse.ts b/src/parse.ts\n--- a/src/parse.ts\n+++ b/src/parse.ts\n@@ -1 +1 @@\n-old parse\n+new parse\n', files: [{ path: 'src/parse.ts', oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40), repoId: 'origin', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40) }] };
 const goal: GoalRecordView = { projectId: 'project', spaceId: 'space', id: 'goal', revision: 3, title: 'Parse v2', summary: 'Parse every sample.', phase: 'code', createdAt: date, updatedAt: date, updatedBy: 'agent',
   requirements: [{ id: 'parses', title: 'Parses every sample', description: 'All of them.', required: true, status: 'missing', workflowNodeId: null, criterionId: null, evidence: [] }] };
 const control = SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null });
@@ -127,7 +127,7 @@ beforeEach(() => {
   });
   props = {
     overview: { projectId: 'project', spaceId: 'space', revision: 1, goal, workflow: null, rubric: null, journal: { entries: 0, openPhaseRunId: null, recent: [] }, review: { total: 0, unresolved: 0 },
-      changeGuide: { projectId: 'project', spaceId: 'space', revision: 1, headCommit: diff.headCommit, baseRef: 'main', baseCommit: diff.baseCommit, title: 'Guide', createdAt: date, createdBy: 'author', reviewerStates: [],
+      changeGuide: { projectId: 'project', spaceId: 'space', revision: 1, headCommit: diff.files[0]!.headCommit, baseRef: 'main', baseCommit: diff.files[0]!.baseCommit, title: 'Guide', createdAt: date, createdBy: 'author', reviewerStates: [],
         sections: [{ id: 'reader', title: 'Reader', kind: 'behavior', explanation: 'The reader changed.', why: '', requirementIds: [], exhibits: [{ path: 'src/parse.ts', blobId: null, note: '', slowRead: false }] }] } },
     initialView: 'goal', workspaces: [], onSelectWorkspace() {}, repositoryEntries: [], repositoryMode: 'current', onRepositoryModeChange() {}, repositoryFile: null, repositoryDiff: null, journalEntries: [], threads: [], services: [], subagents: [],
     usage: { sessionId: null, report: null, status: 'idle', load() {}, refresh() {} }, agentSetup: { sessionId: null, report: null, status: 'idle', load: unavailable, refresh: unavailable, save: unavailable }, reviewerId: 'reviewer', onRequestArtifact: unavailable, onRequestRepositoryFile() {}, onRequestRepositoryDiff() {}, onLoadGuideDiff: async () => diff, onMarkGuideSectionRead: async () => undefined,

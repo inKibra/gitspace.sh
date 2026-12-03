@@ -66,7 +66,7 @@ const goal: GoalRecordView = {
 };
 function diffFor(path: string): RepositoryDiffView {
   const patch = path === 'ui/panel.tsx' ? panelPatch : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-heat()\n+heat(on)\n`;
-  return { spaceId: 'space', generation: 1, mode: 'base', path, baseCommit: base, headCommit: head, patch, files: [{ path, oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40) }] };
+  return { spaceId: 'space', generation: 1, mode: 'base', path, baseCommit: base, headCommit: head, patch, files: [{ path, oldPath: null, status: 'modified', additions: 1, deletions: 1, binary: false, oldBlobId: 'c'.repeat(40), newBlobId: 'd'.repeat(40), repoId: 'origin', baseCommit: base, headCommit: head }] };
 }
 const unavailable = async (): Promise<never> => { throw new Error('Unexpected action'); };
 

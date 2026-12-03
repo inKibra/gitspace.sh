@@ -6,7 +6,7 @@ import { RuntimeIdentitySchema, type RuntimeGitCheckpoint, type WorkspaceStatePi
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
 import {
   repositoryDiffViewSchema, repositoryFileViewSchema, repositoryStatusEntrySchema, repositoryTreeEntrySchema,
-  type ChangeGuideState, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryStatus, type RepositoryStatusEntry, type RepositoryTreeEntry,
+  type ChangeGuideState, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryStatus, type RepositoryStatusEntry, type RepositoryTreeEntry, type ReviewAnchorContext,
 } from '@gitspace/protocol/inspector-contract';
 import type { InspectorCloudContext } from './account-inspector-data.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
@@ -231,6 +231,21 @@ export async function cloudRepositoryFileAt(env: Env, userId: string, source: In
   return withPinnedCloudCheckout(env, source, { [found.repo.repoId]: { base: commit, head: commit } }, checkout => cloudRepositoryFile(env, userId, checkout, 'current', path));
 }
 
+/** The code a workspace's review anchors are checked against: each repository's committed HEAD, read from stored state
+ * only. Undefined while the first repository has no commit, which anchors without a repository compare with. */
+export async function reviewAnchorContextOf(env: Env, userId: string, source: InspectorCloudContext): Promise<ReviewAnchorContext | undefined> {
+  const list = workspaceRepositories(source.workspace);
+  const state = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`)
+    .runtimeCommittedState(RuntimeIdentitySchema.parse({ projectId: source.project.id, workspaceId: source.workspace.id }), list[0]!);
+  const headCommit = state[list[0]!.repoId]?.head;
+  if (!headCommit) return undefined;
+  const repositories = Object.fromEntries(list.flatMap((repo): [string, string][] => {
+    const head = state[repo.repoId]?.head;
+    return head ? [[repo.repoId, head]] : [];
+  }));
+  return { generation: source.placement?.generation ?? 0, headCommit, repositories };
+}
+
 /**
  * A Change Guide's commits per repository: the heads it records and its bases, or with `since` that revision's heads.
  * A guide without `state`, or a state without the first repository, gives the first repository its legacy fields. A
@@ -308,12 +323,17 @@ function checkoutOf(checkout: CloudCheckout, repo: WorkspaceRepository): Reposit
   return at;
 }
 
-/** The branch a base-mode checkout compares the repository holding `path` against: the first repository's for the
- * whole workspace. */
-export function cloudBaseRef(checkout: CloudCheckout, path: string | null): string {
-  const { baseRef } = selections(checkout, path)[0]!.at;
-  if (baseRef === null) throw new Error('Only a base-mode checkout compares against a base branch');
-  return baseRef;
+/** What a base-mode checkout compares under `path`, as a block names it. One repository: its base branch with the merge
+ * base, and its head. Several: their base branches, each diffed against its own merge base, and no single head. */
+export function cloudComparison(checkout: CloudCheckout, path: string | null): { base: string; head: string | null } {
+  const selected = selections(checkout, path).map(({ at }) => at);
+  const refs = selected.map(at => {
+    if (at.baseRef === null) throw new Error('Only a base-mode checkout compares against a base branch');
+    return at.baseRef;
+  });
+  if (selected.length === 1) return { base: `${refs[0]} (merge base ${selected[0]!.baseCommit.slice(0, 7)})`, head: selected[0]!.headCommit.slice(0, 7) };
+  const named = `${[...new Set(refs)].join(' / ')} (each repository's own merge base)`;
+  return { base: named.length <= 200 ? named : 'each repository\'s base branch', head: null };
 }
 
 /** A repository checkout and the repository path selected in it, null for its root. */
@@ -552,7 +572,8 @@ async function forEachLimited<T>(items: readonly T[], limit: number, run: (item:
  * `git diff --full-index` for the paths `cloudRepositoryStatus` reports changed under `path`, between the same
  * snapshots. Only those paths' blobs are read, and at most 8 MiB of content in total, so one request never
  * holds more than a single cloud file read allows. Each file's patch is cached, so a workspace diff reuses
- * the patches single-file diffs already built and the reverse. Its commits are the first selected repository's.
+ * the patches single-file diffs already built and the reverse. Each file carries its own repository's commits; the
+ * view's are the selected repository's, null when it selects several.
  */
 export async function cloudRepositoryDiff(env: Env, userId: string, checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryDiffView> {
   const selected = selections(checkout, path);
@@ -569,12 +590,14 @@ export async function cloudRepositoryDiff(env: Env, userId: string, checkout: Cl
       ? `File ${change.path} (${size} bytes) exceeds the 8 MiB cloud read limit; use a machine to diff it.`
       : `The diff of ${path ?? 'this workspace'} compares more than 8 MiB of content; open its files one at a time or use a machine.`));
   });
+  const commits = (at: RepositoryCheckout) => ({ baseCommit: mode === 'base' ? at.baseCommit : at.headCommit, headCommit: at.headCommit });
   return repositoryDiffViewSchema.parse({
     spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode, path, patch: patches.map(file => file.patch).join(''),
-    baseCommit: mode === 'base' ? lead.baseCommit : lead.headCommit, headCommit: lead.headCommit,
+    ...selected.length === 1 ? commits(lead) : { baseCommit: null, headCommit: null },
     files: listed.map((change, index) => ({
       path: change.path, oldPath: null, oldBlobId: change.before?.oid ?? null, newBlobId: change.after?.oid ?? null, status: change.status,
       additions: patches[index]!.additions, deletions: patches[index]!.deletions, binary: patches[index]!.binary,
+      repoId: change.at.repo.repoId, ...commits(change.at),
     })),
   });
 }

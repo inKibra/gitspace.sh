@@ -4,7 +4,7 @@ import { changeSetBlock, diffBlock, excerptBlock, packageCandidates, PACKAGE_MAN
 import type { RepositoryStatus } from '@gitspace/protocol/inspector-contract';
 import type { RuntimeBlocksArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import type { InspectorCloudContext } from './account-inspector-data.js';
-import { cloudBaseRef, cloudPackageFolders, cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, withCloudCheckout } from './cloud-repository.js';
+import { cloudComparison, cloudPackageFolders, cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, withCloudCheckout } from './cloud-repository.js';
 
 /** A changed file's status as a ChangeSet shows it: an untracked or copied file is a new one. */
 const CHANGE_STATUS: Record<Exclude<RepositoryStatus, 'clean'>, ChangeSetFile['status']> = {
@@ -16,7 +16,7 @@ export async function cloudBlock(env: Env, userId: string, source: InspectorClou
   switch (args.op) {
     case 'diff': return withCloudCheckout(env, userId, source, 'base', args.base ?? null, async checkout => {
       const view = await cloudRepositoryDiff(env, userId, checkout, 'base', args.path);
-      return diffBlock({ path: args.path, patch: view.patch, base: `${cloudBaseRef(checkout, args.path)} (merge base ${view.baseCommit.slice(0, 7)})` });
+      return diffBlock({ path: args.path, patch: view.patch, base: cloudComparison(checkout, args.path).base });
     });
     case 'excerpt': {
       const file = args.commit === undefined
@@ -31,7 +31,7 @@ export async function cloudBlock(env: Env, userId: string, source: InspectorClou
       const view = await cloudRepositoryDiff(env, userId, checkout, 'base', null);
       const files = view.files.flatMap(file => file.status === 'clean' ? [] : [{ path: file.path, added: file.additions ?? 0, removed: file.deletions ?? 0, status: CHANGE_STATUS[file.status], binary: file.binary ? true : null }]);
       const packages = await cloudPackageFolders(checkout, packageCandidates(files.map(file => file.path)), PACKAGE_MANIFESTS);
-      return changeSetBlock({ base: `${cloudBaseRef(checkout, null)} (merge base ${view.baseCommit.slice(0, 7)})`, head: view.headCommit.slice(0, 7), files, packages });
+      return changeSetBlock({ ...cloudComparison(checkout, null), files, packages });
     });
     default: throw new Error(`blocks ${args.op} reads a job or process, not the working copy`);
   }
