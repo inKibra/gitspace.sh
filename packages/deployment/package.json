@@ -14,13 +14,15 @@
     "test": "bun ../../scripts/test-isolated.ts test",
     "release:build": "bun src/release.ts build",
     "release:publish": "bun src/release.ts publish",
-    "release:default": "bun src/default-release-cli.ts"
+    "release:default": "bun src/default-release-cli.ts",
+    "gitspace-install": "bun src/install-cli.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1132.0",
     "@gitspace/browser-runner": "workspace:*",
     "@gitspace/inference-worker": "workspace:*",
     "@gitspace/protocol": "workspace:*",
+    "@gitspace/protocol-environment": "workspace:*",
     "@jridgewell/remapping": "2.3.5",
     "@noble/curves": "^2.2.0",
     "better-result": "3.0.1",

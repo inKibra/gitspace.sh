@@ -231,9 +231,40 @@ The normal `runtime-workspace-do` test command runs this smoke. `protocol-runtim
 
 ### Install domains
 
-GitSpace answers on two domains: the **account domain** (`ACCOUNT_DOMAIN`, default `gitspace.sh`) for each account at `<handle>.<domain>`, the site at the apex, `api.<domain>` and `sandboxes.<domain>`; and the **service domain** (`SERVICE_DOMAIN`, default `gssh.dev`) for each account's relay at `<handle>.<domain>`, `platform.<domain>` and hosted services at `<name>--<tenant>-srv.<domain>`. The two may be one domain, for an install serving one organisation on a domain of its own: each account stays at `<handle>.<domain>` and its relay moves to `<handle>-relay.<domain>`, and a handle may not end in `-relay` or hold `--` there (the operator refuses it). An install at other domains (an on-prem install) sets both as vars of the platform (`packages/platform/wrangler.jsonc`) and the operator Worker (`packages/operator-worker/wrangler.jsonc`), writes their routes for its zones, and sets `COMPUTE_SANDBOX_HOSTNAME`, `PLATFORM_URL`, `WATCHDOG_EMAIL_FROM` and the sandbox Worker's `SANDBOX_HOSTNAME` to match. The platform passes both to each account Worker (the `account-domain` and `service-domain` resource sources); unset, they are GitSpace's own, so production is unchanged. Every host check and handed-out URL is made by `@gitspace/protocol-environment/domains`. The account and operator Workers name the domains in each browser-app page they serve (`<meta name="gitspace-domains">`), which the app reads at startup without a request, so one build serves any install; a page that does not name them fails to start rather than assume GitSpace's own. Tools read them from `GET /v1/domains`.
+GitSpace answers on two domains: the **account domain** (`ACCOUNT_DOMAIN`, default `gitspace.sh`) for each account at `<handle>.<domain>`, the site at the apex, `api.<domain>` and `sandboxes.<domain>`; and the **service domain** (`SERVICE_DOMAIN`, default `gssh.dev`) for each account's relay at `<handle>.<domain>`, `platform.<domain>` and hosted services at `<name>--<tenant>-srv.<domain>`. The two may be one domain, for an install serving one organisation on a domain of its own: each account stays at `<handle>.<domain>` and its relay moves to `<handle>-relay.<domain>`, and a handle may not end in `-relay` or hold `--` there (the operator refuses it). An account at other domains with no GitSpace platform is a direct install (below). The platform passes both domains to each account Worker (the `account-domain` and `service-domain` resource sources); unset, they are GitSpace's own, so production is unchanged. Every host check and handed-out URL is made by `@gitspace/protocol-environment/domains`. The account and operator Workers name the domains in each browser-app page they serve (`<meta name="gitspace-domains">`), which the app reads at startup without a request, so one build serves any install; a page that does not name them fails to start rather than assume GitSpace's own. Tools read them from `GET /v1/domains`.
 
 Rollout: the platform reads the two vars in place of `TENANT_HOST_SUFFIX`, so deploy the platform (`packages/platform`, with wrangler) with this change. Account Workers are safe in either order: one deployed by an older platform gets neither var and runs at GitSpace's own domains. The account frontend from this change needs an account Worker from it (which names the domains in its pages): launch them together, as the compatible `worker` and `frontend` set. The operator Worker ships `operator-web` in the same deploy.
+
+### Direct install
+
+A direct install is one GitSpace account on its operator's own Workers, with no GitSpace platform, operator Worker or credits: plain Cloudflare (Workers Paid, with Containers, Browser Rendering and Artifacts), or a Cell fleet through Cell's wrangler support. The account Worker runs under its direct host because `PLATFORM_URL` and `PLATFORM_TOKEN` are unbound; it reaches its own sandbox Worker through the `SANDBOX` service binding. The kit is `packages/deployment/src/install-cli.ts`, also `bun run --cwd packages/deployment gitspace-install` (that one runs in `packages/deployment`, so give it absolute paths).
+
+1. `bun packages/deployment/src/install-cli.ts keygen --out <file>`, once. It writes the account's recovery key (`gsr_…`) to a new file only its owner can read (0600) and prints the `rootPublicKey` and account id; it prints nothing secret. Keep the file: it bootstraps the account and recovers it in a browser, and the credential vault's key is derived from it.
+2. Write `gitspace.install.json` (schema `packages/deployment/src/install/config.ts`; unknown keys are refused):
+
+   ```json
+   {
+     "handle": "acme",
+     "rootPublicKey": "<from keygen>",
+     "domains": { "account": "acme.example.com", "service": "acme.example.com" },
+     "scripts": { "account": "gitspace-tenant-acme", "sandbox": "gitspace-sandbox-acme", "channel": "gitspace-channel-acme" },
+     "buckets": { "blobs": "acme-gitspace-blobs", "channel": "acme-gitspace-channel" },
+     "sandbox": { "image": "packages/sandbox-worker/Dockerfile" },
+     "channel": { "endpoint": "https://<account>.r2.cloudflarestorage.com", "accessKeyIdSecret": "CHANNEL_ACCESS_KEY_ID", "secretAccessKeySecret": "CHANNEL_SECRET_ACCESS_KEY" }
+   }
+   ```
+
+   - The script names are kept across deploys: the account's Durable Object data lives under them.
+   - `hostedServices` (default true) adds the route for hosted services; `artifactsNamespace` defaults to `gsp-<account id>`; `sandbox.instanceType` and `sandbox.maxInstances` default to `standard-1` and 20; `vars` adds plain vars to the account Worker; `secrets` names secrets from the operator's secrets file. Nothing may be named `PLATFORM_*`, and a var the release already binds is refused.
+   - A handle is refused if it is longer than 30 characters, reserved, or, on one domain, ends in `-relay` or holds `--`.
+3. `bun packages/deployment/src/install-cli.ts build --config gitspace.install.json --out <new directory> [--root <checkout>]`, from a clean checkout (default: the kit's own; a detached checkout also needs `GITSPACE_SOURCE_BRANCH`). It builds the release of the checkout's commit (Worker, frontend, portable machine release and sandbox image) and writes:
+   - `account/`, `sandbox/` and `channel/`: plain wrangler projects, each a `wrangler.jsonc` with its modules in `worker/`, deployed as built (`no_bundle`). The account's frontend is its own static assets (`assets/__account/`, binding `ASSETS`, `run_worker_first`). `SANDBOX` and `RELEASE_CHANNEL` are service bindings to the other two scripts, and `DEFAULT_ACCOUNT_RELEASE` is the release's pin. The sandbox Worker gets `PROVIDER_ACCOUNT_ID` (the account id) and `PROVIDER_IMAGE` (the release's image).
+   - `release/`: the release's objects, by key, to publish to the channel bucket.
+   - `install.json`: the commit, the pin and the image.
+
+   The sandbox image is a registry image pinned with `@sha256`, or a Dockerfile in the checkout. A Dockerfile is built with `docker` as `gitspace-sandbox:<commit>`; the release and `PROVIDER_IMAGE` name it `localhost/gitspace-sandbox@<image id>`, and the sandbox project's `image/Dockerfile` builds from it.
+
+The account project's routes are the account and relay hostnames as custom domains and, with hosted services, the zone route `*--<handle>-srv.<service domain>/*` on the zone named by the service domain. Custom domains take no wildcard, so hosted services also need a proxied `*.<service domain>` DNS record. `deploy` and `bootstrap` are not in the kit yet.
 
 ### Opt-in live Artifacts check
 

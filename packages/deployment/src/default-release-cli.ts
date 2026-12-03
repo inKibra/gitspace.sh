@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { buildPortableRelease, buildWorkerRelease, buildFrontendTree, workerMetadataFromWrangler, workspaceRevision } from './builders.js';
 import { releaseStorageClient } from './release.js';
-import { buildDefaultRelease, publishDefaultRelease, publishToChannel, rollbackDefaultRelease, type DefaultReleaseStorage } from './default-release.js';
+import { buildDefaultRelease, publishDefaultRelease, publishToChannel, rollbackDefaultRelease, type DefaultReleaseBuilders, type DefaultReleaseStorage } from './default-release.js';
 import { defaultNativeArtifactSchema } from '@gitspace/protocol/default-release';
 import { workerManifestSchema } from '@gitspace/protocol/deployment';
 import { mirrorNatives, nativeMirrorKey, portableManifestSchema, verifiedNative, type NativeMirror } from '@gitspace/protocol/machine-release';
@@ -65,6 +65,26 @@ async function files(root: string, prefix = ''): Promise<{ path: string; bytes: 
     else throw new Error(`Frontend contains a non-regular path: ${path}`);
   }
   return result;
+}
+/** The Worker, frontend and portable release of the checkout at `root`, built under `temporary`, each stamped `commit`;
+ * `verifyCommit` is the checkout's revision key. Shared by this CLI and the direct-install kit (`install/build.ts`). */
+export function checkoutReleaseBuilders(root: string, commit: string, temporary: string): Pick<Required<DefaultReleaseBuilders>, 'verifyCommit' | 'worker' | 'frontend' | 'portable'> {
+  return {
+    verifyCommit: async () => (await workspaceRevision(root)).key,
+    async worker() {
+      const artifact = await buildWorkerRelease(root, commit, join(temporary, 'worker'));
+      const manifest = workerManifestSchema.parse(JSON.parse(await readFile(artifact.path, 'utf8')));
+      const modules = await Promise.all(manifest.modules.map(async module => ({ name: module.name, type: module.type, content: await Bun.file(join(dirname(artifact.path), module.name)).bytes() })));
+      return { commit, version: commit, modules, metadata: await workerMetadataFromWrangler(root) };
+    },
+    async frontend() { const artifact = await buildFrontendTree(root, join(temporary, 'frontend')); return { commit, files: await files(artifact.path) }; },
+    async portable() {
+      const artifact = await buildPortableRelease(root, join(temporary, 'portable'));
+      const manifest = await Bun.file(artifact.path).bytes();
+      const inventory = portableManifestSchema.parse(JSON.parse(new TextDecoder().decode(manifest))).files;
+      return { manifest, files: await Promise.all(inventory.map(async file => ({ path: file.path, bytes: await Bun.file(join(dirname(artifact.path), 'portable', file.path)).bytes() }))) };
+    },
+  };
 }
 export async function runDefaultRelease(args: string[]): Promise<void> {
   if (args[0] === 'publish' || args.some(arg => arg === '--from' || arg.startsWith('--from='))) throw new Error('Saved-directory publication and --from are not supported; use build --publish to build and publish in one invocation');
@@ -125,21 +145,8 @@ export async function runDefaultRelease(args: string[]): Promise<void> {
   const temporary = await mkdtemp(join(tmpdir(), 'gitspace-default-release-'));
   try {
     const built = await buildDefaultRelease(commit, {
-      verifyCommit: async () => (await workspaceRevision(root)).key,
+      ...checkoutReleaseBuilders(root, commit, temporary),
       machines: async () => machines,
-      async worker() {
-        const artifact = await buildWorkerRelease(root, commit, join(temporary, 'worker'));
-        const manifest = workerManifestSchema.parse(JSON.parse(await readFile(artifact.path, 'utf8')));
-        const modules = await Promise.all(manifest.modules.map(async module => ({ name: module.name, type: module.type, content: await Bun.file(join(dirname(artifact.path), module.name)).bytes() })));
-        return { commit, version: commit, modules, metadata: await workerMetadataFromWrangler(root) };
-      },
-      async frontend() { const artifact = await buildFrontendTree(root, join(temporary, 'frontend')); return { commit, files: await files(artifact.path) }; },
-      async portable() {
-        const artifact = await buildPortableRelease(root, join(temporary, 'portable'));
-        const manifest = await Bun.file(artifact.path).bytes();
-        const inventory = portableManifestSchema.parse(JSON.parse(new TextDecoder().decode(manifest))).files;
-        return { manifest, files: await Promise.all(inventory.map(async file => ({ path: file.path, bytes: await Bun.file(join(dirname(artifact.path), 'portable', file.path)).bytes() }))) };
-      },
       async image() {
         const metadataPath = join(temporary, 'image.json');
         const tag = `${imageRepository}:${commit}`;

@@ -219,6 +219,7 @@
         "@gitspace/browser-runner": "workspace:*",
         "@gitspace/inference-worker": "workspace:*",
         "@gitspace/protocol": "workspace:*",
+        "@gitspace/protocol-environment": "workspace:*",
         "@jridgewell/remapping": "2.3.5",
         "@noble/curves": "^2.2.0",
         "better-result": "3.0.1",
@@ -303,6 +304,7 @@
         "@vitejs/plugin-react": "^5.0.0",
         "tailwindcss": "^4.1.0",
         "vite": "^7.0.0",
+        "vitest": "^4.1.11",
       },
     },
     "packages/operator-worker": {
