@@ -1,4 +1,4 @@
-import { accountUrl as accountUrlOf, DOMAINS_PATH, domainsFromSettings, isInstallHandle, relayUrl, siteUrl, withDomainsPage } from '@gitspace/protocol-environment/domains';
+import { accountUrl as accountUrlOf, DOMAINS_PATH, domainsFromSettings, isInstallHandle, platformSiteHostname, platformSiteUrl, relayUrl, siteUrl, withDomainsPage, type GitSpaceDomains } from '@gitspace/protocol-environment/domains';
 import { credentialProtocolBase64, SIGNED_REQUEST_MAX_AGE_MS } from '@gitspace/protocol/credential-vault';
 import { verifyRelayAuthorization } from '@gitspace/protocol/relay';
 import { SIGNED_REQUEST_EXPIRED_CODE, SIGNED_REQUEST_EXPIRED_MESSAGE } from '@gitspace/protocol/server-clock';
@@ -120,12 +120,65 @@ function platformCreditAction(body: Record<string, unknown>, operator: string): 
   }
   return 'Credits action must be grant, allowance, or caps';
 }
+/**
+ * Which host of the install a request is for: the marketing site at the account domain's apex, the platform site
+ * (`platform.<account>`), or another host, answered the same on each: the platform site's older alias
+ * (`api.<account>`), an account reaching its fallback frontend through the tenant platform's binding, local development.
+ */
+type HostSurface = 'site' | 'platform' | 'other';
+function hostSurface(url: URL, domains: GitSpaceDomains): HostSurface {
+  if (url.hostname === domains.account) return 'site';
+  return url.hostname === platformSiteHostname(domains) ? 'platform' : 'other';
+}
+/** The marketing site's pages besides `/notes` and `/notes/*` (the notes and their media). */
+const MARKETING_PAGES: Readonly<Record<string, true>> = { '/specs': true, '/agent-rubric': true, '/enterprise': true, '/feed.xml': true };
+/**
+ * Where a request to the apex for a platform page has moved on the platform site: the operator console, the operator
+ * API (308, which keeps the method and body), an invitation link, the domains document and the installer. Account
+ * creation and recovery (`/v1/accounts/*`) are still answered on the apex, for pages loaded there before the move.
+ */
+function movedToPlatformSite(request: Request, url: URL, domains: GitSpaceDomains): Response | null {
+  const target = `${platformSiteUrl(domains)}${url.pathname}${url.search}`;
+  if (url.pathname.startsWith('/v1/operator/')) return Response.redirect(target, 308);
+  if (request.method !== 'GET' && request.method !== 'HEAD') return null;
+  const page = url.pathname === '/operator' || url.pathname.startsWith('/operator/') || url.pathname === DOMAINS_PATH || url.pathname === '/install';
+  return page || (url.pathname === '/' && url.searchParams.has('invite')) ? Response.redirect(target, 301) : null;
+}
+/** Where a request to the platform site for a marketing page has moved: the apex. */
+function movedToSite(request: Request, url: URL, domains: GitSpaceDomains): Response | null {
+  const marketing = MARKETING_PAGES[url.pathname] === true || url.pathname === '/notes' || url.pathname.startsWith('/notes/');
+  if ((request.method !== 'GET' && request.method !== 'HEAD') || !marketing) return null;
+  return Response.redirect(`${siteUrl(domains)}${url.pathname}${url.search}`, 301);
+}
+/**
+ * `/install`: GitSpace has no global installer, each account serves its own (Settings › Machines › Add a computer).
+ * Piped to `sh`, this script says where to find it and exits 1.
+ */
+function retiredInstaller(domains: GitSpaceDomains): Response {
+  const script = [
+    '#!/bin/sh',
+    '# GitSpace has no global installer: each account serves its own.',
+    'cat >&2 <<\'EOF\'',
+    'GitSpace installs from your account.',
+    'Open your account, go to Settings > Machines > Add a computer, and run the command it shows:',
+    `  curl -fsSL ${accountUrlOf(domains, '<handle>')}/install | sh -s -- --pair <token>`,
+    'EOF',
+    'exit 1',
+    '',
+  ].join('\n');
+  return new Response(script, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+}
 const operatorWorker = {
  async fetch(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === '/health' || url.pathname === '/healthz') return Response.json({ status: 'ok' });
-  // The install's domains, for the browser app this Worker serves on the site and the API host.
-  if (url.pathname === DOMAINS_PATH && request.method === 'GET') return Response.json(domainsFromSettings(env), { headers: { 'cache-control': 'public, max-age=300' } });
+  const domains = domainsFromSettings(env);
+  const surface = hostSurface(url, domains);
+  const moved = surface === 'site' ? movedToPlatformSite(request, url, domains) : surface === 'platform' ? movedToSite(request, url, domains) : null;
+  if (moved) return moved;
+  // The install's domains, for the browser app this Worker serves and for tools.
+  if (url.pathname === DOMAINS_PATH && request.method === 'GET') return Response.json(domains, { headers: { 'cache-control': 'public, max-age=300' } });
+  if (url.pathname === '/install' && (request.method === 'GET' || request.method === 'HEAD')) return retiredInstaller(domains);
   if (url.pathname.startsWith('/v1/operator/')) {
       const identity = await operatorIdentity(request, env);
       if (!identity) {
@@ -252,7 +305,7 @@ const operatorWorker = {
             status: 'ok',
             value: {
               ...created,
-              signupUrl: `${siteUrl(domainsFromSettings(env))}/?invite=${encodeURIComponent(created.token)}#start`,
+              signupUrl: `${platformSiteUrl(domains)}/?invite=${encodeURIComponent(created.token)}`,
             },
           }, { status: 201, headers: { 'cache-control': 'no-store' } });
         } catch (error) {

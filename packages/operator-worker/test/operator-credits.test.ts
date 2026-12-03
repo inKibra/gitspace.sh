@@ -68,7 +68,7 @@ describe('operator credits', () => {
       }),
       http.get(`https://platform.test/__platform/operator/tenants/${handle}`, () => HttpResponse.json(platformState(false))),
     );
-    const response = await SELF.fetch(`https://gitspace.sh/v1/operator/accounts/${userId}/credits`, {
+    const response = await SELF.fetch(`https://platform.gitspace.sh/v1/operator/accounts/${userId}/credits`, {
       method: 'POST',
       headers: await operatorHeaders(),
       body: JSON.stringify({ action: 'grant', amountMicros: 12_500_000, reason: 'Trial top-up', grantedBy: 'someone-else@example.com' }),
@@ -84,7 +84,7 @@ describe('operator credits', () => {
       posted.push(await request.json());
       return HttpResponse.json({ status: 'ok', value: {} });
     }));
-    const over = await SELF.fetch(`https://gitspace.sh/v1/operator/accounts/${userId}/credits`, {
+    const over = await SELF.fetch(`https://platform.gitspace.sh/v1/operator/accounts/${userId}/credits`, {
       method: 'POST', headers: await operatorHeaders(), body: JSON.stringify({ action: 'allowance', amountMicros: 100_000_001, period: 'month' }),
     });
     expect(over.status).toBe(400);
@@ -93,7 +93,7 @@ describe('operator credits', () => {
   });
 
   it('opens an account whose default allowance failed and flags it in the operator view', async () => {
-    const created = await SELF.fetch('https://gitspace.sh/v1/operator/invites', { method: 'POST', headers: await operatorHeaders(), body: JSON.stringify({ note: 'allowance', expiresInDays: 7 }) });
+    const created = await SELF.fetch('https://platform.gitspace.sh/v1/operator/invites', { method: 'POST', headers: await operatorHeaders(), body: JSON.stringify({ note: 'allowance', expiresInDays: 7 }) });
     const { value: { token } } = await created.json() as { value: { token: string } };
     const rootPrivateKey = ed25519.utils.randomSecretKey();
     const rootPublicKey = credentialProtocolBase64.encode(ed25519.getPublicKey(rootPrivateKey));
@@ -103,14 +103,14 @@ describe('operator credits', () => {
       http.get(`https://platform.test/__platform/operator/tenants/${handle}`, () => HttpResponse.json(platformState(true))),
     );
     const path = '/v1/accounts/bootstrap';
-    const bootstrap = await SELF.fetch(`https://gitspace.sh${path}`, {
+    const bootstrap = await SELF.fetch(`https://platform.gitspace.sh${path}`, {
       method: 'POST',
       headers: { authorization: createRelayAuthorization(rootPrivateKey, path), 'content-type': 'application/json' },
       body: JSON.stringify({ rootPublicKey, handle, invite: token }),
     });
     expect(bootstrap.status).toBe(200);
     const { value: { userId } } = await bootstrap.json() as { value: { userId: string } };
-    const view = await SELF.fetch(`https://gitspace.sh/v1/operator/accounts/${userId}`, { headers: await operatorHeaders() });
+    const view = await SELF.fetch(`https://platform.gitspace.sh/v1/operator/accounts/${userId}`, { headers: await operatorHeaders() });
     expect(await view.json()).toMatchObject({ status: 'ok', value: { account: { status: 'active', allowanceMissing: true, defaultAllowance: { amountMicros: 5_000_000, period: 'month' } } } });
   });
 });

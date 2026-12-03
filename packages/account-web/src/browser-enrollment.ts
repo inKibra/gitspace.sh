@@ -1,4 +1,4 @@
-import { accountUrl as accountUrlOf, apiUrl, handleOfAccountHostname, siteUrl } from '@gitspace/protocol-environment/domains';
+import { accountUrl as accountUrlOf, apiUrl, handleOfAccountHostname, isReservedAccountLabel, siteUrl } from '@gitspace/protocol-environment/domains';
 import { installDomains } from './install-domains.js';
 import { createRelayAuthorization, type DeviceView } from '@gitspace/protocol';
 import { BROWSER_GRANT_CAPABILITIES, deviceInvitePayload, deviceProtocolBase64, decodeDeviceInviteToken, encodeDeviceInviteToken, signDeviceInvite, STEP_UP_HEADER, type DeviceInvite, type SignedDeviceInvite } from '@gitspace/protocol/device-grant';
@@ -12,7 +12,6 @@ import { z } from 'zod';
 
 const INVITATION_TTL_MS = 5 * 60_000;
 const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/u;
-const RESERVED_HOSTS: Readonly<Record<string, true>> = { www: true, api: true, docs: true, operator: true, relay: true, app: true };
 
 export interface BrowserInvitationStatus {
   inviteId: string;
@@ -24,7 +23,7 @@ export interface BrowserInvitation extends BrowserInvitationStatus { link: strin
 
 export function accountHandleFromUrl(url: URL): string | null {
   const handle = handleOfAccountHostname(installDomains(), url.hostname);
-  return handle !== null && HANDLE.test(handle) && !RESERVED_HOSTS[handle] ? handle : null;
+  return handle !== null && HANDLE.test(handle) && !isReservedAccountLabel(handle) ? handle : null;
 }
 
 function isLoopback(url: URL): boolean {

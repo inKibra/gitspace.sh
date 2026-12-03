@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deviceProtocolBase64, encodeDeviceInviteToken, signDeviceInvite } from '@gitspace/protocol/device-grant';
+import { RESERVED_ACCOUNT_LABELS } from '@gitspace/protocol-environment/domains';
 import { accountHandleFromUrl, browserInvitationStatus, enrollmentTokenForLocation, recoverAccountBrowser } from './browser-enrollment.js';
 import { currentDevice } from './device-session.js';
 
@@ -20,7 +21,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('browser enrollment account boundaries', () => {
   it('infers only a single account hostname, not central or lookalike hosts', () => {
     expect(accountHandleFromUrl(accountUrl)).toBe('alice');
-    expect(accountHandleFromUrl(new URL('https://api.gitspace.sh'))).toBeNull();
+    for (const label of RESERVED_ACCOUNT_LABELS) expect(accountHandleFromUrl(new URL(`https://${label}.gitspace.sh`))).toBeNull();
     expect(accountHandleFromUrl(new URL('https://alice.gitspace.sh.attacker.test'))).toBeNull();
     expect(accountHandleFromUrl(new URL('https://workspace.alice.gitspace.sh'))).toBeNull();
   });

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   accountUrl, domainsFromMeta, withDomainsMeta, withDomainsPage, apiUrl, DEFAULT_DOMAINS, domainsFromSettings, EnvironmentError, handleOfAccountHostname, handleOfRelayHostname,
-  hostedServiceSuffix, ingressUrlAllowed, isInstallHandle, isInstallHostname, platformUrl, relayHostname, relayUrl, sandboxesHostname, serviceDomainOfRelayUrl, siteUrl,
+  hostedServiceSuffix, ingressUrlAllowed, isInstallHandle, isInstallHostname, isReservedAccountLabel, platformSiteHostname, platformSiteUrl, relayHostname, relayUrl, RESERVED_ACCOUNT_LABELS,
+  sandboxesHostname, serviceDomainOfRelayUrl, siteUrl, tenantPlatformUrl,
 } from '../src/index.js';
 
 const onPrem = domainsFromSettings({ ACCOUNT_DOMAIN: 'git.acme.example', SERVICE_DOMAIN: 'relay.acme.example' });
@@ -18,7 +19,9 @@ describe('install domains', () => {
     expect(relayUrl(DEFAULT_DOMAINS, 'brad')).toBe('https://brad.gssh.dev');
     expect(apiUrl(DEFAULT_DOMAINS)).toBe('https://api.gitspace.sh');
     expect(siteUrl(DEFAULT_DOMAINS)).toBe('https://gitspace.sh');
-    expect(platformUrl(DEFAULT_DOMAINS)).toBe('https://platform.gssh.dev');
+    expect(tenantPlatformUrl(DEFAULT_DOMAINS)).toBe('https://platform.gssh.dev');
+    expect(platformSiteHostname(DEFAULT_DOMAINS)).toBe('platform.gitspace.sh');
+    expect(platformSiteUrl(DEFAULT_DOMAINS)).toBe('https://platform.gitspace.sh');
     expect(sandboxesHostname(DEFAULT_DOMAINS)).toBe('sandboxes.gitspace.sh');
     expect(hostedServiceSuffix(DEFAULT_DOMAINS, 'u-1')).toBe('--u-1-srv.gssh.dev');
   });
@@ -27,8 +30,15 @@ describe('install domains', () => {
     expect(accountUrl(onPrem, 'brad')).toBe('https://brad.git.acme.example');
     expect(relayUrl(onPrem, 'brad')).toBe('https://brad.relay.acme.example');
     expect(apiUrl(onPrem)).toBe('https://api.git.acme.example');
-    expect(platformUrl(onPrem)).toBe('https://platform.relay.acme.example');
+    expect(tenantPlatformUrl(onPrem)).toBe('https://platform.relay.acme.example');
+    expect(platformSiteUrl(onPrem)).toBe('https://platform.git.acme.example');
     expect(hostedServiceSuffix(onPrem, 'u-1')).toBe('--u-1-srv.relay.acme.example');
+  });
+
+  test('GitSpace\'s own host labels are reserved, and no other label is', () => {
+    expect(RESERVED_ACCOUNT_LABELS).toEqual(['api', 'platform', 'releases', 'docs', 'www', 'sandboxes', 'app', 'operator', 'relay', 'alerts']);
+    for (const label of RESERVED_ACCOUNT_LABELS) expect(isReservedAccountLabel(label)).toBe(true);
+    for (const label of ['brad', 'documents', 'api2', 'my-docs', 'platforms']) expect(isReservedAccountLabel(label)).toBe(false);
   });
 
   test('an account hostname names its handle only under the install\'s account domain', () => {

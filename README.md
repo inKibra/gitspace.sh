@@ -8,7 +8,7 @@ You or an agent can modify GitSpace from a workspace and hot-deploy changes thro
 
 GitSpace is invite-only. No installation or machine is needed: agents, inference and file edits run on Cloudflare.
 
-1. Open your invitation link (`https://gitspace.sh/?invite=gsi_…`) and choose a permanent account handle.
+1. Open your invitation link (`https://platform.gitspace.sh/?invite=gsi_…`) and choose a permanent account handle.
 2. Choose **Prepare recovery key**, save the key in a password manager, paste it back to confirm, then choose **Create invited account**.
 3. Choose **Open GitSpace** within five minutes. This connects the browser to `https://<handle>.gitspace.sh`.
 4. Follow the six setup steps. Machines, runtime, Git and defaults can be left as they are. At **Default inference**, connect a provider and choose a Default model on the **Models** tab:
@@ -17,7 +17,7 @@ GitSpace is invite-only. No installation or machine is needed: agents, inference
 5. Choose **New project**. Leave the repository address empty for a new repository, or paste a GitHub address to import one (add your GitSpace SSH key to GitHub first, in **Settings → Git**). Type a task in the composer; the agent reads and writes the project's files in the cloud.
 6. To run agents in parallel, choose **+** next to the project in the sidebar, enter a name and branch, and choose **Create workspace**. Each workspace has its own branch, agent conversation and files; agents in different workspaces work at the same time.
 
-To open an existing account in another browser: on [gitspace.sh](https://gitspace.sh), enter the handle, tick **Resume with a saved recovery key**, paste the key, choose **Use saved recovery key**, then **Recover or finish signup** and **Open GitSpace**.
+To open an existing account in another browser: on [platform.gitspace.sh](https://platform.gitspace.sh), enter the handle, tick **Resume with a saved recovery key**, paste the key, choose **Use saved recovery key**, then **Recover or finish signup** and **Open GitSpace**.
 
 Attach a computer or create a cloud machine (below) when an agent needs to run commands, tests or Git operations.
 
@@ -29,7 +29,7 @@ Install Git and the OpenSSH client on the computer first. Then follow the accoun
 curl -fsSL https://<handle>.gitspace.sh/install | sh -s -- --pair <token>
 ```
 
-The account's installer installs the client published with the account's default release for that platform (its pinned default, or the current platform default when unpinned; the platform's stable client where that release has none) and verifies its checksum, then runs `gitspace machine setup --pair <token>` (add `--label <name>` to name the computer). GitSpace supplies its own runtime; no source checkout, separately installed Bun, or local build is needed. Without an account, `curl -fsSL https://gitspace.sh/install | sh` installs the platform's stable client.
+The account's installer installs the client published with the account's default release for that platform (its pinned default, or the current platform default when unpinned; the platform's stable client where that release has none) and verifies its checksum, then runs `gitspace machine setup --pair <token>` (add `--label <name>` to name the computer). GitSpace supplies its own runtime; no source checkout, separately installed Bun, or local build is needed.
 
 Compare the signing key shown in the terminal and browser before approving the computer. Setup downloads the verified runtime and starts it. The computer receives its own machine identity, not your account root private key.
 
@@ -43,7 +43,7 @@ gitspace machine start
 gitspace open
 ```
 
-The account release system manages runtime changes. There is no separate local update command. See the [CLI reference](https://gitspace.sh/docs/cli-reference).
+The account release system manages runtime changes. There is no separate local update command. See the [CLI reference](https://docs.gitspace.sh/cli-reference).
 
 ## Workspace workflow
 
@@ -139,7 +139,7 @@ A failed first open of the GitSpace source project can remove its fresh clone an
 
 The account root authorizes browser devices. An account-wide delegating browser can approve a separate machine identity. Requests carry device signatures; artifact/checkpoint blobs are encrypted and machine credentials are sealed to machine keys.
 
-The production RPC path is not fully end-to-end encrypted. Treat the account Worker, relay, and machine hosts as part of the documented trust boundary. See [Security boundaries](https://gitspace.sh/docs/security/remote-access).
+The production RPC path is not fully end-to-end encrypted. Treat the account Worker, relay, and machine hosts as part of the documented trust boundary. See [Security boundaries](https://docs.gitspace.sh/security/remote-access).
 
 ## Development
 
@@ -231,7 +231,7 @@ The normal `runtime-workspace-do` test command runs this smoke. `protocol-runtim
 
 ### Install domains
 
-GitSpace answers on two domains: the **account domain** (`ACCOUNT_DOMAIN`, default `gitspace.sh`) for each account at `<handle>.<domain>`, the site at the apex, `api.<domain>` and `sandboxes.<domain>`; and the **service domain** (`SERVICE_DOMAIN`, default `gssh.dev`) for each account's relay at `<handle>.<domain>`, `platform.<domain>` and hosted services at `<name>--<tenant>-srv.<domain>`. The two may be one domain, for an install serving one organisation on a domain of its own: each account stays at `<handle>.<domain>` and its relay moves to `<handle>-relay.<domain>`, and a handle may not end in `-relay` or hold `--` there (the operator refuses it). An account at other domains with no GitSpace platform is a direct install (below). The platform passes both domains to each account Worker (the `account-domain` and `service-domain` resource sources); unset, they are GitSpace's own, so production is unchanged. Every host check and handed-out URL is made by `@gitspace/protocol-environment/domains`. The account and operator Workers name the domains in each browser-app page they serve (`<meta name="gitspace-domains">`), which the app reads at startup without a request, so one build serves any install; a page that does not name them fails to start rather than assume GitSpace's own. Tools read them from `GET /v1/domains`.
+GitSpace answers on two domains: the **account domain** (`ACCOUNT_DOMAIN`, default `gitspace.sh`) for each account at `<handle>.<domain>`, the marketing site at the apex, the platform site (sign-up, account recovery, the operator console) at `platform.<domain>` with `api.<domain>` as its older alias, and `sandboxes.<domain>`; and the **service domain** (`SERVICE_DOMAIN`, default `gssh.dev`) for each account's relay at `<handle>.<domain>`, the tenant platform at `platform.<domain>` and hosted services at `<name>--<tenant>-srv.<domain>`. GitSpace's documentation is at `docs.gitspace.sh` for every install. No account may take a label GitSpace keeps for its own hosts (`RESERVED_ACCOUNT_LABELS`: `api`, `platform`, `releases`, `docs`, `www`, `sandboxes`, `app`, `operator`, `relay`, `alerts`). The two may be one domain, for an install serving one organisation on a domain of its own: each account stays at `<handle>.<domain>` and its relay moves to `<handle>-relay.<domain>`, and a handle may not end in `-relay` or hold `--` there (the operator refuses it). An account at other domains with no GitSpace platform is a direct install (below). The platform passes both domains to each account Worker (the `account-domain` and `service-domain` resource sources); unset, they are GitSpace's own, so production is unchanged. Every host check and handed-out URL is made by `@gitspace/protocol-environment/domains`. The account and operator Workers name the domains in each browser-app page they serve (`<meta name="gitspace-domains">`), which the app reads at startup without a request, so one build serves any install; a page that does not name them fails to start rather than assume GitSpace's own. Tools read them from `GET /v1/domains`.
 
 Rollout: the platform reads the two vars in place of `TENANT_HOST_SUFFIX`, so deploy the platform (`packages/platform`, with wrangler) with this change. Account Workers are safe in either order: one deployed by an older platform gets neither var and runs at GitSpace's own domains. The account frontend from this change needs an account Worker from it (which names the domains in its pages): launch them together, as the compatible `worker` and `frontend` set. The operator Worker ships `operator-web` in the same deploy.
 
@@ -316,8 +316,8 @@ Both machine and Worker releases must include these diagnostics for cross-side c
 
 ## Documentation and license
 
-- [User documentation](https://gitspace.sh/docs)
-- [Agent workflow](https://gitspace.sh/docs/agent-workflow)
+- [User documentation](https://docs.gitspace.sh)
+- [Agent workflow](https://docs.gitspace.sh/agent-workflow)
 - [Fleet architecture](docs/FLEET.md)
 - [License](LICENSE.md): Functional Source License 1.1, MIT Future License (FSL-1.1-MIT). Each release becomes MIT two years after publication.
 

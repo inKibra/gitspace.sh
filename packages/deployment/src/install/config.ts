@@ -33,8 +33,9 @@ const rootPublicKeySchema = z.string().refine(key => {
   const bytes = Buffer.from(key, 'base64');
   return bytes.byteLength === 32 && bytes.toString('base64') === key;
 }, 'rootPublicKey is the base64 Ed25519 public key `install-cli keygen` prints');
-/** At most 30 characters and not `www`: the account Worker serves no other handle at `<handle>.<account domain>`. */
-const handleSchema = tenantIdSchema.refine(handle => handle.length <= 30 && handle !== 'www', 'An account handle is at most 30 characters and not www');
+/** At most 30 characters. `tenantIdSchema` refuses the labels GitSpace keeps for its own hosts, `www` among them: the
+ * account Worker serves no other handle at `<handle>.<account domain>`. */
+const handleSchema = tenantIdSchema.refine(handle => handle.length <= 30, 'An account handle is at most 30 characters');
 
 export const InstallConfigSchema = z.object({
   /** `TENANT_ID` and `RELAY_NAME`. */

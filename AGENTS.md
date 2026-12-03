@@ -48,7 +48,7 @@ as thin as possible.
 
 ## Browser-first workflow
 
-Create and recover accounts at [gitspace.sh](https://gitspace.sh). Manage projects, workspaces, agents, and releases in the browser. Cloud-only use requires no local CLI.
+Create and recover accounts at [platform.gitspace.sh](https://platform.gitspace.sh). Manage projects, workspaces, agents, and releases in the browser. Cloud-only use requires no local CLI.
 
 To connect a computer, use **Settings > Machines > Add a computer** and the browser-generated pairing command:
 
@@ -107,7 +107,7 @@ The current production RPC path is not fully end-to-end encrypted. Account Worke
 
 Device signatures authorize requests. Artifact/checkpoint blobs are encrypted and machine credentials are sealed to machine keys. Check the actual capability and project/workspace scope for each operation; transport encryption alone is not authorization.
 
-See the current [security documentation](https://gitspace.sh/docs/security/remote-access). The local client stores identity/runtime state under `~/.config/gitspace/`; use current code and docs for specific paths rather than the old `~/gitspace/.identity/` layout.
+See the current [security documentation](https://docs.gitspace.sh/security/remote-access). The local client stores identity/runtime state under `~/.config/gitspace/`; use current code and docs for specific paths rather than the old `~/gitspace/.identity/` layout.
 
 ## Development and verification
 

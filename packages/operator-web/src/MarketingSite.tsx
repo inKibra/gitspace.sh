@@ -3,6 +3,7 @@ import { ArrowRight, CheckCircle, Server01 } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { MarketingApp } from './MarketingApp.js';
 import { MarketingFooter, MarketingNav } from './MarketingChrome.js';
+import { DOCS_URL } from './docs-url.js';
 
 const githubUrl = 'https://github.com/inKibra/gitspace.sh';
 
@@ -87,10 +88,10 @@ export function BabysittingAgentsNote() {
 }
 
 const specs = [
-  ['Identity and device authority', 'Ed25519 account roots, root-signed machine grants, and revocable browser devices.', '/docs/security/remote-access'],
-  ['Machine and browser connection', 'Production relay routing, signed RPC requests, and explicit confidentiality boundaries.', '/docs/remote-access'],
-  ['Workspace lifecycle', 'Goals, phases, journals, review evidence, releases, services, and archives.', '/docs/agent-workflow'],
-  ['Production client', 'The current gitspace command surface for account, machine, browser, and maintenance.', '/docs/cli-reference'],
+  ['Identity and device authority', 'Ed25519 account roots, root-signed machine grants, and revocable browser devices.', `${DOCS_URL}/security/remote-access`],
+  ['Machine and browser connection', 'Production relay routing, signed RPC requests, and explicit confidentiality boundaries.', `${DOCS_URL}/remote-access`],
+  ['Workspace lifecycle', 'Goals, phases, journals, review evidence, releases, services, and archives.', `${DOCS_URL}/agent-workflow`],
+  ['Production client', 'The current gitspace command surface for account, machine, browser, and maintenance.', `${DOCS_URL}/cli-reference`],
 ] as const;
 
 export function SpecsPage() {

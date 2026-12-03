@@ -4,10 +4,11 @@ import { EnvironmentError } from './errors.js';
 /**
  * The two public domains an install of GitSpace answers on.
  *
- * - `account` (default `gitspace.sh`): each account at `<handle>.<account>`, the site at the apex, the operator API at
- *   `api.<account>` and compute sandboxes at `sandboxes.<account>`.
- * - `service` (default `gssh.dev`): each account's relay at `<handle>.<service>`, the platform at `platform.<service>`
- *   and an account's hosted services at `<name>--<tenant>-srv.<service>`.
+ * - `account` (default `gitspace.sh`): each account at `<handle>.<account>`, the marketing site at the apex, the
+ *   platform site (sign-up, account recovery, the operator console) at `platform.<account>` with `api.<account>` as its
+ *   older alias, and compute sandboxes at `sandboxes.<account>`.
+ * - `service` (default `gssh.dev`): each account's relay at `<handle>.<service>`, the tenant platform at
+ *   `platform.<service>` and an account's hosted services at `<name>--<tenant>-srv.<service>`.
  *
  * The two may be one domain (an install for one organisation on a domain of its own). `<handle>.<domain>` is then the
  * account, so its relay is `<handle>-relay.<domain>`; a handle may not end in `-relay` or hold `--` there, or it would
@@ -89,14 +90,25 @@ export function domainsFromSettings(settings: DomainSettings): GitSpaceDomains {
   return parsed.data;
 }
 
-/** The site at the account domain's apex (signup, docs). */
+/** The marketing site at the account domain's apex. */
 export const siteUrl = (domains: GitSpaceDomains): string => `https://${domains.account}`;
-/** The operator API (enrollment of a new account, recovery). */
+/** The platform site's host: sign-up, account recovery and the operator console. */
+export const platformSiteHostname = (domains: GitSpaceDomains): string => `platform.${domains.account}`;
+export const platformSiteUrl = (domains: GitSpaceDomains): string => `https://${platformSiteHostname(domains)}`;
+/** The platform site's older alias: the default of installers already handed out and the enroll URL of older browsers. */
 export const apiUrl = (domains: GitSpaceDomains): string => `https://api.${domains.account}`;
 /** Compute sandboxes' host. */
 export const sandboxesHostname = (domains: GitSpaceDomains): string => `sandboxes.${domains.account}`;
-/** The platform's own host. */
-export const platformUrl = (domains: GitSpaceDomains): string => `https://platform.${domains.service}`;
+/** The tenant platform's own host: deploys, credits and tenant dispatch. */
+export const tenantPlatformUrl = (domains: GitSpaceDomains): string => `https://platform.${domains.service}`;
+
+/**
+ * Labels no account may take as its handle: GitSpace's own hosts under the account or service domain (`api`,
+ * `platform`, `docs`, `www`, `sandboxes`, `alerts`), the release channel (`releases`), and labels a browser does not treat
+ * as an account (`app`, `operator`, `relay`).
+ */
+export const RESERVED_ACCOUNT_LABELS: readonly string[] = ['api', 'platform', 'releases', 'docs', 'www', 'sandboxes', 'app', 'operator', 'relay', 'alerts'];
+export const isReservedAccountLabel = (label: string): boolean => RESERVED_ACCOUNT_LABELS.includes(label);
 
 /** An account's hostname: its browser app and RPC. */
 export const accountHostname = (domains: GitSpaceDomains, handle: string): string => `${handle}.${domains.account}`;

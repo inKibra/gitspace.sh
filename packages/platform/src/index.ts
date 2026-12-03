@@ -50,8 +50,8 @@ function tenantFromHostname(hostname: string, domains: GitSpaceDomains): TenantD
 
 /**
  * Labels of the account domain that reach this Worker through the zone's wildcard route but are not tenants: `www` goes
- * to the site at the apex. (`api.<account domain>` has its own route and custom domain on the auth Worker, so it never
- * arrives here.)
+ * to the site at the apex. (`api.<account domain>` and `platform.<account domain>` have their own routes and custom
+ * domains on the operator Worker, so they never arrive here.)
  */
 const PLATFORM_RESERVED_ACCOUNT_LABELS = new Set(['www']);
 

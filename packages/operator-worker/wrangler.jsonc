@@ -1,6 +1,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "gitspace-auth",
+  // The live Worker for `gitspace.sh`, `platform.gitspace.sh` and `api.gitspace.sh`. Its registries are the objects of the
+  // script `gitspace-auth` (bound across scripts below), so this script has no migrations (#168).
+  "name": "gitspace-auth-rebuild-20260913",
   "main": "src/index.ts",
   "workers_dev": false,
   "preview_urls": false,
@@ -36,29 +38,31 @@
     {
       "pattern": "api.gitspace.sh",
       "custom_domain": true
+    },
+    // More specific than the tenant platform's `*.gitspace.sh/*`, which a custom domain alone would not override.
+    {
+      "pattern": "platform.gitspace.sh/*",
+      "zone_name": "gitspace.sh"
+    },
+    {
+      "pattern": "platform.gitspace.sh",
+      "custom_domain": true
     }
   ],
   "durable_objects": {
     "bindings": [
       {
         "name": "INVITES",
-        "class_name": "InviteRegistryDO"
+        "class_name": "InviteRegistryDO",
+        "script_name": "gitspace-auth"
       },
       {
         "name": "ACCOUNTS",
-        "class_name": "AccountRegistryDO"
+        "class_name": "AccountRegistryDO",
+        "script_name": "gitspace-auth"
       }
     ]
   },
-  "migrations": [
-    {
-      "tag": "operator-v1",
-      "new_sqlite_classes": [
-        "InviteRegistryDO",
-        "AccountRegistryDO"
-      ]
-    }
-  ],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,

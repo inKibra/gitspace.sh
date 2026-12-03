@@ -1,3 +1,4 @@
+import { isReservedAccountLabel } from '@gitspace/protocol-environment/domains';
 import { z } from 'zod';
 
 /**
@@ -14,7 +15,7 @@ const idSchema = z.string().min(1).max(160);
 const hashSchema = z.templateLiteral(['sha256:', z.string().regex(/^[a-f0-9]{64}$/u)]);
 
 export const tenantIdSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u)
-  .refine((name) => name !== 'api' && name !== 'platform' && name !== 'releases', 'Tenant name is reserved for provider routing or the release channel');
+  .refine((name) => !isReservedAccountLabel(name), 'Tenant name is reserved for GitSpace\'s own hosts or the release channel');
 
 export const releaseTargetSchema = z.enum(['worker', 'machine', 'frontend']);
 export type ReleaseTarget = z.infer<typeof releaseTargetSchema>;

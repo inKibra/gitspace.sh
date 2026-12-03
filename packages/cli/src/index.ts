@@ -478,7 +478,7 @@ const operatorCredits = program.command('operator').description('Platform operat
 operatorCredits.command('grant <tenant> <usd>').description('Add dollars of GitSpace credits to an account; the key comes from GITSPACE_ADMIN_PRIVATE_KEY')
   .requiredOption('--reason <text>', 'Why, recorded with the grant')
   .requiredOption('--by <who>', 'Who grants, recorded with the grant, e.g. your email')
-  .requiredOption('--platform <url>', 'The platform origin, e.g. https://gitspace.sh')
+  .requiredOption('--platform <url>', 'The tenant platform origin, e.g. https://platform.gssh.dev')
   .action(async (tenant: string, usd: string, options: { reason: string; by: string; platform: string }) => {
     const adminPrivateKey = process.env.GITSPACE_ADMIN_PRIVATE_KEY;
     if (!adminPrivateKey) throw new Error('Set GITSPACE_ADMIN_PRIVATE_KEY to the platform admin key (base64) to sign the grant');

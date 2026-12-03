@@ -1,6 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createRelayAuthorization, credentialProtocolBase64 } from '@gitspace/protocol';
+import { RESERVED_ACCOUNT_LABELS } from '@gitspace/protocol-environment/domains';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { HttpResponse, http } from 'msw';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -34,7 +35,7 @@ beforeEach(() => {
 });
 
 async function createInvite(note: string) {
-  const response = await SELF.fetch('https://gitspace.sh/v1/operator/invites', {
+  const response = await SELF.fetch('https://platform.gitspace.sh/v1/operator/invites', {
     method: 'POST',
     headers: { ...await operatorHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ note, expiresInDays: 7 }),
@@ -48,17 +49,17 @@ async function createInvite(note: string) {
 
 describe('operator invitation admission', () => {
   it('requires a valid Cloudflare Access operator identity', async () => {
-    const unauthorized = await SELF.fetch('https://gitspace.sh/v1/operator/session');
+    const unauthorized = await SELF.fetch('https://platform.gitspace.sh/v1/operator/session');
     expect(unauthorized.status).toBe(401);
     expect(await unauthorized.json()).toMatchObject({ status: 'error', error: { code: 'OPERATOR_UNAUTHORIZED' } });
 
-    const wrongEmail = await SELF.fetch('https://gitspace.sh/v1/operator/session', { headers: await operatorHeaders('someone@example.com') });
+    const wrongEmail = await SELF.fetch('https://platform.gitspace.sh/v1/operator/session', { headers: await operatorHeaders('someone@example.com') });
     expect(wrongEmail.status).toBe(401);
 
-    const wrongAudience = await SELF.fetch('https://gitspace.sh/v1/operator/session', { headers: await operatorHeaders('operator@example.com', 'another-application') });
+    const wrongAudience = await SELF.fetch('https://platform.gitspace.sh/v1/operator/session', { headers: await operatorHeaders('operator@example.com', 'another-application') });
     expect(wrongAudience.status).toBe(401);
 
-    const authorized = await SELF.fetch('https://gitspace.sh/v1/operator/session', { headers: await operatorHeaders() });
+    const authorized = await SELF.fetch('https://platform.gitspace.sh/v1/operator/session', { headers: await operatorHeaders() });
     expect(authorized.status).toBe(200);
     expect(await authorized.json()).toEqual({ status: 'ok', value: { authenticated: true, email: 'operator@example.com' } });
   });
@@ -66,10 +67,9 @@ describe('operator invitation admission', () => {
   it('issues raw tokens once and enforces reservation, release, consumption, and revocation', async () => {
     const created = await createInvite(`invite-${crypto.randomUUID()}`);
     expect(created.value.token).toMatch(/^gsi_[A-Za-z0-9_-]{43}$/u);
-    expect(created.value.signupUrl).toContain(encodeURIComponent(created.value.token));
-    expect(created.value.signupUrl.startsWith('https://gitspace.sh/?invite=')).toBe(true);
+    expect(created.value.signupUrl).toBe(`https://platform.gitspace.sh/?invite=${encodeURIComponent(created.value.token)}`);
 
-    const listed = await SELF.fetch('https://gitspace.sh/v1/operator/invites', { headers: await operatorHeaders() });
+    const listed = await SELF.fetch('https://platform.gitspace.sh/v1/operator/invites', { headers: await operatorHeaders() });
     expect(listed.status).toBe(200);
     const listedText = await listed.text();
     expect(listedText).not.toContain(created.value.token);
@@ -85,7 +85,7 @@ describe('operator invitation admission', () => {
     expect(await registry.reserve({ token: created.value.token, userId: 'user-c', handle: 'charlie' })).toEqual({ status: 'invalid', reason: 'consumed' });
 
     const revocable = await createInvite(`revoke-${crypto.randomUUID()}`);
-    const revoked = await SELF.fetch(`https://gitspace.sh/v1/operator/invites/${revocable.value.invite.id}`, { method: 'DELETE', headers: await operatorHeaders() });
+    const revoked = await SELF.fetch(`https://platform.gitspace.sh/v1/operator/invites/${revocable.value.invite.id}`, { method: 'DELETE', headers: await operatorHeaders() });
     expect(revoked.status).toBe(200);
     expect(await registry.reserve({ token: revocable.value.token, userId: 'user-d', handle: 'delta' })).toEqual({ status: 'invalid', reason: 'revoked' });
   });
@@ -99,12 +99,20 @@ describe('operator invitation admission', () => {
     };
     const headers = { authorization: createRelayAuthorization(rootPrivateKey, path), 'content-type': 'application/json' };
 
-    const publicSignup = await SELF.fetch(`https://gitspace.sh${path}`, { method: 'POST', headers, body: JSON.stringify(account) });
+    const publicSignup = await SELF.fetch(`https://platform.gitspace.sh${path}`, { method: 'POST', headers, body: JSON.stringify(account) });
     expect(publicSignup.status).toBe(400);
     expect(await publicSignup.json()).toMatchObject({ status: 'error', error: { code: 'INVALID_BOOTSTRAP' } });
 
-    const invalidInvite = await SELF.fetch(`https://gitspace.sh${path}`, { method: 'POST', headers, body: JSON.stringify({ ...account, invite: 'gsi_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }) });
+    const invalidInvite = await SELF.fetch(`https://platform.gitspace.sh${path}`, { method: 'POST', headers, body: JSON.stringify({ ...account, invite: 'gsi_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }) });
     expect(invalidInvite.status).toBe(403);
     expect(await invalidInvite.json()).toMatchObject({ status: 'error', error: { code: 'INVITE_INVALID' } });
+  });
+
+  it.each(RESERVED_ACCOUNT_LABELS.map((label) => [label]))('refuses the reserved handle %s before reading the invitation', async (handle) => {
+    const response = await SELF.fetch('https://platform.gitspace.sh/v1/accounts/bootstrap', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rootPublicKey: 'key', handle, invite: 'invite' }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ status: 'error', error: { code: 'INVALID_HANDLE' } });
   });
 });

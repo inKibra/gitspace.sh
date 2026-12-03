@@ -12,8 +12,8 @@ const onPrem = { ...env, ACCOUNT_DOMAIN: 'account.test', SERVICE_DOMAIN: 'relay.
 
 describe('an install at its own domains', () => {
   it('names them for tools', async () => {
-    expect(await (await worker.fetch(new Request('https://account.test/v1/domains'), onPrem)).json()).toEqual({ account: 'account.test', service: 'relay.test' });
-    expect(await (await worker.fetch(new Request('https://gitspace.sh/v1/domains'), env)).json()).toEqual({ account: 'gitspace.sh', service: 'gssh.dev' });
+    expect(await (await worker.fetch(new Request('https://platform.account.test/v1/domains'), onPrem)).json()).toEqual({ account: 'account.test', service: 'relay.test' });
+    expect(await (await worker.fetch(new Request('https://platform.gitspace.sh/v1/domains'), env)).json()).toEqual({ account: 'gitspace.sh', service: 'gssh.dev' });
   });
 
   it('names them in the browser app\'s pages it serves', async () => {

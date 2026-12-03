@@ -22,7 +22,7 @@ async function recoveryKey(): Promise<RecoveryKey> {
 }
 
 function recover(key: RecoveryKey, handle: string): Promise<Response> {
-  return SELF.fetch(`https://gitspace.sh${path}`, {
+  return SELF.fetch(`https://platform.gitspace.sh${path}`, {
     method: 'POST',
     headers: { authorization: createRelayAuthorization(key.privateKey, path), 'content-type': 'application/json' },
     body: JSON.stringify({ rootPublicKey: key.rootPublicKey, handle }),
