@@ -3248,7 +3248,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (result.status === 'error') return result;
     await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
     for (const machineId of paired) {
-      if (!this.verifier().machine(machineId, Date.now())) await releaseMachineAttachments(this.env, this.env.ACCOUNT_ID, machineId, 'machine-revoked');
+      if (this.verifier().machine(machineId, Date.now())) continue;
+      // The revocation stands either way: the catalog's sweep of every workspace releases what this left.
+      await releaseMachineAttachments(this.env, this.env.ACCOUNT_ID, machineId, 'machine-revoked').catch(async (error: unknown) => {
+        console.error(JSON.stringify({ event: 'revoked_machine_release_failed', machineId, message: error instanceof Error ? error.message : String(error) }));
+        await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).sweepLostMachine(machineId, 'machine-revoked');
+      });
     }
     // The legacy API clients' Needs-you row goes with the last of them.
     if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by: actor ?? SYSTEM_ACTOR, resolution: 'none left' });
@@ -5554,8 +5559,10 @@ async function confirmProvisionedCloudImage(env: Env, userId: string, machine: F
 
 
 /**
- * Removes a paired computer from the account: detaches it from every workspace, empties its device capabilities (the
- * relay then rechecks and closes its sockets) and deletes its catalog entry. Returns whether the catalog held it.
+ * Removes a paired computer from the account: releases it in each workspace it is attached to, empties its device
+ * capabilities (the relay then rechecks and closes its sockets) and deletes its catalog entry. Returns whether the
+ * catalog held it. A release that fails throws naming its workspaces before anything else changes; each step is
+ * idempotent, so calling again finishes the removal.
  */
 export async function removePairedMachine(env: Env, userId: string, machineId: string): Promise<boolean> {
   await releaseMachineAttachments(env, userId, machineId, 'machine-revoked');

@@ -1185,8 +1185,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       console.error(JSON.stringify({ event: 'cloud_destroy_journal_failed', workspaceId: identity.workspaceId, runId: run.id, message: error instanceof Error ? error.message : String(error) }));
     }
   }
-  /** Called once the cloud knows the holder is gone (destroyed or revoked): its runs end as interrupted. */
+  /** Called once the cloud knows the holder is gone (destroyed or revoked): its runs end as interrupted. A workspace
+   * whose environment holds no run of the holder answers from storage, so the account-wide sweep after a machine is
+   * lost (`FleetCatalogDO.sweepLostMachine`) opens nothing there. */
   async releaseLostLifecycleClaims(raw: unknown, holder: LostLifecycleHolder): Promise<string[]> {
+    if (this.environment.present() && this.environment.lostRuns(holder).length === 0) return [];
     const { identity } = await this.environmentReady(raw);
     const actor: LifecycleActor = { actorId: 'cloud:attachment-lease', machineId: 'cloud:attachment-lease', kind: 'client', lifecycleControl: true };
     const runs = this.environment.lostRuns(holder);

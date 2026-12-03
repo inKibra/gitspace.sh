@@ -760,7 +760,11 @@ const AUDIT_UNAVAILABLE = 'The audit log could not record this change, so nothin
 
 /** Answers an admitted cloud batch, its audit rows written ahead (`audit-batch.ts`) with `confirmedWith`, the step-up
  * its `PROCEDURE_STEP_UP` call spent; null when a fail-closed row could not be written, so nothing ran. The handler is
- * given `envelope.body`, never `request`'s own body, so it runs exactly the `envelope.items` that were admitted. */
+ * given `envelope.body`, never `request`'s own body, so it runs exactly the `envelope.items` that were admitted.
+ * Only a stream is given the caller's signal, so it ends when its caller leaves. A unary call runs to its end either
+ * way, and given an aborted signal the RPC server then throws its answer away: an MCP tool's call budget aborts an
+ * in-process dispatch that cannot be cut short, so a change that was made answered nothing and its rows stayed
+ * pending, read as `unknown` (SIMPLIFICATION 526). */
 async function answerInCloud(env: Env, userId: string, request: Request, envelope: RpcEnvelope, caller: Caller, confirmedWith: string | null): Promise<Response | null> {
   const audit = await openBatchAudit(env, userId, envelope.items, caller, confirmedWith);
   if (!audit) return null;
@@ -776,7 +780,8 @@ async function answerInCloud(env: Env, userId: string, request: Request, envelop
     },
   });
   await request.body?.cancel();
-  const response = await handler(new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type') ?? '' }, body: envelope.body, signal: request.signal }));
+  const streaming = envelope.items.some((item) => gitspaceContract.procedures.get(item.path)?._def.kind === 'subscription');
+  const response = await handler(new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type') ?? '' }, body: envelope.body, ...(streaming ? { signal: request.signal } : {}) }));
   await audit.settle(response);
   response.headers.set('cache-control', 'private, no-store');
   return response;

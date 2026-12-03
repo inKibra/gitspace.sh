@@ -14,6 +14,7 @@ it.each([
   { path: 'machine.resume', input: { machineId: 'sandbox-proof' } },
   { path: 'machine.sleep', input: { machineId: 'sandbox-proof' } },
   { path: 'machine.destroy', input: { machineId: 'sandbox-proof' } },
+  { path: 'machine.remove', input: { machineId: 'paired-proof' } },
   { path: 'machine.image.set', input: { machineId: 'sandbox-proof', operationId: '11111111-1111-4111-8111-111111111111', selection: { kind: 'platform-default' } } },
 ])('lets $path finish after ordinary machine queries time out', async ({ path, input }) => {
   vi.useFakeTimers();

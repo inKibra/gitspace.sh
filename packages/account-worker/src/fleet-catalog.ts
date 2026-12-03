@@ -8,7 +8,7 @@ import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, type Machi
 import { cloudImageProviderCall, prepareCloudImage, resolveCloudImage, runCloudImageOperation, type CloudImageOperationStore } from './sandbox-rollout.js';
 import { controlCloudflareSandboxMachine, createCloudflareSandboxMachine } from './sandbox-provisioner.js';
 import { controlFleetMachine, ownedWorkspaceScopes } from './application.js';
-import { listMachineAttachments } from './runtime-machine-loss.js';
+import { listMachineAttachments, releaseMachineInWorkspaces, type MachineLossReason } from './runtime-machine-loss.js';
 import type { RuntimeAttachment } from '@gitspace/protocol-runtime';
 import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
@@ -43,6 +43,17 @@ export function attachmentKeepsMachineRunning(attachment: RuntimeAttachment): bo
 }
 const MACHINE_WORKSPACE_INDEX = 'machine-workspace-index';
 export type MachineWorkspace = { projectId: string; workspaceId: string };
+const MachineWorkspacesSchema = z.array(z.object({ projectId: z.string(), workspaceId: z.string() }));
+const MachineLossReasonSchema = z.enum(['machine-destroyed', 'machine-revoked']);
+/** A lost machine's sweep of every workspace (`sweepLostMachine`) starts this long after the request that lost it,
+ * which has released the machine's indexed workspaces itself by then. */
+const MACHINE_SWEEP_DELAY_MS = 60_000;
+/** Workspaces one alarm run of a sweep releases; the next batch follows at once. */
+const MACHINE_SWEEP_BATCH = 20;
+/** Workspaces whose sweep release failed are tried again after this long. */
+const MACHINE_SWEEP_RETRY_MS = 10 * 60_000;
+/** Passes over the failed workspaces before a sweep stops retrying them and logs them. */
+const MACHINE_SWEEP_PASSES = 6;
 const SANDBOX_ABANDONED = `Sandbox provisioning failed after ${SANDBOX_PROVISIONING_ATTEMPTS} attempts and its cloud machine was destroyed so it cannot keep billing. Destroy this entry and create a new machine.`;
 
 export interface PortableSpaceDefinition {
@@ -112,6 +123,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS machine_workspaces(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(machine_id,workspace_id));
         CREATE TABLE IF NOT EXISTS machine_presence(machine_id TEXT PRIMARY KEY,connected INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_assignments(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,revision INTEGER NOT NULL,record_json TEXT,PRIMARY KEY(machine_id,workspace_id));
+        CREATE TABLE IF NOT EXISTS machine_sweeps(machine_id TEXT PRIMARY KEY,reason TEXT NOT NULL,pending_json TEXT,failed_json TEXT NOT NULL,passes INTEGER NOT NULL,due_at INTEGER NOT NULL);
       `);
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS machine_operations(machine_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,deadline_at INTEGER NOT NULL)');
       // Transitions written before operation leases existed lease from their last write.
@@ -133,6 +145,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       await this.armProvisioning();
       await this.armImageDeadlines();
       await this.armOperations();
+      await this.armSweeps();
       if (this.storedMachines().some(machine => machine.provider === 'cloudflare-sandbox' && machine.state === 'online')) await this.scheduleAlarm('idle', Date.now() + CLOUD_MACHINE_IDLE_CHECK_MS);
     });
   }
@@ -158,7 +171,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return { source: 'fleet', cursor: this.directory.version(), machines: this.storedMachines() };
   }
 
-  private scheduleAlarm(owner: 'provisioning' | 'images' | 'idle' | 'operations', timestamp: number | null): Promise<void> {
+  private scheduleAlarm(owner: 'provisioning' | 'images' | 'idle' | 'operations' | 'sweeps', timestamp: number | null): Promise<void> {
     if (timestamp === null) this.ctx.storage.sql.exec('DELETE FROM fleet_alarms WHERE owner=?', owner);
     else this.ctx.storage.sql.exec('INSERT INTO fleet_alarms(owner,timestamp) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET timestamp=excluded.timestamp WHERE timestamp IS NOT excluded.timestamp', owner, timestamp);
     const operation = this.alarmLine.then(async () => {
@@ -180,11 +193,67 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (due.has('images')) await this.expireCloudImageOperations(now);
     if (due.has('idle')) await this.stopIdleSandboxes(now);
     if (due.has('operations')) await this.expireMachineOperations(now);
+    if (due.has('sweeps')) await this.sweepLostMachines(now);
   }
 
   private armOperations(): Promise<void> {
     const next = this.ctx.storage.sql.exec<{ timestamp: number | null }>('SELECT MIN(deadline_at) AS timestamp FROM machine_operations').toArray()[0]?.timestamp;
     return this.scheduleAlarm('operations', next ?? null);
+  }
+
+  /** Sweeps every workspace of the account once for a lost machine, from the alarm `MACHINE_SWEEP_DELAY_MS` from now
+   * (`releaseMachineAttachments`): it ends the lifecycle runs the machine claimed without an attachment and detaches
+   * it wherever an attachment was written while the request released it. Asked again, the sweep starts over. */
+  async sweepLostMachine(machineId: string, reason: MachineLossReason): Promise<void> {
+    validateId(machineId);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO machine_sweeps(machine_id,reason,pending_json,failed_json,passes,due_at) VALUES(?,?,NULL,'[]',0,?) ON CONFLICT(machine_id) DO UPDATE SET reason=excluded.reason,pending_json=NULL,failed_json='[]',passes=0,due_at=excluded.due_at",
+      machineId, reason, Date.now() + MACHINE_SWEEP_DELAY_MS,
+    );
+    await this.armSweeps();
+  }
+
+  private armSweeps(): Promise<void> {
+    const next = this.ctx.storage.sql.exec<{ timestamp: number | null }>('SELECT MIN(due_at) AS timestamp FROM machine_sweeps').toArray()[0]?.timestamp;
+    return this.scheduleAlarm('sweeps', next ?? null);
+  }
+
+  /** Releases the next `MACHINE_SWEEP_BATCH` workspaces of each due sweep. A sweep lists the account's workspaces at its
+   * first batch. The workspaces whose release failed are tried again `MACHINE_SWEEP_RETRY_MS` after the last batch,
+   * those still in the account, for `MACHINE_SWEEP_PASSES` passes; then they are logged and the sweep ends. */
+  private async sweepLostMachines(now: number): Promise<void> {
+    const due = this.ctx.storage.sql.exec<{ machine_id: string; reason: string; pending_json: string | null; failed_json: string; passes: number }>(
+      'SELECT machine_id,reason,pending_json,failed_json,passes FROM machine_sweeps WHERE due_at<=?', now,
+    ).toArray();
+    for (const row of due) {
+      const machineId = row.machine_id;
+      try {
+        const listed = row.pending_json === null ? (await this.listSpaces()).map(space => ({ projectId: space.projectId, workspaceId: space.spaceId })) : MachineWorkspacesSchema.parse(JSON.parse(row.pending_json));
+        const failed = [
+          ...MachineWorkspacesSchema.parse(JSON.parse(row.failed_json)),
+          ...await releaseMachineInWorkspaces(this.env, this.env.ACCOUNT_ID, listed.slice(0, MACHINE_SWEEP_BATCH), machineId, MachineLossReasonSchema.parse(row.reason)),
+        ];
+        const pending = listed.slice(MACHINE_SWEEP_BATCH);
+        if (pending.length > 0) {
+          this.ctx.storage.sql.exec('UPDATE machine_sweeps SET pending_json=?,failed_json=?,due_at=? WHERE machine_id=?', JSON.stringify(pending), JSON.stringify(failed), now, machineId);
+        } else if (failed.length === 0) {
+          this.ctx.storage.sql.exec('DELETE FROM machine_sweeps WHERE machine_id=?', machineId);
+        } else if (row.passes + 1 >= MACHINE_SWEEP_PASSES) {
+          console.error(JSON.stringify({ event: 'machine_sweep_abandoned', machineId, workspaceIds: failed.map(workspace => workspace.workspaceId) }));
+          this.ctx.storage.sql.exec('DELETE FROM machine_sweeps WHERE machine_id=?', machineId);
+        } else {
+          const present = new Set((await this.listSpaces()).map(space => space.spaceId));
+          this.ctx.storage.sql.exec(
+            "UPDATE machine_sweeps SET pending_json=?,failed_json='[]',passes=passes+1,due_at=? WHERE machine_id=?",
+            JSON.stringify(failed.filter(workspace => present.has(workspace.workspaceId))), now + MACHINE_SWEEP_RETRY_MS, machineId,
+          );
+        }
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'machine_sweep_failed', machineId, message: error instanceof Error ? error.message : String(error) }));
+        this.ctx.storage.sql.exec('UPDATE machine_sweeps SET due_at=? WHERE machine_id=?', now + MACHINE_SWEEP_RETRY_MS, machineId);
+      }
+    }
+    await this.armSweeps();
   }
 
   /** Settles power transitions whose lease lapsed: the provider's observed state when it answers, otherwise error, and

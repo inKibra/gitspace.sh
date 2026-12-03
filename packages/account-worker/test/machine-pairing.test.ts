@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { env, SELF, runInDurableObject } from 'cloudflare:test';
+import { env, SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import {
   BROWSER_GRANT_CAPABILITIES, createDeviceBinding, createSignedControlRequest, credentialAuthorityGrantPayload, credentialProtocolBase64, signDeviceInvite, signRpcRequest,
@@ -10,7 +10,8 @@ import { domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/do
 import { RuntimeAttachInputSchema } from '@gitspace/protocol-runtime';
 import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import { parse, stringify } from 'devalue';
-import { CredentialVaultDO } from '../src/index.js';
+import { z } from 'zod';
+import worker, { CredentialVaultDO, SpaceAuthorityDO } from '../src/index.js';
 import { recoveryProof } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey as rootKey } from './setup.js';
 import { delegatedClient } from './fixtures/delegated-client.js';
@@ -198,6 +199,156 @@ describe('removing a paired computer from the account', () => {
     expect(await env.FLEET_CATALOG.getByName(owner.userId).getMachine(machineId)).toBeNull();
     expect((await relayAuthority()).status).toBe(401);
     expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: false } });
+  });
+
+  /** A paired machine of a new account whose one project holds `count` workspaces, attached to those at `attached` the
+   * way `runtimeCacheAttachmentRequest` attaches one: indexed in the fleet catalog, then written in the workspace. */
+  async function pairedAmong(count: number, attached: readonly number[]) {
+    const owner = await account();
+    const pairing = await created(owner);
+    const grant = await approved(owner, pairing);
+    const machineId = grant.grant.machineId;
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    const projectId = 'fleet-project';
+    const authority = env.PROJECT_AUTHORITY.getByName(`${owner.userId}:${projectId}`);
+    const project = await authority.bootstrap({ id: projectId, name: 'Fleet', repositoryReference: null, baseBranch: 'main', createdBy: machineId });
+    await env.USER_PROJECTS.getByName(owner.userId).put(await authority.setProjectLifecycle(project.revision, 'active'));
+    const workspaceIds = Array.from({ length: count }, (_, index) => `fleet-workspace-${String(index).padStart(2, '0')}`);
+    for (const workspaceId of workspaceIds) {
+      await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: workspaceId, branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    }
+    const catalog = env.FLEET_CATALOG.getByName(owner.userId);
+    // A live account built the catalog's one-time index of older attachments long ago.
+    expect(await catalog.machineWorkspaces(machineId)).toEqual([]);
+    const spaces = attached.map((index) => {
+      const workspaceId = workspaceIds[index]!;
+      return { workspaceId, space: env.SPACE_AUTHORITY.getByName(`${owner.userId}:${workspaceId}`) };
+    });
+    for (const { workspaceId, space } of spaces) {
+      await catalog.attachMachineWorkspace(machineId, { projectId, workspaceId });
+      await space.runtimeSnapshot({ projectId, workspaceId });
+      await runInDurableObject(space, async (_instance, state) => {
+        await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+      });
+    }
+    const relayAuthority = async () => (await SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, capability: 'space.control' }) })).status;
+    return { owner, machineId, projectId, workspaceIds, spaces, catalog, relayAuthority };
+  }
+  const ReleasedWorkspace = z.object({ workspaceId: z.string() });
+  const attachedIn = async (space: DurableObjectStub<SpaceAuthorityDO>, machineId: string) => (await space.runtimeMachineAttachments(machineId)).some((item) => item.state !== 'detached');
+
+  it('visits only the workspaces the computer is attached to and answers removed', async () => {
+    const { owner, machineId, workspaceIds, spaces, catalog, relayAuthority } = await pairedAmong(50, [7, 41]);
+    const removedFrom = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeRemoveMachine');
+    const released = vi.spyOn(SpaceAuthorityDO.prototype, 'releaseLostLifecycleClaims');
+
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(released.mock.calls.map(([identity]) => ReleasedWorkspace.parse(identity).workspaceId).sort()).toEqual([workspaceIds[7], workspaceIds[41]]);
+    expect(removedFrom).toHaveBeenCalledTimes(2);
+    for (const { space } of spaces) expect(await attachedIn(space, machineId)).toBe(false);
+    expect(await catalog.getMachine(machineId)).toBeNull();
+    expect(await relayAuthority()).toBe(401);
+  });
+
+  it('names the workspace a failed release left and keeps the computer; a retry finishes and the audit row reads done', async () => {
+    const { owner, machineId, projectId, spaces, catalog, relayAuthority } = await pairedAmong(6, [1, 4]);
+    const [kept, failing] = spaces;
+    if (!kept || !failing) throw new Error('Two attached workspaces were set up');
+    const release = SpaceAuthorityDO.prototype.releaseLostLifecycleClaims;
+    let failures = 1;
+    vi.spyOn(SpaceAuthorityDO.prototype, 'releaseLostLifecycleClaims').mockImplementation(function (this: SpaceAuthorityDO, identity, holder) {
+      if (failures > 0 && ReleasedWorkspace.parse(identity).workspaceId === failing.workspaceId) {
+        failures -= 1;
+        return Promise.reject(new Error('Durable Object reset'));
+      }
+      return release.call(this, identity, holder);
+    });
+
+    const first = JSON.stringify(await rpc(owner, 'machine.remove', { machineId }));
+    expect(first).toContain('"status":"error"');
+    expect(first).toContain(failing.workspaceId);
+    expect(first).not.toContain(kept.workspaceId);
+    expect(await catalog.getMachine(machineId)).not.toBeNull();
+    expect(await relayAuthority()).toBe(200);
+    expect(await attachedIn(kept.space, machineId)).toBe(false);
+    expect(await attachedIn(failing.space, machineId)).toBe(true);
+    expect(await catalog.machineWorkspaces(machineId)).toEqual([{ projectId, workspaceId: failing.workspaceId }]);
+
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(await attachedIn(failing.space, machineId)).toBe(false);
+    expect(await catalog.getMachine(machineId)).toBeNull();
+    expect(await relayAuthority()).toBe(401);
+    // The failed call's row is deleted; the call that removed the computer confirms its own.
+    const outcomes = await runInDurableObject(env.AUDIT_LOG.getByName(owner.userId), async (_instance, state) =>
+      state.storage.sql.exec<{ outcome: string }>("SELECT outcome FROM audit WHERE action='machine.remove'").toArray().map((row) => row.outcome));
+    expect(outcomes).toEqual(['done']);
+  });
+
+  it('answers and audits a removal whose in-process caller gave up while it ran', async () => {
+    const { owner, machineId, catalog } = await pairedAmong(3, [1]);
+    const caller = new AbortController();
+    const release = SpaceAuthorityDO.prototype.releaseLostLifecycleClaims;
+    // An MCP tool's call budget runs out while the removal runs; its dispatch to `/rpc` is in-process and runs on.
+    vi.spyOn(SpaceAuthorityDO.prototype, 'releaseLostLifecycleClaims').mockImplementation(function (this: SpaceAuthorityDO, identity, holder) {
+      caller.abort(new Error('MCP call budget spent'));
+      return release.call(this, identity, holder);
+    });
+    const body = stringify({ v: 1, path: 'machine.remove', input: { machineId } });
+    const signature = signRpcRequest({ deviceId: owner.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: owner.key });
+    const response = await worker.fetch(new Request(`https://${env.TENANT_ID}.gitspace.sh/rpc`, {
+      method: 'POST', body, signal: caller.signal, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': owner.userId, 'x-gitspace-device': signature },
+    }), env);
+
+    expect(caller.signal.aborted).toBe(true);
+    expect(parse(await response.text())).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(await catalog.getMachine(machineId)).toBeNull();
+    const outcomes = await runInDurableObject(env.AUDIT_LOG.getByName(owner.userId), async (_instance, state) =>
+      state.storage.sql.exec<{ outcome: string }>("SELECT outcome FROM audit WHERE action='machine.remove'").toArray().map((row) => row.outcome));
+    expect(outcomes).toEqual(['done']);
+  });
+
+  it('releases what the index did not know of from the catalog sweep after the removal', async () => {
+    const { owner, machineId, projectId, workspaceIds, catalog } = await pairedAmong(25, [2]);
+    // An attachment written without its index row, as one written while the removal read the index.
+    const unindexed = workspaceIds[20]!;
+    const space = env.SPACE_AUTHORITY.getByName(`${owner.userId}:${unindexed}`);
+    await space.runtimeSnapshot({ projectId, workspaceId: unindexed });
+    await runInDurableObject(space, async (_instance, state) => {
+      await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId: unindexed, machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(await attachedIn(space, machineId)).toBe(true);
+
+    const released = vi.spyOn(SpaceAuthorityDO.prototype, 'releaseLostLifecycleClaims');
+    // The sweep's delay has passed.
+    await runInDurableObject(catalog, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE machine_sweeps SET due_at=0; UPDATE fleet_alarms SET timestamp=0 WHERE owner='sweeps'");
+    });
+    // Twenty workspaces a run; the next run is due at once, and the workerd alarm may fire it before this does.
+    expect(await runDurableObjectAlarm(catalog)).toBe(true);
+    await vi.waitFor(async () => {
+      await runDurableObjectAlarm(catalog);
+      expect(await runInDurableObject(catalog, async (_instance, state) => state.storage.sql.exec('SELECT machine_id FROM machine_sweeps').toArray())).toEqual([]);
+    });
+    expect(released.mock.calls.map(([identity]) => ReleasedWorkspace.parse(identity).workspaceId).sort()).toEqual(workspaceIds);
+    expect(await attachedIn(space, machineId)).toBe(false);
+  });
+
+  it('starts a fleet catalog holding only the tables from before machine sweeps, keeps its data and sweeps after a removal', async () => {
+    const { owner, machineId, projectId, workspaceIds, spaces, catalog, relayAuthority } = await pairedAmong(4, [1]);
+    await runInDurableObject(catalog, async (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE machine_sweeps');
+    });
+    await runInDurableObject(catalog, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+    const restarted = env.FLEET_CATALOG.get(catalog.id);
+
+    expect(await restarted.getMachine(machineId)).toMatchObject({ id: machineId, provider: 'physical' });
+    expect(await restarted.machineWorkspaces(machineId)).toEqual([{ projectId, workspaceId: workspaceIds[1] }]);
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(await attachedIn(spaces[0]!.space, machineId)).toBe(false);
+    expect(await relayAuthority()).toBe(401);
+    expect(await runInDurableObject(restarted, async (_instance, state) =>
+      state.storage.sql.exec<{ machine_id: string; reason: string }>('SELECT machine_id,reason FROM machine_sweeps').toArray())).toEqual([{ machine_id: machineId, reason: 'machine-revoked' }]);
   });
 
   it('refuses destroy, sleep and resume on a paired computer and changes nothing', async () => {
