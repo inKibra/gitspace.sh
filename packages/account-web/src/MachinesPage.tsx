@@ -1,5 +1,6 @@
 import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { commandSandboxLabel, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
 import type { ReactElement, ReactNode } from 'react';
@@ -80,6 +81,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                   <div className="flex flex-col gap-1 text-caption">
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span className={release.failed ? 'text-destructive' : 'text-muted-foreground'}>{release.text}</span>
+                    <span className="text-muted-foreground">Command sandbox: {commandSandboxLabel(reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []))}</span>
                     <span className="font-medium text-foreground">{placed.length ? `Runs ${placed.length} ${placed.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
                     {placed.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpenWorkspace(run.projectId, run.workspaceId)}>{run.name}</button>)}
                     {servers.some((server) => server.machineId === machine.id) ? <div data-machine-servers="" className="flex flex-col gap-1 pt-2">

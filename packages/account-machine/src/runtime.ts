@@ -15,6 +15,7 @@ import {
 import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
+import { commandSandbox } from './command-sandbox.js';
 import { createServiceAccessClient } from './service-forward.js';
 import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
@@ -349,7 +350,7 @@ export async function startMachineRuntime() {
       finally { activeRpcRequests -= 1; }
     },
     hostname: process.env.GITSPACE_RPC_HOST ?? '127.0.0.1',
-    releaseStatus: () => ({ machineRelease: machineReleaseSha }),
+    machineStatus: () => ({ machineRelease: machineReleaseSha, commandSandbox: commandSandbox() }),
     port: Number(process.env.GITSPACE_RPC_PORT ?? 0),
     additionalFetch: async (request) => {
       const service = preparingReplacement ? null : await serviceManager.proxy(request);

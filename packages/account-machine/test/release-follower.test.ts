@@ -7,9 +7,10 @@ import { dirname, join } from 'node:path';
 import { hashArtifactPath } from '@gitspace/deployment';
 import { createExecutableArtifactManifest, executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import type { DeploymentStatus, ReleaseRecord } from '@gitspace/protocol';
-import { EXECUTABLE_CHUNK_BYTES } from '@gitspace/protocol/deployment';
+import { EXECUTABLE_CHUNK_BYTES, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey } from '@gitspace/protocol/machine-release';
 import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
+import { commandSandbox } from '../src/command-sandbox.js';
 import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
 import { releaseObjectKeys } from '../src/release-objects.js';
 import type { EnvironmentLaunchRequest, EnvironmentStatus } from '../src/replacement-environment.js';
@@ -172,6 +173,8 @@ describe('release follower', () => {
         if (input.platform !== `${process.platform}-${process.arch}`) throw new Error('The machine did not name its platform');
         // This build checks out each repository of a workspace in its folder.
         if (!input.features?.includes('repositories')) throw new Error('The machine did not report the repositories feature');
+        // It reports its command sandbox after its build's features.
+        if (reportedCommandSandbox(input.features) !== commandSandbox()) throw new Error('The machine did not report its command sandbox');
         status.desired.machine = sha;
         status.releases = [release(sha, artifact, null)];
         return { version: input.version, required: 1 as const, state: 'ready' as const, releaseSha: sha, error: null };

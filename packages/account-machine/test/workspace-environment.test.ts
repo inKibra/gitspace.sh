@@ -243,7 +243,7 @@ describe('WorkspaceEnvironmentManager', () => {
     expect(context.ledger.state.bindings).toEqual({ resourceId: 'db-123' });
   });
 
-  it('uses user tools and home configuration while managed tools and declared inputs take precedence', async () => {
+  it('uses user tools and home configuration while managed tools and declared inputs take precedence, and names the machine\'s platform', async () => {
     const context = fixture(`set -eu
 user-only-tool > inherited-tool.txt
 preferred-tool > preferred-tool.txt
@@ -252,6 +252,7 @@ test "$TOKEN" = private-provider-credential
 test "$GATE" = "$DECLARED_GATE"
 test "$HOME" != "\${GITSPACE_LIFECYCLE_OUTPUT%/*}"
 printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
+printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PLATFORM" "\${GITSPACE_MACHINE_TOOLS##*/}" > platform.txt
 `, 'workspace/materialize');
     const home = join(context.root, 'user-home');
     const userBin = join(home, 'bin');
@@ -284,6 +285,7 @@ printf '%s' "$GITSPACE_LIFECYCLE_OUTPUT" > run-output-path.txt
     expect(readFileSync(join(context.checkout, 'home-config.txt'), 'utf8')).toBe('Machine User\n');
     expect(readFileSync(join(home, '.gitconfig'), 'utf8')).toBe('[user]\n  name = Machine User\n');
     expect(existsSync(readFileSync(join(context.checkout, 'run-output-path.txt'), 'utf8'))).toBeFalse();
+    expect(readFileSync(join(context.checkout, 'platform.txt'), 'utf8')).toBe(`${process.platform}|${process.arch}|${process.platform}-${process.arch}|tools`);
   });
 
   it('runs cache setup the cloud approved by content hash, without the cache ever configuring the workspace', async () => {

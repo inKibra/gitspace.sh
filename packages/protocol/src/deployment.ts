@@ -328,6 +328,35 @@ export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
 export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE];
+/** Whether a machine could confine the commands it runs for a workspace (#173): `landlock-abi-N` on Linux, N the
+ * kernel's Landlock ABI version; `seatbelt` on macOS with `sandbox-exec`; `unavailable` otherwise. The machine measures
+ * it when it starts and reports it in `features` as `command-sandbox:<value>` (`commandSandboxFeature`), after its
+ * build's `MACHINE_FEATURES`. Nothing enforces a sandbox yet. */
+export type CommandSandbox = `landlock-abi-${number}` | 'seatbelt' | 'unavailable';
+const COMMAND_SANDBOX_FEATURE = 'command-sandbox:';
+export function commandSandboxFeature(sandbox: CommandSandbox): string {
+  return `${COMMAND_SANDBOX_FEATURE}${sandbox}`;
+}
+/** `value` as a command sandbox; null when it names none. */
+export function parseCommandSandbox(value: string): CommandSandbox | null {
+  if (value === 'seatbelt' || value === 'unavailable') return value;
+  const landlock = /^landlock-abi-([1-9][0-9]{0,3})$/u.exec(value);
+  return landlock?.[1] ? `landlock-abi-${Number(landlock[1])}` : null;
+}
+/** The command sandbox a machine's `features` report; null from a machine that reports none, as one older than the
+ * report does. */
+export function reportedCommandSandbox(features: readonly string[]): CommandSandbox | null {
+  for (const feature of features) if (feature.startsWith(COMMAND_SANDBOX_FEATURE)) return parseCommandSandbox(feature.slice(COMMAND_SANDBOX_FEATURE.length));
+  return null;
+}
+/** A command sandbox as a person reads it: `Landlock ABI 7`, `Seatbelt`, `unavailable`, or `unknown` when the machine
+ * reports none. */
+export function commandSandboxLabel(sandbox: CommandSandbox | null): string {
+  if (sandbox === null) return 'unknown';
+  if (sandbox === 'seatbelt') return 'Seatbelt';
+  if (sandbox === 'unavailable') return 'unavailable';
+  return `Landlock ABI ${sandbox.slice('landlock-abi-'.length)}`;
+}
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),

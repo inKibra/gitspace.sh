@@ -1,4 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
+import { reportedCommandSandbox } from '@gitspace/protocol/deployment';
+import { commandSandbox } from '../src/command-sandbox.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RELAY_HEARTBEAT_INTERVAL_MS,
@@ -119,6 +121,10 @@ describe('MachineRelayConnector transport recovery', () => {
   it('advertises that it starts MCP servers with values from its own store', () => {
     connector.start();
     expect(Socket.instances[0]!.url.searchParams.get('machineFeatures')?.split(',')).toContain('mcp-machine-env');
+  });
+  it('reports its command sandbox among its features', () => {
+    connector.start();
+    expect(reportedCommandSandbox(Socket.instances[0]!.url.searchParams.get('machineFeatures')?.split(',') ?? [])).toBe(commandSandbox());
   });
   it('pings for liveness, recovers a silent open socket, and ignores late events from the old connection', () => {
     connector.start();

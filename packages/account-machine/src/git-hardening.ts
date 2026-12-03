@@ -25,27 +25,25 @@ export function withGitConfig(environment: Record<string, string>, entries: Read
  * - `core.hooksPath=/dev/null`: no hook runs (`reference-transaction` on every ref update, `post-checkout`,
  *   `post-index-change` and the rest); none of this git commits for a person;
  * - `core.pager=cat`: no pager command;
- * - `commit.gpgSign=false`: `commit-tree` signs nothing, so no `gpg.program` runs;
  * - `protocol.ext.allow=never`: no `ext::` remote runs its command, whatever the repository allows.
  */
 const HARDENED: ReadonlyArray<readonly [key: string, value: string]> = [
-  ['core.fsmonitor', 'false'], ['core.hooksPath', '/dev/null'], ['core.pager', 'cat'], ['commit.gpgSign', 'false'], ['protocol.ext.allow', 'never'],
+  ['core.fsmonitor', 'false'], ['core.hooksPath', '/dev/null'], ['core.pager', 'cat'], ['protocol.ext.allow', 'never'],
 ];
 
-/** `value` quoted for the shell `GIT_SSH_COMMAND` runs in. */
-function shellQuoted(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
 /**
- * The environment GitSpace's own git runs with: `environment` (the machine's, then the call's own), its
- * `GIT_CONFIG_*` entries kept, then the `HARDENED` entries after them. A repository's `core.sshCommand` would come
- * before `GIT_SSH`, so `GIT_SSH_COMMAND`, which comes before both, is always set: the one `environment` has, else its
- * `GIT_SSH` program, else `ssh`.
+ * The environment GitSpace's own git runs with: `environment` (the machine's, then the call's own) with the `HARDENED`
+ * entries first and its own `GIT_CONFIG_*` entries renumbered after them, so a setting GitSpace passes on purpose (a
+ * test's `ext::` origin, a credential helper) still wins while the repository's configuration never does.
+ * `core.sshCommand` is left alone: the space's ssh agent sets it in the checkout's worktree configuration
+ * (`space-ssh-agent.ts`) for the fetches this git makes.
  */
 export function hardenedGitEnvironment(environment: Record<string, string | undefined>): Record<string, string> {
   const defined: Record<string, string> = {};
-  for (const [key, value] of Object.entries(environment)) if (value !== undefined) defined[key] = value;
-  const ssh = defined.GIT_SSH_COMMAND ?? (defined.GIT_SSH ? shellQuoted(defined.GIT_SSH) : 'ssh');
-  return withGitConfig({ ...defined, GIT_SSH_COMMAND: ssh }, HARDENED);
+  for (const [key, value] of Object.entries(environment)) if (value !== undefined && !/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/u.test(key)) defined[key] = value;
+  const given: [string, string][] = [];
+  for (let index = 0; index < Number(environment.GIT_CONFIG_COUNT ?? 0); index++) {
+    given.push([environment[`GIT_CONFIG_KEY_${index}`] ?? '', environment[`GIT_CONFIG_VALUE_${index}`] ?? '']);
+  }
+  return withGitConfig(defined, [...HARDENED, ...given]);
 }

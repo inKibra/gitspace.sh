@@ -74,3 +74,15 @@ it('lists the MCP servers pinned to each machine: whose they are and, for the te
   expect(servers('ledger-cloud-2')).toEqual(['Label printerTeamOn in Crumb', 'LedgerTeamNot on in any project']);
   expect(servers('studio')).toEqual(['iOS simulatorYours']);
 });
+
+it('shows the command sandbox each machine reports, and unknown for one whose release reports none', async () => {
+  await act(() => root.render(<MachinesPage servers={[]} placements={[]} workspaces={[]} projects={[]}
+    machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('cloud', 'Cloud', 'online', 'sandbox'), machine('older', 'Older desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:landlock-abi-7'], mac: ['command-sandbox:seatbelt'], cloud: ['command-sandbox:unavailable'], older: ['repositories'] } }}
+    error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+  const card = (id: string) => container.querySelector<HTMLElement>(`[data-machine="${id}"]`)!.textContent;
+  expect(card('linux')).toContain('Command sandbox: Landlock ABI 7');
+  expect(card('mac')).toContain('Command sandbox: Seatbelt');
+  expect(card('cloud')).toContain('Command sandbox: unavailable');
+  expect(card('older')).toContain('Command sandbox: unknown');
+});

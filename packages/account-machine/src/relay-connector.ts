@@ -1,4 +1,5 @@
-import { MACHINE_EXECUTION_PROTOCOL_VERSION, MACHINE_FEATURES, machineNativePlatformSchema } from '@gitspace/protocol/deployment';
+import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema } from '@gitspace/protocol/deployment';
+import { reportedMachineFeatures } from './command-sandbox.js';
 import {
   RELAY_HEARTBEAT_INTERVAL_MS,
   RELAY_HEARTBEAT_MODE,
@@ -64,7 +65,7 @@ function socketUrl(relayUrl: string, machineId: string): URL {
   const url = new URL(relayUrl);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   url.pathname = `${url.pathname.replace(/\/+$/u, '')}/ws`;
-  url.search = new URLSearchParams({ role: 'machine', id: machineId, heartbeat: RELAY_HEARTBEAT_MODE, notices: RELAY_NOTICE_MODE, machineProtocol: String(MACHINE_EXECUTION_PROTOCOL_VERSION), machinePlatform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`), machineFeatures: MACHINE_FEATURES.join(',') }).toString();
+  url.search = new URLSearchParams({ role: 'machine', id: machineId, heartbeat: RELAY_HEARTBEAT_MODE, notices: RELAY_NOTICE_MODE, machineProtocol: String(MACHINE_EXECUTION_PROTOCOL_VERSION), machinePlatform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`), machineFeatures: reportedMachineFeatures().join(',') }).toString();
   return url;
 }
 

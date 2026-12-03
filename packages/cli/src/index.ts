@@ -6,6 +6,7 @@ import { homedir, hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest, type DeploymentStatus } from '@gitspace/protocol';
+import { commandSandboxLabel, parseCommandSandbox, type CommandSandbox } from '@gitspace/protocol/deployment';
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
 import openBrowser from 'open';
@@ -336,13 +337,16 @@ machine.command('status').description('Show local runtime, relay status, and the
       return response.ok ? 'reachable' : `HTTP ${response.status}`;
     } catch { return 'unreachable'; }
   };
-  /** The release the daemon's machine process runs, from its own health answer; undefined when it gives none. */
-  const runningRelease = async (url: string): Promise<string | null | undefined> => {
+  /** What the daemon's machine process says of itself in its health answer: the release it runs (undefined when it
+   * gives none) and its command sandbox (null when it reports none, as a release older than the report does). */
+  const runningHealth = async (url: string): Promise<{ release: string | null | undefined; sandbox: CommandSandbox | null }> => {
     try {
       const body: unknown = await (await fetch(new URL('/health', url), { signal: AbortSignal.timeout(5_000) })).json();
-      if (typeof body !== 'object' || body === null || !('machineRelease' in body)) return undefined;
-      return typeof body.machineRelease === 'string' || body.machineRelease === null ? body.machineRelease : undefined;
-    } catch { return undefined; }
+      if (typeof body !== 'object' || body === null) return { release: undefined, sandbox: null };
+      const release = 'machineRelease' in body && (typeof body.machineRelease === 'string' || body.machineRelease === null) ? body.machineRelease : undefined;
+      const sandbox = 'commandSandbox' in body && typeof body.commandSandbox === 'string' ? parseCommandSandbox(body.commandSandbox) : null;
+      return { release, sandbox };
+    } catch { return { release: undefined, sandbox: null }; }
   };
   // Status answers in seconds even when the account does not.
   const authority = new CloudSpaceCheckpointAuthority({
@@ -356,7 +360,7 @@ machine.command('status').description('Show local runtime, relay status, and the
       authorization: createRelayAuthorization(credentialProtocolBase64.decode(config.machine.signingPrivateKey), `${tunnelUrl.pathname}${tunnelUrl.search}`, timestamp),
       'x-gitspace-machine-grant': Buffer.from(JSON.stringify(config.machine.grant)).toString('base64url'),
     })),
-    host?.url ? runningRelease(host.url) : undefined,
+    host?.url ? runningHealth(host.url) : undefined,
     authority.deploymentStatus().then(status => ({ status, error: null }), (error: unknown) => ({ status: null, error: error instanceof Error ? error.message : String(error) })),
   ]);
   const { status } = deployment;
@@ -365,7 +369,8 @@ machine.command('status').description('Show local runtime, relay status, and the
   const lines = [
     `Machine: ${config.machine.label}`,
     `Daemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}`,
-    `Running release: ${!host ? 'none (daemon stopped)' : running === undefined ? 'unknown (the daemon did not answer)' : releaseName(running, status)}`,
+    `Running release: ${!host ? 'none (daemon stopped)' : running?.release === undefined ? 'unknown (the daemon did not answer)' : releaseName(running.release, status)}`,
+    ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}`] : []),
     `Desired release: ${!status ? `unknown (${deployment.error})` : desired === null ? 'none selected' : releaseName(desired, status)}`,
     ...(failed ? [`Release update failed: ${failed.machineErrors?.[config.machine.id] ?? 'no reason recorded'}`] : []),
     `Relay service: ${relay}`,

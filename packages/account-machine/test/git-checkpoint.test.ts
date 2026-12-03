@@ -6,6 +6,7 @@ import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, appl
 import type { GitIntermediateCheckpoint, PendingGitSnapshot } from '../src/git-checkpoint.js';
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
+import { commitAttributionEnvironment, installCommitHooks } from '../src/commit-attribution.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -547,5 +548,29 @@ describe('Git intermediate checkpoint', () => {
     const { source } = fixture();
     await expect(createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'space-a', revision: 1, portableUntrackedPaths: ['secret.env'] })).rejects.toThrow('ignored');
     await expect(createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'space-a', revision: 2, portableUntrackedPaths: ['../outside'] })).rejects.toThrow('outside');
+  });
+
+  it('runs nothing a checkout plants in .git during a checkpoint and its LFS capture, and an agent\'s commit still runs its hooks through GitSpace\'s', async () => {
+    const { root, source } = fixture();
+    const ran = join(root, 'planted.log');
+    const planted = (name: string) => `#!/bin/sh\necho ${name} >> '${ran}'\n`;
+    for (const hook of ['reference-transaction', 'post-index-change', 'pre-commit', 'post-commit']) writeFileSync(join(source, '.git', 'hooks', hook), planted(hook), { mode: 0o755 });
+    writeFileSync(join(root, 'fsmonitor.sh'), planted('fsmonitor'), { mode: 0o755 });
+    git(source, 'config', 'core.fsmonitor', join(root, 'fsmonitor.sh'));
+    // Plain git runs what was planted.
+    git(source, 'update-ref', 'refs/planted/probe', 'HEAD');
+    git(source, 'status', '--porcelain');
+    expect(readFileSync(ran, 'utf8').split('\n')).toEqual(expect.arrayContaining(['reference-transaction', 'fsmonitor']));
+    rmSync(ran);
+    const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'planted', revision: 1 });
+    expect(git(source, 'show', `${checkpoint.worktreeCommit}:staged.txt`)).toBe('staged');
+    expect(existsSync(ran)).toBe(false);
+    // An agent's commit runs through GitSpace's commit hooks, which run the checkout's own.
+    const hooks = await installCommitHooks(join(root, 'commit-hooks'));
+    const agent = commitAttributionEnvironment({ conversationId: 'conversation-1', principal: { principalId: 'ada', git: { name: 'Ada Lane', email: 'ada@example.invalid' } } }, { PATH: Bun.env.PATH ?? '', HOME: root }, hooks);
+    const committed = Bun.spawnSync(['git', 'commit', '-qm', 'agent change'], { cwd: source, env: agent });
+    expect(committed.exitCode).toBe(0);
+    expect(git(source, 'log', '-1', '--format=%an|%(trailers:key=GitSpace-Conversation,valueonly)')).toBe('Ada Lane|conversation-1');
+    expect(readFileSync(ran, 'utf8').split('\n')).toEqual(expect.arrayContaining(['pre-commit', 'post-commit']));
   });
 });

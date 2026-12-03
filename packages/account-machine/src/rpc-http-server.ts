@@ -1,9 +1,13 @@
+import type { CommandSandbox } from '@gitspace/protocol/deployment';
+
+/** `machineStatus`: what `/health` says of the machine beside the server's own state: the release it runs and its
+ * command sandbox (`commandSandbox`). */
 export interface GitSpaceRpcHttpServerOptions {
   handler: (request: Request) => Promise<Response>;
   hostname?: string;
   port?: number;
   additionalFetch?: (request: Request) => Response | null | Promise<Response | null>;
-  releaseStatus?: () => { machineRelease: string | null };
+  machineStatus?: () => { machineRelease: string | null; commandSandbox: CommandSandbox };
 }
 
 export interface GitSpaceRpcHttpServer {
@@ -42,7 +46,7 @@ export function startGitSpaceRpcHttpServer(options: GitSpaceRpcHttpServerOptions
               transport: 'http-stream',
               environmentId: process.env.GITSPACE_ENVIRONMENT_ID ?? null,
               generation: process.env.GITSPACE_GENERATION_HASH ?? null,
-              ...(options.releaseStatus?.() ?? { machineRelease: null }),
+              ...(options.machineStatus?.() ?? { machineRelease: null }),
             })
           : await options.handler(request);
         for (const [name, value] of Object.entries(CORS_HEADERS)) response.headers.set(name, value);

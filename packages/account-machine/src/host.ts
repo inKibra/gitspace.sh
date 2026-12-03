@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { ReplacementEnvironment } from './replacement-environment.js';
 import { signedCredentialAuthorityGrantSchema } from '@gitspace/protocol/credential-vault';
 import { MachineRelayConnector } from './relay-connector.js';
+import { commandSandbox } from './command-sandbox.js';
 import { acquireMachineLock, alive, atomicJson, readJson, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
@@ -159,7 +160,7 @@ const url = `http://${environment.options.rpcHost === '0.0.0.0' ? '127.0.0.1' : 
 await atomicJson(join(environmentRoot, 'host-ready.json'), { pid: process.pid, hash: selection.hash, url });
 if (process.env.GITSPACE_MACHINE_PID_PATH) await atomicJson(process.env.GITSPACE_MACHINE_PID_PATH, process.pid);
 console.log(
-  `GitSpace host ready pid=${process.pid} rpc=${environment.options.rpcHost}:${environment.options.rpcPort} control=${environment.hostUrl} release=${environment.status().machineReleaseSha ?? 'channel'}`,
+  `GitSpace host ready pid=${process.pid} rpc=${environment.options.rpcHost}:${environment.options.rpcPort} control=${environment.hostUrl} release=${environment.status().machineReleaseSha ?? 'channel'} sandbox=${commandSandbox()}`,
 );
 /** The host prunes what releases and earlier versions left on disk once the update that started it, if any, has
  * committed (`machine-update.json` stays until then, and pruning never runs during an update), and once a day after. */
