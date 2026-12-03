@@ -1,0 +1,63 @@
+---
+$schema: https://holocron.so/frontmatter.json
+title: The assistant and MCP clients
+description: Connect MCP clients that act as you, and ask GitSpace's assistant questions about your work.
+icon: sparkles
+---
+
+# The assistant and MCP clients
+
+GitSpace has an MCP server. Apps such as Claude, ChatGPT and Claude Code connect to it as you, within the projects and permissions you give them. Through it, and through [Slack](/slack), you can ask GitSpace's assistant about your work.
+
+## Connect an MCP client
+
+Your account's MCP endpoint is shown on **Settings › MCP clients**, under **Endpoint**. Clients connect over Streamable HTTP.
+
+### Apps that sign in with OAuth
+
+Give the app the endpoint only. It opens GitSpace's consent page, **Allow** the app **to use your GitSpace?**, where you choose:
+
+- **Permissions:** Read, Write, Talk to agents, Fleet, Deployment, Device management, Account administration, Lifecycle control and Decide as you. Permissions your roles don't have are shown disabled with the reason. **Decide as you** is off unless the app asks for it; answering agents' questions needs it.
+- **Projects:** **Whole account** (Owners and Admins only) or **Only the projects I choose**.
+- **Lifetime:** from 1 day to 1 year; 30 days by default.
+
+Powerful permissions need your passkey; **Allow** asks for it. The page shows whether the app is identified by a metadata document on its own host or registered itself (**Unverified**), and where your answer goes.
+
+Owners and Admins who manage [bots](/teams#bots) can choose **Connect as** to connect the app as a bot instead.
+
+### Clients configured by hand
+
+Choose **Add connection**, give it a **Label**, and pick its permissions, projects and lifetime. GitSpace shows the **Streamable HTTP URL**, a **Bearer token** and an **MCP client configuration** once. Send the token in the `Authorization` header, not in the URL. The token can't be shown again; **Rotate token** issues a new one.
+
+### Manage clients
+
+**Settings › MCP clients** lists only your own clients, with their projects, permissions and expiry. **Edit** changes what a client may do: narrowing needs nothing, widening needs your passkey. **Revoke** (OAuth apps) or **Disable** (clients configured by hand) ends it. Owners and Admins revoke anyone's client from that person's page under **People**.
+
+A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.
+
+GitSpace no longer creates API clients. MCP clients are the way in for people, and bot sign-ins for scripts and services. See [Legacy API clients](/teams#legacy-api-clients).
+
+## Ask the assistant
+
+The assistant answers questions about your work in GitSpace: what is waiting on you, how a workspace or project is going, where your pull requests stand, and why something looks the way it does. It sees only what you can see.
+
+Over MCP, call `gitspace_assistant_ask` with a `question` and an optional `thread`. It needs the **Talk to agents** permission. The answer returns with its `subject`, its `thread` and any `suggestions`. Pass the same `thread` to continue a conversation; otherwise the MCP session is the thread. Threads are private to you and are forgotten 14 days after their last use.
+
+In Slack, mention @GitSpace or send it a direct message. See [Slack](/slack#ask-gitspace).
+
+Questions about what is waiting on you, how a named workspace or project is going, or an overview of your projects are answered directly from GitSpace's records. Everything else, including "why" and "how" questions, goes to the assistant's agent. The agent reads GitSpace through the read-only tools you may call, as you. It can take up to 100 seconds and answers in at most 4,000 characters.
+
+The assistant runs on the team's **Default** inference profile, on its Default model role (else Fast). Your own provider accounts don't count. Without an available model, it says so: an Owner or Admin connects a provider in **Settings › Inference**.
+
+## Suggestions
+
+The assistant never changes anything itself. When a change would answer your question, such as sending a prompt to a workspace, it returns a **suggestion**: the GitSpace tool, its arguments, and why.
+
+- Over MCP, each suggestion is `{ tool, arguments, why, task }`. Your client makes the call itself, as you, if you agree.
+- In Slack, a suggestion has a **Do it** button. See [Do it](/slack#do-it).
+
+A suggestion lasts 15 minutes. The assistant doesn't suggest changes that decide something as you (answering an agent's question, approving), changes that run on a machine, or anything that carries a secret value: you do those in GitSpace.
+
+### Playbooks
+
+A client with **Talk to agents** also gets the assistant's playbooks as MCP prompts and as resources at `gitspace://assistant-skills/{id}`: `assistant-waiting`, `assistant-workspace-status`, `assistant-pull-request`, `assistant-find-workspace` and `assistant-suggest-change`.

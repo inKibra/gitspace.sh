@@ -53,7 +53,7 @@ Anonymous extension connections require a live invitation awaiting a key. Limits
 
 Current package code encrypts these data classes:
 
-- GitSpace evidence artifacts (`local://base/` and `local://workspace/`) use AES-GCM with scope keys derived from the account artifact key. Checkpoint blobs also use AES-GCM. Authorized cloud services and machines can decrypt this data; the managed credential vault is part of the trust boundary.
+- GitSpace drive files (`drive://base/` and `drive://workspace/`) use AES-GCM with scope keys derived from the account artifact key. Checkpoint blobs also use AES-GCM. Authorized cloud services and machines can decrypt this data; the managed credential vault is part of the trust boundary.
 - Machine credential envelopes use ephemeral X25519 key agreement, HKDF-SHA256 key derivation, and AES-GCM authenticated encryption.
 
 These are scoped guarantees. They do not imply that every request or terminal byte uses the same encryption boundary.

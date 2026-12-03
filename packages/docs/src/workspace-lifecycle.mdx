@@ -1,43 +1,128 @@
 ---
 $schema: https://holocron.so/frontmatter.json
 title: Workspace lifecycle
-description: Configure repository setup without tying your workspace to one machine.
+description: Create workspaces, attach machines, keep their copies in sync, and archive work, plus the legacy repository lifecycle.
 icon: workflow
 ---
 
 # Workspace lifecycle
 
-Use the normal workspace agent to configure repository setup. The built-in `workspace-lifecycle` skill inspects your repository, proposes changes, and separates permission to edit from permission to execute.
+A workspace lives in the cloud. Machines attach to it to run commands, terminals and services on a copy of its working tree, and detach again without closing it. This page covers creating a workspace, attaching machines, services, and archiving.
 
-Selecting a project or workspace does not run setup. Creating a workspace does not provision cloud resources.
+How a project prepares its machines depends on whether it has moved to the Environment model:
 
-## Cloud workspaces and base branches
+- **Projects with a saved [Environment](/environment) revision** prepare machines from their machine profiles and run anything that needs a secret as an [approved script](/approvals).
+- **Projects without one** still use the repository's `.gitspace/` lifecycle scripts, described under [Legacy: the repository lifecycle](#legacy-the-repository-lifecycle).
 
-Workspace creation, ordinary Git source resolution, archive, and restore run in the cloud without an attached machine. A new workspace uses its saved phase, including after its runtime reopens. Human phase changes and approved plans update that saved phase; a workspace still cannot advance beyond its dependencies.
+Selecting a project or workspace does not run setup. A new workspace waits for its first message.
 
-Sources can name the project base branch, an imported branch or commit, another workspace's committed HEAD, a tag, or a pull-request head. Missing public branch, tag and pull-request refs are fetched from the canonical HTTPS origin into the project's Artifacts repository before the workspace forks it. Existing refs are reused without fetching the origin again. Annotated tags are resolved to their commits. This fetch sends no account credentials to the origin and does not follow redirects: use the final repository-root URL. Ref advertisements are limited to 64 KiB, Git packs to 40 MiB, and each fetch to 15 seconds. Git protocol v2 discovery uses `ls-refs` with the requested full ref as its prefix to avoid unrelated refs; v0-only origins must fit their full advertisement within the same limit. Missing or unadvertised refs fail explicitly rather than falling back to the base branch. Private or oversized initial imports still require the existing machine-seeding flow.
+## Create a workspace
+
+Workspace creation, ordinary Git source resolution, archive, and restore run in the cloud without an attached machine. A new workspace uses its saved phase, including after its runtime reopens. Phase changes and approved plans update that saved phase, subject to the [phase rule](/stacks#the-phase-rule).
+
+Sources can name the project base branch, an imported branch or commit, another workspace's committed HEAD, a tag, or a pull-request head. Missing public branch, tag and pull-request refs are fetched from the canonical HTTPS origin into the project's Artifacts repository before the workspace forks it. Existing refs are reused without fetching the origin again. Annotated tags are resolved to their commits. This fetch sends no account credentials to the origin and does not follow redirects: use the final repository-root URL. Ref advertisements are limited to 64 KiB, Git packs to 40 MiB, and each fetch to 15 seconds. Git protocol v2 discovery uses `ls-refs` with the requested full ref as its prefix to avoid unrelated refs; v0-only origins must fit their full advertisement within the same limit. Missing or unadvertised refs fail explicitly rather than falling back to the base branch. For a private origin, the import runs through a machine that holds the project's base workspace, so one must be online.
 
 Public-source imports negotiate from up to 32 commits already held in the project's default-branch history, rather than downloading that history again. The same negotiation uses the destination's previous commit when copying into a workspace fork. The 40 MiB transfer limit is unchanged: the origin sends the missing reachable objects, with no shallow-history truncation or thin-pack dependency. If the origin shares none of the offered commits, it sends the full graph within the same limit.
 
-Changing a project's base branch switches its existing base workspace checkout as well as its saved branch and source commit. If the branch is absent from the cloud repository, the same bounded public-origin import resolves and caches it first. Other workspaces retain their branches. The base checkout must be clean, its agent stopped, and its machine caches detached. Staged, unstaged, conflicted, or held-back LFS changes are rejected before checkout branch mutation; they are not discarded. If a ref publication is interrupted, the base runtime remains fenced: repeat the same base-branch change to complete recovery before using it.
+In a project with several repositories, choose which ones the workspace checks out. See [Multi-repository projects](/multi-repo#workspace-layout).
 
-Legacy machine-held workspaces cannot silently become cloud runtimes. They must be migrated from their original machine checkout before cloud lifecycle operations are available.
+Changing a project's base branch, under **Project settings › Repositories** with your passkey, switches its base workspace to that branch as well as its saved branch and source commit. If the branch is absent from the cloud repository, the same bounded public-origin import resolves and caches it first. Other workspaces keep their branches. If the change fails partway, the failure is reported; repeating the same change finishes it.
 
-## Configure a repository
+## Machines and the Environment panel
 
-1. Open the cloud workspace for repository inspection and edits, and configure its inference profile. Attach a machine in Environment when you are ready to execute checks or lifecycle scripts; conversation and ordinary cloud Git work do not require that machine.
-2. Ask: **Use the workspace-lifecycle skill to inspect this repository and propose its lifecycle configuration. Do not edit or execute yet.**
-3. Review the proposal. It should name the files to change, required tools, profiles, secret names, existing resource IDs, costs, and any cloud effects.
-4. Approve the repository edits. The agent can now write the agreed configuration and check its syntax. This does not authorize installs, repository checks, provisioning, or teardown.
-5. Review the final diff and the Environment panel. Choose the profile and provide non-secret values. Put credentials in the project's secret store, not the repository or lifecycle bindings.
-6. Approve the exact check and script content in Environment. Give separate authorization to execute setup, then use the Environment setup action or ask the agent to use the shared environment API.
-7. Inspect the recorded run and its logs. If it fails, keep the workspace open and repair the failing step. Do not assume failure means no resource was created.
+The workspace header's **Environment** chip opens **Inspector › Environment**. It has these sections:
 
-The skill ships through the existing Skills system and defaults to project and workspace agents. Account skill settings can disable it or change its assignment. There is no separate setup agent.
+| Section | Shows |
+| --- | --- |
+| **Overview** | The workspace's setup at a glance, and **About this setup**. |
+| **Machines** | Each attached machine, with **Attach machine**. Each machine's menu has **Open terminal**, **Run checks** and **Detach**. |
+| **Setup** | For the chosen machine: its setup results, each step's **Logs**, and **Run setup again**. |
+| **Values** | The secrets and values the workspace uses, by name only, with links to where they are set. |
+| **Cleared shells** | Open [cleared shells](/environment#rules), with **Drop**, and **Open a cleared shell**. |
+| **Asked of you** | Values the project asks you for, with **Open My secrets**. |
+
+It also holds the workspace's **Browser access** and **Signed callers** approvals.
+
+You attach a machine with **Attach machine**. An agent attaches one itself when it first needs it, on machines whose **Agents may attach** switch is on (the default) under **Settings › Machines**. A personal machine joins only workspaces its owner holds. GitSpace doesn't place a project's work on a machine where one of its machine profiles is declined or not yet approved, and prefers machines that are ready for more of them.
+
+### Sync
+
+Each attached machine holds a copy of the workspace's cloud working tree. Changes flow both ways:
+
+- A machine's changes are a diff against the state it last synced from. The cloud merges them three ways, so a machine can't delete a file the cloud added after that point.
+- Changes to the same file on both sides are a **sync conflict**. **Sync conflicts** lists them: choose **Keep cloud** or **Keep machine**. The other version is backed up first.
+- **Sync now** syncs at once; **Show unsent changes** lists what the machine hasn't sent yet.
+- A failed sync retries after 5 seconds, then less often, up to every 5 minutes. The agent is told about conflicts.
+
+Nothing is lost without a backup: discarding a machine's unsent changes, or resolving a conflict, first saves the version you didn't keep. Agents use their `sync` tool to check status, sync, diff, discard, restore a backup, or resolve a conflict.
+
+### Terminals and commands
+
+Terminals open on a machine you choose, from its menu in **Machines**, in that machine's copy of the workspace. With no machine attached, the panel offers to attach one. Agent commands run on an attached machine; a command whose machine disconnects keeps running there, and its result is returned when the machine reconnects.
+
+Commands, services and terminals take their `PATH` additions and plain environment variables from the project's Environment **Command environment**, or, for projects without a revision, from the repository's [`.gitspace/bundle.json` terminal section](/lifecycle-reference#terminal-environment).
+
+Stopping a command requests native cancellation and observes its completion. Losing a connection does not prove that a command stopped: a disconnected machine may still be running it.
+
+## Services
+
+Declare long-running services in `.gitspace/services.json`, with a name, command, arguments, working directory, environment, and named ports. GitSpace assigns stable ports and runs them through the machine supervisor. **Inspector › Services** starts and stops them and opens each service and its logs. Each `http` port gets a workspace URL that only approved browsers and [signed callers](/lifecycle-reference#signed-callers) reach.
+
+For processes of their own, agents use the `proc` tool. See [Agent workflow](/agent-workflow#run-commands-and-processes).
+
+## Release, archive and delete
+
+**Release machine caches**, in a workspace's sidebar menu, asks each attached machine to detach. It keeps the cloud workspace and its conversations; attach a machine again whenever you need one. **Detach** in **Machines** releases one machine.
+
+**Archive** stops the workspace's agents and asks its machines to detach. Each machine that held its checkout removes it once everything in it has synced: its HEAD, branch, staged and working files match what the cloud last received, it has no stash, and every other local branch is part of HEAD or pushed to its remote branch. A checkout with unsent work stays on the machine. **Restore** reactivates an archived workspace in the cloud without an online machine; it is checked out again on the next machine that needs it. Archiving a workspace in a stack [reorganizes the stack](/stacks#archiving-reorganizes-the-stack).
+
+**Delete** always works, whatever state the workspace is in, including a creation that never finished.
+
+Releasing, archiving and deleting never destroy cloud resources a workspace created.
+
+Pi conversation state lives in the cloud, not in the checkout. A fresh copy on a machine recreates local state. Do not rely on files left behind on a previous machine, even when you return to it.
+
+| State | What a fresh machine copy has |
+| --- | --- |
+| Git commits and branch; staged and unstaged tracked changes | Synced from the cloud working tree |
+| Non-ignored untracked files | Synced from the cloud working tree |
+| Pi agent conversation | Kept in cloud runtime storage |
+| Drive files (`drive://`) | Kept separately from the code repository, in encrypted storage |
+| Environment revisions, approvals, values, run records and logs | Kept in the cloud, outside the checkout |
+| Ignored `.env`, `node_modules`, caches, build output | Not synced; recreate them on the machine |
+| Machine packages and arbitrary home-directory files | Not workspace state; prepare them again where needed |
+| Remote resources | Remain until someone destroys them |
+
+<Warning>
+A machine copy is not a disk backup. If you keep a database only in an ignored local file, releasing the machine can lose it. Use durable remote storage or an explicit export that sync captures. Never export secrets into tracked or non-ignored files.
+</Warning>
+
+After an unexpected interruption, an interrupted cloud command may have taken effect without reporting success. Inspect the provider before repeating it. Cloud conversation recovery does not restart an unresolved shell command or script.
+
+## Legacy: the repository lifecycle
+
+<Note>
+This section applies to projects that haven't saved an [Environment](/environment) revision yet, and to workspaces that still hold cloud resources a `cloud/provision` script recorded. Once a project saves its first revision, only its machine profiles' checks and setup run; see [What changes with the first revision](/environment#what-changes-with-the-first-revision).
+</Note>
+
+A legacy project describes its setup in the repository: `.gitspace/bundle.json` and ordered scripts under `.gitspace/lifecycle/<phase>/`. See the [lifecycle reference](/lifecycle-reference) for the file formats.
+
+When a machine attaches, it runs the approved `machine/prepare`, `checks` and `workspace/materialize` scripts in that order, each step within 30 minutes. A step whose content isn't approved shows **Needs approval** and waits. A failed step is recorded; it never blocks the workspace. `cloud/provision` and `cloud/destroy` run only when someone asks.
+
+### Configure a repository
+
+1. Open the workspace and ask: **Use the workspace-lifecycle skill to inspect this repository and propose its lifecycle configuration. Do not edit or execute yet.** With no setup scripts yet, **Configure with agent** in **Inspector › Environment** sends that request.
+2. Review the proposal. It should name the files to change, required tools, profiles, secret names, existing resource IDs, costs, and any cloud effects.
+3. Approve the repository edits. The agent can now write the agreed configuration and check its syntax. This does not authorize installs, repository checks, provisioning, or teardown.
+4. Review the final diff and the Environment panel. Choose the **Runtime profile** and provide non-secret values. Put credentials in the project's secrets, not the repository or lifecycle bindings.
+5. Approve the exact check and script content: **Review & approve** shows a script's content, then **Approve for the project** or **Only this workspace**. Approving needs **Approve environment requests** in your project role. When an agent's run needs approval, an approval card in its chat shows the script and its changes since the last approved version.
+6. Inspect the recorded run and its logs. If it fails, repair the failing step. Do not assume failure means no resource was created.
+
+The skill ships through the existing Skills system and defaults to project and workspace agents. Account skill settings can disable it or change its assignment.
 
 Content approval allows repository code to run as the machine user, using that user's home configuration and available credentials. GitSpace keeps the user's tool search path and prepends its managed tools directory. This is not a sandbox: secret grants control injected secrets, not every credential on the machine. Review helper scripts and package install hooks as well as lifecycle entry scripts. Neither content hashes nor log redaction protect against all behavior of code you authorize.
 
-## Split work by what survives
+### Split work by what survives
 
 | Phase | Put this work here | Do not put this work here |
 | --- | --- | --- |
@@ -47,98 +132,29 @@ Content approval allows repository code to run as the machine user, using that u
 | `workspace/dematerialize` | Flush local state and release local leases before leaving | Deleting remote databases, buckets, or deployments |
 | `cloud/destroy` | Delete recorded workspace-owned resources when the person retires them, in Environment or by asking the workspace's agent | Cleanup on selection, close, or move |
 
-Keep long-running services in `.gitspace/services.json` and run them through GitSpace service controls. Lifecycle scripts should finish, not leave unmanaged background processes.
+Lifecycle scripts should finish, not leave unmanaged background processes; declare long-running work as [services](#services). GitSpace does not run `workspace/dematerialize` yet, so a machine keeps an archived workspace's checkout that declares it.
 
-Explicit setup enables the workspace's automatic local-preparation policy. It runs machine preparation, checks, provisioning, and materialization in order, stopping on failure. Later arrivals can run approved local preparation only after provisioning has succeeded. Changed or unapproved content waits for approval. A successful cloud provision belongs to the workspace identity, not a checkout. Moving or editing a script does not automatically provision it again.
+A successful cloud provision belongs to the workspace, not a checkout. Moving or editing a script does not provision it again. A direct `workspace/materialize` request runs local reconstruction only; it never creates or adopts cloud resources first. If a materialization script requires recorded ownership bindings, establish them through approved `cloud/provision` or adoption before materializing. Do not copy another workspace's bindings to make setup pass.
 
-When a workspace is archived or deleted, each machine that held its checkout removes it, once everything in it has synced: its HEAD, branch, staged and working files match what the cloud last received, it has no stash, and every other local branch is part of HEAD or pushed to its remote branch. A checkout with unsent work stays on the machine. GitSpace does not run `workspace/dematerialize` yet, so a checkout that declares it also stays. Restoring an archived workspace checks it out again on the next machine that needs it.
+To retire a workspace's recorded cloud resources, choose **Retire…** in the Environment panel and confirm **Retire resources**. If the original machine is gone, attach another machine first. A failed destruction keeps the recorded bindings for recovery.
 
-A direct `workspace/materialize` request runs local reconstruction only; it never creates or adopts cloud resources first. If a materialization script requires recorded ownership bindings, establish them through approved `cloud/provision` or adoption before materializing. Do not bypass ownership checks or copy another workspace's bindings to make setup pass.
+### Interactive scripts
 
-## Machine copies and the Environment panel
+Prefer setup that runs unattended. A script that needs a person, for example to sign in to a provider, declares `# gitspace: interactive` in its leading comment header and shows an **Interactive** badge. Runs without a terminal skip it. **Run in terminal** runs the approved phase in a protected terminal; the panel shows **Running in terminal** with **Open terminal** and **Cancel**. Agents can't run scripts interactively. See the [interactive script reference](/lifecycle-reference#interactive-scripts).
 
-The workspace header has one **Environment** chip. It opens **Inspector > Environment**, with the current profile and default machine, followed by each machine's setup, activity, sync state, and logs. Waiting approvals appear beside the blocked machine. The same panel retains the editable lifecycle definition, secrets and values, browser-origin approvals, and recent runs.
+Input echo is disabled, and raw terminal input and output stay out of persistent logs and replay. Approved scripts may write credentials into protected, ignored local files. Those files are not synced: expect to authenticate again on another machine or after a session expires. Inference-provider login uses the cloud credential vault instead.
 
-Normal attachments are equal caches of the cloud working tree. Each machine uses its standard workspace path and runs machine preparation, checks, and materialization under the same approval rules. A successful setup on one machine does not prove that another machine is ready. **Setup again** records a new run; **Make default** changes routing without moving the workspace.
+On a project that has moved to Environment, an [approved script](/approvals) that declares prompts asks for codes, passwords and sign-in links through GitSpace's secure-input page instead.
 
-Before **Run checks** or a lifecycle phase, choose **Run on machine**. The panel may preselect the workspace's explicit default cache or its only ready cache; with multiple ready caches and no default, you must choose. Every request names that machine. A missing or stale attachment is an error, never a fallback to another online machine. Paused caches resume through the normal cache setup lifecycle before the run. With no attached machine, records and configuration remain available but execution is disabled.
+### Recover a failed setup
 
-Terminals open on a machine you choose. The terminal pane lists attached ready and paused caches; selecting a paused cache resumes it through normal setup before opening a shell in that machine's copy with the bundle's [terminal environment](/lifecycle-reference#terminal-environment). There is no default terminal machine: the default machine only routes commands. With no eligible cache, the pane offers **Attach a machine**, which opens Environment. Every terminal request names its machine, and shells require that cache to be ready.
+Open **Inspector › Environment** and read the step's result and **Logs**. The log opens one script's output at a time; scroll down to load more, or **Copy script log** to copy all of it. A later script failure does not change an earlier script's successful result.
 
-Commands catch up before execution and publish changes when they finish. Services and running processes publish periodically. Continuous sync ends after active work stops and a 15-minute grace period expires. Attaching a terminal or enabling **Work locally** also starts a human file watcher. Viewing the workspace in a browser does not start that watcher.
+For local failures, fix the configuration, review changed content, approve it, and run the step again. For cloud failures, first inspect the bindings and provider state. Scripts should record each resource ID as soon as the provider returns it, including when a later step fails. A failed provision rerun does not erase the previous successful provision.
 
-An idle copy pauses before it is reclaimed. The default reclaim delay is 24 hours; the workspace cache policy can change it. Low disk space may trigger earlier reclaim of an idle copy. A final acknowledged snapshot, no held-back LFS edits, and no unresolved effects are required before deletion. **Reclaim now** uses the same barriers. The next command rebuilds the copy and runs approved local setup again. Machines without a heartbeat for 30 seconds cannot receive new work; reconnecting requires catch-up before they become ready.
+### Migrate old hooks
 
-A paused cache ignores older ready assignments for the same generation. It resumes only for an explicit setup request, including terminal or command selection, or when **Work locally** is enabled.
-
-Stopping a command requests native cancellation and observes its completion before settling the execution receipt. Cache resumption reconciles outstanding receipts without rerunning commands and reports receipt transport failures rather than hiding them as unfinished work. Authenticated receipt recovery remains available while a cache is paused, but new execution still requires readiness. Running or unknown effects continue to block setup; a stopped UI task alone is not proof that its machine-side work has finished.
-
-## Release caches, archive, and retire
-
-Opening a project or workspace opens its cloud view; it does not claim a machine or restore a holder. Use **Environment > Add machine** when you need a machine cache for commands or terminals.
-
-**Release machine caches** asks each attached normal cache to drain and detach. It does not archive the workspace, stop its cloud conversations, or detach private runner and delegate checkouts. The cloud workspace stays available, and Environment can attach a cache again. No attached cache is reported explicitly rather than treated as a closed workspace.
-
-**Archive** stops the workspace's agents, asks its machine attachments to drain, and marks its saved definition archived. **Restore** reactivates that definition in the cloud without requiring an online machine. Retirement is a separate, explicit decision about cloud resources; releasing caches and archiving never authorize remote destruction.
-
-If the original machine is gone, attach another authorized online machine to this workspace, then select it in Environment for explicit retirement. Cache setup restores the canonical working copy and honors preparation approvals before the requested destruction runs. Choosing a machine does not authorize scripts or retirement. Failed destruction preserves the cloud records for recovery.
-
-Before a cache is deleted, its machine drains activity and completes the publication and execution-reconciliation barriers. Held-back LFS changes require a commit or explicit confirmation before release. A failed drain or publication keeps local files available for recovery; requesting release is not proof that the machine has finished detaching.
-
-Private runner and delegate checkouts have a separate drain step. GitSpace verifies the attachment generation, stops owned processes, confirms that any mount is gone, and refuses deletion while execution claims remain unresolved. A lost attachment fences work but does not authorize deleting files. Normal cache reclamation has its own final-snapshot and held-back-change barriers.
-
-Pi conversation state lives in the cloud, not in the checkout. The checkpoint records its cloud session and conversation reference alongside the saved code and artifact state. Moving a checkout does not transfer ownership of the conversation to the destination machine.
-
-A fresh arrival recreates local state. Do not rely on files left behind on the previous machine, even when you return to it.
-
-| State | What to expect after cache reclamation |
-| --- | --- |
-| Git commits and branch; staged and unstaged tracked changes | Saved by a completed checkpoint |
-| Non-ignored untracked files | Saved by a completed checkpoint |
-| Pi agent conversation | Kept in cloud runtime storage; the checkpoint records its reference |
-| GitSpace `local://` evidence artifacts | Saved separately from the code repository, with encrypted artifact storage |
-| Profile, values, approvals, script snapshots, bindings, provision identity, run records and logs | Kept in the cloud lifecycle ledger, outside the checkout |
-| Ignored `.env`, `node_modules`, caches, build output | Not checkpointed; recreate during materialization |
-| Machine packages and arbitrary home-directory files | Not workspace state; prepare again where needed |
-| Remote resources | Remain until you explicitly authorize their destruction |
-
-<Warning>
-A checkpoint is not a disk backup. If you keep a database only in an ignored local file, releasing or reclaiming its machine cache can lose it. Use durable remote storage or an explicit export that the checkpoint captures. Never export secrets into tracked or non-ignored files.
-</Warning>
-
-After an unexpected interruption, the last completed checkpoint remains the recovery limit for local work. An interrupted cloud command may have taken effect without reporting success. Inspect the provider and recorded bindings before authorizing recovery. GitSpace must not retry an uncertain cloud effect in the background.
-
-Cloud conversation recovery does not restart an unresolved shell command or lifecycle script. The machine supervisor reconciles recorded process identity and execution evidence. A disconnected machine may still be running the original effect.
-
-## Interactive authentication
-
-Prefer setup that runs unattended. When a provider requires human authentication, choose **Run interactively** for the approved phase in Environment. A dedicated **Environment** terminal appears for the script's prompts. The confirmation explains that a person must remain available and that terminal output will not be saved.
-
-Scripts can declare this requirement with `# gitspace: interactive` in their leading comment header. Automatic preparation stops before launching a phase that requires interaction. Review and approve changed script content before starting it. See the [interactive script reference](/lifecycle-reference#interactive-scripts).
-
-The terminal lists scripts in execution order, with each step's status and exit code. Fast steps remain visible as completed. When the run succeeds or fails, input stops but the visible output stays in the open pane so you can read the final error.
-
-The runner still owns the deadline, cancellation, and result. Closing the pane or reloading discards its private output but does not stop a running script. Reopening reconnects to that same process without replay. A broken connection also clears private output. The terminal never leaves a shell with the script's injected secrets.
-
-Input echo is disabled, and raw terminal input and output stay out of persistent logs and replay. Recorded results contain safe execution metadata, not the authentication conversation. Approved scripts may write credentials into protected, ignored local files. Those files are not checkpointed: expect to authenticate again after a move or session expiry. This feature does not share sessions across projects or machines.
-
-This machine-local authentication is for lifecycle scripts and their tools. Inference-provider login and refresh use the cloud credential vault instead; they do not depend on an Environment terminal or a connected machine.
-
-## Recover a failed setup
-
-Open Environment and read the phase's recorded result and logs. For interactive runs, read private error output in the still-open terminal; saved history contains only safe execution metadata. Preparation failure does not gate the workspace page. Use the agent or terminal when its own prerequisites are available.
-
-**View log** opens one script's output and exit status at a time. Scroll down to load more, or use **Copy selected script** to load and copy that script's complete recorded output. Running scripts copy output recorded so far. A later script failure does not change an earlier script's successful result; a script without a recorded exit is not reported as a confirmed failure. Older unframed logs may offer only a clearly labeled saved preview, not a complete-copy action.
-
-For local failures, fix the configuration, review changed content, approve it, and run the needed phase. For cloud failures, first inspect the bindings and provider state. Scripts should record each resource ID as soon as the provider returns it, including when a later step fails.
-
-A failed explicit provision rerun does not erase the previous successful provision. Do not rerun just to make a status label green. Decide what the provider needs, then authorize that specific recovery.
-
-## Migrate old hooks
-
-Old `pre`, `setup`, `select`, and `remove` hooks need an explicit migration. They are not aliases for the new phases and must not silently execute.
-
-Ask the skill to inventory each command and propose a split:
+Old `pre`, `setup`, `select`, and `remove` hooks are not aliases for lifecycle phases and do not run. Ask the skill to inventory each command and propose a split:
 
 - Move cloud creation out of `setup` into `cloud/provision`.
 - Move machine tools into `machine/prepare`.
@@ -146,6 +162,6 @@ Ask the skill to inventory each command and propose a split:
 - Move only local flush or lease-release work into `workspace/dematerialize`.
 - Move remote deletion from `remove` into `cloud/destroy`. Never map it to dematerialization: that would delete resources on every move.
 
-Approve the edits, remove the obsolete hooks, and inspect the new script hashes. Adopt existing remote resource IDs before execution. A missing local cache is not evidence that a resource needs to be created again.
+### Move to Environment
 
-See the [lifecycle reference](/lifecycle-reference) for filenames, profiles, script inputs and outputs, and complete local-only and cloud-adoption examples.
+Open **Project settings › Environment**. GitSpace proposes a revision from the repository's `AGENTS.md`, `CLAUDE.md` and `.gitspace/` files: Instructions, browser origins, the terminal section and service routes. It lists checks, setup scripts, values and secret names as suggestions. Add machine profiles for the checks and setup, give the project's secrets their rules, and ask agents to submit approved scripts for anything that needs a secret. Approving the proposal, or saving any revision, moves the project. See [Import from the repository](/environment#import-from-the-repository).

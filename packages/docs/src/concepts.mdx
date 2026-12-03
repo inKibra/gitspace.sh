@@ -1,7 +1,7 @@
 ---
 $schema: https://holocron.so/frontmatter.json
 title: Core concepts
-description: Accounts, devices, machines, projects, workspaces, and agent sessions.
+description: Accounts, people, devices, machines, projects, workspaces, and agent sessions.
 icon: boxes
 ---
 
@@ -9,33 +9,39 @@ icon: boxes
 
 ## Account
 
-A GitSpace account owns its devices, machines, projects, workspaces, settings, and product state. Each account has a permanent handle and its own account Worker, relay endpoint, state, and storage.
+A GitSpace account owns its people, devices, machines, projects, workspaces, settings, and product state. Each account has a permanent account handle (its `<handle>.gitspace.sh` address) and its own account Worker, relay endpoint, state, and storage.
 
 The account root key is the authority that enrolls machines and browsers. The `gsr_` recovery key is an encoding of that private root key.
 
-The sidebar belongs to the account, not to an agent session. Projects and Account settings remain available when no agent or machine is running. Closing the last open project or workspace leaves the app open, with access to saved cloud records.
+An account can be one person or a team. Each person has an account role (Owner, Admin or Member) and a project role in each project they belong to, and every action records who did it. See [Teams](/teams).
+
+The sidebar belongs to the account, not to an agent session. Projects and Settings remain available when no agent or machine is running. Closing the last open project or workspace leaves the app open, with access to saved cloud records. The sidebar lists projects and their workspaces, filtered by **All**, **Needs you**, **Running**, **Mine**, **Free**, **Review** or **Ship**, and grouped by project, state or phase. The **Board** shows the same workspaces as cards in columns, by state, phase or project; its **Needs you** column is your inbox.
 
 ## Browser device
 
 A browser enrolls by signing in with a passkey, from a one-time invitation created by an authorized browser, or with your recovery key. It generates a non-extractable Ed25519 key in IndexedDB and signs RPC requests with that key. `gitspace open` opens the account URL; it does not create an invitation.
 
-Passkeys are enrolled from a connected browser under **Account > Connections > Passkeys**. Besides signing in new browsers, a passkey confirms sensitive actions: enrolling or revoking passkeys, creating browser invitation links, and opening or answering secure-input requests.
+Passkeys are enrolled from a connected browser under **Settings › Passkeys and devices**. Besides signing in new browsers, a passkey confirms sensitive actions: enrolling or revoking passkeys, creating browser invitation links, opening or answering secure-input requests, approving scripts, and changing roles, secret rules or a project's base branch.
 
 Browser grants are revocable. Enrolling a new browser does not require sharing another browser's private key.
 
 ## Machine
 
-A machine is a physical computer or managed sandbox that materializes checkouts and runs authorized effects. A physical machine runs the runtime started by `gitspace machine start`. Pi sessions and inference run in the cloud, not in a machine child process.
+A machine is a physical computer or a cloud machine that materializes checkouts and runs authorized effects. A physical machine runs the runtime started by `gitspace machine start`. Pi sessions and inference run in the cloud, not in a machine child process.
 
-Machines expose capabilities such as available runtimes, isolation, hardware, services, and credential scopes. Placement uses those capabilities to keep work on an eligible machine. GitSpace also reports machine state such as online, offline, starting, stopping, or error so the fleet view can direct attention.
+A machine is either personal or the team's. A personal machine joins only workspaces its owner holds and uses its owner's SSH key; a team machine joins any workspace and uses the team SSH key.
+
+Machines expose capabilities such as available runtimes, isolation, hardware, services, and credential scopes. Placement uses those capabilities, and the project's approved [machine profiles](/environment#machine-profiles), to keep work on an eligible machine. GitSpace also reports machine state such as online, offline, starting, stopping, or error so the fleet view can direct attention.
 
 Cloud machines are temporary. **Stop** saves supported workspace state before stopping; if saving fails, the machine stays online. **Start** runs a fresh machine environment and restores saved workspaces. Neither a new machine nor Start restores the old machine disk. Installed packages, machine-local configuration, ignored files, and other files outside GitSpace's checkpoints do not survive Stop or replacement. This includes arbitrary files in the machine's home directory.
 
-Ask a normal workspace agent to use the built-in `workspace-lifecycle` skill to plan repeatable tool preparation. Approve configuration edits first, then approve execution separately. Machine changes remain temporary; there is no separate setup agent. See [Workspace lifecycle](/workspace-lifecycle).
+Describe what a machine needs for a kind of work in a machine profile: its checks and setup script run on each machine where its version is approved. Projects that haven't moved to the [Environment](/environment) model still prepare machines from the repository's `.gitspace/` lifecycle; see [Workspace lifecycle](/workspace-lifecycle).
 
 ## Project
 
-A project groups work for one repository. It is the stable parent for that repository's workspaces.
+A project groups work for one or more repositories. It is the stable parent for their workspaces. A project with several repositories checks each one out in its own folder of every workspace; see [Multi-repository projects](/multi-repo).
+
+A project's settings hold its members, repositories, inference profile, plugins, secrets, [Environment](/environment) and automations. Every project has a project agent, which works in the project's base workspace and can create, start and look after the project's workspaces.
 
 ## Workspace
 
@@ -51,10 +57,14 @@ Workspace phases are:
 | --- | --- |
 | `plan` | Define intent, requirements, and approach. |
 | `code` | Implement and verify the change. |
-| `review` | Read the diff, evidence, review threads, and change guide. |
+| `review` | Read the diff, evidence, comments, and Change Guide. |
 | `ship` | Release the work and watch its operational state. |
 
+Phases are lanes: they say where a workspace is. A person or its agent moves it. Moving a phase doesn't start, wait for or block on CI, and a CI result doesn't move a workspace.
+
 A workspace can attach to eligible machines, with explicit placement for its checkouts and tasks. Each machine keeps an equal cache of the canonical cloud working tree, with one fenced writer for each admitted mutation. Runners use a recorded source commit rather than sharing a mutable filesystem. Losing a connection does not prove that an old command stopped, so unresolved effects must reconcile before they can safely repeat. A GitSpace workspace can also modify and release the account's own GitSpace code, subject to approval.
+
+In a team, the [handle](/teams#the-handle) says who drives a workspace: only its holders prompt its agent. Workspaces can be [stacked](/stacks) in merge order; a workspace is never in a later phase than the one it is stacked on.
 
 ### Public API authority
 
@@ -92,7 +102,7 @@ The live runtime view is bounded. It projects the newest 256 entries per convers
 
 Cloud recovery restores durable session state and reconciles pending work. It does not blindly replay an uncertain machine effect, turn a stored job into a live process, or answer a pending human question. Protected lifecycle terminal input and output remain outside agent-readable transcripts and general process logs.
 
-Saved OMP conversations remain historical records. GitSpace reads supported JSONL transcript formats through version 3 without launching OMP; newer unsupported formats report an error. Those archives do not become live Pi sessions, and a saved checkpoint cannot recreate an old process. Archive views and their history controls are separate from the bounded Pi runtime view.
+Conversations from releases that ran OMP were converted once into Pi history entries, so they read like any other history. A saved checkpoint cannot recreate an old process.
 
 ### Agent definitions
 
@@ -107,23 +117,30 @@ Saving there keeps a revision-checked cloud override for that path, not a
 working-tree edit. Directory precedence still applies. The change affects
 future agent starts; existing subagents keep their retained definitions.
 
-## Inspector products
+## Inspector
 
-Each workspace can expose the following durable products:
+Each workspace's Inspector has these tabs:
 
-- **Goal** for intent and observable requirements.
-- **Workflow** for the current execution contract.
-- **Rubric** for how the result will be judged.
-- **Journal** for phase narrative, decisions, and state snapshots.
-- **Review** for evidence-backed threads on the change.
-- **Change Guide** for a reviewable explanation of the final diff.
-- **Artifacts** for files and proof produced by the work.
-- **Services** for running processes and previews.
+| Tab | Shows |
+| --- | --- |
+| **Goal** | Intent and observable requirements, with their evidence. |
+| **Change Guide** | A reviewable explanation of the diff, with a narrated walkthrough. |
+| **Relations** | What the workspace is stacked on, what is stacked on it, and its planning labels. |
+| **Files** | The repository, and comparisons against the base branch. |
+| **Drive** | Files and proof produced by the work, at `drive://` addresses. |
+| **Browser** | The workspace's agent browser and its captures. |
+| **Services** | Running services and previews. |
+| **Environment** | Machines, setup, values, browser access and signed callers. |
+| **Agent setup** | Agent definitions and which one wins. |
+| **Subagents** | The conversations the agents started. |
+| **Usage** | Inference usage. |
+| **Issues** | Issue topics from the project's Chatter. |
+| **Journal** | Phase narrative, decisions, and state snapshots. |
 
-These products stay attached to the workspace instead of disappearing when an agent session ends.
+Agents also keep a **Workflow** (the execution contract) and a **Rubric** (how the result will be judged) alongside the Goal. These records stay attached to the workspace instead of disappearing when an agent session ends.
 
-Opening Inspector does not open a checkout or start a machine. It can read cloud records such as goals, workflow, rubric, journal, review, Change Guide, and referenced artifacts while machines are offline. Cloud conversations and committed repository reads do not depend on a live checkout.
+Opening Inspector does not open a checkout or start a machine. It can read cloud records such as the Goal, journal, Change Guide, and drive files while machines are offline. Cloud conversations and committed repository reads do not depend on a live checkout.
 
 Cloud working-tree reads, edits, repository comparisons, and ordinary Git operations do not require a machine. Hooks, rebase or conflict work, LFS restoration, initial private or large imports, terminals, processes, and services require an explicitly selected machine. Unpublished local cache edits are not silently substituted for cloud state.
 
-Published encrypted `local://` evidence can be previewed or paged through Inspector resource readers without its originating session or machine. Machine-session `artifact://` output spills are not retained cloud artifacts; publish durable evidence before relying on a saved link. Resource reads preserve artifact scope authorization and reject stale paging cursors when the content changes.
+Published encrypted `drive://` files can be previewed or paged through Inspector resource readers without their originating session or machine. Machine-session `artifact://` output spills are not retained cloud files; publish durable evidence to the drive before relying on a saved link. Resource reads preserve drive scope authorization and reject stale paging cursors when the content changes.

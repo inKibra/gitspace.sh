@@ -11,7 +11,7 @@ GitSpace uses separate identities for the account root, each machine, and each b
 
 ## Connect a machine
 
-Open **Settings > Machines > Add a computer** in your account. Install the client on that computer and run the short-lived pairing command shown by the walkthrough:
+Open **Settings › Machines › Add a computer** in your account and choose whether the computer is **Mine** or **The team's**. A personal machine joins only workspaces you hold and uses your own SSH key; a team machine joins any workspace and uses the team SSH key. Only Owners and Admins pair team machines. Install the client on that computer and run the short-lived pairing command shown by the walkthrough:
 
 ```bash
 gitspace machine setup --pair <token>
@@ -21,17 +21,19 @@ The computer creates its own Ed25519 and X25519 keys. Compare the signing key in
 
 The started runtime connects to the account relay. It manages attached checkouts and runs authorized file, shell, terminal, and service operations. Pi conversations, task state, inference, and provider authentication stay in the cloud; the machine does not host a fallback agent session.
 
+To let agents use Chrome on that computer, run `gitspace browser install`. It puts your account's Chrome extension in `~/gitspace/chrome-extension` and keeps it up to date. Load it in Chrome with **Load unpacked**, check that its fingerprint matches, then choose its projects. The pairing waits 10 minutes.
+
 ## Connect a browser
 
 ### With a passkey
 
 Visit your account URL, such as `https://your-handle.gitspace.sh`, in the new browser and choose **Sign in with a passkey**. Use a passkey synced to this device (iCloud Keychain, Google Password Manager), a security key such as a YubiKey over USB or NFC, or a phone nearby through the browser's QR code. The new browser creates its own key, and the passkey signs an invitation naming that key. Browsers a passkey connected keep working if you later revoke the passkey; revoke them under **Browsers**.
 
-Enroll passkeys under **Account > Connections > Passkeys** in a connected browser. **Enroll this device** creates the first one. Adding or revoking a passkey once you have one asks for a passkey you already have, or your recovery key. With one passkey, add a second from another provider (a security key, or another platform), or keep your recovery key: losing every passkey, every browser and the recovery key leaves no way back in.
+Enroll passkeys under **Settings › Passkeys and devices** in a connected browser. **Enroll this device** creates the first one. Adding or revoking a passkey once you have one asks for a passkey you already have, or your recovery key. With one passkey, add a second from another provider (a security key, or another platform), or keep your recovery key: losing every passkey, every browser and the recovery key leaves no way back in.
 
 ### From a connected browser
 
-Open **Account > Connections > Browsers > Connect another browser**. Create an invitation, then copy its link or scan its QR code in the new browser. Only a browser with permission to enroll devices can create an invitation. Once the account has a passkey, creating the link asks you to confirm with it (or with your recovery key).
+Open **Settings › Passkeys and devices › Browsers › Connect another browser**. Create an invitation, then copy its link or scan its QR code in the new browser. Only a browser with permission to enroll devices can create an invitation. Once the account has a passkey, creating the link asks you to confirm with it (or with your recovery key).
 
 The link works once and expires after five minutes. Anyone holding it can connect to your account before it expires. **Cancel link** invalidates the link, including copies you already shared. After someone redeems it, revoke that browser from the device list instead.
 
@@ -48,6 +50,12 @@ If you already have an invitation, expand **Already have an enrollment link?** a
 The enrollment token travels in the URL fragment and the app removes it before making the enrollment request. The browser generates a non-extractable Ed25519 key in IndexedDB, redeems the invitation, and receives a revocable device grant. Future requests use that device key.
 
 Once linked, `gitspace open` opens the account URL only. It does not mint an invitation or copy authority from the machine.
+
+## People on a team
+
+Each person on a team joins from an invite link and signs in with their own passkey; the recovery key stays the account root's. A person's browsers, passkeys and MCP clients are their own, and an Owner or Admin can revoke them from that person's page under **People**. See [Teams](/teams).
+
+Apps connect as a person over MCP, within the projects and permissions that person gives them. See [MCP clients](/assistant#connect-an-mcp-client).
 
 ## Request path
 
@@ -71,7 +79,7 @@ Provider login and inference need no machine connection. The encrypted cloud vau
 
 ## Account access and billing
 
-Routine requests check device permissions and account and tenant access state. They do not read GitSpace platform credit balances. Access restrictions still apply, including suspension and quarantine. Requests fail closed when the account or tenant access authority is unavailable.
+Routine requests check device permissions and account and tenant access state. Access restrictions still apply, including suspension and quarantine. Requests fail closed when the account or tenant access authority is unavailable.
 
 GitSpace records worker-request usage in the background on a best-effort basis. A billing outage does not block ordinary requests, but it can leave usage unrecorded. [Issue #147](https://github.com/inKibra/gitspace.sh/issues/147) tracks durable usage delivery, automatic overage enforcement, and shutdown policy.
 

@@ -7,9 +7,7 @@ icon: shield-check
 
 # Approvals
 
-Agents never get a secret in their own shell. A command that needs a secret runs as an **approved script**: an agent writes it and a person approves it. Machine profiles also need approval before their setup runs on a machine.
-
-<Note>Approvals reach accounts with an upcoming release. Until then, accounts keep today's lifecycle approvals.</Note>
+Agents never get a secret in their own shell. A command that needs a secret runs as an **approved script**: an agent writes it and a person approves it. Machine profiles also need approval before their setup runs on a machine. A project's secrets, their rules and its machine profiles are described in [Environment](/environment).
 
 ## Approved scripts
 
@@ -21,7 +19,13 @@ An agent submits a script with its body and everything the body uses:
 - the **network destinations** it reaches. These are shown to the approver, but GitSpace does not enforce them;
 - the **machine profile** it needs.
 
-The request appears in **Needs you** for the people who can approve it, and on its own approval page. Approving takes your passkey.
+The request appears in **Needs you** for the people who can approve it, and on its own approval page. Approving takes your passkey. MCP clients approve through a confirmation page in the browser.
+
+An agent submits as the person whose turn it is working in; a turn no person started, and a subagent, can't submit. The decision (approved, declined, changes asked, revoked) reaches the agent on its next request; it doesn't wake an idle agent.
+
+### Running a script
+
+Agents run an approved script by name with their `script` tool, giving a value of the declared type for each input. The machine runs only the approved body, in the agent's working copy, and returns the exit code and the output with secret values redacted. When names collide, the agent's own script wins over the project's, which wins over the team's. A machine whose release can't run approved scripts, or can't relay their prompts, refuses with an update message.
 
 ### The three scopes and who decides each
 
@@ -68,7 +72,11 @@ When a script asks something, the run pauses. The holder answers a holder prompt
 
 A machine profile lists the checks, setup and teardown a kind of work needs. A profile's checks and setup run on a machine only for a version approved there.
 
-- **Proposing:** a project's Leads propose new profiles and new versions. Owners and Admins approve them with a passkey, or decline them with a reason. Approving a proposal also approves that version for team machines, and so does an Owner's or Admin's own save.
+- **Proposing:** a Lead of any project proposes new profiles and new versions under **Settings › Machine profiles**. Owners and Admins approve them with a passkey, or decline them with a reason the proposer is told. A proposal made against an older version is approved against the current one. Approving a proposal also approves that version for team machines, and so does an Owner's or Admin's own save. **Approve for team machines** covers a version saved earlier.
 - **Team machines** run the version approved for team machines.
 - **Personal machines:** the machine's owner approves or declines each version on their machine, from **Needs you** or **Settings › Machines**. They are asked the first time a workspace needs the profile there, and again for each new version. Nobody else can approve a profile on someone's personal machine.
-- **Declining:** an Owner or Admin can decline a profile on any machine and lift a decline on a team machine. A decline lasts across versions until someone allowed approves there again. A machine that hasn't approved a profile, or has declined it, is not ready for it, and GitSpace does not place that profile's work there.
+- **Declining:** the owner of a personal machine can decline on it, and an Owner or Admin can decline a profile on any machine, with a one-line reason. **Allow again** lifts a decline on a team machine, with a passkey. A decline lasts across versions until someone allowed approves there again. Declining a profile that is already set up runs no teardown. A machine that hasn't approved a profile, or has declined it, is not ready for it, and GitSpace does not place that profile's work there.
+
+When an approval lets a machine run a profile version, the setup that was waiting for it runs once. A refused run says who approves where.
+
+Decisions are recorded in the audit log, except a personal machine owner's decisions about their own machine.

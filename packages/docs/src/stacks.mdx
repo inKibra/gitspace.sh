@@ -49,7 +49,7 @@ A member's row says how its branch stands against its parent's:
 
 A stacked row shows `↳ on <parent>` with its position, for example `on slot-holds · 2 behind`. An up-to-date member shows no position. The head carries a **head** tag.
 
-**Restack onto <base>** appears in the row menu once the parent has merged. It unstacks the member, so its position is measured against the base branch from then on. It never touches the branch; rebasing is a separate Git step the agent may take. `base rewritten` has no Restack: it is shown so the agent can decide whether to rebase.
+**Restack onto main** (named after your base branch) appears in the row menu once the parent has merged. It unstacks the member, so its position is measured against the base branch from then on. It never touches the branch; rebasing is a separate Git step the agent may take. `base rewritten` has no Restack: it is shown so the agent can decide whether to rebase.
 
 At the start of a turn, a workspace agent gets one **Base** line when what its branch builds on changed, for example how many commits behind it is and which files it changed also changed there, or the `git rebase --onto` command to restack after its parent merged.
 
@@ -67,7 +67,7 @@ A stack's head can instruct its members, as the project agent can instruct any w
 - Method `questions` lists the questions a member's agents wait on.
 - Method `answer` proposes answers to plain questions. The proposal is an approval card in the head's own conversation, and nothing is sent until you approve it. The member's card then says the stack head answered for you. Approvals, plans and other decisions stay yours.
 
-Instructions only flow down a stack. A member can't instruct other workspaces, and a head can reach only its own members: "<Y> isn't in your stack. A stack's head reaches only the workspaces stacked on it; the project agent reaches any."
+Instructions only flow down a stack. A member can't instruct other workspaces, and a head can reach only its own members, for example: "Refunds isn't in your stack. A stack's head reaches only the workspaces stacked on it; the project agent reaches any."
 
 The head's turns start with a **Stack board**: its members in stack order, each with what it is stacked on, its stack state, phase and status. The first turn, and the first after a compaction, gets the full board; later turns get only the lines that changed.
 
@@ -82,7 +82,7 @@ Archiving never leaves an archived workspace as the parent of an open one. GitSp
 
 Deeper members stay where they are. A member further along than its new parent is put at the top level instead.
 
-The pill reads **Archiving <name>…**, then names the moves, for example "<name> archived. <Y> is the head now; <Z> is on it." **Undo** restores the workspace and puts back each move whose workspace is still where the archive put it; anything moved since is listed as not put back. A plain **Restore** from the **Archived** group brings the workspace back alone, stacked on what it was stacked on; its former members stay where they went.
+The pill reads **Archiving Billing export…**, then names the moves, for example "Billing export archived. Invoices is the head now; Refunds is on it." **Undo** restores the workspace and puts back each move whose workspace is still where the archive put it; anything moved since is listed as not put back. A plain **Restore** from the **Archived** group brings the workspace back alone, stacked on what it was stacked on; its former members stay where they went.
 
 Agents can't archive workspaces. An MCP client's archive reorganizes the stack the same way.
 
@@ -90,9 +90,9 @@ Agents can't archive workspaces. An MCP client's archive reorganizes the stack t
 
 The head's row menu has two more actions:
 
-- **Leave the stack…** asks "Who heads <head>'s stack next?" and lets you pick any open member. The member archiving would promote is tagged **next in line**. The member you pick becomes the head; the old head's other direct members move onto it, and every other member stays on its parent. The old head stays open at the top level. A choice that would break the phase rule is refused with the reason.
+- **Leave the stack…** asks who heads the stack next and lets you pick any open member. The member archiving would promote is tagged **next in line**. The member you pick becomes the head; the old head's other direct members move onto it, and every other member stays on its parent. The old head stays open at the top level. A choice that would break the phase rule is refused with the reason.
 - **Disband the stack** puts every open member, at any depth, at the top level at once.
 
-Neither changes planning labels, branches or phases. Both show a pill with **Undo**, which puts back every move that hasn't changed since. If the stack changed after your list last read it, the action is refused: "<head>'s stack changed since; nothing was changed".
+Neither changes planning labels, branches or phases. Both show a pill with **Undo**, which puts back every move that hasn't changed since. If the stack changed after your list last read it, the action is refused: "Billing export's stack changed since; nothing was changed".
 
 Agents can't leave or disband a stack. MCP clients can, with `workspace.leaveStack`, `workspace.disbandStack` and `workspace.undoStackChange`.
