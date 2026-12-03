@@ -1,7 +1,7 @@
 /// <reference path="./bun-fetch.d.ts" />
 import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import {
   DeploymentEngine,
   DeploymentJournal,
@@ -84,6 +84,8 @@ export const environmentLaunchRequestSchema = z.object({
   path: z.string().min(1),
   hash: z.templateLiteral(['sha256:', z.string().regex(/^[a-f0-9]{64}$/u)]),
   sha: z.string().min(1).max(160),
+  /** A machine generation for another Bun than the host's: that Bun's executable (`MachineSelection.bun`). */
+  bun: z.string().min(1).refine(isAbsolute, 'Expected an absolute path').optional(),
 });
 export type EnvironmentLaunchRequest = z.infer<typeof environmentLaunchRequestSchema>;
 
@@ -811,11 +813,13 @@ export class ReplacementEnvironment {
     return withDeploymentSqliteContext({ releaseSha: input.sha, target: input.target }, async (): Promise<EnvironmentLaunchResponse> => {
       try {
         if (input.target === 'machine' && process.env.GITSPACE_HOST_PID === String(process.pid)) {
-          const update = this.queue.then(() => requestMachineUpdate({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha }, this.hostUrl, this.options.controlToken));
+          const update = this.queue.then(() => requestMachineUpdate({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha, ...(input.bun ? { bun: input.bun } : {}) }, this.hostUrl, this.options.controlToken));
           this.queue = update.catch(() => undefined);
           await update;
           return { status: 'pending', hash: input.hash, error: null };
         }
+        // In-process replacement runs the generation on this process's Bun.
+        if (input.bun) throw new Error('This host runs its machine in process and cannot start it on another Bun');
         const artifact: DeploymentArtifact = {
           entrypoint: input.entrypoint,
           hash: input.hash,

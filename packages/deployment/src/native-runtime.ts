@@ -129,11 +129,30 @@ export function machineRipgrepPath(environment: Record<string, string | undefine
   return path;
 }
 
-/** Called before draining a predecessor, and again by the successor before opening state. */
-export async function prepareMachineNativeRuntime(path: string): Promise<PreparedMachineNativeRuntime> {
+/** Runs `<bun> --version` and refuses an executable that does not start here or answers another version than `version`. */
+export async function requireBunVersion(bun: string, version: string): Promise<void> {
+  let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+  try {
+    child = Bun.spawn([bun, '--version'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  } catch (error) {
+    throw new Error(`Bun ${version} at ${bun} cannot start on this machine: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
+  try {
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    if (code !== 0) throw new Error(`Bun ${version} at ${bun} cannot start on this machine (exit ${code}): ${(stderr || stdout).trim()}`);
+    if (stdout.trim() !== version) throw new Error(`${bun} is Bun ${stdout.trim()}, not ${version}`);
+  } finally { clearTimeout(timer); }
+}
+
+/** Called before draining a predecessor, and again by the successor before opening state. `bun`: the Bun executable the
+ * generation is to run on when it is not this process's own (a machine moving to its release's Bun); it must start
+ * here and answer the generation's Bun version. */
+export async function prepareMachineNativeRuntime(path: string, bun?: string): Promise<PreparedMachineNativeRuntime> {
   const runtime = await readMachineNativeRuntime(path);
   validateNativeAbi(runtime.abi);
-  if (runtime.bunVersion !== Bun.version) throw new Error(`Native generation requires Bun ${runtime.bunVersion}, found ${Bun.version}`);
+  if (bun) await requireBunVersion(bun, runtime.bunVersion);
+  else if (runtime.bunVersion !== Bun.version) throw new Error(`Native generation requires Bun ${runtime.bunVersion}, found ${Bun.version}`);
   return { gitLfs: await prepareGitLfs(path), ripgrep: await prepareRipgrep(path) };
 }
 

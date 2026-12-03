@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { hashArtifactPath } from '@gitspace/deployment';
+import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
 import {
+  executableArtifactManifestSchema,
   executableManifestPath,
   IncompatibleExecutable,
   parseExecutableArtifactManifest,
@@ -10,8 +13,11 @@ import {
   validateExecutableCompatibility,
   type ExecutableArtifactManifest,
 } from '@gitspace/deployment/manifest';
-import { assembleMachineGeneration } from '@gitspace/deployment/machine-assembly';
-import { nativeMirrorKey, portableFileKey, portableManifestSchema } from '@gitspace/protocol/machine-release';
+import {
+  assembledGenerationSchema, assembleMachineGeneration, installPinnedBun, MACHINE_ASSEMBLY_COMMAND, machineRuntimeHostEntry, requireNativeFloor, writeAssemblyInputs,
+} from '@gitspace/deployment/machine-assembly';
+import { nativeMirrorKey, portableFileKey, portableManifestSchema, type MachineNativeFile, type PortableManifest } from '@gitspace/protocol/machine-release';
+import { verifyNativeFile } from '../../deployment/src/native-runtime.js';
 import type { DeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace/protocol';
 import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import { reportedMachineFeatures } from './command-sandbox.js';
@@ -58,7 +64,15 @@ export interface ReleaseFollowerOptions {
   longOperations?: LongOperations;
   /** Arms the end of an update's hold; tests pass a manual one. */
   clock?: GitWorktreeClock;
+  /** The updater entry of the running generation (`machine-update.js`), which assembles a release for another Bun when
+   * run on that Bun (`MACHINE_ASSEMBLY_COMMAND`). Without it this machine takes only releases for its own Bun. */
+  assembler?: string;
+  /** The Bun this machine runs on; `Bun.version` unless a test names another. */
+  bunVersion?: string;
 }
+
+/** A machine generation ready to launch: its path, tree hash, and the Bun to run it on when it is not the host's. */
+interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['treeHash']; bun?: string }
 
 /** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
  * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
@@ -176,10 +190,10 @@ export class ReleaseFollower {
     if (wantsFrontend && frontendRecord?.artifacts.frontend) await this.launchFrontend(frontendRecord, frontendRecord.artifacts.frontend);
     if (wantsMachine && machineRecord) {
       try {
-        const { path, manifest } = await this.machineGeneration(machineRecord);
+        const { path, hash, bun } = await this.machineGeneration(machineRecord);
         if (!this.updateWaits(machineRecord.sha)) {
           await this.launch(machineRecord.sha, 'machine', {
-            entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path, hash: manifest.treeHash, sha: machineRecord.sha,
+            entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path, hash, sha: machineRecord.sha, ...(bun ? { bun } : {}),
           });
         }
       } catch (error) {
@@ -243,7 +257,7 @@ export class ReleaseFollower {
 
   /** This machine's generation of `record`: the release's built one when it was built for this platform and Bun, else
    * one this machine builds from the release's portable files (`assembleMachineGeneration`). */
-  private async machineGeneration(record: ReleaseRecord): Promise<{ path: string; manifest: ExecutableArtifactManifest }> {
+  private async machineGeneration(record: ReleaseRecord): Promise<MachineCandidate> {
     const built = record.artifacts.machine;
     let unfit = 'The release has no machine generation';
     if (built) {
@@ -251,18 +265,41 @@ export class ReleaseFollower {
       if (!bytes) throw new Error(`Executable manifest ${built.key} is missing`);
       try {
         validateExecutableCompatibility(parseExecutableArtifactManifest(bytes, { target: 'machine', manifestHash: built.hash, size: built.size }));
-        return await this.downloadExecutable(built, 'machine', bytes);
+        const { path, manifest } = await this.downloadExecutable(built, 'machine', bytes);
+        return { path, hash: manifest.treeHash };
       } catch (error) {
         if (!(error instanceof IncompatibleExecutable)) throw error;
         unfit = error.message;
       }
     }
-    if (!record.artifacts.portable) throw new Error(unfit);
-    return this.assemblePortable(record.artifacts.portable);
+    const artifact = record.artifacts.portable;
+    if (!artifact) throw new Error(unfit);
+    const bytes = await this.options.blobs.get(artifact.key, artifact.hash);
+    if (!bytes) throw new Error(`Portable release manifest ${artifact.key} is missing`);
+    const portable = portableManifestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    if (portable.bunVersion !== (this.options.bunVersion ?? Bun.version)) return this.assembleRuntime(record.sha, artifact, portable);
+    return this.assemblePortable(artifact, portable);
   }
 
-  /** Builds this machine's generation from a portable release, once per release, Bun and platform. */
-  private async assemblePortable(artifact: ReleaseArtifact): Promise<{ path: string; manifest: ExecutableArtifactManifest }> {
+  /** The release's machine files and this platform's pinned tools, read from the account (each checked against its
+   * digest by the blob store). */
+  private portableInputs(artifact: ReleaseArtifact) {
+    return {
+      file: async (file: { path: string; sha256: string }) => {
+        const content = await this.options.blobs.get(portableFileKey(artifact.key, file.path), `sha256:${file.sha256}`);
+        if (!content) throw new Error(`Portable file ${file.path} is missing`);
+        return content;
+      },
+      archive: async (pin: Pick<MachineNativeFile, 'sha256' | 'url'>) => {
+        const content = await this.options.blobs.get(nativeMirrorKey(pin.sha256), `sha256:${pin.sha256}`);
+        if (!content) throw new Error(`The account holds no copy of ${pin.url}`);
+        return content;
+      },
+    };
+  }
+
+  /** Builds this machine's generation from a portable release for its own Bun, once per release, Bun and platform. */
+  private async assemblePortable(artifact: ReleaseArtifact, portable: PortableManifest): Promise<MachineCandidate> {
     const candidate = join(this.options.environmentRoot, 'candidates', `machine-portable-${artifact.hash.slice(7)}-${process.platform}-${process.arch}-${Bun.version}`);
     const recorded = await readFile(executableManifestPath(candidate)).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
@@ -270,34 +307,69 @@ export class ReleaseFollower {
     });
     if (recorded) {
       const manifest = parseExecutableArtifactManifest(recorded, { target: 'machine', manifestHash: sha256(recorded), size: recorded.byteLength });
-      return { path: candidate, manifest: await validateExecutableArtifact(candidate, { target: 'machine', hash: manifest.treeHash, manifestHash: sha256(recorded) }) };
+      return { path: candidate, hash: (await validateExecutableArtifact(candidate, { target: 'machine', hash: manifest.treeHash, manifestHash: sha256(recorded) })).treeHash };
     }
-    const bytes = await this.options.blobs.get(artifact.key, artifact.hash);
-    if (!bytes) throw new Error(`Portable release manifest ${artifact.key} is missing`);
-    const portable = portableManifestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
     const staging = `${candidate}.assemble-${crypto.randomUUID()}`;
     await mkdir(staging, { recursive: true });
+    const read = this.portableInputs(artifact);
     try {
       const built = await assembleMachineGeneration({
-        manifest: portable, output: staging,
-        file: async file => {
-          const content = await this.options.blobs.get(portableFileKey(artifact.key, file.path), `sha256:${file.sha256}`);
-          if (!content) throw new Error(`Portable file ${file.path} is missing`);
-          return content;
-        },
-        archive: async pin => {
-          const content = await this.options.blobs.get(nativeMirrorKey(pin.sha256), `sha256:${pin.sha256}`);
-          if (!content) throw new Error(`The account holds no copy of ${pin.url}`);
-          return new Response(content.slice());
-        },
+        manifest: portable, output: staging, file: read.file,
+        archive: async pin => new Response((await read.archive(pin)).slice()),
       });
       await validateExecutableArtifact(staging, { target: 'machine', hash: built.manifest.treeHash, manifestHash: built.manifestHash });
       await rename(executableManifestPath(staging), executableManifestPath(candidate));
       await rename(staging, candidate);
-      return { path: candidate, manifest: built.manifest };
+      return { path: candidate, hash: built.manifest.treeHash };
     } finally {
       await rm(staging, { recursive: true, force: true });
       await rm(executableManifestPath(staging), { force: true });
+    }
+  }
+
+  /**
+   * A release for another Bun than this machine's: a machine runtime in `gitspace machine setup`'s layout, built once
+   * per release, platform and Bun at `<config>/runtimes/<sha>-<platform>-<bun>` (the config directory holds the
+   * environment root): `bin/bun`, the release's pinned Bun for this platform from the account's copy, checked against
+   * its pin and its OS floor; `machine/`, the generation assembled and compiled by that Bun (this generation's updater
+   * run on it, `MACHINE_ASSEMBLY_COMMAND`); and `host.js`. The host starts the generation on `bin/bun`.
+   */
+  private async assembleRuntime(sha: string, artifact: ReleaseArtifact, portable: PortableManifest): Promise<MachineCandidate> {
+    const platform = currentDistributionPlatform();
+    const pin = portable.natives[platform].bun;
+    requireNativeFloor('Bun', pin);
+    const root = join(dirname(this.options.environmentRoot), 'runtimes', `${sha}-${platform}-${portable.bunVersion}`);
+    const bun = join(root, 'bin', 'bun');
+    const machine = join(root, 'machine');
+    if (existsSync(join(root, 'host.js'))) {
+      // Runtimes are immutable once renamed into place; this one is checked as it was built.
+      await verifyNativeFile(bun, pin.executable);
+      const manifest = executableArtifactManifestSchema.parse(JSON.parse(await readFile(executableManifestPath(machine), 'utf8')));
+      if (await hashArtifactPath(machine) !== manifest.treeHash) throw new Error(`Machine runtime ${root} does not match its manifest`);
+      return { path: machine, hash: manifest.treeHash, bun };
+    }
+    const assembler = this.options.assembler;
+    if (!assembler) throw new Error(`This release runs on Bun ${portable.bunVersion}; this machine runs Bun ${this.options.bunVersion ?? Bun.version} and cannot build a generation for another Bun`);
+    const staging = `${root}.staging-${crypto.randomUUID()}`;
+    const read = this.portableInputs(artifact);
+    await mkdir(staging, { recursive: true });
+    try {
+      await installPinnedBun(pin, await read.archive(pin), join(staging, 'bin', 'bun'));
+      const inputs = join(staging, '.inputs');
+      await writeAssemblyInputs(inputs, portable, read);
+      await mkdir(join(staging, 'machine'));
+      const child = Bun.spawn([join(staging, 'bin', 'bun'), assembler, MACHINE_ASSEMBLY_COMMAND, inputs, join(staging, 'machine')], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (code !== 0) throw new Error(`Bun ${portable.bunVersion} could not build this machine's generation (exit ${code}): ${(stderr || stdout).trim().slice(-2_000)}`);
+      const built = assembledGenerationSchema.parse(JSON.parse(stdout.trim().split('\n').at(-1) ?? ''));
+      if (sha256(await readFile(executableManifestPath(join(staging, 'machine')))) !== built.manifestHash) throw new Error('The assembled generation\'s manifest differs from the one its assembly reported');
+      if (await hashArtifactPath(join(staging, 'machine')) !== built.treeHash) throw new Error('The assembled generation differs from its manifest');
+      await rm(inputs, { recursive: true, force: true });
+      await writeFile(join(staging, 'host.js'), machineRuntimeHostEntry(built.manifestHash));
+      await rename(staging, root);
+      return { path: machine, hash: built.treeHash, bun };
+    } finally {
+      await rm(staging, { recursive: true, force: true });
     }
   }
 

@@ -2,13 +2,13 @@ import { afterEach, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createExecutableArtifactManifest, nativeHostAbi } from '@gitspace/deployment/manifest';
 import { alive, atomicJson, readJson, type MachineSelection } from '../src/machine-update.js';
 
 const source = (name: string) => pathToFileURL(resolve(import.meta.dir, '../src', name)).href;
-const fixtures: Array<{ root: string; child: Bun.Subprocess }> = [];
+const fixtures: Array<{ base: string; root: string; child: Bun.Subprocess }> = [];
 const token = 'disposable-update-control';
 type Ready = { pid: number; hash: string; url: string };
 
@@ -23,7 +23,7 @@ async function eventually<T>(action: () => Promise<T | null | false>, descriptio
 }
 
 afterEach(async () => {
-  for (const { root, child } of fixtures.splice(0)) {
+  for (const { base, root, child } of fixtures.splice(0)) {
     const update = await readJson<{ pid: number }>(join(root, 'machine-update.json'));
     if (update && alive(update.pid)) {
       process.kill(update.pid, 'SIGTERM');
@@ -36,12 +36,11 @@ afterEach(async () => {
     }
     if (child.exitCode === null) child.kill('SIGTERM');
     await child.exited;
-    await rm(root, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true });
   }
 });
 
-async function artifact(root: string, label: string, healthy = true, paused = false) {
-  const path = join(root, 'bundles', label);
+async function artifact(root: string, label: string, healthy = true, paused = false, path = join(root, 'bundles', label)) {
   await mkdir(path, { recursive: true });
   await writeFile(
     join(path, 'machine-native.json'),
@@ -130,8 +129,12 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
   };
 }
 
+/** A disposable machine: its environment root at `<base>/machine`, beside it the place of a computer's
+ * `runtime-selection.json` and `runtimes/`. */
 async function fixture(prepare?: (root: string) => Promise<void>) {
-  const root = await mkdtemp(join(tmpdir(), 'gitspace-whole-update-'));
+  const base = await mkdtemp(join(tmpdir(), 'gitspace-whole-update-'));
+  const root = join(base, 'machine');
+  await mkdir(root);
   await prepare?.(root);
   const initial = await artifact(root, 'initial');
   const next = await artifact(root, 'next');
@@ -159,12 +162,12 @@ async function fixture(prepare?: (root: string) => Promise<void>) {
     stderr: Bun.file(join(root, 'host.log')),
     env: environment,
   });
-  fixtures.push({ root, child });
+  fixtures.push({ base, root, child });
   const ready = await eventually(async () => {
     const value = await readJson<Ready>(join(root, 'host-ready.json'));
     return value?.hash === initial.selection.hash && value;
   }, 'initial complete host');
-  return { root, initial, next, bad, ready, environment };
+  return { base, root, initial, next, bad, ready, environment };
 }
 
 async function request(ready: Ready, selection: MachineSelection) {
@@ -288,4 +291,68 @@ it('recovers an updater crash after the candidate starts without admitting two w
     value: 'user-work',
   });
   expect(await readFile(join(root, 'host-code'), 'utf8')).toBe('initial');
+}, 60_000);
+
+/** A machine runtime in `<base>/runtimes/<label>`: the generation at `machine/`, a `host.js`, and as `bin/bun` the
+ * shell script `bun`. */
+async function runtimeArtifact(base: string, root: string, label: string, bun: string) {
+  const runtime = join(base, 'runtimes', label);
+  await mkdir(join(runtime, 'bin'), { recursive: true });
+  await writeFile(join(runtime, 'bin', 'bun'), bun, { mode: 0o755 });
+  await writeFile(join(runtime, 'host.js'), '// runtime entry\n');
+  const built = await artifact(root, label, true, false, join(runtime, 'machine'));
+  return { runtime, selection: { ...built.selection, bun: join(runtime, 'bin', 'bun') } satisfies MachineSelection };
+}
+
+it('starts a candidate built for another Bun on its runtime\'s Bun, then selects that runtime for the computer', async () => {
+  const { base, root, initial, ready, environment } = await fixture(async (root) => {
+    await atomicJson(join(dirname(root), 'runtime-selection.json'), { path: join(dirname(root), 'runtimes', 'installed') });
+  });
+  const calls = join(base, 'bun-calls');
+  const switched = await runtimeArtifact(base, root, 'switched', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec '${process.execPath}' "$@"\n`);
+  await request(ready, switched.selection);
+  const updated = await eventually(async () => {
+    const current = await readJson<Ready>(join(root, 'host-ready.json'));
+    return current?.hash === switched.selection.hash && !(await readJson(join(root, 'machine-update.json'))) && current;
+  }, 'switched host commit');
+  expect(await readFile(join(root, 'host-code'), 'utf8')).toBe('switched');
+  // The Bun was checked before the running machine stopped, and the successor host was started on it.
+  expect((await readFile(calls, 'utf8')).trim().split('\n')).toEqual(['--version', join(switched.selection.path, 'host-runtime.js')]);
+  expect(await readJson<MachineSelection>(join(root, 'host-selection.json'))).toEqual(switched.selection);
+  expect(await readJson<{ path: string }>(join(base, 'runtime-selection.json'))).toEqual({ path: switched.runtime });
+  expect(await (await fetch(`${updated.url}/fixture/state`)).json()).toMatchObject({ label: 'switched', value: 'user-work' });
+
+  // A host restarted by a bootstrap on the earlier Bun runs the selection on its own Bun.
+  process.kill(updated.pid, 'SIGTERM');
+  await eventually(async () => !alive(updated.pid), 'switched host stop');
+  const bootstrap = Bun.spawn([process.execPath, join(initial.selection.path, 'machine-bootstrap.js')], {
+    cwd: root, env: environment, stdout: 'ignore', stderr: Bun.file(join(root, 'bootstrap.log')),
+  });
+  const restarted = await eventually(async () => {
+    const current = await readJson<Ready>(join(root, 'host-ready.json'));
+    return current?.hash === switched.selection.hash && current.pid !== updated.pid && current;
+  }, 'bootstrap restart on the selected Bun');
+  expect(restarted.pid).not.toBe(bootstrap.pid);
+  expect((await readFile(calls, 'utf8')).trim().split('\n').at(-1)).toBe(join(switched.selection.path, 'host-runtime.js'));
+  process.kill(restarted.pid, 'SIGTERM');
+  expect(await bootstrap.exited).toBe(0);
+}, 60_000);
+
+it('rolls a candidate whose Bun cannot start its host back to the predecessor on the earlier Bun', async () => {
+  const { base, root, initial, ready } = await fixture(async (root) => {
+    await atomicJson(join(dirname(root), 'runtime-selection.json'), { path: join(dirname(root), 'runtimes', 'installed') });
+  });
+  // Answers its version, as the host checks before stopping anything, and fails anything else.
+  const broken = await runtimeArtifact(base, root, 'broken', `#!/bin/sh\n[ "$1" = --version ] && { echo '${Bun.version}'; exit 0; }\nexit 7\n`);
+  await request(ready, broken.selection);
+  const reverted = await eventually(async () => {
+    const failure = await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'));
+    const current = await readJson<Ready>(join(root, 'host-ready.json'));
+    return failure?.sha === broken.selection.releaseSha && current?.hash === initial.selection.hash && !(await readJson(join(root, 'machine-update.json'))) && current;
+  }, 'broken Bun rollback');
+  expect(reverted.pid).not.toBe(ready.pid);
+  expect(await readFile(join(root, 'host-code'), 'utf8')).toBe('initial');
+  expect(await readJson<MachineSelection>(join(root, 'host-selection.json'))).toEqual({ ...initial.selection, bun: process.execPath });
+  expect(await readJson<{ path: string }>(join(base, 'runtime-selection.json'))).toEqual({ path: join(base, 'runtimes', 'installed') });
+  expect(await (await fetch(`${reverted.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
 }, 60_000);

@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { hashArtifactPath } from '@gitspace/deployment';
 import { createExecutableArtifactManifest, executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import type { DeploymentStatus, ReleaseRecord } from '@gitspace/protocol';
 import { EXECUTABLE_CHUNK_BYTES, reportedCommandSandbox } from '@gitspace/protocol/deployment';
-import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey } from '@gitspace/protocol/machine-release';
+import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey, type MachineNativeFile } from '@gitspace/protocol/machine-release';
+import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
+import { bunFixture } from '../../deployment/test/bun-fixture.js';
 import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
 import { commandSandbox } from '../src/command-sandbox.js';
 import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
@@ -149,6 +151,63 @@ async function executable(sha: string, target: 'machine', files: Record<string, 
     }
   }
   return { path, manifest, objects, artifact: { key, hash: manifestHash, size: bytes.byteLength } };
+}
+
+/** A portable release in `objects` (the account's storage): ESM bundles with their maps, and this platform's tools as
+ * pinned upstream archives in the mirror. Its Bun is `bun` when given, else a pin for the Bun running the tests that
+ * nothing fetches. Answers the release's portable artifact. */
+async function portableRelease(root: string, sha: string, objects: Record<string, Uint8Array>, bun?: MachineNativeFile) {
+  const portableKey = `releases/${sha}/portable.manifest.json`;
+  const files: Record<string, string> = {
+    'machine/machine.js': '// @bun\nconsole.log(import.meta.main ? "main" : "imported");\n',
+    'machine/machine-worker.js': '// @bun\nconsole.log("worker");\n',
+    'machine/machine.js.map': JSON.stringify({ version: 3, sources: ['../src/runtime.ts'], names: [], mappings: 'AAAA' }),
+    'machine/machine-worker.js.map': JSON.stringify({ version: 3, sources: ['../src/terminal-worker.ts'], names: [], mappings: 'AAAA' }),
+    'machine/host-runtime.js': 'export {};\n',
+    'machine/machine-update.js': 'export {};\n',
+    'machine/machine-bootstrap.js': 'export {};\n',
+    'cli/gitspace.js': 'console.log("cli");\n',
+  };
+  const portableFiles = Object.entries(files).map(([path, content]) => {
+    const bytes = new TextEncoder().encode(content);
+    objects[portableFileKey(portableKey, path)] = bytes;
+    return { path, sha256: hashOf(bytes).slice(7), size: bytes.byteLength };
+  });
+  const tool = async (name: 'rg' | 'git-lfs', version: string, answer: string) => {
+    const scratch = join(root, `archive-${name}`);
+    await mkdir(join(scratch, 'tool'), { recursive: true });
+    const script = new TextEncoder().encode(`#!/bin/sh\necho "${answer}"\n`);
+    await writeFile(join(scratch, 'tool', name), script, { mode: 0o755 });
+    await Bun.$`tar -czf ${join(scratch, 'asset.tar.gz')} -C ${scratch} tool/${name}`.quiet();
+    const asset = new Uint8Array(await readFile(join(scratch, 'asset.tar.gz')));
+    objects[nativeMirrorKey(hashOf(asset).slice(7))] = asset;
+    return { version, url: `${NATIVE_UPSTREAMS[name]}v${version}/${name}.tar.gz`, sha256: hashOf(asset).slice(7), size: asset.byteLength, member: `tool/${name}`, executable: { sha256: hashOf(script).slice(7), size: script.byteLength }, abi: { os: 'linux' as const, glibc: null } };
+  };
+  const pins = { bun: bun ?? { version: Bun.version, url: `${NATIVE_UPSTREAMS.bun}v/bun.zip`, sha256: 'a'.repeat(64), size: 1, member: 'bun', executable: { sha256: 'b'.repeat(64), size: 1 }, abi: { os: 'linux' as const, glibc: '2.17' } }, rg: await tool('rg', '14.1.1', 'ripgrep 14.1.1'), 'git-lfs': await tool('git-lfs', '3.8.0', 'git-lfs/3.8.0 (test)') };
+  const darwin = Object.fromEntries(Object.entries(pins).map(([name, pin]) => [name, { ...pin, abi: { os: 'darwin' as const, macos: '13.0' } }]));
+  const portableBytes = new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, bunVersion: pins.bun.version, files: portableFiles, natives: { 'darwin-arm64': darwin, 'darwin-x64': darwin, 'linux-arm64': pins, 'linux-x64': pins } }));
+  objects[portableKey] = portableBytes;
+  return { key: portableKey, hash: hashOf(portableBytes), size: portableBytes.byteLength };
+}
+
+/** A machine on Bun 0.0.1 (`bunVersion`) following `record`, a portable release whose Bun is the one running the tests,
+ * with this source tree's updater as its assembler. `blobs` replaces the account's digest-checking store. */
+function bunSwitch(record: ReleaseRecord, objects: Record<string, Uint8Array>, environmentRoot: string, blobs?: (key: string, expectedHash?: string) => Promise<Uint8Array | null>) {
+  const status: DeploymentStatus = {
+    launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: record.sha, frontend: null, updatedAt: new Date().toISOString() },
+    current: { worker: { sha: null, version: null }, machines: {} }, releases: [record],
+  };
+  const authority = fakeAuthority(status);
+  const host = fakeHost('applied');
+  const fetched: string[] = [];
+  const errors: unknown[] = [];
+  const follower = new ReleaseFollower({
+    authority, machineId: 'machine-a', environmentRoot, hostUrl: host.url, controlToken: host.token,
+    blobs: { get: blobs ?? (async (key, expectedHash) => { fetched.push(key); const bytes = objects[key] ?? null; if (bytes && expectedHash && hashOf(bytes) !== expectedHash) throw new Error('integrity'); return bytes; }) },
+    runningMachineSha: null, generation: 'sha256:' + 'a'.repeat(64), onError: error => { errors.push(error); },
+    bunVersion: '0.0.1', assembler: join(import.meta.dir, '../src/machine-update.ts'),
+  });
+  return { follower, authority, host, fetched, errors };
 }
 
 describe('release follower', () => {
@@ -418,39 +477,8 @@ describe('release follower', () => {
     const builtBytes = new TextEncoder().encode(JSON.stringify(built.manifest));
     const objects: Record<string, Uint8Array> = { ...built.objects, [built.artifact.key]: builtBytes };
     const machine = { ...built.artifact, hash: sha256(builtBytes), size: builtBytes.byteLength };
-    // The portable release: ESM bundles with their maps, and this platform's tools as pinned upstream archives.
-    const portableKey = `releases/${sha}/portable.manifest.json`;
-    const files: Record<string, string> = {
-      'machine/machine.js': '// @bun\nconsole.log(import.meta.main ? "main" : "imported");\n',
-      'machine/machine-worker.js': '// @bun\nconsole.log("worker");\n',
-      'machine/machine.js.map': JSON.stringify({ version: 3, sources: ['../src/runtime.ts'], names: [], mappings: 'AAAA' }),
-      'machine/machine-worker.js.map': JSON.stringify({ version: 3, sources: ['../src/terminal-worker.ts'], names: [], mappings: 'AAAA' }),
-      'machine/host-runtime.js': 'export {};\n',
-      'machine/machine-update.js': 'export {};\n',
-      'machine/machine-bootstrap.js': 'export {};\n',
-      'cli/gitspace.js': 'console.log("cli");\n',
-    };
-    const portableFiles = Object.entries(files).map(([path, content]) => {
-      const bytes = new TextEncoder().encode(content);
-      objects[portableFileKey(portableKey, path)] = bytes;
-      return { path, sha256: hashOf(bytes).slice(7), size: bytes.byteLength };
-    });
-    const tool = async (name: 'rg' | 'git-lfs', version: string, answer: string) => {
-      const scratch = join(root, `archive-${name}`);
-      await mkdir(join(scratch, 'tool'), { recursive: true });
-      const script = new TextEncoder().encode(`#!/bin/sh\necho "${answer}"\n`);
-      await writeFile(join(scratch, 'tool', name), script, { mode: 0o755 });
-      await Bun.$`tar -czf ${join(scratch, 'asset.tar.gz')} -C ${scratch} tool/${name}`.quiet();
-      const asset = new Uint8Array(await readFile(join(scratch, 'asset.tar.gz')));
-      objects[nativeMirrorKey(hashOf(asset).slice(7))] = asset;
-      return { version, url: `${NATIVE_UPSTREAMS[name]}v${version}/${name}.tar.gz`, sha256: hashOf(asset).slice(7), size: asset.byteLength, member: `tool/${name}`, executable: { sha256: hashOf(script).slice(7), size: script.byteLength }, abi: { os: 'linux' as const, glibc: null } };
-    };
-    const pins = { bun: { version: Bun.version, url: `${NATIVE_UPSTREAMS.bun}v/bun.zip`, sha256: 'a'.repeat(64), size: 1, member: 'bun', executable: { sha256: 'b'.repeat(64), size: 1 }, abi: { os: 'linux' as const, glibc: '2.17' } }, rg: await tool('rg', '14.1.1', 'ripgrep 14.1.1'), 'git-lfs': await tool('git-lfs', '3.8.0', 'git-lfs/3.8.0 (test)') };
-    const darwin = Object.fromEntries(Object.entries(pins).map(([name, pin]) => [name, { ...pin, abi: { os: 'darwin' as const, macos: '13.0' } }]));
-    const portableBytes = new TextEncoder().encode(JSON.stringify({ schemaVersion: 1, bunVersion: Bun.version, files: portableFiles, natives: { 'darwin-arm64': darwin, 'darwin-x64': darwin, 'linux-arm64': pins, 'linux-x64': pins } }));
-    objects[portableKey] = portableBytes;
     const record = release(sha, machine, null);
-    record.artifacts.portable = { key: portableKey, hash: hashOf(portableBytes), size: portableBytes.byteLength };
+    record.artifacts.portable = await portableRelease(root, sha, objects);
     const status: DeploymentStatus = {
       launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
       current: { worker: { sha: null, version: null }, machines: {} }, releases: [record],
@@ -472,6 +500,81 @@ describe('release follower', () => {
     expect((await Bun.$`${process.execPath} ${join(launch.path, 'machine.js')}`.text()).trim()).toBe('main');
     expect(await Bun.file(join(launch.path, 'machine.js.jsc')).exists()).toBe(true);
     expect(authority.reports).toEqual([]);
+  });
+
+  it('takes a portable release for another Bun: fetches that Bun from the mirror, verifies it, assembles under it, and launches it on it', async () => {
+    if (process.platform !== 'linux') return;
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-bun-'));
+    roots.push(root);
+    process.env.GITSPACE_NATIVE_CACHE = join(root, 'native-cache');
+    const environmentRoot = join(root, 'config', 'machine');
+    await mkdir(environmentRoot, { recursive: true });
+    const calls = join(root, 'bun-calls');
+    const bun = bunFixture({ mark: calls });
+    const objects: Record<string, Uint8Array> = { [nativeMirrorKey(bun.pin.sha256)]: bun.archive };
+    const sha = 'release-on-another-bun';
+    const record = release(sha, null, null);
+    record.artifacts.portable = await portableRelease(root, sha, objects, bun.pin);
+    const { follower, authority, host, fetched, errors } = bunSwitch(record, objects, environmentRoot);
+    await follower.nudge();
+    follower.stop();
+    expect(errors).toEqual([]);
+    expect(fetched).toContain(nativeMirrorKey(bun.pin.sha256));
+    const runtime = join(root, 'config', 'runtimes', `${sha}-${currentDistributionPlatform()}-${Bun.version}`);
+    expect(host.launches).toEqual([{ entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path: join(runtime, 'machine'), hash: await hashArtifactPath(join(runtime, 'machine')), sha, bun: join(runtime, 'bin', 'bun') }]);
+    // `bin/bun` is the pinned executable, and that Bun ran the assembly: this source's updater in its assemble mode.
+    expect(new Uint8Array(await readFile(join(runtime, 'bin', 'bun')))).toEqual(bun.executable);
+    const invocations = (await readFile(calls, 'utf8')).trim().split('\n');
+    expect(invocations[0]).toBe('--version');
+    expect(invocations[1]).toStartWith(`${join(import.meta.dir, '../src/machine-update.ts')} assemble `);
+    expect(await Bun.file(join(runtime, 'machine', 'machine.js.jsc')).exists()).toBe(true);
+    expect(JSON.parse(await readFile(join(runtime, 'machine', 'machine-native.json'), 'utf8'))).toMatchObject({ bunVersion: Bun.version });
+    expect(await readFile(join(runtime, 'host.js'), 'utf8')).toContain(sha256(await readFile(join(runtime, 'machine.manifest.json'))));
+    expect(existsSync(join(runtime, '.inputs'))).toBe(false);
+    expect(authority.reports).toEqual([]);
+  });
+
+  it('refuses a release\'s Bun whose copy in the mirror is not the pinned one, and keeps nothing of it', async () => {
+    if (process.platform !== 'linux') return;
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-bun-'));
+    roots.push(root);
+    const environmentRoot = join(root, 'config', 'machine');
+    await mkdir(environmentRoot, { recursive: true });
+    const bun = bunFixture();
+    const tampered = Uint8Array.from(bun.archive);
+    tampered[40] ^= 1;
+    const objects: Record<string, Uint8Array> = { [nativeMirrorKey(bun.pin.sha256)]: tampered };
+    const sha = 'release-on-another-bun';
+    const record = release(sha, null, null);
+    record.artifacts.portable = await portableRelease(root, sha, objects, bun.pin);
+    // A store that does not check digests itself: the follower's own check refuses the copy.
+    const { follower, authority, host } = bunSwitch(record, objects, environmentRoot, async key => objects[key] ?? null);
+    await follower.nudge();
+    follower.stop();
+    expect(host.launches).toEqual([]);
+    expect(authority.reports).toEqual([{ sha, target: 'machine', generation: 'sha256:' + 'a'.repeat(64), status: 'failed', error: `The account's copy of ${bun.pin.url} does not match its pinned SHA-256 and size` }]);
+    expect(await readdir(join(root, 'config', 'runtimes'))).toEqual([]);
+  });
+
+  it('refuses a release whose Bun this OS is too old for, with its floor, before fetching that Bun', async () => {
+    if (process.platform !== 'linux') return;
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-bun-'));
+    roots.push(root);
+    const environmentRoot = join(root, 'config', 'machine');
+    await mkdir(environmentRoot, { recursive: true });
+    const bun = bunFixture({ glibc: '99.0' });
+    const objects: Record<string, Uint8Array> = { [nativeMirrorKey(bun.pin.sha256)]: bun.archive };
+    const sha = 'release-on-another-bun';
+    const record = release(sha, null, null);
+    record.artifacts.portable = await portableRelease(root, sha, objects, bun.pin);
+    const { follower, authority, host, fetched } = bunSwitch(record, objects, environmentRoot);
+    await follower.nudge();
+    follower.stop();
+    expect(host.launches).toEqual([]);
+    expect(fetched).not.toContain(nativeMirrorKey(bun.pin.sha256));
+    expect(authority.reports).toHaveLength(1);
+    expect(authority.reports[0]!.error).toMatch(new RegExp(`^Bun ${Bun.version.replaceAll('.', '\\.')} needs glibc 99\\.0 or newer; this machine has glibc \\d+\\.\\d+\\. Upgrade this computer's Linux to take this release\\.$`));
+    expect(existsSync(join(root, 'config', 'runtimes'))).toBe(false);
   });
 
   it('reports a rolled-back swap as failed once and stops retrying', async () => {

@@ -1,6 +1,6 @@
 # Package the authenticated machine tree using the sandbox's glibc and Bun ABI.
 FROM ubuntu:22.04 AS builder
-COPY --from=oven/bun:1.4.4 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.4.0 /usr/local/bin/bun /usr/local/bin/bun
 # Ubuntu's mirrors refuse index reads while they sync ("Mirror sync in progress?"): update is tried again after a pause.
 RUN for attempt in 1 2 3; do apt-get -o Acquire::Retries=3 update && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done \
   && apt-get install -y --no-install-recommends ca-certificates git git-lfs binutils unzip && rm -rf /var/lib/apt/lists/*

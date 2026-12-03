@@ -68,7 +68,9 @@ for (const category of ['drain', 'successor', 'handoff', 'lock'] as const) {
         const timeout = ${timeout};
         process.env.GITSPACE_ENVIRONMENT_ROOT = root;
         process.env.GITSPACE_UPDATE_HANDOFF = '1';
-        mock.module(${JSON.stringify(resolve(import.meta.dir, '../../deployment/src/native-runtime.js'))}, () => ({ prepareMachineNativeRuntime() {} }));
+        // The updater also loads the generation assembler, which reads the rest of this module.
+        const nativeRuntime = await import(${JSON.stringify(resolve(import.meta.dir, '../../deployment/src/native-runtime.js'))});
+        mock.module(${JSON.stringify(resolve(import.meta.dir, '../../deployment/src/native-runtime.js'))}, () => ({ ...nativeRuntime, prepareMachineNativeRuntime() {} }));
         mock.module(${JSON.stringify(import.meta.resolve('@gitspace/deployment'))}, () => ({
           hashArtifactPath: async () => 'fixture',
           prepareBootstrapMigration() { throw new Error('Unexpected migration'); },

@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdir, readFile } from 'node:fs/promises';
 import {
@@ -5,7 +7,7 @@ import {
   parseExecutableArtifactManifest,
   validateExecutableArtifact,
 } from '@gitspace/deployment/manifest';
-import { alive, readJson, verifyMachine } from './machine-update.js';
+import { alive, readJson, useSelectionRuntime, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
 /** Distribution trust anchors are compiled into host.js, not downloaded runtime code. */
@@ -40,6 +42,17 @@ export async function startMachineHost(): Promise<void> {
   }
   await verifyMachine(selection);
   environment.GITSPACE_HOST_SELECTION = JSON.stringify(selection);
+  if (selection.bun && realpathSync(selection.bun) !== realpathSync(process.execPath)) {
+    // A generation selected on another Bun (a machine that moved to its release's Bun, started by a bootstrap on the
+    // earlier one) runs there, as its runtime: this process stays its parent, passes on signals and ends with it.
+    await useSelectionRuntime(selection, environment);
+    const host = spawn(selection.bun, [join(selection.path, 'host-runtime.js')], { env: environment, stdio: 'inherit' });
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] satisfies NodeJS.Signals[]) process.on(signal, () => host.kill(signal));
+    const exited = Promise.withResolvers<number>();
+    host.once('error', exited.reject);
+    host.once('exit', (code, signal) => exited.resolve(code ?? (signal === 'SIGTERM' ? 143 : 1)));
+    process.exit(await exited.promise);
+  }
   await import(join(selection.path, 'host-runtime.js'));
 }
 if (import.meta.main) await startMachineHost();

@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { cp, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { hashArtifactPath, DeploymentSqliteConnection, prepareBootstrapMigration } from '@gitspace/deployment';
 import { prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
+import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspace/deployment/machine-assembly';
 import { z } from 'zod';
 
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
@@ -22,6 +23,10 @@ export interface MachineSelection {
   path: string;
   hash: string;
   releaseSha: string | null;
+  /** The Bun executable this generation runs on, when the updater names it: a generation built for another Bun than
+   * its predecessor's is started on the `bin/bun` of the machine runtime it was built in. Absent: the Bun of the
+   * process that starts it. */
+  bun?: string;
 }
 export interface HostMachine {
   pid: number;
@@ -44,6 +49,30 @@ interface UpdateTransaction {
   migration?: boolean;
   error?: string;
   stopRequested?: boolean;
+  /** The runtime the candidate was built in, which the computer's `runtime-selection.json` (beside the environment root;
+   * only a computer set up with `gitspace machine setup` has one) names once the update has committed. Set when the
+   * candidate runs on its runtime's own Bun. */
+  runtimeSelection?: { path: string };
+}
+
+/** The machine runtime (`gitspace machine setup`'s layout: `bin/bun`, `host.js`, and the generation at `machine/`)
+ * `selection` was built in, when it runs on that runtime's Bun. */
+function selectionRuntime(selection: MachineSelection): string | null {
+  if (!selection.bun) return null;
+  const runtime = dirname(selection.path);
+  return selection.bun === join(runtime, 'bin', 'bun') && existsSync(join(runtime, 'host.js')) ? runtime : null;
+}
+
+/** Points `environment` at the machine runtime `selection` was built in, if any, as `gitspace machine start` sets it for
+ * that runtime: its bundle and trust anchor, and its `bin/` on PATH in place of the previous runtime's. */
+export async function useSelectionRuntime(selection: MachineSelection, environment: NodeJS.ProcessEnv): Promise<void> {
+  const runtime = selectionRuntime(selection);
+  if (!runtime) return;
+  const previousBin = environment.GITSPACE_BUNDLE_ROOT ? join(environment.GITSPACE_BUNDLE_ROOT, 'bin') : null;
+  const bin = join(runtime, 'bin');
+  environment.GITSPACE_BUNDLE_ROOT = runtime;
+  environment.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH = sha256(await readFile(executableManifestPath(selection.path)));
+  environment.PATH = [bin, ...(environment.PATH ?? '').split(delimiter).filter((entry) => entry && entry !== bin && entry !== previousBin)].join(delimiter);
 }
 export async function atomicJson(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${crypto.randomUUID()}`;
@@ -104,7 +133,7 @@ export function acquireMachineLock(root: string, name: 'host' | 'update'): () =>
   return () => connection.close();
 }
 const children = new Map<number, ChildProcess>();
-async function detached(entry: string, environment: NodeJS.ProcessEnv): Promise<number> {
+async function detached(entry: string, environment: NodeJS.ProcessEnv, bun = process.execPath): Promise<number> {
   const root = environment.GITSPACE_ENVIRONMENT_ROOT!;
   const logPath =
     environment.GITSPACE_MACHINE_LOG_PATH ??
@@ -113,7 +142,7 @@ async function detached(entry: string, environment: NodeJS.ProcessEnv): Promise<
       : join(root, 'machine.log'));
   const log = openSync(logPath, 'a', 0o600);
   try {
-    const child = spawn(process.execPath, [entry], { env: environment, detached: true, stdio: ['ignore', log, log] });
+    const child = spawn(bun, [entry], { env: environment, detached: true, stdio: ['ignore', log, log] });
     const started = Promise.withResolvers<void>();
     child.once('spawn', started.resolve);
     child.once('error', started.reject);
@@ -202,10 +231,11 @@ export async function machineUpdatePending(root: string): Promise<boolean> {
   }
 }
 
-/** Secrets never enter the update journal; recovery reads the private host control credential. */
+/** Secrets never enter the update journal; recovery reads the private host control credential. A candidate naming a
+ * Bun (`MachineSelection.bun`) is checked to start on it before anything stops. */
 export async function requestMachineUpdate(candidate: MachineSelection, hostUrl: string, token: string): Promise<void> {
   await verifyMachine(candidate);
-  await prepareMachineNativeRuntime(candidate.path);
+  await prepareMachineNativeRuntime(candidate.path, candidate.bun);
   const root = process.env.GITSPACE_ENVIRONMENT_ROOT;
   if (!root) throw new Error('GITSPACE_ENVIRONMENT_ROOT is required');
   const release = acquireMachineLock(root, 'update');
@@ -258,10 +288,13 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
       environment.GITSPACE_RPC_HOST = process.env.GITSPACE_HOST_RPC_HOST;
       environment.GITSPACE_WEB_PORT = process.env.GITSPACE_HOST_WEB_PORT;
     }
-    const predecessor =
+    const selected =
       (await readJson<MachineSelection>(join(root, 'host-selection.json'))) ??
       (await readJson<MachineSelection>(join(root, 'machine-selection.json')));
-    if (!predecessor) throw new Error('Missing predecessor machine selection');
+    if (!selected) throw new Error('Missing predecessor machine selection');
+    if (legacyHostEntry && candidate.bun) throw new Error('This machine\'s host predates complete-host updates and cannot move to another Bun');
+    // The running machine runs on this process's Bun: a rollback restarts it there, whichever Bun the updater runs on.
+    const predecessor: MachineSelection = { ...selected, bun: selected.bun ?? process.execPath };
     if (legacyHostEntry) {
       if ((await hashArtifactPath(predecessor.path)) !== predecessor.hash)
         throw new Error('Predecessor machine integrity mismatch');
@@ -278,6 +311,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
         candidatePath: candidate.path,
         initialMachineManifestHash: environment.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH!,
       });
+    const runtime = selectionRuntime(candidate);
     const transaction: UpdateTransaction = {
       version: 1,
       pid: process.pid,
@@ -289,6 +323,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
       checkpoint: join(root, 'checkpoints', `complete-${crypto.randomUUID()}`),
       legacyHostEntry,
       migration: Boolean(legacyHostEntry),
+      ...(runtime && existsSync(join(dirname(root), 'runtime-selection.json')) ? { runtimeSelection: { path: runtime } } : {}),
     };
     await atomicJson(join(root, 'machine-update.json'), transaction);
     try {
@@ -434,9 +469,11 @@ async function startHost(
   delete environment.GITSPACE_UPDATE_HANDOFF;
   delete environment.GITSPACE_HOST_PID;
   delete environment.GITSPACE_HOST_HASH;
+  await useSelectionRuntime(selection, environment);
   transaction.successorPid = await detached(
     legacy ? transaction.legacyHostEntry! : join(selection.path, 'host-runtime.js'),
     environment,
+    selection.bun,
   );
   await atomicJson(join(root, 'machine-update.json'), transaction);
   const pid = transaction.successorPid;
@@ -543,6 +580,9 @@ export async function runMachineUpdate(): Promise<void> {
         await atomicJson(path, transaction);
         updateEvent('committed');
       }
+      // The computer's next `gitspace machine start` runs the committed candidate's runtime, on its Bun; a recovered
+      // commit writes it too. Before the commit is durable it names the predecessor's, which a rollback keeps.
+      if (transaction.phase === 'committed' && transaction.runtimeSelection) await atomicJson(join(dirname(root), 'runtime-selection.json'), transaction.runtimeSelection);
       if (transaction.phase === 'committed' && (!transaction.successorPid || !alive(transaction.successorPid))) {
         await startHost(root, transaction.candidate, transaction);
       }
@@ -588,7 +628,16 @@ export async function runMachineUpdate(): Promise<void> {
 }
 // No top-level await: the machine bundle that imports this module is CommonJS so that it can carry bytecode. A failed
 // update ends the process, as an awaited one did.
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === MACHINE_ASSEMBLY_COMMAND) {
+  // A machine moving to its release's Bun runs this on that Bun: the generation's bytecode is compiled for the Bun that
+  // runs the compiler. The last line of output is the generation's digests.
+  const [inputs, output] = process.argv.slice(3);
+  if (!inputs || !output) throw new Error(`Usage: machine-update.js ${MACHINE_ASSEMBLY_COMMAND} <inputs> <output>`);
+  assembleMachineGenerationFrom(inputs, output).then((built) => console.log(JSON.stringify(built)), (error: unknown) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else if (import.meta.main) {
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129], ['SIGINT', 130]] satisfies Array<[NodeJS.Signals, number]>) {
     process.on(signal, () => { updateEvent('signal', { signal }); process.exit(code); });
   }

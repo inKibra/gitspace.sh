@@ -4,22 +4,9 @@ import { chmod, copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path';
 import type { CheckpointBlobStore } from '@gitspace/account-machine';
 import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
-import { assembleMachineGeneration } from '@gitspace/deployment/machine-assembly';
+import { assembleMachineGeneration, machineRuntimeHostEntry } from '@gitspace/deployment/machine-assembly';
 import { parseInstallMetadata } from '@gitspace/protocol/install-script';
 import { nativeMirrorKey, PORTABLE_MANIFEST_FILE, portableFileKey, portableManifestSchema } from '@gitspace/protocol/machine-release';
-
-/** The host entry of a runtime built here: the generation's own bootstrap, trusting the generation built with it. */
-function hostEntry(manifestHash: string): string {
-  return [
-    '// Written by gitspace machine setup: starts the machine host of the generation installed beside this file, loaded',
-    '// from where it was installed (a runtime path, so imported dynamically).',
-    'process.env.GITSPACE_BUNDLE_ROOT ??= import.meta.dir;',
-    `process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH ??= ${JSON.stringify(manifestHash)};`,
-    "const { startMachineHost } = await import('./machine/machine-bootstrap.js');",
-    'await startMachineHost();',
-    '',
-  ].join('\n');
-}
 
 /**
  * Builds this computer's machine runtime from its account's release, which the account names at
@@ -59,7 +46,7 @@ export async function installRuntime(configRoot: string, account: { accountUrl: 
           return new Response(content.slice());
         },
       });
-      await writeFile(join(staging, 'host.js'), hostEntry(built.manifestHash));
+      await writeFile(join(staging, 'host.js'), machineRuntimeHostEntry(built.manifestHash));
       await rename(staging, root);
     } finally { await rm(staging, { recursive: true, force: true }); }
   }

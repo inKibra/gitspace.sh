@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NATIVE_UPSTREAMS, type PortableManifest } from '@gitspace/protocol/machine-release';
-import { assembleMachineGeneration } from '../src/machine-assembly.js';
+import { assembleMachineGeneration, installPinnedBun } from '../src/machine-assembly.js';
+import { bunFixture } from './bun-fixture.js';
 import { currentDistributionPlatform } from '../src/distribution.js';
 import { validateExecutableArtifact } from '../src/executable-manifest.js';
 
@@ -66,4 +67,37 @@ it('refuses a release for another Bun, and a native whose archive is not the pin
   await expect(assembleMachineGeneration({ manifest: { ...manifest, bunVersion: '0.0.1' }, file, archive, output: join(root, 'other-bun') })).rejects.toThrow(`This release runs on Bun 0.0.1; this machine runs Bun ${Bun.version}`);
   await mkdir(join(root, 'tampered'));
   await expect(assembleMachineGeneration({ manifest, file, archive: async () => new Response(Uint8Array.of(1, 2, 3)), output: join(root, 'tampered') })).rejects.toThrow('SHA256 mismatch');
+});
+
+it('installs a release\'s pinned Bun from its archive once the archive, the executable and its version check out', async () => {
+  if (process.platform !== 'linux') return;
+  const root = await mkdtemp(join(tmpdir(), 'pinned-bun-'));
+  roots.push(root);
+  const { pin, archive, executable } = bunFixture();
+  const destination = join(root, 'runtime', 'bin', 'bun');
+  await installPinnedBun(pin, archive, destination);
+  expect(new Uint8Array(await readFile(destination))).toEqual(executable);
+  expect((await Bun.$`${destination} --version`.text()).trim()).toBe(Bun.version);
+});
+
+it('refuses a pinned Bun whose archive or executable is not the pinned one, or that answers another version', async () => {
+  if (process.platform !== 'linux') return;
+  const root = await mkdtemp(join(tmpdir(), 'pinned-bun-'));
+  roots.push(root);
+  const { pin, archive } = bunFixture();
+  const tampered = archive.slice();
+  tampered[tampered.length - 30] ^= 1;
+  await expect(installPinnedBun(pin, tampered, join(root, 'a', 'bun'))).rejects.toThrow(`The account's copy of ${pin.url} does not match its pinned SHA-256 and size`);
+  await expect(installPinnedBun({ ...pin, executable: { ...pin.executable, sha256: 'c'.repeat(64) } }, archive, join(root, 'b', 'bun'))).rejects.toThrow(`Bun ${pin.version} unpacked from ${pin.url} does not match its pinned SHA-256 and size`);
+  const other = bunFixture({ version: '0.0.1' });
+  await expect(installPinnedBun(other.pin, other.archive, join(root, 'c', 'bun'))).rejects.toThrow(`is Bun ${Bun.version}, not 0.0.1`);
+  for (const name of ['a', 'b', 'c']) expect(await Bun.file(join(root, name, 'bun')).exists()).toBe(false);
+});
+
+it('refuses a pinned Bun this OS is too old for, naming its floor', async () => {
+  if (process.platform !== 'linux') return;
+  const root = await mkdtemp(join(tmpdir(), 'pinned-bun-'));
+  roots.push(root);
+  const { pin, archive } = bunFixture({ glibc: '99.0' });
+  await expect(installPinnedBun(pin, archive, join(root, 'bun'))).rejects.toThrow(new RegExp(`^Bun ${pin.version.replaceAll('.', '\\.')} needs glibc 99\\.0 or newer; this machine has glibc \\d+\\.\\d+`));
 });

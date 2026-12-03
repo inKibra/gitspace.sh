@@ -147,6 +147,8 @@ export async function startMachineRuntime() {
     controlToken: process.env.GITSPACE_CONTROL_TOKEN ?? null,
     runningMachineSha: machineReleaseSha,
     generation: process.env.GITSPACE_GENERATION_HASH ?? null,
+    // A packaged generation's own updater; a source run's module.
+    assembler: packaged ? join(nativeRoot, 'machine-update.js') : join(import.meta.dir, 'machine-update.ts'),
     onError: (error) => console.error('[gitspace-deploy]', error),
     longOperations: {
       running: () => [
