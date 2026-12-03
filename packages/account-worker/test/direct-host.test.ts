@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import { createServerClient, serverRpc } from 'result-rpc/server';
 import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import type { GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
+import { INSTALL_UPGRADES_SENTENCE, RELEASES_INSTALL_MANAGED } from '@gitspace/protocol/deployment';
 import worker from '../src/index.js';
-import { proxyAccountMachineRpc, readTenantDeployment } from '../src/application.js';
+import { backToDefault, launchPublishedRelease, proxyAccountMachineRpc, readTenantDeployment } from '../src/application.js';
 import { creditsCloudProcedures } from '../src/account-provider-rpc.js';
 import { accountCreditMeter } from '../src/gitspace-credits.js';
 import { accountHost, directCompute, INSTALL_IMAGE_ONLY } from '../src/host.js';
@@ -82,10 +83,20 @@ describe('the direct host', () => {
     expect(outbound).toEqual([]);
   });
 
-  test('reports this Worker as what runs, with no platform record', async () => {
+  test('reports this Worker as what runs, with no platform record, and that it upgrades by deploying', async () => {
     const status = await readTenantDeployment(env, env.ACCOUNT_ID);
     expect(status.current.worker).toEqual({ sha: WORKER_VERSION ?? null, version: WORKER_VERSION ?? null });
     expect(status.current).not.toHaveProperty('platformWorker');
+    expect(status.upgrades).toBe('install');
+    expect(outbound).toEqual([]);
+  });
+
+  test.each([
+    { name: 'Back to default', run: () => backToDefault(env, env.ACCOUNT_ID) },
+    { name: 'a published release', run: () => launchPublishedRelease(env, env.ACCOUNT_ID, 'v1.0.0') },
+  ])('refuses $name with RELEASES_INSTALL_MANAGED before reading the channel or changing anything', async ({ run }) => {
+    await expect(run()).rejects.toMatchObject({ code: RELEASES_INSTALL_MANAGED, message: INSTALL_UPGRADES_SENTENCE });
+    expect((await readTenantDeployment(env, env.ACCOUNT_ID)).launch).toBeNull();
     expect(outbound).toEqual([]);
   });
 

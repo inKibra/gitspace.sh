@@ -29,7 +29,9 @@ import { readRpcEnvelope, type RpcEnvelope } from '@gitspace/protocol/rpc-envelo
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
 import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
-import type { DeploymentStatus } from '@gitspace/protocol/deployment';
+import { INSTALL_UPGRADES_SENTENCE, RELEASES_INSTALL_MANAGED, releaseTargetSchema, type DeploymentStatus, type ReleaseTarget } from '@gitspace/protocol/deployment';
+import { z } from 'zod';
+import { accountHost, installManaged } from './host.js';
 import { inspectorCloudProcedures } from './account-inspector-rpc.js';
 import { chatterCloudProcedures } from './chatter-rpc.js';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
@@ -345,7 +347,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   // The wire view omits each release's worker upload metadata. Each machine's reason it failed a release and when the
   // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
-    desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, machineFeatures: status.machineFeatures, launch: status.launch, canonical: status.canonical,
+    desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, machineFeatures: status.machineFeatures, launch: status.launch, canonical: status.canonical, upgrades: status.upgrades,
     releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
@@ -732,6 +734,21 @@ async function projectRoleRefusal(env: Env, userId: string, items: readonly { pa
   return null;
 }
 
+const ALL_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+const launchTargetsSchema = z.object({ targets: z.array(releaseTargetSchema) });
+
+/** A direct install upgrades only by deploying (`host.ts`): Back to default, a published launch and a launch with Worker
+ * or frontend targets are refused before anything runs or is forwarded to a machine. A machine-only launch passes. */
+function installLaunchRefusal(env: Env, items: readonly { path: string; input: unknown }[]): Refusal | null {
+  const host = accountHost(env);
+  for (const { path, input } of items) {
+    const targets = path === 'deployment.backToDefault' || path === 'deployment.launchPublished' ? ALL_TARGETS
+      : path === 'deployment.launch' ? launchTargetsSchema.safeParse(input).data?.targets : undefined;
+    if (targets && installManaged(host, targets)) return { code: RELEASES_INSTALL_MANAGED, message: INSTALL_UPGRADES_SENTENCE };
+  }
+  return null;
+}
+
 /** A signed batch is answered by cloud authority or forwarded untouched to the
  * one machine explicitly named by every call. There is no default machine. A forwarded batch's audit rows are written
  * ahead; `settle` confirms them from the machine's answer. */
@@ -873,6 +890,8 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   }
   const refused = await procedurePolicyRefusal(env, userId, items, caller);
   if (refused) return reject(403, refused.code, refused.message);
+  const managed = installLaunchRefusal(env, items);
+  if (managed) return reject(409, managed.code, managed.message);
   // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
   // proof names one change. Any other device's call waits for its person as a pending confirmation.
   const stepped = items.flatMap((item) => {

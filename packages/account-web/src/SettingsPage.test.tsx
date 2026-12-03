@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { DeploymentStatusView, DeviceView, LaunchProgressView, UserSettings } from '@gitspace/protocol';
+import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type DeviceView, type LaunchProgressView, type UserSettings } from '@gitspace/protocol';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { deploymentStatusFixture } from './App.js';
 import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsPageProps } from './SettingsPage.js';
@@ -205,6 +205,27 @@ describe('SourceSettings', () => {
     const html = renderToStaticMarkup(<SourceSettings deployment={deployment} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('Worker · not launched');
     expect(html).toContain('Frontend · not launched');
+  });
+
+  it('on a direct install shows that it upgrades from its deploy in place of Back to default, and the commit it was deployed with', () => {
+    const install: DeploymentStatusView = { ...deploymentStatusFixture, upgrades: 'install', desired: { ...deploymentStatusFixture.desired, worker: null, machine: 'machine-trial', frontend: null } };
+    const html = renderToStaticMarkup(<SourceSettings deployment={install} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    expect(html).not.toContain('Back to default');
+    expect(html).toContain('>Upgrades<');
+    expect(html).toContain(INSTALL_UPGRADES_SENTENCE);
+    expect(html).toContain('The release this install was last deployed with.');
+    expect(html).toContain(' · c0ffee00c0');
+    // An account that upgrades by launching, or does not say, keeps Back to default and has no Upgrades row.
+    const launching: Array<DeploymentStatusView['upgrades']> = ['account', undefined];
+    for (const upgrades of launching) {
+      const hosted = renderToStaticMarkup(<SourceSettings deployment={{ ...install, upgrades }} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+      expect(hosted).toContain('Back to default');
+      expect(hosted).not.toContain('>Upgrades<');
+    }
+  });
+
+  it('says it asks this account what it runs while status loads', () => {
+    expect(renderToStaticMarkup(<SourceSettings deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />)).toContain('Asking this account what it runs.');
   });
 
 });

@@ -1,6 +1,6 @@
 import { installDomains } from './install-domains.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AvailableModel, ComposioSetupRpcView, DeploymentStatusView, DeviceCapability, DeviceView, RuntimeSettingValue, UserSettings } from '@gitspace/protocol';
+import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type ComposioSetupRpcView, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
 import { BUILT_IN_MODEL_ROLES, DEFAULT_IMAGES_SELECTOR, DEFAULT_INFERENCE_PROFILE_ID, MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SEARCH_MODEL_PROVIDERS, SERVICE_OFF, contextLimitsSchema, inferenceSettingSection, parseModelRoleSelector } from '@gitspace/protocol/inference';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { cloudImageOperationActive, cloudImageOperationCancellable, cloudImageSelectionSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
@@ -60,7 +60,7 @@ import { ProvidersSection, type ProvidersSectionProps } from './ProvidersSection
 import type { OnboardingInferenceGate } from './InferencePage.js';
 import { ServiceUsageSection } from './ServiceUsage.js';
 import { ModelCombobox, modelOptions, type ModelOption } from './ModelCombobox.js';
-import { desiredLabel, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
+import { desiredLabel, installManaged, machineRollup, RELEASE_STATUS_COLOR, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, releaseSourceText, shortSha, type ReleaseRecordView } from './release.js';
 import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
@@ -1178,8 +1178,11 @@ function ReleaseRow({ release, desired, index }: { release: ReleaseRecordView; d
     </CardFooter>
   </Card>;
 }
+/** Settings › Source. A direct install (`upgrades: 'install'`) upgrades by deploying: it shows an Upgrades row in place of
+ * Back to default. */
 export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
-  if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking GitSpace Cloud what your account runs." /></Group>;
+  if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking this account what it runs." /></Group>;
+  const install = installManaged(deployment);
   const releases = [...deployment.releases].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   const defaultRelease = deployment.defaultRelease;
   const onDefault = RELEASE_TARGETS.every((target) => deployment.desired[target] === null || deployment.desired[target] === defaultRelease);
@@ -1211,13 +1214,15 @@ export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, 
       <SettingRow title={machineId} description={execution.error ?? `Updating to ${execution.releaseSha ? shortSha(execution.releaseSha) : 'the default release'} before agent execution. Workspaces, builds, and Launch remain available.`}><Badge color={execution.state === 'blocked' ? 'red' : 'blue'}>{execution.state === 'blocked' ? 'Needs attention' : 'Updating'}</Badge></SettingRow>
     </SettingRows></Group>)}
     <Group title="Desired"><SettingRows>
-      <SettingRow title="Default release" description={defaultLabel === null ? 'None yet: launching the GitSpace project\'s branch or a published release to every target makes it the default.' : 'What the GitSpace project runs. A target with no selection, and every new computer, follows it; a workspace launch is a trial in front of it.'}>{defaultLabel === null ? null : <Badge color="blue">{defaultLabel}</Badge>}</SettingRow>
+      <SettingRow title="Default release" description={install ? 'The release this install was last deployed with. A target with no selection, and every new computer, follows it; a machine launch is a trial in front of it.'
+        : defaultLabel === null ? 'None yet: launching the GitSpace project\'s branch or a published release to every target makes it the default.' : 'What the GitSpace project runs. A target with no selection, and every new computer, follows it; a workspace launch is a trial in front of it.'}>{defaultRelease === null || defaultLabel === null ? null : <Badge color="blue">{defaultLabel}{install ? <span className="font-mono"> · {shortSha(defaultRelease)}</span> : null}</Badge>}</SettingRow>
       {RELEASE_TARGETS.map((target) => <SettingRow key={target} title={RELEASE_TARGET_LABEL[target]} description={desiredLabel(deployment, target)}><Badge color={deployment.desired[target] === null || deployment.desired[target] === defaultRelease ? 'gray' : 'blue'}>{deployment.desired[target] === null || deployment.desired[target] === defaultRelease ? 'Default' : 'Trial'}</Badge></SettingRow>)}
-      <SettingRow title="All targets" description={returning ? 'Going back to default: the worker swaps first, then machines and the frontend follow.'
-        : returnFailure ? <span role="alert" className="text-destructive">Back to default failed: {returnFailure}</span>
-        : `Selections updated ${new Date(deployment.desired.updatedAt).toLocaleString()}`}>
-        <Button variant="secondary" size="compact" disabled={onDefault || defaultRelease === null || saving || returning} onClick={() => { if (window.confirm('Go back to the default release? The worker swaps now; machines and the frontend follow.')) settle(onBackToDefault()); }}>Back to default</Button>
-      </SettingRow>
+      {install ? <SettingRow title="Upgrades" description={`${INSTALL_UPGRADES_SENTENCE} It launches to machines only.`}><Badge color="gray">From its deploy</Badge></SettingRow>
+        : <SettingRow title="All targets" description={returning ? 'Going back to default: the worker swaps first, then machines and the frontend follow.'
+          : returnFailure ? <span role="alert" className="text-destructive">Back to default failed: {returnFailure}</span>
+          : `Selections updated ${new Date(deployment.desired.updatedAt).toLocaleString()}`}>
+          <Button variant="secondary" size="compact" disabled={onDefault || defaultRelease === null || saving || returning} onClick={() => { if (window.confirm('Go back to the default release? The worker swaps now; machines and the frontend follow.')) settle(onBackToDefault()); }}>Back to default</Button>
+        </SettingRow>}
     </SettingRows></Group>
     <Group title="GitSpace project"><SettingRows>
       <SettingRow title={head ? `${head.branch} · ${head.repository}` : 'The GitSpace project\'s branch'} description={canonicalDescription}>
@@ -1227,7 +1232,7 @@ export function SourceSettings({ deployment, onBackToDefault, onCheckCanonical, 
     </SettingRows></Group>
     <Group title="Releases">{releases.length
       ? <SettingRows>{releases.map((release) => <ReleaseRow key={release.sha} release={release} desired={RELEASE_TARGETS.some((target) => deployment.desired[target] === release.sha)} />)}</SettingRows>
-      : <EmptyState icon={icon(Rocket02, 20)} title="No releases yet" description="Launch GitSpace from a workspace of the GitSpace project to build one." />}</Group>
+      : <EmptyState icon={icon(Rocket02, 20)} title="No releases yet" description={install ? 'Each deploy of this install records the release it runs here.' : 'Launch GitSpace from a workspace of the GitSpace project to build one.'} />}</Group>
   </>;
 }
 

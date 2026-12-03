@@ -8,11 +8,11 @@ import { deploymentStatusSchema, platformDeployRequestSchema, WORKER_MANIFEST_FI
 import { NATIVE_UPSTREAMS, PORTABLE_ENTRYPOINTS, PORTABLE_MANIFEST_FILE, portableFileKey, type MachineNativeFile, type MachineNativeName, type PortableManifest } from '@gitspace/protocol/machine-release';
 import { CHANNEL_CATALOG } from '@gitspace/protocol/release-channel';
 import worker from '../src/index.js';
-import { launchPublishedRelease } from '../src/application.js';
+import { launchPublishedRelease, readTenantDeployment } from '../src/application.js';
 import { publishedFrontendTreeHash } from '../src/channel.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
-import { BudgetedDurableObject } from '../src/storage-quarantine.js';
+import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
 
 // The fixture platform swaps no code: every object already runs the code under test, so none restarts for a launch
 // (`release-rollout.test.ts` covers the restart).
@@ -166,6 +166,42 @@ it('serves the frontend bundled with the Worker and has no default while the cha
   const page = await worker.fetch(new Request(`${origin}/`), { ...runtime, DEFAULT_ACCOUNT_RELEASE: release.pin });
   expect(page.headers.get('x-gitspace-frontend-release')).toBeNull();
   expect(deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).defaultRelease).toBeNull();
+});
+
+it('a Worker deployed with the pin of its own commit makes that release the default over another, once; a pin of another commit changes nothing', async () => {
+  const { userId } = await account();
+  const first = await published('d'.repeat(40), 'v1.0.0');
+  const deployed = await published(WORKER_VERSION ?? '', 'v1.1.0');
+  const other = await published('a'.repeat(40), 'v1.2.0');
+  const { requests, runtime } = channel([other, deployed, first]);
+  upstream();
+  const statusWith = async (pin: string) => deploymentStatusSchema.parse(await readTenantDeployment({ ...runtime, DEFAULT_ACCOUNT_RELEASE: pin }, userId));
+  const manifestReads = (commit: string) => requests.filter(request => request.key === `defaults/releases/${commit}/manifest.json`).length;
+  expect((await statusWith(first.pin)).defaultRelease).toBe(first.commit);
+
+  // A pin of another commit is not what runs, and an account with a default keeps it, reading nothing.
+  expect((await statusWith(other.pin)).defaultRelease).toBe(first.commit);
+  expect(manifestReads(other.commit)).toBe(0);
+
+  // Redeployed: this Worker runs the pin's commit.
+  const redeployed = await statusWith(deployed.pin);
+  expect(redeployed.defaultRelease).toBe(deployed.commit);
+  expect(redeployed.releases.find(record => record.sha === deployed.commit)).toMatchObject({ source: { kind: 'release', tag: 'v1.1.0', pin: deployed.pin }, status: { worker: 'applied', frontend: 'applied' } });
+  expect(manifestReads(deployed.commit)).toBe(1);
+  // Once: later reads neither read the manifest again nor change the default.
+  expect((await statusWith(deployed.pin)).defaultRelease).toBe(deployed.commit);
+  expect(manifestReads(deployed.commit)).toBe(1);
+});
+
+it('a new account created from the release this Worker runs takes it as its default with its Worker and frontend applied, and selects nothing', async () => {
+  const { userId } = await account();
+  const deployed = await published(WORKER_VERSION ?? '', 'v1.1.0');
+  const { runtime } = channel([deployed]);
+  upstream();
+  const status = deploymentStatusSchema.parse(await readTenantDeployment({ ...runtime, DEFAULT_ACCOUNT_RELEASE: deployed.pin }, userId));
+  expect(status.defaultRelease).toBe(deployed.commit);
+  expect(status.desired).toEqual({ worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() });
+  expect(status.releases.find(record => record.sha === deployed.commit)?.status).toMatchObject({ worker: 'applied', frontend: 'applied' });
 });
 
 it('answers its machines and the platform with a published release\'s files from the channel, read only', async () => {

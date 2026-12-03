@@ -29,7 +29,7 @@ import { GITSPACE_SOURCE_REPOSITORY } from '@gitspace/protocol/project-authority
 import { notifyMachines } from './machine-notices.js';
 import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
 import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
-import type { WorkerSwap } from './host.js';
+import { accountHost, accountUpgrades, type WorkerSwap } from './host.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 
 /** What a machine last reported about itself in `machineProtocol`: its platform and its features. */
@@ -154,6 +154,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         sha TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS deployed_release (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        sha TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS announced_version (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         version TEXT NOT NULL
@@ -176,18 +180,45 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     return this.ctx.storage.sql.exec<{ sha: string }>('SELECT sha FROM default_release WHERE id = 1').toArray()[0]?.sha ?? null;
   }
 
-  /** An account with no default yet takes `sha`, the published release it was created from; one with a default keeps it.
-   * The platform created this Worker from that release, and as the default it serves the frontend, so both are applied. */
+  /** An account with no default yet takes `sha`, the published release it was created from; one with a default keeps
+   * it. A release this Worker runs is taken by `adoptDeployed` instead. */
   adoptDefault(sha: string): void {
     if (this.defaultRelease() !== null) return;
+    if (!this.findRelease(sha)) throw new ReleaseNotFoundError(sha);
+    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO NOTHING', sha);
+    this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
+  }
+
+  /** The release `adoptDeployed` last took: the commit of the Worker last deployed with its own pin. */
+  deployedRelease(): string | null {
+    return this.ctx.storage.sql.exec<{ sha: string }>('SELECT sha FROM deployed_release WHERE id = 1').toArray()[0]?.sha ?? null;
+  }
+
+  /**
+   * The release this Worker was deployed with (`DEFAULT_ACCOUNT_RELEASE` naming this Worker's own commit) is what runs:
+   * it becomes the default even over another, with its Worker and frontend applied, and every target selection of
+   * another release is cleared so that target follows it. A redeployed install shows its new release this way. Each
+   * deployed release is taken once (`deployedRelease`): a launch that later moves the default away from it, while a
+   * Worker deployed with its pin still answers, keeps the default it made. `sha` naming another commit changes nothing.
+   */
+  adoptDeployed(sha: string): void {
+    if (sha !== WORKER_VERSION || this.deployedRelease() === sha) return;
     const record = this.findRelease(sha);
     if (!record) throw new ReleaseNotFoundError(sha);
-    if (sha === WORKER_VERSION && (record.status.worker !== 'applied' || record.status.frontend !== 'applied')) {
-      record.status.worker = 'applied';
-      record.status.frontend = 'applied';
-      this.saveRecord(record);
+    record.status.worker = 'applied';
+    record.status.frontend = 'applied';
+    record.error = null;
+    this.saveRecord(record);
+    const desired = this.desired();
+    if (ALL_TARGETS.some(target => desired[target] !== null && desired[target] !== sha)) {
+      for (const target of ALL_TARGETS) if (desired[target] !== sha) desired[target] = null;
+      this.ctx.storage.sql.exec(
+        'INSERT INTO release_selection(id, worker_sha, machine_sha, frontend_sha, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET worker_sha = excluded.worker_sha, machine_sha = excluded.machine_sha, frontend_sha = excluded.frontend_sha, updated_at = excluded.updated_at',
+        desired.worker, desired.machine, desired.frontend, new Date().toISOString(),
+      );
     }
-    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO NOTHING', sha);
+    this.ctx.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', sha);
+    this.ctx.storage.sql.exec('INSERT INTO deployed_release(id, sha) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET sha = excluded.sha', sha);
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
   }
 
@@ -585,6 +616,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const worker = { sha: version === 'channel' || version?.startsWith('channel:') ? null : version, version };
     return deploymentStatusSchema.parse({
       desired, defaultRelease: this.defaultRelease(), current: { worker, machines, ...(platformWorker.version !== version ? { platformWorker } : {}) }, releases, machineExecution, machineFeatures, launch: this.latestLaunch(), canonical: this.canonicalHead(),
+      upgrades: accountUpgrades(accountHost(this.env)),
     });
   }
 

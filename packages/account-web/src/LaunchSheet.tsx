@@ -3,16 +3,21 @@ import { Rocket02, XClose } from '@untitledui/icons';
 import { StatusDot } from './GitSpaceShell.js';
 import { latestLaunchProgress, launchMessageTarget, RELEASE_TARGET_LABEL, RELEASE_TARGETS, shortSha, type LaunchTrack } from './release.js';
 import { useState } from 'react';
-import type { InspectorView } from '@gitspace/protocol';
+import { INSTALL_UPGRADES_SENTENCE, type InspectorView } from '@gitspace/protocol';
 import { useWorkspaceRuntime } from './useWorkspaceRuntime.js';
 import { useWorkspaceRunMachine } from './useWorkspaceRunMachine.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
-/** Resolve the selected workspace, not whichever workspace happens to be open behind its menu. */
-export function LaunchMachineDialog({ projectId, workspaceId, machines, onClose, onLaunch }: {
+/** What a direct install's launch dialogs say: the launch goes to machines only. */
+const MACHINES_ONLY = `It launches to this account's machines only. ${INSTALL_UPGRADES_SENTENCE}`;
+
+/** Resolve the selected workspace, not whichever workspace happens to be open behind its menu. `machinesOnly`: a
+ * direct install, which launches to machines only. */
+export function LaunchMachineDialog({ projectId, workspaceId, machines, machinesOnly = false, onClose, onLaunch }: {
   projectId: string;
   workspaceId: string;
   machines: InspectorView['machines'];
+  machinesOnly?: boolean;
   onClose(): void;
   onLaunch(machineId: string): Promise<void>;
 }) {
@@ -27,7 +32,7 @@ export function LaunchMachineDialog({ projectId, workspaceId, machines, onClose,
   const machine = selection.machine;
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent size="sm">
-      <DialogHeader><DialogTitle>Launch GitSpace from here</DialogTitle><DialogDescription>Choose the workspace machine that will build this release. No other online machine will be used.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Launch GitSpace from here</DialogTitle><DialogDescription>Choose the workspace machine that will build this release. No other online machine will be used.{machinesOnly ? ` ${MACHINES_ONLY}` : ''}</DialogDescription></DialogHeader>
       {runtime.error ? <p role="alert" className="text-caption text-destructive">{runtime.error}<Button variant="ghost" onClick={runtime.retry}>Retry machines</Button></p> : null}
       <label className="flex flex-col gap-2 text-caption">Build machine<select aria-label="Build machine" className="min-h-10 rounded-md bg-surface-3 px-3 text-body" value={machine?.id ?? ''} disabled={busy} onChange={event => selection.select(event.target.value)}>
         <option value="">Choose a machine</option>
@@ -47,10 +52,11 @@ export function LaunchMachineDialog({ projectId, workspaceId, machines, onClose,
 }
 
 /** A commit of the GitSpace project's branch builds in a fresh checkout, so any online account machine can build it; no
- * workspace is attached. */
-export function CanonicalLaunchDialog({ canonical, machines, onClose, onLaunch }: {
+ * workspace is attached. `machinesOnly`: a direct install, which launches to machines only. */
+export function CanonicalLaunchDialog({ canonical, machines, machinesOnly = false, onClose, onLaunch }: {
   canonical: { repository: string; branch: string; commit: string };
   machines: InspectorView['machines'];
+  machinesOnly?: boolean;
   onClose(): void;
   onLaunch(machineId: string): Promise<void>;
 }) {
@@ -60,7 +66,7 @@ export function CanonicalLaunchDialog({ canonical, machines, onClose, onLaunch }
   const [error, setError] = useState<string | null>(null);
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <DialogContent size="sm">
-      <DialogHeader><DialogTitle>Launch {canonical.branch} @ {shortSha(canonical.commit)}</DialogTitle><DialogDescription>The machine fetches this commit of {canonical.repository} into a clean checkout, builds it, and records the release under the commit. Launched to every target, it becomes this account's default release.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Launch {canonical.branch} @ {shortSha(canonical.commit)}</DialogTitle><DialogDescription>The machine fetches this commit of {canonical.repository} into a clean checkout, builds it, and records the release under the commit. {machinesOnly ? MACHINES_ONLY : 'Launched to every target, it becomes this account\'s default release.'}</DialogDescription></DialogHeader>
       <label className="flex flex-col gap-2 text-caption">Build machine<select aria-label="Build machine" className="min-h-10 rounded-md bg-surface-3 px-3 text-body" value={machineId} disabled={busy} onChange={event => setMachineId(event.target.value)}>
         <option value="">Choose a machine</option>
         {online.map(machine => <option key={machine.id} value={machine.id}>{machine.label}</option>)}
@@ -151,8 +157,8 @@ export interface LaunchSheetProps {
   launch: LaunchTrack;
   open: boolean;
   onOpenChange(open: boolean): void;
-  /** Re-launch the same workspace and targets after a failure. */
-  onRetry(): void | Promise<void>;
+  /** Re-launch the same workspace and targets after a failure; absent, a failed launch offers no Retry. */
+  onRetry?(): void | Promise<void>;
   /** End a running launch nothing will finish, because its building machine is gone. */
   onDiscard(): Promise<void>;
 }
@@ -199,7 +205,7 @@ export function LaunchSheet({ launch, open, onOpenChange, onRetry, onDiscard }: 
       <p role="alert" className="text-caption text-destructive">{launch.error ?? 'The launch did not finish.'}</p>
       <span className="flex justify-end gap-2">
         <Button variant="ghost" size="compact" onClick={() => onOpenChange(false)}>Close</Button>
-        <Button variant="primary" size="compact" onClick={() => void onRetry()}>Retry</Button>
+        {onRetry ? <Button variant="primary" size="compact" onClick={() => void onRetry()}>Retry</Button> : null}
       </span>
     </footer> : null}
   </Elevated>;

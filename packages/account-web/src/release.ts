@@ -10,6 +10,17 @@ export const RELEASE_STATUS_COLOR: Record<ReleaseStatus, NonNullable<BadgeProps[
 /** `skipped` is a target the release was never launched to. */
 export const RELEASE_STATUS_LABEL: Record<ReleaseStatus, string> = { pending: 'pending', applied: 'applied', failed: 'failed', skipped: 'not launched' };
 
+/** Whether the account is a direct install, which upgrades by deploying a new release with its kit: it launches to
+ * machines only, and has no Back to default. An account that does not say upgrades by launching. */
+export function installManaged(status: DeploymentStatusView | null | undefined): boolean {
+  return status?.upgrades === 'install';
+}
+
+/** The targets a launch offers: every target, or machines only on a direct install. */
+export function launchTargets(status: DeploymentStatusView | null | undefined): readonly ReleaseTarget[] {
+  return installManaged(status) ? ['machine'] : RELEASE_TARGETS;
+}
+
 /** `channel:<version>` shas name our build; git shas are shown truncated. */
 export function shortSha(sha: string): string {
   return sha.startsWith('channel:') ? sha.slice('channel:'.length) : sha.slice(0, 10);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DeploymentStatusView, LaunchProgressView, LaunchSourceView, ReleaseTarget } from '@gitspace/protocol';
-import { appendLaunchProgress, launchTrackFrom, RELEASE_TARGETS, shortSha, type LaunchTrack } from './release.js';
+import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type LaunchProgressView, type LaunchSourceView, type ReleaseTarget } from '@gitspace/protocol';
+import { appendLaunchProgress, installManaged, launchTrackFrom, RELEASE_TARGETS, shortSha, type LaunchTrack } from './release.js';
 import { LAUNCHED_STORAGE_KEY, readLaunchedMark, type LaunchedMark } from './LaunchSheet.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
@@ -12,8 +12,11 @@ export interface RuntimeLaunch {
   setOpen(open: boolean): void;
   mark: LaunchedMark | null;
   dismiss(): void;
+  /** Launches `targets` from `source`; a direct install launches to machines only, and refuses a Worker or frontend
+   * target without asking the account. */
   start(source: LaunchSourceView, machineId: string, targets: readonly ReleaseTarget[]): Promise<void>;
-  /** Every target returns to the default release; the account applies it, and this page follows it as a launch. */
+  /** Every target returns to the default release; the account applies it, and this page follows it as a launch. A
+   * direct install has none, and it is refused without asking the account. */
   backToDefault(): Promise<void>;
   /** Stop following a running launch whose building machine is gone; a later report from that machine still wins. */
   discard(launchId: string): Promise<void>;
@@ -88,11 +91,13 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
   };
   const start = (source: LaunchSourceView, machineId: string, targets: readonly ReleaseTarget[]) => run(source, targets, 'Launch workspace', async () => {
     if (!machineId.trim()) throw new Error('Attach and choose a machine to launch GitSpace.');
+    if (installManaged(status) && targets.some(target => target !== 'machine')) throw new Error(INSTALL_UPGRADES_SENTENCE);
     const result = await rpcClient.deployment.launch({ source, machineId, targets: [...targets] });
     if (result.status === 'error') throw result.error;
     return result.value;
   });
   const backToDefault = () => run({ kind: 'release', sha: status?.defaultRelease ?? 'default' }, RELEASE_TARGETS, 'Back to default', async () => {
+    if (installManaged(status)) throw new Error(INSTALL_UPGRADES_SENTENCE);
     const result = await rpcClient.deployment.backToDefault({});
     if (result.status === 'error') throw result.error;
     if (!result.value.launch) throw new Error('The account did not start Back to default.');

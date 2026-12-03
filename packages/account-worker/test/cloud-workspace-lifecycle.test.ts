@@ -14,6 +14,7 @@ import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
 import { changeAgentWorkspace } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { WORKER_VERSION } from '../src/storage-quarantine.js';
 import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-metadata.js';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
@@ -1347,7 +1348,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const space = () => env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
     const instance = () => runInDurableObject(space(), (current: SpaceAuthorityDO) => current);
     await space().runtimeSnapshot(identity);
-    expect(await space().restartForRelease('test-inference-worker')).toBe('current');
+    expect(await space().restartForRelease(WORKER_VERSION ?? '')).toBe('current');
 
     const idle = await instance();
     expect(await space().restartForRelease('next-release')).toBe('restarting');

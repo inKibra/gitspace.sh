@@ -83,8 +83,8 @@ export interface SidebarDeploymentProps {
   branch: string;
   /** Read the head of the GitSpace project's branch, then launch every target from that commit. */
   onLaunchBranch(): void | Promise<void>;
-  /** Every target returns to the default release. */
-  onBackToDefault(): void | Promise<void>;
+  /** Every target returns to the default release; absent on a direct install, which has no Back to default. */
+  onBackToDefault?(): void | Promise<void>;
 }
 
 export interface SidebarSpaceSummary {
@@ -303,7 +303,7 @@ function SpaceMenu({ space, kind, summary, deployment, onReleaseMachines, releas
       {canDelete ? <MenuItem index={next++} icon={DeleteGlyph} label="Delete workspace" onSelect={() => void onDelete?.(space.id)} /> : null}
       {launchable && deployment ? <MenuItem index={next++} icon={LaunchGlyph} label="Launch GitSpace from here" disabled={launching} onSelect={() => void deployment.onLaunch(space.id)} /> : null}
       {kind === 'project' && deployment?.isGitSpaceProject ? <MenuItem index={next++} icon={LaunchGlyph} label={`Launch ${deployment.branch}`} disabled={launching} onSelect={() => void deployment.onLaunchBranch()} /> : null}
-      {launchable && deployment && launchedFrom(deployment, space.id) ? <MenuItem index={next++} icon={ReopenGlyph} label="Back to default" disabled={launching} onSelect={() => void deployment.onBackToDefault()} /> : null}
+      {launchable && deployment?.onBackToDefault && launchedFrom(deployment, space.id) ? <MenuItem index={next++} icon={ReopenGlyph} label="Back to default" disabled={launching} onSelect={() => void deployment.onBackToDefault?.()} /> : null}
     </DropdownContent>
   </DropdownMenu>;
 }

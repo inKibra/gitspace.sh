@@ -3,7 +3,7 @@ import { canonicalDriveResourceUrl, parseResourceUri, resourceMediaType } from '
 import type { ResourceFile } from './resource-files.js';
 import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
 import { useResultQuery } from 'result-rpc/react';
-import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, SpaceView } from '@gitspace/protocol';
+import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, ReleaseTarget, SpaceView } from '@gitspace/protocol';
 import { InspectorViewCodec, rpcErrors, SpaceViewCodec } from '@gitspace/protocol/rpc-contract';
 import { questionState, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { Button, ThinkingIndicator } from '@gitspace/ui';
@@ -25,7 +25,7 @@ import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { runtimeScope, runtimeTurns } from './runtime-shell-adapter.js';
 import { workspaceMachines, workspaceMachinesSummary, workspaceStatus } from './workspace-status.js';
-import { RELEASE_TARGETS } from './release.js';
+import { installManaged, launchTargets } from './release.js';
 import { CanonicalLaunchDialog, LaunchMachineDialog, LaunchSheet } from './LaunchSheet.js';
 import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import { LiveChatter } from './chatter/LiveChatter.js';
@@ -173,7 +173,10 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const deployment = useResultQuery(rpcClient.deployment.status, {}, { enabled: inspection.project.role === 'gitspace-source' });
   const deploymentValue = useRetainedQueryValue(deployment, inspection.project.id);
   const launch = useRuntimeLaunch(deploymentValue, deployment.refetch);
-  const [launchRequest, setLaunchRequest] = useState<{ source: LaunchSourceView; targets: typeof RELEASE_TARGETS } | null>(null);
+  const [launchRequest, setLaunchRequest] = useState<{ source: LaunchSourceView; targets: readonly ReleaseTarget[] } | null>(null);
+  // A direct install upgrades by deploying: it launches to machines only and has no Back to default.
+  const install = installManaged(deploymentValue);
+  const targets = launchTargets(deploymentValue);
   const relationValue = reads.relations.value;
   // A project whose private repository the GitHub App does not reach, or whose SSH origin is off GitHub, syncs through
   // the machine attached to its base workspace under a toast. A private GitHub repository with no such machine, or any
@@ -323,7 +326,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     deploymentError ? { key: `deployment-status:${deploymentError}`, tone: 'error', persistent: true, message: deploymentError, action: { label: 'Retry deployment status', onClick: () => void deployment.refetch() } } : null,
     // The account keeps its latest launch after it ends: only one still running, or one that failed, is news.
     launch.launch && !launch.open && launch.launch.status !== 'succeeded' ? { key: `launch-progress:${launch.launch.launchId}:${launch.launch.status}`, tone: launch.launch.status === 'failed' ? 'error' : 'info', persistent: true, message: launch.launch.status === 'failed' ? launch.launch.error ?? 'The launch did not finish.' : 'A launch is running.', action: { label: 'Show launch progress', onClick: () => launch.setOpen(true) } } : null,
-    launch.mark ? { key: `launched:${launch.mark.sha}`, tone: 'info', persistent: true, message: <>Now running <strong>{launch.mark.label}</strong></>, action: { label: 'Back to default', onClick: () => void perform(launch.backToDefault) }, onDismiss: launch.dismiss } : null,
+    launch.mark ? { key: `launched:${launch.mark.sha}`, tone: 'info', persistent: true, message: <>Now running <strong>{launch.mark.label}</strong></>, ...(install ? {} : { action: { label: 'Back to default', onClick: () => void perform(launch.backToDefault) } }), onDismiss: launch.dismiss } : null,
     relationsError ? { key: `workspace-relations:${relationsError}`, tone: 'error', persistent: true, message: relationsError, action: { label: 'Retry', onClick: () => void reads.relations.refetch() } } : null,
     relationValue?.statusError ? { key: `workspace-statuses:${relationValue.statusError}`, tone: 'warning', persistent: true, message: `Workspace statuses are unavailable: ${relationValue.statusError}`, action: { label: 'Retry', onClick: () => void reads.relations.refetch() } } : null,
   ]);
@@ -347,13 +350,13 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
         : undefined}
       onUpdateBase={props.projectOperation && operationActive(props.projectOperation) ? undefined : () => perform(() => updateProjectBase(inspection.project.id))}
       onSetWorkspaceRelations={relationsEditable ? setRelations : undefined}
-      deployment={deploymentValue ? { status: deploymentValue, launch: launch.launch, isGitSpaceProject: inspection.project.role === 'gitspace-source', branch: inspection.project.baseBranch, onLaunch: workspaceId => setLaunchRequest({ source: { kind: 'workspace', workspaceId }, targets: RELEASE_TARGETS }), onLaunchBranch: () => perform(async () => {
+      deployment={deploymentValue ? { status: deploymentValue, launch: launch.launch, isGitSpaceProject: inspection.project.role === 'gitspace-source', branch: inspection.project.baseBranch, onLaunch: workspaceId => setLaunchRequest({ source: { kind: 'workspace', workspaceId }, targets }), onLaunchBranch: () => perform(async () => {
         const checked = await rpcClient.deployment.checkCanonical({});
         if (checked.status === 'error') throw checked.error;
         if (!checked.value.canonical) throw new Error(`${inspection.project.baseBranch} has no head to launch`);
         const { repository, branch, commit } = checked.value.canonical;
-        setLaunchRequest({ source: { kind: 'canonical', repository, branch, commit }, targets: RELEASE_TARGETS });
-      }), onBackToDefault: () => perform(launch.backToDefault) } : null}
+        setLaunchRequest({ source: { kind: 'canonical', repository, branch, commit }, targets });
+      }), onBackToDefault: install ? undefined : () => perform(launch.backToDefault) } : null}
       access={walled ? {
         card: onAttachMachine => <RepositoryAccessCard access={walled} copy={{ machines: inspection.machines.filter(machine => machine.state === 'online'), onCopy: copyThroughMachine }} onOpenSettings={() => props.onOpenSettings?.('github')} onInstall={installApp} onAttachMachine={onAttachMachine} />,
         notice: `The project agent starts once GitSpace can read ${walled.state === 'awaits-copy' || walled.state === 'needs-machine' ? walled.origin : walled.repository}.`,
@@ -383,8 +386,8 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     </CommentLayerProvider>
     </LiveNotesProvider>
     </QuestionCardsContext.Provider>
-    {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
-    {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
-    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={() => launch.launch!.source.kind === 'release' ? perform(launch.backToDefault) : setLaunchRequest({ source: launch.launch!.source, targets: launch.launch!.targets })} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
+    {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
+    {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
+    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={launch.launch.source.kind === 'release' ? install ? undefined : () => perform(launch.backToDefault) : () => setLaunchRequest({ source: launch.launch!.source, targets: install ? targets : launch.launch!.targets })} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
   </>;
 }

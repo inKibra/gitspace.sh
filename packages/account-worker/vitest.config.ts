@@ -40,7 +40,8 @@ function account(platform: Record<string, string>) {
 const DIRECT = ['test/direct-host.test.ts'];
 
 export default defineConfig({
-  define: { GITSPACE_WORKER_SHA: JSON.stringify('test-inference-worker') },
+  // A commit, as a release build stamps it: a pin (`<commit>:<hash>`) can name the Worker under test.
+  define: { GITSPACE_WORKER_SHA: JSON.stringify('7e57000000000000000000000000000000000000') },
   test: {
     // Each file boots an isolated workerd; bound fan-out so streaming and lease checks retain CPU time.
     maxWorkers: 4,

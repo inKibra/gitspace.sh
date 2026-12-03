@@ -4,7 +4,7 @@ import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/pr
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { BudgetedDurableObject } from '../src/storage-quarantine.js';
+import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
 import { acrossRelease, ReleaseUpdatingError, restartObjectsForRelease } from '../src/release-worker.js';
 import { browser } from './fixtures/passkeys.js';
 
@@ -22,7 +22,7 @@ describe('objects left on older code by a release', () => {
     const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
     const instance = () => runInDurableObject(vault(), (current: CredentialVaultDO) => current);
     const running = await instance();
-    expect(await vault().restartForRelease('test-inference-worker')).toBe('current');
+    expect(await vault().restartForRelease(WORKER_VERSION ?? '')).toBe('current');
     expect(await instance()).toBe(running);
     expect(await vault().restartForRelease('next-release')).toBe('restarting');
     await vi.waitFor(async () => expect(await instance()).not.toBe(running));

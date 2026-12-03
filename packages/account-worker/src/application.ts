@@ -106,6 +106,7 @@ import {
   launcherStartedInputSchema,
   WORKER_VERSION_HEADER,
   type DeploymentStatus,
+  type ReleaseTarget,
 } from '@gitspace/protocol/deployment';
 import { refreshCredential, ProviderRefreshError, type StoredOAuthCredential } from './providers.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
@@ -140,7 +141,7 @@ export * from './github-app.js';
 export { TenantReleasesDO } from './tenant-releases.js';
 import { FleetCatalogDO, type FleetMachineDefinition, type PortableSpaceDefinition } from './fleet-catalog.js';
 import { SettingsRevisionConflict } from './user-settings.js';
-import { accountHost, NO_CLOUD_MACHINES, runningWorkerVersion } from './host.js';
+import { accountHost, InstallManagedReleases, NO_CLOUD_MACHINES, requireLaunchable, runningWorkerVersion } from './host.js';
 import { accountDistributionResponse } from './distribution.js';
 import { admitPortableRelease } from './portable-release.js';
 import { CHANNEL_PREFIX, publishedFrontendTreeHash, publishedRelease, publishedStageInput, releaseFile } from './channel.js';
@@ -4855,16 +4856,22 @@ function tenantReleases(env: Env, userId: string) {
 const WORKER_STAMP = { sha: WORKER_VERSION ?? null, version: WORKER_VERSION ?? 'dev' } as const;
 
 /**
- * An account created before default releases runs the published release the platform created it from
- * (`DEFAULT_ACCOUNT_RELEASE`), and takes that release as its default once, by reference. While the channel cannot
- * answer, the account has no default and says so where one is needed.
+ * The published release this Worker was deployed with (`DEFAULT_ACCOUNT_RELEASE`), held by reference. A pin naming this
+ * Worker's own commit is what runs: it becomes the default even over another, once per deployed release
+ * (`adoptDeployed`), so a redeployed install shows its new release. A pin naming another commit is taken only by an
+ * account with no default yet (`adoptDefault`). While the channel cannot answer, nothing changes and the account says
+ * so where a default is needed.
  */
 export async function ensureDefaultRelease(env: Env, userId: string): Promise<void> {
   const pin = env.DEFAULT_ACCOUNT_RELEASE;
+  if (pin === undefined) return;
   const releases = tenantReleases(env, userId);
-  if (pin === undefined || await releases.defaultRelease() !== null) return;
+  // A pin is `<commit>:<manifest sha256>` (`releasePinSchema`).
+  const deployed = WORKER_VERSION !== undefined && pin.startsWith(`${WORKER_VERSION}:`);
+  if (deployed ? await releases.deployedRelease() === WORKER_VERSION : await releases.defaultRelease() !== null) return;
   try {
-    await releases.adoptDefault(await holdPublishedRelease(env, userId, { pin }));
+    const sha = await holdPublishedRelease(env, userId, { pin });
+    await (deployed ? releases.adoptDeployed(sha) : releases.adoptDefault(sha));
   } catch (error) {
     console.error(JSON.stringify({ event: 'default_release_adoption_failed', pin, message: error instanceof Error ? error.message : String(error) }));
   }
@@ -4892,15 +4899,19 @@ export async function readTenantDeployment(env: Env, userId: string): Promise<De
   return tenantReleases(env, userId).status(userId, await runningWorkerVersion(accountHost(env), userId));
 }
 /** Back to default: the account applies its default release to every target, with no machine; status reports it as
- * the latest launch. */
+ * the latest launch. A direct install refuses it (`InstallManagedReleases`). */
 export async function backToDefault(env: Env, userId: string): Promise<DeploymentStatus> {
+  requireLaunchable(accountHost(env), ['worker', 'machine', 'frontend']);
   await tenantReleases(env, userId).backToDefault();
   return readTenantDeployment(env, userId);
 }
-/** Launches the published release `tag` by reference to every target, which makes it the default once its Worker runs. */
+/** Launches the published release `tag` by reference to every target, which makes it the default once its Worker runs.
+ * A direct install refuses it (`InstallManagedReleases`). */
 export async function launchPublishedRelease(env: Env, userId: string, tag: string): Promise<DeploymentStatus> {
+  const targets: ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+  requireLaunchable(accountHost(env), targets);
   const sha = await holdPublishedRelease(env, userId, { tag });
-  await tenantReleases(env, userId).startHeldLaunch(sha, ['worker', 'machine', 'frontend']);
+  await tenantReleases(env, userId).startHeldLaunch(sha, targets);
   return readTenantDeployment(env, userId);
 }
 export async function discardTenantLaunch(env: Env, userId: string, launchId: string): Promise<DeploymentStatus> {
@@ -4920,9 +4931,11 @@ export async function checkCanonicalHead(env: Env, userId: string): Promise<Depl
   return readTenantDeployment(env, userId);
 }
 
-/** A Worker target must reach its account-owned platform script; an unavailable platform is a failed release. */
+/** A Worker target must reach its account-owned platform script; an unavailable platform is a failed release. A direct
+ * install refuses a Worker or frontend target (`InstallManagedReleases`) and launches to machines only. */
 async function launchRelease(env: Env, userId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
   const input = launchReleaseInputSchema.parse(payload);
+  requireLaunchable(accountHost(env), input.targets);
   const releases = tenantReleases(env, userId);
   const launched = await releases.launch(input);
   if (!launched) throw new ReleaseNotFoundError(input.sha);
@@ -6782,6 +6795,9 @@ const worker = {
         if (lifecycleFailure) {
           console.error(JSON.stringify({ event: 'control_request_failed', operation: signedControl?.operation ?? null, machineId: signedControl?.machineId ?? null, code: lifecycleFailure.code, message: lifecycleFailure.message }));
           return Response.json({ status: 'error', error: lifecycleFailure }, { status: 409 });
+        }
+        if (error instanceof InstallManagedReleases) {
+          return Response.json({ status: 'error', error: { code: error.code, message: error.message } }, { status: 409 });
         }
         if (error instanceof InspectorConflictError) {
           return Response.json({ status: 'error', error: { code: 'INSPECTOR_CONFLICT', message: error.message, resource: error.resource, expected: error.expected, actual: error.actual } }, { status: 409 });

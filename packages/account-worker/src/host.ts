@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { cloudImageReferenceSchema } from '@gitspace/protocol/cloud-image';
-import { platformDeployResponseSchema, type PlatformDeployRequest, type ReleaseStatus } from '@gitspace/protocol/deployment';
+import { INSTALL_UPGRADES_SENTENCE, platformDeployResponseSchema, RELEASES_INSTALL_MANAGED, type AccountUpgrades, type PlatformDeployRequest, type ReleaseStatus, type ReleaseTarget } from '@gitspace/protocol/deployment';
 import type { CreditReserveRequest, CreditSettleRequest } from '@gitspace/protocol/credits';
 import { WORKER_VERSION } from './storage-quarantine.js';
 import type { WorkerVersion } from './tenant-releases.js';
@@ -121,8 +121,30 @@ export function platformHost(env: PlatformEnv): PlatformHost {
 
 /** Why an account has no cloud machines: its host has no sandbox provider. */
 export const NO_CLOUD_MACHINES = 'This install has no cloud machines: it binds no sandbox Worker (SANDBOX).';
-/** Why a direct install launches no Worker release. */
-export const NO_WORKER_SWAPS = 'This install upgrades from its own deploy: it has no platform to swap its Worker to a release.';
+
+/** A Worker or frontend launch refused by a direct install: it has no host to swap its Worker, and its Worker and
+ * frontend come from its deploy. */
+export class InstallManagedReleases extends Error {
+  readonly code = RELEASES_INSTALL_MANAGED;
+  constructor() { super(INSTALL_UPGRADES_SENTENCE); }
+}
+
+/** How the account upgrades: by launching releases its host swaps the Worker to, or as an install, by deploying. */
+export function accountUpgrades(host: AccountHost): AccountUpgrades {
+  return host.releases ? 'account' : 'install';
+}
+
+/** Whether `host` refuses a launch to `targets`: one with the Worker or the frontend, when the host swaps no Worker. A
+ * machine-only launch touches no Worker and is never refused. */
+export function installManaged(host: AccountHost, targets: readonly ReleaseTarget[]): boolean {
+  return !host.releases && (targets.includes('worker') || targets.includes('frontend'));
+}
+
+/** Throws `InstallManagedReleases` when `host` refuses a launch to `targets` (`installManaged`). */
+export function requireLaunchable(host: AccountHost, targets: readonly ReleaseTarget[]): void {
+  if (installManaged(host, targets)) throw new InstallManagedReleases();
+}
+
 /** The refusal of a machine image other than the install's: an install changes its image by deploying. */
 export const INSTALL_IMAGE_ONLY = 'This install runs one machine image, set by its deploy.';
 

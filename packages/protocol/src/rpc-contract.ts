@@ -3916,6 +3916,9 @@ export const DeploymentStatusWireCodec = wire.object({
   machineFeatures: wire.optional(wire.record(wire.array(wire.string))),
   launch: wire.nullable(LaunchProgressWireCodec),
   canonical: wire.nullable(CanonicalHeadWireCodec),
+  /** `install`: a direct install, which upgrades by deploying and refuses Worker and frontend launches
+   * (`RELEASES_INSTALL_MANAGED`); `account` or absent: it upgrades by launching. */
+  upgrades: wire.optional(wire.enum(['account', 'install'])),
 });
 export type DeploymentStatusView = InputOf<typeof DeploymentStatusWireCodec>;
 export const deploymentStatusContract = gitspaceRpc
@@ -3924,7 +3927,7 @@ export const deploymentStatusContract = gitspaceRpc
   .output(DeploymentStatusWireCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
-/** Build a workspace checkout, or a commit of the GitSpace project's repository and branch, into a release on `machineId`, an online enrolled machine; returns at once, progress streams as `deployment` fact events and `deployment.status.launch`. */
+/** Build a workspace checkout, or a commit of the GitSpace project's repository and branch, into a release on `machineId`, an online enrolled machine; returns at once, progress streams as `deployment` fact events and `deployment.status.launch`. A direct install (`upgrades: 'install'`) refuses worker and frontend targets with `RELEASES_INSTALL_MANAGED`. */
 export const deploymentLaunchContract = gitspaceRpc
   .procedure()
   .input(wire.object({ source: LaunchSourceWireCodec, machineId: wire.string, targets: wire.array(ReleaseTargetWireCodec) }))
@@ -3947,7 +3950,7 @@ export const deploymentDiscardLaunchContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** Back to default: every target returns to the default release, applied by the account with no machine. Returns at
- * once; the outcome is `deployment.status.launch`. */
+ * once; the outcome is `deployment.status.launch`. A direct install refuses it with `RELEASES_INSTALL_MANAGED`. */
 export const deploymentBackToDefaultContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -3956,7 +3959,7 @@ export const deploymentBackToDefaultContract = gitspaceRpc
   .mutation();
 /** Launch the published GitSpace release `tag` to every target by reference: nothing is built; the account records it
  * from the channel and the platform swaps the Worker. Once its Worker runs it is the default release. Returns at once;
- * the outcome is `deployment.status.launch`. */
+ * the outcome is `deployment.status.launch`. A direct install refuses it with `RELEASES_INSTALL_MANAGED`. */
 export const deploymentLaunchPublishedContract = gitspaceRpc
   .procedure()
   .input(wire.object({ tag: wire.string }))

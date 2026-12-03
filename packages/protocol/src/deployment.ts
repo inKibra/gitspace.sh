@@ -391,6 +391,15 @@ export type ChannelRelease = z.infer<typeof channelReleaseSchema>;
 export const channelCatalogSchema = z.object({ schemaVersion: z.literal(1), releases: z.array(channelReleaseSchema) }).strict();
 export type ChannelCatalog = z.infer<typeof channelCatalogSchema>;
 
+/** How an account's GitSpace upgrades: `account`, by launching releases its host swaps the Worker to; `install`, a
+ * direct install with no host to swap its Worker, by deploying a new release with its kit. */
+export const accountUpgradesSchema = z.enum(['account', 'install']);
+export type AccountUpgrades = z.infer<typeof accountUpgradesSchema>;
+/** The error code a direct install refuses a Worker or frontend launch with. */
+export const RELEASES_INSTALL_MANAGED = 'RELEASES_INSTALL_MANAGED';
+/** Why a direct install refuses a Worker or frontend launch. */
+export const INSTALL_UPGRADES_SENTENCE = 'This install upgrades by deploying a new release with its kit.';
+
 export const deploymentStatusSchema = z.object({
   desired: tenantDesiredSchema,
   /** The release the GitSpace project runs: what a target with no selection, and every new computer, follows. */
@@ -409,6 +418,8 @@ export const deploymentStatusSchema = z.object({
   machineFeatures: z.record(idSchema, z.array(z.string())).optional(),
   launch: launchProgressSchema.nullable(),
   canonical: canonicalHeadSchema.nullable(),
+  /** Absent from an account that predates it, which upgrades by launching. */
+  upgrades: accountUpgradesSchema.optional(),
 });
 export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
 

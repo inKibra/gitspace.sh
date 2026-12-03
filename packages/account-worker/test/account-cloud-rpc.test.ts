@@ -3,7 +3,7 @@ import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
-import { MCP_MACHINE_ENV_FEATURE, MCP_TEST_FEATURE } from '@gitspace/protocol/deployment';
+import { INSTALL_UPGRADES_SENTENCE, MCP_MACHINE_ENV_FEATURE, MCP_TEST_FEATURE, RELEASES_INSTALL_MANAGED } from '@gitspace/protocol/deployment';
 import { CONFIRM_API_PATH } from '@gitspace/protocol/confirmations';
 import { mcpAccessResultSchema } from '@gitspace/protocol/mcp-access';
 import { AUDIT_EXPORT_MAX_ROWS, auditEntry } from '@gitspace/protocol/audit';
@@ -1164,6 +1164,32 @@ describe('account routing of machine work', () => {
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-c']);
   });
 
+  /** The account's environment as a direct install's: no platform bound, so the account runs under the direct host. */
+  const directInstall = { ...env, PLATFORM_URL: undefined, PLATFORM_TOKEN: undefined };
+  const installManaged = { error: { code: RELEASES_INSTALL_MANAGED, message: INSTALL_UPGRADES_SENTENCE } };
+
+  it('a direct install refuses a Worker or frontend launch before any machine builds it; a machine-only launch goes to its machine', async () => {
+    const { fixture, held, reached } = await fleet();
+    const launch = (targets: string[]) => worker.fetch(fixture.request(single('deployment.launch', { source: { kind: 'workspace', workspaceId: held.spaceId }, machineId: 'machine-c', targets })), directInstall);
+    for (const targets of [['worker'], ['frontend'], ['worker', 'machine', 'frontend']]) {
+      const response = await launch(targets);
+      expect([targets, response.status, await response.json()]).toMatchObject([targets, 409, installManaged]);
+    }
+    expect(reached).toEqual([]);
+    expect(await (await launch(['machine'])).json()).toEqual({ machine: 'machine-c' });
+    expect(reached.map((entry) => entry.machine)).toEqual(['machine-c']);
+  });
+
+  it('a direct install refuses Back to default and a published launch before anything runs', async () => {
+    const fixture = await account(['rpc.read', 'rpc.write', 'deployment.control']);
+    const refused: Array<[string, Record<string, unknown>]> = [['deployment.backToDefault', {}], ['deployment.launchPublished', { tag: 'v1.0.0' }]];
+    for (const [path, input] of refused) {
+      const response = await worker.fetch(fixture.request(single(path, input)), directInstall);
+      expect([path, response.status, await response.json()]).toMatchObject([path, 409, installManaged]);
+    }
+    expect((await env.TENANT_RELEASES.getByName(fixture.userId).status(fixture.userId, { sha: null, version: null, startupTimeMs: null })).launch).toBeNull();
+  });
+
   it('copies a project in only through the machine the person chose, and says so when it is offline', async () => {
     const { fixture, catalog, held, reached } = await fleet();
     await catalog.putMachine({ ...machine('machine-d'), label: 'attic-box', state: 'offline' });
@@ -1408,11 +1434,11 @@ describe('cloud projects and workspace relations with no machines', () => {
     expect(await env.USER_PROJECTS.getByName(fixture.userId).list('active')).toEqual([]);
   });
 
-  it('reports what the account runs without any machine', async () => {
+  it('reports what the account runs without any machine, and that it upgrades by launching', async () => {
     const fixture = await account(['rpc.read', 'rpc.write']);
     network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: null } })));
     expect(await inspectorClient(fixture).deployment.status({})).toMatchObject({ status: 'ok', value: {
-      desired: { worker: null, machine: null, frontend: null }, current: { machines: {} }, releases: [], launch: null,
+      desired: { worker: null, machine: null, frontend: null }, current: { machines: {} }, releases: [], launch: null, upgrades: 'account',
     } });
   });
 

@@ -12,8 +12,11 @@ import {
 import {
   workerModuleKey,
   deploymentStatusSchema,
+  INSTALL_UPGRADES_SENTENCE,
   platformDeployRequestSchema,
   releaseRecordSchema,
+  RELEASES_INSTALL_MANAGED,
+  tenantDesiredSchema,
   type PlatformDeployRequest,
   type ReleaseRecord,
   type StageReleaseInput,
@@ -23,7 +26,10 @@ import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
 import { backToDefault } from '../src/application.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
-import { BudgetedDurableObject } from '../src/storage-quarantine.js';
+import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
+
+/** The commit vitest.config.ts stamps this Worker with. */
+const RUNNING = WORKER_VERSION ?? '';
 
 // The fixture platform swaps no code: every object already runs the code under test, so none restarts for a launch
 // (`release-rollout.test.ts` covers the restart).
@@ -93,6 +99,33 @@ describe('release sources migration', () => {
       // Running it again changes nothing.
       new TenantReleasesDO(state, env);
       expect(state.storage.sql.exec<{ record_json: string }>('SELECT record_json FROM releases ORDER BY sha').toArray().map(row => row.record_json)).toEqual(stored.sort((left, right) => left.sha.localeCompare(right.sha)).map(row => row.record_json));
+    });
+  });
+});
+
+describe('deployed release table', () => {
+  it('an object holding releases stored before the deployed release table starts, keeps its default and selection, and takes a deployed release once', async () => {
+    const stored = (sha: string) => ({ ...canonicalInput(sha), builtBy: 'account', createdAt: '2026-11-24T00:00:00.000Z', status: { worker: 'skipped', frontend: 'skipped', machines: {} }, error: null });
+    await runInDurableObject(env.TENANT_RELEASES.getByName(`deployed-${crypto.randomUUID()}`), async (_instance, state) => {
+      // What a release before the table stored: no deployed_release, a default and a selection.
+      state.storage.sql.exec('DROP TABLE IF EXISTS deployed_release');
+      for (const record of [stored('old-default'), stored('old-trial'), stored(RUNNING)]) {
+        state.storage.sql.exec('INSERT INTO releases(sha, created_at, record_json) VALUES (?, ?, ?)', record.sha, record.createdAt, JSON.stringify(record));
+      }
+      state.storage.sql.exec('INSERT INTO default_release(id, sha) VALUES (1, ?)', 'old-default');
+      state.storage.sql.exec('INSERT INTO release_selection(id, worker_sha, machine_sha, frontend_sha, updated_at) VALUES (1, NULL, ?, NULL, ?)', 'old-trial', '2026-11-24T00:00:00.000Z');
+      // A new instance runs the constructor over what the older release stored.
+      const releases = new TenantReleasesDO(state, env);
+      expect(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map(table => table.name)).toContain('deployed_release');
+      expect(releases.defaultRelease()).toBe('old-default');
+      expect(releases.deployedRelease()).toBeNull();
+      expect(state.storage.sql.exec('SELECT worker_sha, machine_sha, frontend_sha FROM release_selection').toArray()).toEqual([{ worker_sha: null, machine_sha: 'old-trial', frontend_sha: null }]);
+
+      releases.adoptDeployed(RUNNING);
+      expect([releases.defaultRelease(), releases.deployedRelease()]).toEqual([RUNNING, RUNNING]);
+      // Starting again keeps the table and what it holds.
+      const restarted = new TenantReleasesDO(state, env);
+      expect([restarted.defaultRelease(), restarted.deployedRelease()]).toEqual([RUNNING, RUNNING]);
     });
   });
 });
@@ -203,9 +236,10 @@ describe('tenant releases', () => {
     network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: 'platform-record' } })));
     expect(await control('deploy.status', {})).toMatchObject({
       current: {
-        worker: { sha: 'test-inference-worker', version: 'test-inference-worker' },
+        worker: { sha: RUNNING, version: RUNNING },
         platformWorker: { sha: 'platform-record', version: 'platform-record' },
       },
+      upgrades: 'account',
     });
   });
 
@@ -239,7 +273,7 @@ describe('tenant releases', () => {
     const releases = env.TENANT_RELEASES.getByName(userId);
     const input = stageInput('worker-self-launch');
     await control('deploy.stage', input);
-    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: 'test-inference-worker' } })));
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: RUNNING } })));
     await env.CREDENTIALS.getByName(userId).ensureInference();
     const launching = { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'frontend'], sha: input.sha, phase: 'launch', message: 'launching into worker, frontend', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' };
     await control('deploy.launchProgress', launching);
@@ -361,17 +395,56 @@ describe('tenant releases', () => {
     expect(await releases.installRelease()).toMatchObject({ sha: 'trial-two' });
   });
 
-  it('the release an account was created from shows applied once it becomes the default; another adopted release is not launched', async () => {
-    const statusAfterAdopting = async (sha: string) => {
-      const { userId } = await tenant();
-      const releases = env.TENANT_RELEASES.getByName(userId);
-      await releases.stage(canonicalInput(sha), 'machine-a');
-      await releases.adoptDefault(sha);
-      return deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).releases.find(release => release.sha === sha)?.status;
-    };
-    // vitest.config.ts stamps this Worker as `test-inference-worker`.
-    expect(await statusAfterAdopting('test-inference-worker')).toMatchObject({ worker: 'applied', frontend: 'applied' });
-    expect(await statusAfterAdopting('not-this-worker')).toMatchObject({ worker: 'skipped', frontend: 'skipped' });
+  const creations: Array<{ name: string; sha: string; adopt: 'deployed' | 'default'; status: { worker: string; frontend: string } }> = [
+    { name: 'this Worker\'s own commit, applied', sha: RUNNING, adopt: 'deployed', status: { worker: 'applied', frontend: 'applied' } },
+    { name: 'another commit, not launched', sha: 'not-this-worker', adopt: 'default', status: { worker: 'skipped', frontend: 'skipped' } },
+  ];
+  it.each(creations)('a new account takes the release it was created from as its default: $name', async ({ sha, adopt, status }) => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(canonicalInput(sha), 'machine-a');
+    await (adopt === 'deployed' ? releases.adoptDeployed(sha) : releases.adoptDefault(sha));
+    const read = deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null }));
+    expect(read.defaultRelease).toBe(sha);
+    expect(read.desired).toEqual({ worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() });
+    expect(read.releases.find(release => release.sha === sha)?.status).toMatchObject(status);
+  });
+
+  it('the release this Worker was deployed with becomes the default over another, once, and every target follows it', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const read = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null }));
+    for (const sha of ['first-deploy', RUNNING, 'trial', 'next']) await releases.stage(canonicalInput(sha), 'machine-a');
+    await releases.adoptDefault('first-deploy');
+    await releases.launch({ sha: 'trial', targets: ['machine', 'frontend'] });
+    // A release of another commit is not what runs: nothing changes.
+    await releases.adoptDeployed('trial');
+    expect(await read()).toMatchObject({ defaultRelease: 'first-deploy', desired: { worker: null, machine: 'trial', frontend: 'trial' } });
+
+    await releases.adoptDeployed(RUNNING);
+    const adopted = await read();
+    expect(adopted).toMatchObject({ defaultRelease: RUNNING, desired: { worker: null, machine: null, frontend: null } });
+    expect(adopted.releases.find(release => release.sha === RUNNING)?.status).toMatchObject({ worker: 'applied', frontend: 'applied' });
+    expect(adopted.releases.find(release => release.sha === 'first-deploy')?.status).toMatchObject({ worker: 'skipped', frontend: 'skipped' });
+
+    // Once: a default a later launch makes, and a trial, stand while a Worker deployed with this pin still answers.
+    await releases.launch({ sha: 'next', targets: ['worker', 'machine', 'frontend'] });
+    await releases.setWorkerStatus('next', { status: 'applied', error: null, startupTimeMs: null });
+    await releases.launch({ sha: 'trial', targets: ['machine'] });
+    await releases.adoptDeployed(RUNNING);
+    expect(await read()).toMatchObject({ defaultRelease: 'next', desired: { worker: 'next', machine: 'trial', frontend: 'next' } });
+  });
+
+  it('a direct install launches a release to machines only: a Worker or frontend target is refused with RELEASES_INSTALL_MANAGED', async () => {
+    const { control } = await tenant();
+    const direct: Partial<Env> = { PLATFORM_URL: undefined, PLATFORM_TOKEN: undefined };
+    await control('deploy.stage', stageInput('install-trial'));
+    for (const targets of [['worker'], ['frontend'], ['worker', 'machine', 'frontend']]) {
+      await expect(control('deploy.launch', { sha: 'install-trial', targets }, direct)).rejects.toThrow(`deploy.launch failed: ${RELEASES_INSTALL_MANAGED} ${INSTALL_UPGRADES_SENTENCE}`);
+    }
+    expect(deploymentStatusSchema.parse(await control('deploy.status', {})).desired).toMatchObject({ worker: null, machine: null, frontend: null });
+    const launched = z.object({ desired: tenantDesiredSchema }).parse(await control('deploy.launch', { sha: 'install-trial', targets: ['machine'] }, direct));
+    expect(launched.desired).toMatchObject({ worker: null, machine: 'install-trial', frontend: null });
   });
 
   it('a launch left running is ended by its building machine restarting, and only by that', async () => {
@@ -420,7 +493,7 @@ describe('tenant releases', () => {
     await releases.stage({
       ...input, artifacts: { worker: null, frontend: null, machine: input.artifacts.machine }, worker: null,
     }, 'machine-a');
-    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: 'test-inference-worker' } })));
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: RUNNING } })));
     await env.CREDENTIALS.getByName(userId).ensureInference();
     await expect(Promise.resolve(releases.launch({ sha: input.sha, targets: ['worker', 'frontend'] }))).rejects.toThrow();
     const rejected = await releases.status(userId, { sha: null, version: null, startupTimeMs: null });
@@ -470,7 +543,7 @@ describe('tenant releases', () => {
     const status = deploymentStatusSchema.parse(await control('deploy.status', {}));
     expect(status.desired).toMatchObject({ worker: 'abc123', machine: 'abc123', frontend: 'abc123' });
     expect(status.current).toEqual({
-      worker: { sha: 'test-inference-worker', version: 'test-inference-worker' },
+      worker: { sha: RUNNING, version: RUNNING },
       platformWorker: { sha: null, version: null }, machines: {},
     });
     expect(status.releases.map((release) => release.sha)).toEqual(['abc123']);
@@ -514,7 +587,7 @@ describe('tenant releases', () => {
     await control('deploy.launch', { sha: 'machine333', targets: ['machine'] });
     const status = deploymentStatusSchema.parse(await control('deploy.status', {}, platform));
     expect(status.desired).toMatchObject({ worker: 'bad222', machine: 'machine333', frontend: 'bad222' });
-    expect(status.current.worker).toEqual({ sha: 'test-inference-worker', version: 'test-inference-worker' });
+    expect(status.current.worker).toEqual({ sha: RUNNING, version: RUNNING });
     expect(status.current.platformWorker).toEqual({ sha: 'good111', version: 'good111' });
   });
 

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DeploymentStatusView, LaunchProgressView } from '@gitspace/protocol';
+import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type LaunchProgressView, type LaunchSourceView, type ReleaseTarget } from '@gitspace/protocol';
 import { deploymentStatusFixture } from './App.js';
 import { LaunchSheet, LAUNCHED_STORAGE_KEY } from './LaunchSheet.js';
 import { useRuntimeLaunch, type RuntimeLaunch } from './useRuntimeLaunch.js';
@@ -94,6 +94,20 @@ it('propagates rejected launch and Back to default actions without reloading', a
   await act(async () => { await expect(state.start({ kind: 'workspace', workspaceId: 'workspace' }, 'builder', ['frontend'])).rejects.toThrow('launch denied'); });
   await act(async () => { await expect(state.backToDefault()).rejects.toThrow('no default release'); });
   expect(reload).not.toHaveBeenCalled();
+});
+it('on a direct install refuses Worker and frontend launches and Back to default without asking the account, and launches to machines', async () => {
+  await act(() => root.render(<View status={{ ...initial(), launch: null, upgrades: 'install' }} />));
+  const source: LaunchSourceView = { kind: 'workspace', workspaceId: 'workspace' };
+  const refused: ReleaseTarget[][] = [['worker'], ['frontend'], ['worker', 'machine', 'frontend']];
+  for (const targets of refused) {
+    await act(async () => { await expect(state.start(source, 'builder', targets)).rejects.toThrow(INSTALL_UPGRADES_SENTENCE); });
+  }
+  await act(async () => { await expect(state.backToDefault()).rejects.toThrow(INSTALL_UPGRADES_SENTENCE); });
+  expect(rpc.launch).not.toHaveBeenCalled();
+  expect(rpc.backToDefault).not.toHaveBeenCalled();
+  rpc.launch.mockResolvedValue({ status: 'ok', value: { ...initial().launch!, launchId: 'machine-trial', source, targets: ['machine'], status: 'running' } });
+  await act(async () => { await state.start(source, 'builder', ['machine']); });
+  expect(rpc.launch).toHaveBeenCalledWith({ source, machineId: 'builder', targets: ['machine'] });
 });
 it('follows Back to default as the launch the account returns, and reloads once every target runs the default', async () => {
   sessionStorage.setItem(LAUNCHED_STORAGE_KEY, JSON.stringify({ sha: 'launched', label: 'Launched', at: Date.now() }));
