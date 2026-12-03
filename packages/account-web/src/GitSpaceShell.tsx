@@ -35,7 +35,7 @@ import {
   Tooltip,
   useShape,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Terminal, XClose } from '@untitledui/icons';
+import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Terminal, XClose } from '@untitledui/icons';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountSidebarContext, AppSidebar, PhaseMenuItems, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
 import { BoardBesideContext } from './board/beside.js';
@@ -385,6 +385,26 @@ function SavedCopyIndicator({ loading }: { loading: boolean }) {
   </Tooltip>;
 }
 
+/** How long the branch line shows that the copy succeeded. */
+const BRANCH_COPIED_MS = 1500;
+
+/** The workspace's branch under the composer's right edge, on `sm` and wider; a click copies it. */
+function BranchLine({ branch }: { branch: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), BRANCH_COPIED_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return <div className="mt-1 flex justify-end max-sm:hidden">
+    <button type="button" data-branch-line title={branch} aria-label={copied ? `Copied ${branch}` : `Copy branch ${branch}`}
+      onClick={() => { void navigator.clipboard.writeText(branch).then(() => setCopied(true), () => setCopied(false)); }}
+      className="pointer-events-auto flex max-w-full items-center gap-1 truncate font-mono text-caption text-muted-foreground hover:text-foreground">
+      {copied ? <Check width={12} height={12} strokeWidth={1.5} /> : <GitBranch01 width={12} height={12} strokeWidth={1.5} />}<span className="truncate">{branch}</span>
+    </button>
+  </div>;
+}
+
 /** The seconds until the agent's failed model request is tried again, counted down each second. */
 function RetryCountdown({ retry }: { retry: { at: string; error: string } }) {
   const [now, setNow] = useState(() => Date.now());
@@ -576,6 +596,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
                 {openError ? <p role="alert" className="text-caption text-destructive">{openError}</p> : null}
               </div>
             : <Composer workspace={workspace} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} controls={sessionControls} providers={providers} skills={skills} running={running} onSend={onSend} pending={pending} recovering={mainAgent?.recovering} error={error} outbox={outbox} />}
+        <BranchLine branch={workspace.branch} />
       </div>
       {notes}
       </div>
@@ -1060,7 +1081,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     } : undefined}>
       <SidebarInsetTopbar className="pr-3">
         <nav aria-label="Location" className="flex flex-[1_0_auto] items-center gap-2 text-body">
-          <span className="flex items-center gap-1.5 text-muted-foreground"><GitBranch01 width={14} height={14} strokeWidth={1.5} /><span className="max-w-48 truncate" title={workspace.projectName}>{workspace.projectName}</span><span>/</span><span className="max-w-64 truncate font-mono text-caption" title={workspace.branch}>{workspace.branch}</span></span>
+          <span className="max-w-48 truncate text-muted-foreground" title={workspace.projectName}>{workspace.projectName}</span>
           {workspace.kind === 'workspace' ? <><span className="text-muted-foreground">·</span><span className="max-w-80 truncate font-semibold text-foreground" title={workspace.name}>{workspace.name}</span></> : null}
           <StatusBadge color={workspaceStatusColor(selectedSummary)} label={recovering ? 'Recovering agent…' : workspaceStatusLabel(selectedSummary)} />
           {workspace.kind === 'workspace' ? handleMenu : null}

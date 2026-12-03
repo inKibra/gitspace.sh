@@ -51,10 +51,27 @@ it('keeps every top bar item on one line that scrolls sideways at a narrow width
   expect(line.classList).toContain('overflow-x-auto');
   expect(line.classList).toContain('whitespace-nowrap');
   expect(line.firstElementChild).toBe(location);
-  expect(location.textContent).toContain(`${project.projectName}/${project.branch}`);
+  expect(location.textContent).toContain(project.projectName);
+  expect(location.textContent).not.toContain(project.branch);
   for (const item of line.children) expect(item.classList.contains('shrink-0') || item.classList.contains('flex-[1_0_auto]')).toBe(true);
   // Nothing in the line is hidden by width: what doesn't fit is scrolled to.
   expect([...line.querySelectorAll('*')].filter((element) => /\bmax-(?:sm|md|lg|xl):hidden\b/u.test(element.getAttribute('class') ?? ''))).toEqual([]);
+});
+
+it('shows the branch under the composer on sm and wider, titled, and copies it on click; the top bar has no branch', async () => {
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  const workspace = verticalSliceFixture.workspace;
+  await act(() => root.render(<GitSpaceShell {...verticalSliceFixture} />));
+  expect(container.querySelector('nav[aria-label="Location"]')?.textContent).not.toContain(workspace.branch);
+  const line = container.querySelector<HTMLButtonElement>('[data-composer-overlay] button[data-branch-line]');
+  if (!line) throw new Error('Branch line missing');
+  expect(line.textContent).toBe(workspace.branch);
+  expect(line.title).toBe(workspace.branch);
+  expect(line.parentElement?.classList).toContain('max-sm:hidden');
+  await act(async () => line.click());
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(workspace.branch);
+  expect(line.getAttribute('aria-label')).toBe(`Copied ${workspace.branch}`);
 });
 
 it('beside the board, the sidebar toggle folds the board back to the list and ✕ closes the workspace; elsewhere the toggle collapses the sidebar', async () => {
