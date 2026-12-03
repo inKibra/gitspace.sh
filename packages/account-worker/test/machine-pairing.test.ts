@@ -200,6 +200,59 @@ describe('removing a paired computer from the account', () => {
     expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: false } });
   });
 
+  it('refuses destroy, sleep and resume on a paired computer and changes nothing', async () => {
+    const owner = await account();
+    const pairing = await created(owner);
+    const grant = await approved(owner, pairing);
+    const machineId = grant.grant.machineId;
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    const projectId = 'refusal-project';
+    const workspaceId = 'refusal-workspace';
+    const authority = env.PROJECT_AUTHORITY.getByName(`${owner.userId}:${projectId}`);
+    const project = await authority.bootstrap({ id: projectId, name: 'Refusal', repositoryReference: null, baseBranch: 'main', createdBy: machineId });
+    await env.USER_PROJECTS.getByName(owner.userId).put(await authority.setProjectLifecycle(project.revision, 'active'));
+    await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: workspaceId, branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    const space = env.SPACE_AUTHORITY.getByName(`${owner.userId}:${workspaceId}`);
+    await space.runtimeSnapshot({ projectId, workspaceId });
+    await runInDurableObject(space, async (_instance, state) => {
+      await new AttachmentStore(state.storage, services).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    });
+    const relayAuthority = () => SELF.fetch('https://auth.test/v1/relay/authorize', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ grant, capability: 'space.control' }) });
+    const catalog = env.FLEET_CATALOG.getByName(owner.userId);
+    const before = await catalog.getMachine(machineId);
+    expect(before).toMatchObject({ provider: 'physical' });
+    const attachmentsBefore = await space.runtimeMachineAttachments(machineId);
+    const refusal = async (path: string) => {
+      const result = await rpc(owner, path, { machineId });
+      expect(result).toMatchObject({ status: 'error' });
+      return JSON.stringify(result);
+    };
+
+    expect(await refusal('machine.destroy')).toContain('remove it with machine.remove');
+    expect(await refusal('machine.sleep')).toContain("power isn't managed by GitSpace");
+    expect(await refusal('machine.resume')).toContain("power isn't managed by GitSpace");
+
+    expect(await catalog.getMachine(machineId)).toEqual(before);
+    expect(await space.runtimeMachineAttachments(machineId)).toEqual(attachmentsBefore);
+    expect(attachmentsBefore.some((item) => item.state !== 'detached')).toBe(true);
+    expect((await relayAuthority()).status).toBe(200);
+  });
+
+  it('removes a paired computer left in error by an earlier destroy', async () => {
+    const owner = await account();
+    const pairing = await created(owner);
+    const grant = await approved(owner, pairing);
+    const machineId = grant.grant.machineId;
+    expect((await SELF.fetch(signedRequest('poll', { userId: owner.userId, pairingId: pairing.pairingId }, pairing.pairingId, machineKey))).status).toBe(200);
+    const catalog = env.FLEET_CATALOG.getByName(owner.userId);
+    const stored = await catalog.getMachine(machineId);
+    if (!stored) throw new Error('Approved pairing has no catalog entry');
+    await catalog.putMachine({ ...stored, state: 'error', desiredState: 'removed', error: 'Physical machines must be unenrolled by their owner' });
+
+    expect(await rpc(owner, 'machine.remove', { machineId })).toMatchObject({ status: 'ok', value: { machineId, removed: true } });
+    expect(await catalog.getMachine(machineId)).toBeNull();
+  });
+
   it('refuses a cloud machine and leaves it in the catalog', async () => {
     const owner = await account();
     const catalog = env.FLEET_CATALOG.getByName(owner.userId);

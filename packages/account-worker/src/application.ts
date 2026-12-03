@@ -5562,6 +5562,10 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
     if (action === 'destroy') return { machineId, removed: true };
     throw new Error('Machine does not exist');
   }
+  if (existing.provider === 'physical') {
+    if (action === 'destroy') throw new Error(`${existing.label} is a paired computer: remove it with machine.remove (Settings › Machines › Remove) instead of destroying it.`);
+    throw new Error(`${existing.label} is a paired computer: a paired computer's power isn't managed by GitSpace.`);
+  }
   if (action === 'resume') {
     if (await catalog.pendingMachineDiscard(machineId)) throw new Error('Finish the confirmed local discard and provider-stop recovery before starting this machine');
     const provisioning = await catalog.resumeSandboxProvisioning(userId, machineId);
@@ -5574,7 +5578,7 @@ export async function controlFleetMachine(env: Env, userId: string, machineId: s
   if (action === 'sleep' && existing.state === 'offline' && existing.desiredState === 'offline' && !await catalog.pendingMachineDiscard(machineId)) return existing;
   if (discardConfirmation && (discardConfirmation.machineId !== machineId || discardConfirmation.action !== action)) throw new Error('Discard confirmation does not match this machine operation');
   if (action === 'sleep') return checkpointAndStopFleetMachine(env, userId, catalog, existing, undefined, action, discardConfirmation);
-  if (action === 'destroy' && existing.provider !== 'physical' && !await catalog.hasPendingSandbox(machineId) && !await catalog.abandonedSandbox(machineId)) {
+  if (action === 'destroy' && !await catalog.hasPendingSandbox(machineId) && !await catalog.abandonedSandbox(machineId)) {
     const approved = discardConfirmation ? await catalog.forcedDiscardScope(discardConfirmation) : null;
     if (approved) return forceDestroyCloudMachine(env, userId, catalog, existing, approved);
     try {
