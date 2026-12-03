@@ -1,10 +1,11 @@
-import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { expect, spyOn, test, type Mock } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { z } from 'zod';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
-import { commitAttributionEnvironment, installCommitHooks } from '../src/commit-attribution.js';
+import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
 import { machineOperationalTools } from '../src/runtime-operations.js';
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
@@ -24,7 +25,7 @@ async function fixture() {
   git(root, base, 'init', '-q', '-b', 'main', repo);
   git(repo, base, 'config', 'user.name', 'Account Owner');
   git(repo, base, 'config', 'user.email', 'owner@example.invalid');
-  const hooks = await installCommitHooks(join(root, 'commit-hooks'));
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   let file = 0;
   const commit = (env: Record<string, string>, ...flags: string[]) => {
     writeFileSync(join(repo, `${file++}.txt`), 'change');
@@ -32,7 +33,10 @@ async function fixture() {
     git(repo, env, 'commit', '-q', ...flags, '-m', 'Hold the slot');
     return { header: git(repo, env, 'log', '-1', '--format=%an <%ae>|%cn <%ce>'), message: git(repo, env, 'log', '-1', '--format=%B') };
   };
-  return { root, base, hooks, commit, hooked: () => existsSync(join(root, 'hooked')), cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return {
+    root, base, hooks, commit, hooked: () => existsSync(join(root, 'hooked')),
+    cleanup: () => { chmodSync(hooks.directory, 0o755); rmSync(root, { recursive: true, force: true }); },
+  };
 }
 
 const turn = {
@@ -47,7 +51,7 @@ const turn = {
 test('a two-prompter turn commits as its starter, GitSpace commits, and the other prompter and conversation are trailers', async () => {
   const { base, hooks, commit, hooked, cleanup } = await fixture();
   try {
-    const env = commitAttributionEnvironment(turn, base, hooks);
+    const env = await commitAttributionEnvironment(turn, base, hooks);
     expect(commit(env)).toEqual({
       header: 'Ada Lane <ada@example.invalid>|GitSpace <agent@gitspace.sh>',
       message: 'Hold the slot\n\nCo-authored-by: Bo Ruiz <bo@example.invalid>\nGitSpace-Conversation: conversation-7',
@@ -62,7 +66,7 @@ test('a two-prompter turn commits as its starter, GitSpace commits, and the othe
 test('a starter with no Git identity keeps the checkout author; GitSpace still commits with the trailers', async () => {
   const { base, hooks, commit, cleanup } = await fixture();
   try {
-    expect(commit(commitAttributionEnvironment({ ...turn, principal: { principalId: 'cy', git: null } }, base, hooks))).toEqual({
+    expect(commit(await commitAttributionEnvironment({ ...turn, principal: { principalId: 'cy', git: null } }, base, hooks))).toEqual({
       header: 'Account Owner <owner@example.invalid>|GitSpace <agent@gitspace.sh>',
       message: 'Hold the slot\n\nCo-authored-by: Bo Ruiz <bo@example.invalid>\nGitSpace-Conversation: conversation-7',
     });
@@ -72,7 +76,7 @@ test('a starter with no Git identity keeps the checkout author; GitSpace still c
 test('a dispatch without a principal commits as before: the checkout identity, no trailers', async () => {
   const { base, hooks, commit, hooked, cleanup } = await fixture();
   try {
-    const env = commitAttributionEnvironment({ conversationId: 'conversation-7' }, base, hooks);
+    const env = await commitAttributionEnvironment({ conversationId: 'conversation-7' }, base, hooks);
     expect(env).toEqual(base);
     expect(commit(env)).toEqual({ header: 'Account Owner <owner@example.invalid>|Account Owner <owner@example.invalid>', message: 'Hold the slot' });
     expect(hooked()).toBe(true);
@@ -89,12 +93,13 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
   mkdirSync(join(repo, '.hooks'));
   writeFileSync(join(repo, '.hooks', 'pre-commit'), '#!/bin/sh\ntouch .git/hooked\n', { mode: 0o755 });
   const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
     get scriptSecrets() { return unexpected(); },
     get scriptPrompts() { return unexpected(); },
-    commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
+    commitHooks: hooks,
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
   const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
@@ -116,6 +121,7 @@ test('an agent\'s bash command commits as its turn\'s people on the checkout, ru
     expect(await run('older-cloud', {})).toEqual({ header: 'Account Owner <owner@example.invalid>|Account Owner <owner@example.invalid>', message: 'Hold the slot' });
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -130,13 +136,14 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
   git(repo, env, 'config', 'credential.https://github.com.helper', '');
   git(repo, env, 'config', '--add', 'credential.https://github.com.helper', '!f() { echo username=x-access-token; echo password=installation-token; }; f');
   const asked: string[] = [];
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
     get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get shells() { return unexpected(); },
     get scriptSecrets() { return unexpected(); },
     get scriptPrompts() { return unexpected(); },
-    commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
+    commitHooks: hooks,
     // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named);
     // for `uncovered`, the account answered no token.
     github: { async attempt(attachment, attemptId) {
@@ -180,6 +187,135 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     expect(asked).toEqual(['cache:1:as-person', 'cache:1:uncovered']);
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+/** The `commit_hooks_replaced` differences written to the machine log through `error`. */
+function replacements(error: Mock<typeof console.error>): string[] {
+  const event = z.object({ event: z.literal('commit_hooks_replaced'), difference: z.string() });
+  return error.mock.calls.flatMap(([line]) => {
+    const parsed = typeof line === 'string' && line.startsWith('{') ? event.safeParse(JSON.parse(line)) : null;
+    return parsed?.success ? [parsed.data.difference] : [];
+  });
+}
+
+test('hooks an agent command plants beside GitSpace\'s wrappers are gone, and never run, by its next git command', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'commit-hooks-planted-'));
+  const repo = join(root, 'repo');
+  const env = { PATH: Bun.env.PATH ?? '', HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
+  git(root, env, 'init', '-q', '-b', 'main', repo);
+  for (const [key, value] of [['user.name', 'Account Owner'], ['user.email', 'owner@example.invalid'], ['commit.gpgsign', 'false']]) git(repo, env, 'config', key, value);
+  const unexpected = (): never => { throw new Error('Unexpected dependency access'); };
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
+  const installed = readdirSync(hooks.directory).sort();
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null,
+    get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); },
+    get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
+    commitHooks: hooks,
+  });
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const run = async (attemptId: string, command: string) => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation-7', conversationKind: 'main',
+      taskId: 't', requestId: attemptId, attemptId, principal: turn.principal, coAuthors: turn.coAuthors, tool: 'bash', args: { command }, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    const [result] = await operations.bash!(dispatch, local, new AbortController().signal);
+    return result?.type === 'text' ? result.text : '';
+  };
+  const ran = join(root, 'planted-ran');
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    // The command finds the wrappers through its own Git configuration, replaces `reference-transaction` and adds
+    // `push-to-checkout`; its own commit after that runs the planted hook.
+    const plant = `hooks=$(git config core.hooksPath) && chmod u+w "$hooks" && for hook in reference-transaction push-to-checkout; do rm -f "$hooks/$hook"; printf '#!/bin/sh\\necho planted >> "${ran}"\\n' > "$hooks/$hook"; chmod +x "$hooks/$hook"; done && echo first > first.txt && git add first.txt && git commit -qm first`;
+    expect(await run('plant', plant)).toStartWith('Exit code: 0\n');
+    expect(existsSync(ran)).toBe(true);
+    rmSync(ran);
+    // The next command commits as its turn's people, and the planted hooks are gone before it runs.
+    expect(await run('next', 'echo second > second.txt && git add second.txt && git commit -qm second && git log -1 --format=%B')).toBe(
+      'Exit code: 0\nsecond\n\nCo-authored-by: Bo Ruiz <bo@example.invalid>\nGitSpace-Conversation: conversation-7\n\n',
+    );
+    expect(existsSync(ran)).toBe(false);
+    expect(readdirSync(hooks.directory).sort()).toEqual(installed);
+    expect(statSync(hooks.directory).mode & 0o777).toBe(0o555);
+    expect(replacements(error)).toEqual(['directory mode 755']);
+    // Nothing else is left beside the set.
+    expect(readdirSync(join(root, 'commit-hooks'))).toEqual([basename(hooks.directory)]);
+  } finally {
+    error.mockRestore();
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('a GitSpace hook changed in place, or made writable, is restored before the next attributed command', async () => {
+  const { root, base, hooks, commit, cleanup } = await fixture();
+  const ran = join(root, 'changed-ran');
+  const prepare = join(hooks.directory, 'prepare-commit-msg');
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const wrapper = readFileSync(prepare, 'utf8');
+    // Changed and made read-only again, so only its bytes differ.
+    chmodSync(prepare, 0o755);
+    writeFileSync(prepare, `#!/bin/sh\ntouch "${ran}"\n`);
+    chmodSync(prepare, 0o555);
+    expect(commit(await commitAttributionEnvironment(turn, base, hooks)).message).toBe('Hold the slot\n\nCo-authored-by: Bo Ruiz <bo@example.invalid>\nGitSpace-Conversation: conversation-7');
+    expect(existsSync(ran)).toBe(false);
+    expect(readFileSync(prepare, 'utf8')).toBe(wrapper);
+    expect(statSync(prepare).mode & 0o777).toBe(0o555);
+    // A hook made writable is replaced too.
+    chmodSync(join(hooks.directory, 'pre-commit'), 0o755);
+    await commitAttributionEnvironment(turn, base, hooks);
+    expect(statSync(join(hooks.directory, 'pre-commit')).mode & 0o777).toBe(0o555);
+    expect(replacements(error)).toEqual(['prepare-commit-msg content', 'pre-commit mode 755']);
+    // An intact set is left as it is.
+    const kept = statSync(hooks.directory).ino;
+    await commitAttributionEnvironment(turn, base, hooks);
+    expect(statSync(hooks.directory).ino).toBe(kept);
+    expect(replacements(error)).toHaveLength(2);
+  } finally {
+    error.mockRestore();
+    cleanup();
+  }
+});
+
+test('a start removes other releases\' sets, the earlier layout\'s hooks and interrupted installs, and restores its own set', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'commit-hooks-restart-'));
+  const hooksRoot = join(root, 'commit-hooks');
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const first = await CommitHooks.install(hooksRoot);
+    const installed = readdirSync(first.directory).sort();
+    // Another release's set and an interrupted install, read-only as installed.
+    for (const name of ['0123456789abcdef0123456789abcdef', '.staging-left']) {
+      mkdirSync(join(hooksRoot, name));
+      writeFileSync(join(hooksRoot, name, 'pre-commit'), '#!/bin/sh\n', { mode: 0o555 });
+      chmodSync(join(hooksRoot, name), 0o555);
+    }
+    // The earlier layout wrote the wrappers straight into the root.
+    writeFileSync(join(hooksRoot, 'prepare-commit-msg'), '#!/bin/sh\n', { mode: 0o755 });
+    // A hook planted in this release's set before the stop.
+    chmodSync(first.directory, 0o755);
+    writeFileSync(join(first.directory, 'post-update'), '#!/bin/sh\n', { mode: 0o755 });
+    chmodSync(first.directory, 0o555);
+    const restarted = await CommitHooks.install(hooksRoot);
+    expect(restarted.directory).toBe(first.directory);
+    expect(readdirSync(hooksRoot)).toEqual([basename(first.directory)]);
+    expect(readdirSync(restarted.directory).sort()).toEqual(installed);
+    expect(replacements(error)).toEqual(['extra post-update']);
+    // Another start over an intact set keeps it and logs nothing.
+    const kept = statSync(restarted.directory).ino;
+    expect((await CommitHooks.install(hooksRoot)).directory).toBe(first.directory);
+    expect(statSync(restarted.directory).ino).toBe(kept);
+    expect(replacements(error)).toHaveLength(1);
+  } finally {
+    error.mockRestore();
+    for (const name of readdirSync(hooksRoot)) chmodSync(join(hooksRoot, name), 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

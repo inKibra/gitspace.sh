@@ -12,7 +12,7 @@ import type { MachineMcpCoordinator } from './local-mcp.js';
 import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools } from '@gitspace/protocol-runtime';
 import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { workspaceProcessVisible } from './workspace-process.js';
-import { commitAttributionEnvironment, personGitHubEnvironment } from './commit-attribution.js';
+import { commitAttributionEnvironment, personGitHubEnvironment, type CommitHooks } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
 import { runApprovedScript, type ScriptPrompts, type ScriptSecrets } from './approved-scripts.js';
@@ -38,10 +38,11 @@ function checkoutRepository(local: LocalAttachment, repoId: string | undefined):
  * account answers by the dispatch's attempt (`runtime.dispatch.secrets`). */
 export type ShellSecrets = (attachment: CheckoutLease, attemptId: string) => Promise<Record<string, string>>;
 
-/** `commitHooks`: the wrapper hooks a command's commits run through (`installCommitHooks`). `github`: how a command sent
- * as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of a command's cleared shells.
- * `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptPrompts`: how its prompts reach a person. */
-export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: string; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptPrompts: ScriptPrompts }): Record<string, ExecutorOperationHandler> {
+/** `commitHooks`: the wrapper hooks a command's commits run through, verified before each command that names them.
+ * `github`: how a command sent as its person (`github` on its dispatch) reaches GitHub as them. `shells`: the values of
+ * a command's cleared shells. `scriptSecrets`: an approved script run's secrets (`runApprovedScript`). `scriptPrompts`:
+ * how its prompts reach a person. */
+export function machineOperationalTools(options: { environments: Pick<WorkspaceEnvironmentManager, 'acceptRun'>; services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; authority: CloudSpaceCheckpointAuthority; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision']; mcp: MachineMcpCoordinator; gitRemote: Pick<ArtifactsGitRemote, 'publishRef'>; originEnvironment: (checkout: LocalAttachment, target: CheckoutRepository) => Promise<Record<string, string>>; commitHooks: CommitHooks; github: GitHubAttemptAccess; shells: ShellSecrets; scriptSecrets: ScriptSecrets; scriptPrompts: ScriptPrompts }): Record<string, ExecutorOperationHandler> {
   // Every secret value delivered to a bash command or an approved script here (`GH_TOKEN`, a cleared shell's secrets, a
   // script run's), kept in memory: a command's result and any command's background logs are redacted for all of them
   // (`redactKnown`).

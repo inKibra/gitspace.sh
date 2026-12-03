@@ -6,7 +6,7 @@ import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, appl
 import type { GitIntermediateCheckpoint, PendingGitSnapshot } from '../src/git-checkpoint.js';
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
-import { commitAttributionEnvironment, installCommitHooks } from '../src/commit-attribution.js';
+import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -566,11 +566,13 @@ describe('Git intermediate checkpoint', () => {
     expect(git(source, 'show', `${checkpoint.worktreeCommit}:staged.txt`)).toBe('staged');
     expect(existsSync(ran)).toBe(false);
     // An agent's commit runs through GitSpace's commit hooks, which run the checkout's own.
-    const hooks = await installCommitHooks(join(root, 'commit-hooks'));
-    const agent = commitAttributionEnvironment({ conversationId: 'conversation-1', principal: { principalId: 'ada', git: { name: 'Ada Lane', email: 'ada@example.invalid' } } }, { PATH: Bun.env.PATH ?? '', HOME: root }, hooks);
-    const committed = Bun.spawnSync(['git', 'commit', '-qm', 'agent change'], { cwd: source, env: agent });
-    expect(committed.exitCode).toBe(0);
-    expect(git(source, 'log', '-1', '--format=%an|%(trailers:key=GitSpace-Conversation,valueonly)')).toBe('Ada Lane|conversation-1');
-    expect(readFileSync(ran, 'utf8').split('\n')).toEqual(expect.arrayContaining(['pre-commit', 'post-commit']));
+    const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
+    try {
+      const agent = await commitAttributionEnvironment({ conversationId: 'conversation-1', principal: { principalId: 'ada', git: { name: 'Ada Lane', email: 'ada@example.invalid' } } }, { PATH: Bun.env.PATH ?? '', HOME: root }, hooks);
+      const committed = Bun.spawnSync(['git', 'commit', '-qm', 'agent change'], { cwd: source, env: agent });
+      expect(committed.exitCode).toBe(0);
+      expect(git(source, 'log', '-1', '--format=%an|%(trailers:key=GitSpace-Conversation,valueonly)')).toBe('Ada Lane|conversation-1');
+      expect(readFileSync(ran, 'utf8').split('\n')).toEqual(expect.arrayContaining(['pre-commit', 'post-commit']));
+    } finally { chmodSync(hooks.directory, 0o755); }
   });
 });

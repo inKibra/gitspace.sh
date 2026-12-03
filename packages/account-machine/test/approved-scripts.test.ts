@@ -2,7 +2,7 @@
 // directory, from a run directory outside the working copy, with its typed inputs and its run's secrets in that one
 // process; it asks a person only the prompts its version declares, and an answer reaches only the asking command.
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptI
 import { daemonClientForProject } from '@gitspace/supervisor';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
 import { machineOperationalTools } from '../src/runtime-operations.js';
+import { CommitHooks } from '../src/commit-attribution.js';
 
 function git(cwd: string, ...args: string[]): void {
   const result = Bun.spawnSync(['git', ...args], { cwd });
@@ -41,9 +42,11 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
     const response = await serveScriptInput(new Request('http://machine/runtime/script-input', { method: 'POST', body: JSON.stringify(body) }), inbox);
     pushes.push(response.status);
   };
+  // Its commands' turns have a principal, so their environments name the hooks.
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get shells() { return unexpected(); }, commitHooks: hooks,
     // The account's answer for the run's attempt.
     async scriptSecrets(attachment, attemptId) { pulled.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return secrets; },
     scriptPrompts: {
@@ -76,6 +79,7 @@ async function machine(secrets: Record<string, string>, answering: Answering = (
   };
   const close = async () => {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   };
   return { repo, pulled, reported, sent, pushes, send, close };

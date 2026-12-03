@@ -5,7 +5,8 @@
 // `--no-verify`. Every wrapper first runs the repository's own hook of its name, so the repository's hooks still run.
 // A command sent with `github` (TEAMS-DESIGN §11) reaches GitHub with its holder's token, else the team's installation
 // token: `GH_TOKEN` and a github.com credential helper that asks for a token by the command's attempt.
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import type { PersonGitHub } from './github-credential-helper.js';
@@ -55,31 +56,130 @@ EOF
 exec git interpret-trailers --in-place --if-exists addIfDifferent "$@" "$message"
 `;
 
-/** Writes the wrapper hooks into `directory` and returns it. Each start writes them again, so a release's wrapper
- * replaces the last one's. */
-export async function installCommitHooks(directory: string): Promise<string> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await Promise.all(HOOKS.map(async hook => {
-    const path = join(directory, hook);
-    await writeFile(path, WRAPPER, { mode: 0o755 });
-    await chmod(path, 0o755);
-  }));
-  return directory;
+/** The wrapper set's directory under the hooks root is named for a digest of the hook names and the wrapper, so a
+ * release with other hooks or another wrapper installs into a directory of its own. */
+const SET = createHash('sha256').update(JSON.stringify({ hooks: HOOKS, wrapper: WRAPPER })).digest('hex').slice(0, 32);
+const WRAPPER_BYTES = Buffer.from(WRAPPER);
+/** The set's directory and each hook: readable and runnable, writable by no one. */
+const READ_ONLY = 0o555;
+
+/**
+ * GitSpace's wrapper hooks, the `core.hooksPath` of every attributed agent command. Agent commands run as the machine's
+ * user, so they can write wherever GitSpace can, and a hook planted beside the wrappers would run for every agent git
+ * command in every workspace on the machine. The set lives in a read-only directory named for its digest, and
+ * `verified` compares that directory with the set before each command that names it, replacing it on any difference.
+ * Same-user code can still make the directory writable and change it between that check and the command.
+ */
+export class CommitHooks {
+  /** The directory `core.hooksPath` names. */
+  readonly directory: string;
+  #checks: Promise<unknown> = Promise.resolve();
+
+  private constructor(private readonly root: string) {
+    this.directory = join(root, SET);
+  }
+
+  /** The set under `root`, which holds nothing else afterwards: other releases' sets, an earlier layout's hooks and
+   * interrupted installs are removed. A set left by an earlier start is kept when it is intact. */
+  static async install(root: string): Promise<CommitHooks> {
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await Promise.all((await readdir(root)).filter(entry => entry !== SET).map(entry => remove(join(root, entry))));
+    const hooks = new CommitHooks(root);
+    await hooks.#check(false);
+    return hooks;
+  }
+
+  /** The directory, once it holds exactly the set: every hook a regular read-only file with the wrapper's bytes, the
+   * directory read-only, nothing else in it. Any other directory is moved aside and a fresh set takes its place before
+   * this resolves, and `commit_hooks_replaced` goes to the machine log with the difference. Checks run one at a time. */
+  verified(): Promise<string> {
+    const check = this.#checks.then(() => this.#check(true));
+    this.#checks = check.catch(() => undefined);
+    return check;
+  }
+
+  async #check(reportMissing: boolean): Promise<string> {
+    const difference = await differenceFromSet(this.directory);
+    if (difference === null) return this.directory;
+    if (difference !== 'missing' || reportMissing) console.error(JSON.stringify({ event: 'commit_hooks_replaced', directory: this.directory, difference }));
+    const staging = await mkdtemp(join(this.root, '.staging-'));
+    await Promise.all(HOOKS.map(async hook => {
+      const path = join(staging, hook);
+      await writeFile(path, WRAPPER, { mode: READ_ONLY });
+      await chmod(path, READ_ONLY);
+    }));
+    await chmod(staging, READ_ONLY);
+    const aside = join(this.root, `.discarded-${randomUUID()}`);
+    const moved = await rename(this.directory, aside).then(() => true, (error: unknown) => {
+      if (missing(error)) return false;
+      throw error;
+    });
+    await rename(staging, this.directory);
+    if (moved) await remove(aside);
+    return this.directory;
+  }
+}
+
+function missing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+/** How `directory` differs from the wrapper set, or null when it is the set. */
+async function differenceFromSet(directory: string): Promise<string | null> {
+  const stats = await lstat(directory).catch((error: unknown) => {
+    if (missing(error)) return null;
+    throw error;
+  });
+  if (!stats) return 'missing';
+  if (!stats.isDirectory()) return 'not a directory';
+  if ((stats.mode & 0o7777) !== READ_ONLY) return `directory mode ${(stats.mode & 0o7777).toString(8)}`;
+  try {
+    const entries = await readdir(directory);
+    const extra = entries.filter(entry => !HOOKS.includes(entry));
+    if (extra.length) return `extra ${extra.join(', ')}`;
+    const absent = HOOKS.filter(hook => !entries.includes(hook));
+    if (absent.length) return `absent ${absent.join(', ')}`;
+    const changed = await Promise.all(HOOKS.map(async hook => {
+      const path = join(directory, hook);
+      const file = await lstat(path);
+      if (!file.isFile()) return `${hook} not a regular file`;
+      if ((file.mode & 0o7777) !== READ_ONLY) return `${hook} mode ${(file.mode & 0o7777).toString(8)}`;
+      if (file.size !== WRAPPER_BYTES.length || !(await readFile(path)).equals(WRAPPER_BYTES)) return `${hook} content`;
+      return null;
+    }));
+    return changed.find(difference => difference !== null) ?? null;
+  } catch (error) {
+    return `unreadable: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** Removes `path`, making each directory under it writable first: the sets are read-only. */
+async function remove(path: string): Promise<void> {
+  const stats = await lstat(path).catch((error: unknown) => {
+    if (missing(error)) return null;
+    throw error;
+  });
+  if (stats?.isDirectory()) {
+    await chmod(path, 0o700);
+    await Promise.all((await readdir(path)).map(entry => remove(join(path, entry))));
+  }
+  await rm(path, { recursive: true, force: true });
 }
 
 /**
  * `environment` with the dispatch's commit attribution: its `principal` as author when they have a Git identity, GitSpace
- * as committer, and the trailers through the wrapper hooks in `hooks`. A dispatch with no `principal` (a turn the system
- * started, or a cloud older than attribution) leaves it unchanged, so its commits keep the checkout's identity.
+ * as committer, and the trailers through the wrapper hooks of `hooks`, verified first (`CommitHooks.verified`). A
+ * dispatch with no `principal` (a turn the system started, or a cloud older than attribution) leaves it unchanged, so
+ * its commits keep the checkout's identity.
  */
-export function commitAttributionEnvironment(dispatch: Pick<RuntimeToolDispatch, 'principal' | 'coAuthors' | 'conversationId'>, environment: Record<string, string>, hooks: string): Record<string, string> {
+export async function commitAttributionEnvironment(dispatch: Pick<RuntimeToolDispatch, 'principal' | 'coAuthors' | 'conversationId'>, environment: Record<string, string>, hooks: CommitHooks): Promise<Record<string, string>> {
   const { principal } = dispatch;
   if (!principal) return environment;
   const trailers = (dispatch.coAuthors ?? []).flatMap(person => person.git ? [`Co-authored-by: ${person.git.name} <${person.git.email}>`] : []);
   trailers.push(`GitSpace-Conversation: ${dispatch.conversationId}`);
   const count = Number(environment.GIT_CONFIG_COUNT ?? 0);
   return {
-    ...withGitConfig(environment, [['core.hooksPath', hooks]]),
+    ...withGitConfig(environment, [['core.hooksPath', await hooks.verified()]]),
     ...(principal.git ? { GIT_AUTHOR_NAME: principal.git.name, GIT_AUTHOR_EMAIL: principal.git.email } : {}),
     GIT_COMMITTER_NAME: COMMITTER.name, GIT_COMMITTER_EMAIL: COMMITTER.email,
     GITSPACE_GIT_CONFIG_COUNT: String(count), GITSPACE_COMMIT_TRAILERS: trailers.join('\n'),

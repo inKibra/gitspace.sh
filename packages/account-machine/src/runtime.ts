@@ -29,7 +29,7 @@ import { DeploymentLauncher } from './deployment-launcher.js';
 import { atomicJson } from './machine-update.js';
 import { ReleaseFollower } from './release-follower.js';
 import { createCloudGitLfsPublisher, createCloudGitLfsStore } from './cloud-lfs-store.js';
-import { installCommitHooks } from './commit-attribution.js';
+import { CommitHooks } from './commit-attribution.js';
 import type { MachineGitLfsAccess } from './git-lfs.js';
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { pinnedGitLfs, pinnedRipgrep } from '../../deployment/src/native-build.js';
@@ -132,7 +132,7 @@ export async function startMachineRuntime() {
     github,
   );
   await gitIdentity.refresh();
-  const commitHooks = await installCommitHooks(join(environmentRoot, 'commit-hooks'));
+  const commitHooks = await CommitHooks.install(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
   startup('skills');

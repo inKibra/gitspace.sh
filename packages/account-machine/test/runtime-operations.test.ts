@@ -7,7 +7,7 @@ import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, RuntimeToolResultSc
 import type { LifecycleRun, LifecycleRunRequest } from '@gitspace/protocol-environment';
 import { ExecutorJournal, MachineExecutor, runSupervisorCommand, workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { machineOperationalTools } from '../src/runtime-operations.js';
-import { installCommitHooks } from '../src/commit-attribution.js';
+import { CommitHooks } from '../src/commit-attribution.js';
 import { ArtifactsGitRemote, type ArtifactsRepositoryBinding } from '../src/artifacts-git-remote.js';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import { daemonClientForProject } from '@gitspace/supervisor';
@@ -282,9 +282,11 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
   git(root, 'init', '-q', '-b', 'main', repo);
   const secret = 'shell-secret-value-42';
   const asked: string[] = [];
+  // The command's turn has a principal, so its environment names the hooks.
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision: async () => null, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: hooks,
     // The account's answer for the attempt's shells.
     async shells(attachment, attemptId) { asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`); return { SHELL_TOKEN: secret }; },
     get scriptSecrets() { return unexpected(); },
@@ -317,6 +319,7 @@ test('a command sent with its person\'s cleared shells gets their secrets in its
     expect(logs).not.toContain(secret);
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -336,13 +339,14 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
     rootPath: repo, executionSecret, prerequisitesComplete: true,
   });
   const environmentRevision = async () => ({ n: 1, terminal: { env: { REVISION_MODE: 'revision' } } });
+  const hooks = await CommitHooks.install(join(root, 'commit-hooks'));
   // Wired as `createMachineExecutor` wires the machine's operations.
   const executor = new MachineExecutor({
     machineId: 'machine', journal, runCommand: runSupervisorCommand, environmentRevision,
     operations: machineOperationalTools({
       get environments() { return unexpected(); }, get services() { return unexpected(); }, get reportProcessExit() { return unexpected(); }, get authority() { return unexpected(); }, environmentRevision,
       get mcp() { return unexpected(); }, get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); },
-      commitHooks: await installCommitHooks(join(root, 'commit-hooks')),
+      commitHooks: hooks,
       github: { async attempt() { return { helper: '!f() { echo username=x-access-token; echo password=unused; }; f', token }; } },
       async shells() { return { SHELL_TOKEN: shellValue }; },
       get scriptSecrets() { return unexpected(); },
@@ -364,6 +368,7 @@ test('a bash command sent to the machine runs through its bash operation: GitHub
   } finally {
     journal.close();
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    chmodSync(hooks.directory, 0o755);
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -377,7 +382,7 @@ test('proc start runs a process with the workspace command environment, as bash 
   process.env.MACHINE_ONLY_VARIABLE = 'machine';
   const operations = machineOperationalTools({
     get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision, get mcp() { return unexpected(); },
-    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, commitHooks: join(root, 'commit-hooks'),
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get commitHooks() { return unexpected(); },
     get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
   });
   const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
