@@ -184,7 +184,7 @@ export function ShareGuestMock() {
         <div className="flex flex-wrap items-center gap-3"><h2 className="text-subtitle font-medium">Greeting</h2>
           <TabsSubtle size="compact" selectedIndex={states.indexOf(greeting)} onSelect={index => setGreeting(states[index] ?? 'guest')} idPrefix="mock-greeting" aria-label="Greeting state"><TabsSubtleItem index={0} label="Guest" /><TabsSubtleItem index={1} label="Signed in to GitSpace" /><TabsSubtleItem index={2} label="Shared capture" /><TabsSubtleItem index={3} label="Ended" /></TabsSubtle></div>
         <div className="flex justify-center rounded-2xl bg-surface-2 py-10"><GreetingCard state={greeting} onJoin={() => document.getElementById('guest-viewer')?.scrollIntoView({ behavior: 'smooth' })} /></div>
-        <Note>The page opens at <span className="font-mono">bradleat.gitspace.sh/s/…#secret</span>; the secret stays in the fragment and is exchanged for a short session when they press Join, so a link preview bot that fetches the page joins nothing. It names the tab and what they may do before anything is shown live.</Note>
+        <Note>The page opens at <span className="font-mono">acme.gitspace.sh/s/…#secret</span>; the secret stays in the fragment and is exchanged for a short session when they press Join, so a link preview bot that fetches the page joins nothing. It names the tab and what they may do before anything is shown live.</Note>
       </section>
       <section className="flex flex-col gap-3">
         <h2 className="text-subtitle font-medium">A shared capture, browser offline</h2>

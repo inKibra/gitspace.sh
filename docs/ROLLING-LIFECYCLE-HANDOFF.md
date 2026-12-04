@@ -83,7 +83,7 @@ Pre-deletion inventory verified those machines held only the disposable projects
 
 ### Initial persisted tenant Worker log activation
 
-- Account origin: `https://bradleat.gitspace.sh`.
+- Account origin: `https://acme.gitspace.sh`.
 - Dispatch namespace: `gitspace-rebuild-20260913`.
 - Script: `gitspace-rebuild-20260913-tenant-bradleat`.
 - Before the change, the deployed script's `observability` was null despite enabled logging in local Wrangler configuration.

@@ -64,7 +64,7 @@
       {
         "group": "Reference",
         "icon": "terminal",
-        "pages": ["cli-reference", "lifecycle-reference", "install-ai", "security/remote-access"]
+        "pages": ["cli-reference", "lifecycle-reference", "install-requirements", "security/remote-access"]
       }
     ]
   }

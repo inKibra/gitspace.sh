@@ -79,7 +79,7 @@ it.each([
 
 it('settles on its own a stop an earlier release left timed out, as the provider reports it now, once', async () => {
   const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
-  // As interface-ai's machines were left: the expiry recorded the provider's state and kept online intent.
+  // As a customer account's machines were left: the expiry recorded the provider's state and kept online intent.
   const stuck = (id: string, state: 'offline' | 'online') => ({ ...sandbox, id, label: id, state, rpcEndpoint: state === 'online' ? sandbox.rpcEndpoint : null, lifecycleRevision: 3, error: `Machine stop operation timed out after 20 minutes; the provider reports it ${state}. Retry the action.` });
   await catalog.putMachine(stuck('sandbox-off', 'offline'));
   await catalog.putMachine(stuck('sandbox-on', 'online'));

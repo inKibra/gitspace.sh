@@ -1,0 +1,64 @@
+---
+$schema: https://holocron.so/frontmatter.json
+title: What an install provides
+description: The bindings and AI models GitSpace needs from the runtime an install runs on, and what it does without them.
+icon: server
+---
+
+# What an install provides
+
+An install runs GitSpace on its own Workers: the account Worker, and the sandbox Worker for cloud machines. This page lists what GitSpace uses each of their bindings for, the AI models it asks for, and what it does when one is missing.
+
+## Bindings
+
+| Binding | GitSpace uses it for | Without it |
+| --- | --- | --- |
+| `AI` (Workers AI) | Dictation, spoken narration, image generation and decisions; web search (`AI.websearch`); documents and web pages read as Markdown (`AI.toMarkdown`). | Each feature is offered only when the binding offers it; see [AI models](#ai-models). |
+| `BROWSER` (Browser Rendering) | The headless browser agents use in the cloud, and the scripts they run in it. | The headless browser doesn't open. Agents can still use a paired Chrome ([Remote access](/remote-access)). |
+| `IMAGES` (Images) | Checks each attached image. One that isn't PNG, JPEG or WebP, is over 2000 px a side, or is over 4.5 MB as base64 is resized and sent as WebP. | The model gets a note in place of each attached image. |
+| `CODEMODE_LOADER` (Worker Loader) | Loads isolates: each workspace's inference worker, which sends its model requests; `codemode` scripts; and headless browser scripts. | No model request is sent, so agents can't run. |
+| `ARTIFACTS` (Artifacts) | The git repositories of each project and workspace: the cloud working copy agents read and edit, imports from the origin, and stack status. | Projects can't be imported, and workspaces have no cloud working copy. |
+| `DATA` (R2) | The account's encrypted objects: drive files, conversation images, Git LFS objects, and objects machines store through the account. Each is encrypted with its scope's key from the credential vault. | The drive, images and LFS fail. |
+| `BLOBS` (R2) | Encrypted, content-addressed uploads from machines (`/artifacts/<sha256>`). It may be the same bucket as `DATA`. | Those uploads fail. |
+| Durable Objects | All account state: projects, workspaces, conversations, the credential vault, settings and the audit log. Each release declares its classes and migrations. The data is kept under the Worker's script name, so keep the name across deploys. | GitSpace doesn't run. |
+| `SANDBOX`, the sandbox Worker | Cloud machines: a container (`GitSpaceSandbox`, on Containers) per machine, all from the one image the sandbox Worker names. A cloud image other than the install's is refused: "This install runs one machine image, set by its deploy." | No cloud machines: "This install has no cloud machines: it binds no sandbox Worker (SANDBOX)." Physical machines still work. |
+
+The account Worker's other bindings are plain values (its handle, domains, URLs and root public key) and the release channel. [`worker-bindings.json`](https://github.com/inKibra/gitspace.sh/blob/develop/packages/account-worker/worker-bindings.json) lists every binding a release needs.
+
+## AI models
+
+GitSpace asks the `AI` binding what it offers: `AI.models({ page })`, page by page until a page adds no model, and `AI.toMarkdown().supported()` for the document types it converts. It offers only what the binding lists, and matches models by id alone. The task is Workers AI's, for a runtime that serves these ids itself.
+
+| Feature | Model id, and how GitSpace calls it | Workers AI task |
+| --- | --- | --- |
+| Live dictation | `@cf/deepgram/nova-3`: a WebSocket of 16 kHz linear16 audio | Automatic Speech Recognition |
+| Dictation after recording, and audio attachments | `@cf/openai/whisper-large-v3-turbo`: the recording as base64 `audio` | Automatic Speech Recognition |
+| Spoken narration | `@cf/deepgram/aura-2-en`: `text`, `speaker` and `encoding: mp3` | Text-to-Speech |
+| Image generation | `@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-klein-4b` and `flux-2-dev` as multipart form data; `flux-1-schnell` as JSON `{ prompt }`. Each is offered on its own. | Text-to-Image |
+| Decisions (Clef) | `@cf/cloudflare/clef-flash`, `@cf/cloudflare/clef` | Text Generation |
+| Decisions (Jev) | `typesafe/jev`. Workers AI runs Jev but doesn't list it, so GitSpace also offers Jev when the listing includes Cloudflare's own catalog: a row without a `provider` property. | not listed |
+| Documents read as Markdown (attachments, and documents agents read) | `AI.toMarkdown()`, for each type in `toMarkdown().supported()` | none |
+| Web pages read by `web_fetch` | `AI.toMarkdown()`, for HTML pages and documents | none |
+| Web search | `AI.websearch()` through the `default` gateway, with Ceramic, Linkup or Exa | none |
+
+Without these models:
+
+- **Settings:** Inference → Services lists only the options the binding offers.
+- **Unset services** take the first option the binding offers, in the order above, or turn off when it offers none. An unset Images service first takes the profile's own image model.
+- **Dictation:** with no dictation model, the composer has no microphone unless the profile uses OpenAI for dictation. OpenAI dictation and speech don't depend on the binding.
+- **Speech:** with no speech model, walkthroughs show captions only.
+- **Images:** with no FLUX model and no image model in the profile, `generate_image` fails and says so.
+- **Decisions:** with no decision model, or when one is refused, the profile's fast model answers.
+- **Documents:** a document of a type the binding doesn't convert is refused, for example: "This install's AI doesn't offer document conversion for report.pdf (application/pdf)."
+- **Web search** has no listing. A failed search names the service and the reason. A profile can search with an Anthropic, OpenAI or Google model instead.
+- **Saved choices:** if a profile saved a model the binding no longer offers, Settings marks it unavailable and gives the reason. A request for it is refused before the binding is called, for example: "This install's AI doesn't offer live dictation (@cf/deepgram/nova-3)."
+
+GitSpace keeps the binding's answers in memory for 24 hours. A failed read isn't kept: the last answer stands. Until the binding has answered once, everything is offered.
+
+## Other runtimes
+
+A runtime other than Cloudflare, such as inkibra Cell, may serve these model ids from other providers. GitSpace needs only that the binding lists each id it serves and answers in Workers AI's shapes. For Cell, see its [provider docs](https://github.com/inKibra/public/blob/develop/packages/inkibra-cell/docs/).
+
+## GitSpace credits
+
+GitSpace credits come from GitSpace's platform, so an install has none: its owners connect their own provider accounts under Inference → Providers.

@@ -99,7 +99,7 @@ function Popup({ on, onToggle, tab: initialTab = { host: 'news.ycombinator.com' 
   return <div className="flex w-[360px] flex-col overflow-hidden rounded-xl border border-border bg-surface-1 text-left shadow-xl">
     <header className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <img src="/favicon.png" alt="" width={24} height={24} className="rounded-md" style={{ filter: on ? undefined : 'grayscale(1)' }} />
-      <div className="min-w-0 flex-1"><p className="text-body font-semibold">GitSpace</p><p className="truncate text-caption text-muted-foreground">bradleat.gitspace.sh · Studio desktop</p></div>
+      <div className="min-w-0 flex-1"><p className="text-body font-semibold">GitSpace</p><p className="truncate text-caption text-muted-foreground">acme.gitspace.sh · Studio desktop</p></div>
       <Switch checked={on} label={on ? 'On' : 'Off'} onToggle={onToggle} />
     </header>
     {on ? <>
@@ -118,7 +118,7 @@ function Popup({ on, onToggle, tab: initialTab = { host: 'news.ycombinator.com' 
       <section className="flex flex-col gap-2 border-t border-border px-4 py-3">
         <h3 className="text-caption font-semibold text-muted-foreground">This tab · {tab.host}{tab.group ? <> · in <span style={{ color: tab.groupColor ?? BLUE }}>{tab.group}</span></> : null}</h3>
         {!tab.group ? <WorkspacePicker initialQuery={tab.picker?.query} initialOpen={tab.picker?.open} onChoose={item => setTab(current => ({ host: current.host, group: item.name, groupColor: item.color ?? '#188038' }))} /> : null}
-        <InputCopy value="https://bradleat.gitspace.sh/s/7Kq2mX9fV1#c8Zr4tWb0yLe" displayValue="bradleat.gitspace.sh/s/7Kq2mX9f…" />
+        <InputCopy value="https://acme.gitspace.sh/s/7Kq2mX9fV1#c8Zr4tWb0yLe" displayValue="acme.gitspace.sh/s/7Kq2mX9f…" />
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="text-muted-foreground">People can</span>
           {(['view', 'comment'] satisfies Capability[]).map(capability => {
