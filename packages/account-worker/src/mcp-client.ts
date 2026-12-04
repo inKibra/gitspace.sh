@@ -1,5 +1,4 @@
-import { Client, SSEClientTransport, StreamableHTTPClientTransport, isJSONRPCErrorResponse, isJSONRPCResultResponse, type FetchLike, type JSONRPCMessage, type OAuthClientProvider } from '@modelcontextprotocol/client';
-import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/client/validators/cf-worker';
+import type { Client, FetchLike, JSONRPCMessage, OAuthClientProvider } from '@modelcontextprotocol/client';
 import type { DispatchOptions, JsonRpcResponse, SerializedTaskReference } from '@modelcontextprotocol/ext-tasks/client';
 import type { JsonValue } from '@modelcontextprotocol/ext-tasks/core';
 import { MCP_ELICITATION_WINDOW_MS, MCP_TASK_FOLLOW_MS, RuntimeJsonSchema, RuntimeMcpElicitationRequestSchema, type RuntimeMcpElicit, type RuntimeMcpElicitationSource, type RuntimeMcpElicitResult, type RuntimeMcpTaskReference } from '@gitspace/protocol-runtime';
@@ -24,6 +23,8 @@ export type McpConnection = { client: Client; raw: ((request: JsonValue, options
  * them, `callMcpTool`). `fetch` replaces the global fetch (tests serve a server in-process).
  */
 export async function connectMcp(input: { type: 'http' | 'sse'; url: string; headers?: Record<string, string>; authProvider?: OAuthClientProvider; timeout: number; signal?: AbortSignal; fetch?: FetchLike }): Promise<McpConnection> {
+  // The SDK loads on a connection's path: its module scope (schema preload included) is startup time most requests never use.
+  const [{ Client, SSEClientTransport, StreamableHTTPClientTransport, isJSONRPCErrorResponse, isJSONRPCResultResponse }, { CfWorkerJsonSchemaValidator }] = await Promise.all([import('@modelcontextprotocol/client'), import('@modelcontextprotocol/client/validators/cf-worker')]);
   const headers = input.headers ?? {};
   const send = input.fetch ?? fetch;
   const options = { redirectPolicy: 'same-origin' as const, requestInit: { headers }, ...(input.authProvider ? { authProvider: input.authProvider } : {}), ...(input.fetch ? { fetch: input.fetch } : {}) };

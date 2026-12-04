@@ -1,7 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import { accountHostname, accountUrl, domainsFromSettings, handleOfAccountHostname, hostedServiceSuffix, relayUrl as relayUrlOf, withDomainsPage } from '@gitspace/protocol-environment/domains';
-import { setBedrockProviderModule } from '@earendil-works/pi-ai/api/bedrock-converse-stream.lazy';
-import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
+import { registerLazyBedrockProvider } from '@earendil-works/pi-ai/lazy-bedrock-provider';
 import { machineProjectBaseUpdate, runtimeMachineControl } from './account-runtime-control.js';
 import { bearerMatchesSecret } from './browser-share.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
@@ -179,8 +178,9 @@ import {
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
 import { isStorageQuarantined, WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 
-// Pi's variable-specifier Bedrock import cannot run inside a Worker bundle.
-setBedrockProviderModule(bedrockProviderModule);
+// Pi's variable-specifier Bedrock import cannot run inside a Worker bundle. The literal import this registers is
+// bundled, and the AWS SDK behind it initializes on the first Bedrock request instead of at startup.
+registerLazyBedrockProvider();
 
 /**
  * Tolerated clock skew for persisted enrollment material (invite `issuedAt`, binding

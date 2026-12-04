@@ -3,7 +3,6 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import { personalPrincipals, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { deliverSecrets } from './secret-delivery.js';
-import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 import { RuntimeMcpDiscoverArgumentsSchema, RuntimeMcpInvokeArgumentsSchema, RuntimeMcpTaskReferenceSchema, RuntimeJsonSchema, discoveredMcpTools, type RuntimeMcpElicit, type RuntimeMcpHandoff, type RuntimeMcpTaskReference } from '@gitspace/protocol-runtime';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
@@ -205,7 +204,9 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
       return { value: redacted(outcome.result, secrets), handoff: null };
     } catch (error) {
       if (invoke) await audit(signal?.aborted ? 'canceled' : 'failed');
-      // The SSE transport reports a 401 that survived re-authorization as an HTTP authentication error.
+      // The SSE transport reports a 401 that survived re-authorization as an HTTP authentication error. The SDK is
+      // imported here, not at module scope, to keep its initialization out of Worker startup (`connectMcp` loads it).
+      const { SdkErrorCode, SdkHttpError, UnauthorizedError } = await import('@modelcontextprotocol/client');
       if (error instanceof UnauthorizedError || (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)) {
         await observe('sign-in-required', 'Sign in to connect');
         throw new Error(`MCP connection "${connection.label}" needs a person to sign in: Plugins → Custom plugins → Sign in`);

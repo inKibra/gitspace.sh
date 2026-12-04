@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
-import { auth, extractWWWAuthenticateParams, LATEST_PROTOCOL_VERSION, type Client, type OAuthClientInformationMixed, type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type OAuthTokens } from '@modelcontextprotocol/client';
-import { OAuthClientInformationFullSchema, OAuthClientInformationSchema, OAuthMetadataSchema, OAuthProtectedResourceMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema } from '@modelcontextprotocol/core';
+// The MCP SDK's values are imported where a sign-in or a vault read uses them: at module scope the SDK's initialization
+// (its schemas) is Worker startup time, near Cloudflare's 1 s limit, that most requests never use.
+import type { Client, OAuthClientInformationMixed, OAuthClientMetadata, OAuthClientProvider, OAuthDiscoveryState, OAuthTokens } from '@modelcontextprotocol/client';
 import type { McpConnection, McpConnectionStatus, McpSignIn } from '@gitspace/protocol';
 import { z } from 'zod';
 import type { CredentialVaultDO } from './application.js';
@@ -13,22 +14,38 @@ const SIGN_IN_SECONDS = 600;
 
 /** What the vault keeps per connection. `signIn` is the connection's configured client (absent: dynamic registration)
  * and outlives every invalidation; `client` is the registration in use, reused while it names the current callback. */
-const recordSchema = z.object({
-  signIn: z.discriminatedUnion('method', [
-    z.object({ method: z.literal('metadata-document') }),
-    z.object({ method: z.literal('preregistered'), client_id: z.string(), client_secret: z.string().optional() }),
-  ]).optional(),
-  client: z.union([OAuthClientInformationFullSchema, OAuthClientInformationSchema]).optional(),
-  tokens: OAuthTokensSchema.optional(),
-  codeVerifier: z.string().optional(),
-  discovery: z.object({
-    authorizationServerUrl: z.string(),
-    resourceMetadataUrl: z.string().optional(),
-    resourceMetadata: OAuthProtectedResourceMetadataSchema.optional(),
-    authorizationServerMetadata: z.union([OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema]).optional(),
-  }).optional(),
-});
-type McpOAuthRecord = z.infer<typeof recordSchema>;
+type McpOAuthRecord = {
+  signIn?: { method: 'metadata-document' } | { method: 'preregistered'; client_id: string; client_secret?: string };
+  client?: OAuthClientInformationMixed;
+  tokens?: OAuthTokens;
+  codeVerifier?: string;
+  discovery?: OAuthDiscoveryState;
+};
+type McpOAuthSchemas = { record: z.ZodType<McpOAuthRecord>; client: z.ZodType<OAuthClientInformationMixed> };
+let schemas: McpOAuthSchemas | undefined;
+/** The record's schema and its client's, built on first use: they compose the MCP SDK's OAuth schemas, which load then. */
+async function oauthSchemas(): Promise<McpOAuthSchemas> {
+  if (schemas) return schemas;
+  const { OAuthClientInformationFullSchema, OAuthClientInformationSchema, OAuthMetadataSchema, OAuthProtectedResourceMetadataSchema, OAuthTokensSchema, OpenIdProviderDiscoveryMetadataSchema } = await import('@modelcontextprotocol/core');
+  const client = z.union([OAuthClientInformationFullSchema, OAuthClientInformationSchema]);
+  const record = z.object({
+    signIn: z.discriminatedUnion('method', [
+      z.object({ method: z.literal('metadata-document') }),
+      z.object({ method: z.literal('preregistered'), client_id: z.string(), client_secret: z.string().optional() }),
+    ]).optional(),
+    client: client.optional(),
+    tokens: OAuthTokensSchema.optional(),
+    codeVerifier: z.string().optional(),
+    discovery: z.object({
+      authorizationServerUrl: z.string(),
+      resourceMetadataUrl: z.string().optional(),
+      resourceMetadata: OAuthProtectedResourceMetadataSchema.optional(),
+      authorizationServerMetadata: z.union([OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema]).optional(),
+    }).optional(),
+  });
+  schemas = { record, client };
+  return schemas;
+}
 
 /** `interactive` belongs to a person's sign-in; `background` to agent calls, which refresh tokens but never start or
  * disturb a sign-in (they keep the pending code verifier and send no one anywhere). */
@@ -72,7 +89,7 @@ class VaultOAuthProvider implements OAuthClientProvider {
   }
   async saveClientInformation(client: OAuthClientInformationMixed): Promise<void> {
     if (this.record.signIn?.method === 'preregistered') return;
-    this.record = { ...this.record, client: recordSchema.shape.client.unwrap().parse(client) };
+    this.record = { ...this.record, client: (await oauthSchemas()).client.parse(client) };
     await this.save();
   }
   tokens(): OAuthTokens | undefined { return this.record.tokens; }
@@ -112,7 +129,7 @@ class VaultOAuthProvider implements OAuthClientProvider {
 
 async function storedRecord(vault: DurableObjectStub<CredentialVaultDO>, connectionId: string): Promise<McpOAuthRecord> {
   const stored = await vault.getMcpOAuth(connectionId);
-  return stored === null ? {} : recordSchema.parse(JSON.parse(stored));
+  return stored === null ? {} : (await oauthSchemas()).record.parse(JSON.parse(stored));
 }
 
 async function provider(env: Env, connectionId: string, mode: Mode, signInState: string | null = null): Promise<VaultOAuthProvider> {
@@ -162,6 +179,7 @@ export function mcpBackgroundAuth(env: Env, connectionId: string): Promise<OAuth
 /** Whether the server asks MCP clients to sign in: an unauthenticated initialize answered 401 with a Bearer
  * challenge. The challenge may name its protected-resource metadata; Cloudflare Access names a non-standard path. */
 export async function probeMcpSignIn(url: string): Promise<{ challenged: boolean; resourceMetadataUrl: URL | undefined }> {
+  const { extractWWWAuthenticateParams, LATEST_PROTOCOL_VERSION } = await import('@modelcontextprotocol/client');
   const response = await fetch(url, {
     method: 'POST',
     redirect: 'manual',
@@ -181,6 +199,7 @@ export async function startMcpSignIn(env: Env, connectionId: string, url: string
   const signIn = await provider(env, connectionId, 'interactive', state);
   await signIn.invalidateCredentials('tokens');
   const { resourceMetadataUrl } = await probeMcpSignIn(url);
+  const { auth } = await import('@modelcontextprotocol/client');
   const result = await auth(signIn, { serverUrl: url, ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}) });
   if (result === 'AUTHORIZED' || !signIn.authorizationUrl) return null;
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
@@ -196,6 +215,7 @@ export async function completeMcpSignIn(env: Env, connection: McpConnection, cod
   if (transport.type !== 'http' && transport.type !== 'sse') throw new Error('Only Streamable HTTP and SSE plugins sign in');
   const signIn = await provider(env, connection.id, 'interactive');
   const resourceMetadataUrl = signIn.discoveryState()?.resourceMetadataUrl;
+  const { auth } = await import('@modelcontextprotocol/client');
   const result = await auth(signIn, { serverUrl: transport.url, authorizationCode: code, ...(resourceMetadataUrl ? { resourceMetadataUrl: new URL(resourceMetadataUrl) } : {}) });
   if (result !== 'AUTHORIZED') throw new Error('The authorization server did not issue a token');
   if (transport.headers.length > 0) return { status: 'offline', message: 'Signed in. It connects when an agent first uses it.', serverVersion: null };
