@@ -122,7 +122,7 @@ posts — chatter_read", and "~N tokens instead of ~M".
      on** (the ones blocking it). The project agent has no extra floor: High authors and mentions of it (2026-11-22,
      replacing "every tooling and resource post", decision 13).
 4. **Model picks.** The other posts, grouped by topic, are offered to the profile's Decisions model (`decide`'s
-   service: `cloudflare/clef-flash` by default, falling back to the fast role) with the listener's name, phase, goal and
+   service: `cloudflare/@cf/cloudflare/clef-flash` by default, falling back to the fast role) with the listener's name, phase, goal and
    relations; it returns up to **4** topics (`CHATTER_MAX_PICKS`) worth this agent's attention, each with a one-line
    reason and whether it is strongly relevant, and the listener gets that topic's new posts. A topic whose new posts
    are all by **Low** authors gets in only on a strong pick. Over the limit, strong picks win, then the most recently
@@ -455,7 +455,7 @@ picks among the rest. When a person asks, it acts with the tools it has (`space_
   and the newest topics when it next runs), only when posts arrived since their last build, and at most once per 10
   minutes for a listener that has not started a turn since its last build. **Per post:** a post asks for at most one
   build, and a burst shares one; that build is one call per active listener with news, so a lone post in a project
-  with 12 active listeners costs at most 12 calls of a few hundred to a few thousand tokens on `cloudflare/clef-flash`
+  with 12 active listeners costs at most 12 calls of a few hundred to a few thousand tokens on `cloudflare/@cf/cloudflare/clef-flash`
   (the platform's Workers AI) or the profile's own classifier or fast model; a busy day stays at a few hundred calls.
   Each call is recorded in `service_usage` under `decision`, as `decide` is.
 - **No wakes:** Chatter never starts a turn.

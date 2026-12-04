@@ -54,15 +54,15 @@ it("generates images with the profile's Images service: a FLUX model on Workers 
     return admission;
   };
 
-  expect(await admitted(2, 'cloudflare/flux-2-klein-9b')).toMatchObject({ withoutTools: [] });
+  expect(await admitted(2, 'cloudflare/@cf/black-forest-labs/flux-2-klein-9b')).toMatchObject({ withoutTools: [] });
   expect(await runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map', images: [drawn] } })).toEqual([drawn]);
   expect(sent).toEqual([{ model: '@cf/black-forest-labs/flux-2-klein-9b', prompt: 'a folded map', image: png }]);
   expect(requested).toEqual([]);
 
-  // FLUX.1 [schnell] takes no input images.
-  await admitted(3, 'cloudflare/flux-1-schnell');
+  // FLUX.1 [schnell] takes the task's JSON, and no input images.
+  await admitted(3, 'cloudflare/@cf/black-forest-labs/flux-1-schnell');
   await expect(runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map', images: [drawn] } }))
-    .rejects.toThrow('Image generation uses cloudflare/flux-1-schnell: FLUX.1 [schnell] takes no input images; FLUX.2 models do. Change it in Inference → Services.');
+    .rejects.toThrow('Image generation uses cloudflare/@cf/black-forest-labs/flux-1-schnell: @cf/black-forest-labs/flux-1-schnell takes no input images. Change it in Inference → Services.');
 
   await admitted(4, 'openrouter/black-forest-labs/flux.2-klein-4b');
   expect(await runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map' } })).toEqual([drawn]);

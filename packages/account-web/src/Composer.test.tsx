@@ -491,13 +491,14 @@ it("shows no microphone when the project's inference profile turns dictation off
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
 
   // An install whose AI offers no dictation model: no microphone, unless the profile dictates with OpenAI.
-  const voiceless = { dictation: [], speech: ['aura-2-en'], images: [], decisions: [] };
+  const none = { models: [], refused: [] };
+  const voiceless: AiServices = { dictation: none, speech: { models: [{ model: '@cf/deepgram/aura-2-en', label: 'deepgram/aura-2-en' }], refused: [] }, images: none, decisions: none };
   await act(() => composer({}, voiceless));
   expect(container.querySelector('button[aria-label="Dictate"]')).toBeNull();
-  await act(() => composer({ dictation: 'cloudflare/nova-3' }, voiceless));
+  await act(() => composer({ dictation: 'cloudflare/@cf/deepgram/nova-3' }, voiceless));
   expect(container.querySelector('button[aria-label="Dictate"]')).toBeNull();
   await act(() => composer({ dictation: 'openai/gpt-4o-transcribe' }, voiceless));
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
-  await act(() => composer({}, { ...voiceless, dictation: ['nova-3'] }));
+  await act(() => composer({}, { ...voiceless, dictation: { models: [{ model: 'transcribe/streaming', label: 'transcribe/streaming', live: true }], refused: [] } }));
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
 });

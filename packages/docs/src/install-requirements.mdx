@@ -27,37 +27,47 @@ The account Worker's other bindings are plain values (its handle, domains, URLs 
 
 ## AI models
 
-GitSpace asks the `AI` binding what it offers: `AI.models({ page })`, page by page until a page adds no model, and `AI.toMarkdown().supported()` for the document types it converts. It offers only what the binding lists, and matches models by id alone. The task is Workers AI's, for a runtime that serves these ids itself.
+GitSpace asks the `AI` binding what it offers: `AI.models({ page })`, page by page until a page adds no model, and `AI.toMarkdown().supported()` for the document types it converts. Each feature offers every model the binding lists for its Workers AI task (`task.name` in the listing), by the model's id. A new model of a task needs no GitSpace release.
 
-| Feature | Model id, and how GitSpace calls it | Workers AI task |
+| Feature | Models offered | How GitSpace calls them |
 | --- | --- | --- |
-| Live dictation | `@cf/deepgram/nova-3`: a WebSocket of 16 kHz linear16 audio | Automatic Speech Recognition |
-| Dictation after recording, and audio attachments | `@cf/openai/whisper-large-v3-turbo`: the recording as base64 `audio` | Automatic Speech Recognition |
-| Spoken narration | `@cf/deepgram/aura-2-en`: `text`, `speaker` and `encoding: mp3` | Text-to-Speech |
-| Image generation | `@cf/black-forest-labs/flux-2-klein-9b`, `flux-2-klein-4b` and `flux-2-dev` as multipart form data; `flux-1-schnell` as JSON `{ prompt }`. Each is offered on its own. | Text-to-Image |
-| Decisions (Clef) | `@cf/cloudflare/clef-flash`, `@cf/cloudflare/clef` | Text Generation |
-| Decisions (Jev) | `typesafe/jev`. Workers AI runs Jev but doesn't list it, so GitSpace also offers Jev when the listing includes Cloudflare's own catalog: a row without a `provider` property. | not listed |
-| Documents read as Markdown (attachments, and documents agents read) | `AI.toMarkdown()`, for each type in `toMarkdown().supported()` | none |
-| Web pages read by `web_fetch` | `AI.toMarkdown()`, for HTML pages and documents | none |
-| Web search | `AI.websearch()` through the `default` gateway, with Ceramic, Linkup or Exa | none |
+| Dictation | Automatic Speech Recognition | A model that streams gets 16 kHz linear16 audio over a WebSocket in Nova-3's protocol, as you speak. Workers AI's listing says which stream (the `realtime` property); every speech recognition row a Cell catalog adds streams. Any other model gets the recording after you stop, as `audio: { body, contentType }`, and answers `{ text }` or Nova-3's `results`. |
+| Audio attachments | Automatic Speech Recognition | The recording, as for dictation after you stop: `@cf/openai/whisper-large-v3-turbo` when listed, else the first model that doesn't stream, else the first. |
+| Spoken narration | Text-to-Speech | Aura's input, `{ text, speaker, encoding: 'mp3' }`; the answer is the MP3. A model whose speakers GitSpace doesn't know has one voice, "Default voice", and is sent no `speaker`. |
+| Image generation | Text-to-Image | JSON `{ prompt }`, with no input images; the answer is `{ image }` in base64, or the image's bytes. |
+| Decisions | Clef's System One models: on Workers AI, the ones pi-ai's Workers AI System One catalog knows (Clef, listed as Text Generation; Jev, which Workers AI runs without listing it and is offered with Cloudflare's own catalog); on a Cell catalog, its Text Classification rows | Clef's System One input, `{ state, questions }`, answered `{ answers, usage }`. Workers AI's own Text Classification models (`distilbert-sst-2-int8`, `bge-reranker-base`) are not decision models. |
+| Documents read as Markdown (attachments, and documents agents read) | `AI.toMarkdown()`, for each type in `toMarkdown().supported()` | |
+| Web pages read by `web_fetch` | `AI.toMarkdown()`, for HTML pages and documents | |
+| Web search | `AI.websearch()` through the `default` gateway, with Ceramic, Linkup or Exa | |
+
+Models that take another format, by model id or family. A model listed for a feature whose format GitSpace can't build isn't offered, and a saved choice of it gives the reason.
+
+| Model | Differs from its task |
+| --- | --- |
+| `@cf/openai/whisper-large-v3-turbo` | The recording as base64 `audio`. |
+| `@cf/openai/whisper`, `@cf/openai/whisper-tiny-en` | The recording as an array of its bytes. |
+| `@cf/deepgram/flux` | Not offered: it streams Deepgram Flux's turn events, which dictation doesn't read, and takes no recording. |
+| `@cf/deepgram/aura-2-en`, `aura-2-es`, `aura-1` | The model's speakers are its voices (Aura-2 English's 40, Spanish's 10, Aura-1's 12). |
+| `@cf/black-forest-labs/flux-2-*` | A multipart form: `prompt` and up to 4 input images as `input_image_0` to `input_image_3`. |
+
+Defaults: an unset service takes Nova-3, Aura-2 English's Athena, FLUX.2 [klein] 9B and Clef-flash when the binding lists them, else the first model it lists for the feature, else it is off. An unset Images service first takes the profile's own image model.
 
 Without these models:
 
-- **Settings:** Inference → Services lists only the options the binding offers.
-- **Unset services** take the first option the binding offers, in the order above, or turn off when it offers none. An unset Images service first takes the profile's own image model.
-- **Dictation:** with no dictation model, the composer has no microphone unless the profile uses OpenAI for dictation. OpenAI dictation and speech don't depend on the binding.
+- **Settings:** Inference → Services lists only the models the binding offers. Before it has answered, each list holds the feature's default.
+- **Dictation:** with no speech recognition model, the composer has no microphone unless the profile uses OpenAI for dictation. OpenAI dictation and speech don't depend on the binding.
 - **Speech:** with no speech model, walkthroughs show captions only.
-- **Images:** with no FLUX model and no image model in the profile, `generate_image` fails and says so.
+- **Images:** with no image model in the binding or the profile, `generate_image` fails and says so.
 - **Decisions:** with no decision model, or when one is refused, the profile's fast model answers.
 - **Documents:** a document of a type the binding doesn't convert is refused, for example: "This install's AI doesn't offer document conversion for report.pdf (application/pdf)."
 - **Web search** has no listing. A failed search names the service and the reason. A profile can search with an Anthropic, OpenAI or Google model instead.
-- **Saved choices:** if a profile saved a model the binding no longer offers, Settings marks it unavailable and gives the reason. A request for it is refused before the binding is called, for example: "This install's AI doesn't offer live dictation (@cf/deepgram/nova-3)."
+- **Saved choices:** if a profile saved a model the binding no longer offers, Settings marks it unavailable and gives the reason. A request for it is refused before the binding is called, for example: "This install's AI doesn't offer @cf/deepgram/nova-3 for dictation."
 
-GitSpace keeps the binding's answers in memory for 24 hours. A failed read isn't kept: the last answer stands. Until the binding has answered once, everything is offered.
+GitSpace keeps the binding's answers in memory for 24 hours. A failed read isn't kept: the last answer stands. Until the binding has answered once, every model is offered, and a dictation model gets the recording after you stop.
 
 ## Other runtimes
 
-A runtime other than Cloudflare, such as inkibra Cell, may serve these model ids from other providers. GitSpace needs only that the binding lists each id it serves and answers in Workers AI's shapes. For Cell, see its [AI provider docs](https://github.com/inKibra/public/blob/develop/packages/inkibra-cell/docs/ai-providers.md).
+A runtime other than Cloudflare, such as inkibra Cell, may serve models from other providers. GitSpace needs only that the binding lists each model with its Workers AI task and answers in that task's format above. For Cell, see its [AI provider docs](https://github.com/inKibra/public/blob/develop/packages/inkibra-cell/docs/ai-providers.md).
 
 ## GitSpace credits
 

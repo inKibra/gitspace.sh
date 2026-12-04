@@ -67,8 +67,8 @@ describe('a profile decision', () => {
   it('runs on Cloudflare by default, a text state wrapped as an object', async () => {
     const { models, chat, classified, cloudflare, cloudflared, settings } = fixture(context => answered('typesafe/jev-latest', context));
     const decision = await runProfileDecision(models, { state: 'Fix login', questions }, { settings: settings(), cloudflare });
-    expect(decision).toMatchObject({ answers: classifierAnswers, model: 'cloudflare/clef-flash', fallback: null });
-    expect(cloudflared).toEqual(['clef-flash']);
+    expect(decision).toMatchObject({ answers: classifierAnswers, model: 'cloudflare/@cf/cloudflare/clef-flash', fallback: null });
+    expect(cloudflared).toEqual(['@cf/cloudflare/clef-flash']);
     expect(classified).toEqual([]);
     expect(chat.state.callCount).toBe(0);
   });

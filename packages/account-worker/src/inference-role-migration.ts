@@ -1,4 +1,4 @@
-import { imagesSelectorSchema, inferenceSettingSection, parseModelRoleSelector } from '@gitspace/protocol/inference';
+import { imagesSelectorSchema, inferenceSettingSection, parseModelRoleSelector, parseServiceSelector, parseSpeechSelector } from '@gitspace/protocol/inference';
 import type { RuntimeSettingValue } from '@gitspace/protocol';
 
 const RENAMED_MODEL_ROLES: Readonly<Record<string, string>> = { slow: 'deep', smol: 'fast' };
@@ -6,8 +6,26 @@ function renamedRoleAlias(value: RuntimeSettingValue): RuntimeSettingValue {
   if (typeof value === 'string') return value.replace(/^(pi\/|@)(slow|smol)(?=$|:)/u, (_match, prefix: string, role: string) => `${prefix}${RENAMED_MODEL_ROLES[role]}`);
   return Array.isArray(value) ? value.map(renamedRoleAlias) : value;
 }
+/** The AI binding's model each `cloudflare/<option>` a service saved before services named models by id stood for. */
+const LEGACY_CLOUDFLARE_MODELS: Readonly<Record<string, string>> = {
+  'nova-3': '@cf/deepgram/nova-3', whisper: '@cf/openai/whisper-large-v3-turbo', 'aura-2-en': '@cf/deepgram/aura-2-en',
+  'flux-2-klein-9b': '@cf/black-forest-labs/flux-2-klein-9b', 'flux-2-klein-4b': '@cf/black-forest-labs/flux-2-klein-4b',
+  'flux-2-dev': '@cf/black-forest-labs/flux-2-dev', 'flux-1-schnell': '@cf/black-forest-labs/flux-1-schnell',
+  'clef-flash': '@cf/cloudflare/clef-flash', clef: '@cf/cloudflare/clef', jev: 'typesafe/jev',
+};
+/** `value` of the service `path` with a saved `cloudflare/<option>` as `cloudflare/<model id>`, speech keeping its voice. */
+function namedServiceModel(path: string, value: RuntimeSettingValue): RuntimeSettingValue {
+  if (typeof value !== 'string') return value;
+  if (path === 'speech') {
+    const speech = parseSpeechSelector(value);
+    return speech?.provider === 'cloudflare' && Object.hasOwn(LEGACY_CLOUDFLARE_MODELS, speech.model) ? `cloudflare/${LEGACY_CLOUDFLARE_MODELS[speech.model]}:${speech.voice}` : value;
+  }
+  const selector = parseServiceSelector(value);
+  return (path === 'dictation' || path === 'images' || path === 'decisions') && selector?.provider === 'cloudflare' && Object.hasOwn(LEGACY_CLOUDFLARE_MODELS, selector.id) ? `cloudflare/${LEGACY_CLOUDFLARE_MODELS[selector.id]}` : value;
+}
 /** Drops settings no profile owns any more, renames Thinking/Fast roles (an explicitly set new name wins), moves the
- * OMP `vision` role to the Vision fallback setting and the custom `image` role to the Images service. */
+ * OMP `vision` role to the Vision fallback setting and the custom `image` role to the Images service, and names each AI
+ * binding service's saved `cloudflare/<option>` by its model id. */
 export function migratedRoleSettings(settings: Record<string, RuntimeSettingValue>): Record<string, RuntimeSettingValue> {
   const migrated: Record<string, RuntimeSettingValue> = {};
   const renamed: Array<[string, RuntimeSettingValue]> = [];
@@ -22,7 +40,7 @@ export function migratedRoleSettings(settings: Record<string, RuntimeSettingValu
       migrated[path] = roles;
       continue;
     }
-    migrated[path] = renamedRoleAlias(value);
+    migrated[path] = namedServiceModel(path, renamedRoleAlias(value));
   }
   for (const [path, value] of renamed) migrated[path] ??= value;
   const vision = movedRole(migrated, 'vision');

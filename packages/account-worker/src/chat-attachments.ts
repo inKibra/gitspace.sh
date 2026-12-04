@@ -12,7 +12,7 @@ import type { StoredImages } from './runtime-images.js';
  *   by the Images binding.
  * - A PDF, Office or OpenDocument file, HTML, CSV or XML becomes Markdown (`document-markdown.ts`). No model pi-ai lists
  *   reads a PDF itself (its input kinds are text and image), so a PDF is sent as Markdown only.
- * - A recording becomes its transcript, by Workers AI's Whisper (`dictation.ts`).
+ * - A recording becomes its transcript, by a speech recognition model of the AI binding (`dictation.ts`).
  * - Text and JSON are their text.
  * - Any other file (a PowerPoint deck, which the converter does not read) has no rendition: its tag names its link.
  * A rendition that could not be made is a note, kept in memory only, so the object's next start tries again.
@@ -25,8 +25,8 @@ export type ChatAttachmentSources = {
   images: Pick<ImagesBinding, 'info' | 'input'>;
   stored: Pick<StoredImages, 'put'>;
   documentMarkdown: DocumentMarkdown;
-  /** A recording's text. */
-  transcribe(audio: Uint8Array<ArrayBuffer>): Promise<string>;
+  /** A recording's text; `type` is its media type. */
+  transcribe(audio: Uint8Array<ArrayBuffer>, type: string): Promise<string>;
 };
 export type ChatAttachmentRenditions = (attachments: readonly ChatAttachment[], signal: AbortSignal) => Promise<ReadonlyMap<string, AttachmentRendition>>;
 
@@ -68,7 +68,7 @@ export function createChatAttachmentRenditions(storage: DurableObjectStorage, so
       const image = await imageRendition(sources.images, bytes);
       return { kind: 'image', image: await sources.stored.put(image.mimeType, image.bytes) };
     }
-    if (type.startsWith('audio/')) return { kind: 'text', form: 'transcript', text: await sources.transcribe(bytes) };
+    if (type.startsWith('audio/')) return { kind: 'text', form: 'transcript', text: await sources.transcribe(bytes, type) };
     const document = await sources.documentMarkdown(attachment.name, bytes, type);
     if (document !== null) return { kind: 'text', form: 'markdown', text: document };
     if (!type.startsWith('text/') && type !== 'application/json') return { kind: 'none' };

@@ -158,7 +158,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const inferenceUnavailable = inference !== null && !profile;
   // A microphone needs a dictation provider: OpenAI's through the profile, or a dictation model the install's AI offers.
   const dictation = profile?.settings.dictation;
-  const microphone = dictation !== SERVICE_OFF && ((typeof dictation === 'string' && parseServiceSelector(dictation)?.provider === 'openai') || !inference?.ai || inference.ai.dictation.length > 0);
+  const microphone = dictation !== SERVICE_OFF && ((typeof dictation === 'string' && parseServiceSelector(dictation)?.provider === 'openai') || !inference?.ai || inference.ai.dictation.models.length > 0);
   const selectedModelKey = `${controls?.value.provider ?? ''}/${controls?.value.model ?? ''}`;
   const invalidModel = !!controls?.value.model && !controls.value.models.some((model) => `${model.provider}/${model.id}` === selectedModelKey);
   const [localMessage, setLocalMessage] = useState('');

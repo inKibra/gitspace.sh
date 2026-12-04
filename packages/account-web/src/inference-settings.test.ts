@@ -30,17 +30,18 @@ describe('profile settings projection', () => {
     expect(view.items.some((item) => item.path === 'enabledModels')).toBe(false);
   });
 
-  it("shows an unset service as what runs: the default the install's AI offers, else the next, else off; a stored one as stored", () => {
-    const services = [field('dictation', '"cloudflare/nova-3"', '"cloudflare/nova-3"'), field('speech', '"cloudflare/aura-2-en:athena"', '"cloudflare/aura-2-en:athena"'), field('decisions', '"cloudflare/clef-flash"', '"cloudflare/clef-flash"')];
+  it("shows an unset service as what runs: the default the install's AI offers, else its first, else off; a stored one as stored", () => {
+    const services = [field('dictation', '"cloudflare/@cf/deepgram/nova-3"', '"cloudflare/@cf/deepgram/nova-3"'), field('speech', '"cloudflare/@cf/deepgram/aura-2-en:athena"', '"cloudflare/@cf/deepgram/aura-2-en:athena"'), field('decisions', '"cloudflare/@cf/cloudflare/clef-flash"', '"cloudflare/@cf/cloudflare/clef-flash"')];
     const shown = (settings: InferenceProfile['settings'], ai: AiServices | null) => Object.fromEntries(profileSettingViews(services, { ...profile, settings }, ai).items
       .filter((item) => ['dictation', 'speech', 'decisions'].includes(item.path)).map((item) => [item.path, JSON.parse(item.valueJson)]));
-    // Hosted: the full catalog, or an offer not known yet.
-    const hosted = { dictation: 'cloudflare/nova-3', speech: 'cloudflare/aura-2-en:athena', decisions: 'cloudflare/clef-flash' };
+    const offer = (...models: string[]) => ({ models: models.map((model) => ({ model, label: model })), refused: [] });
+    // Hosted: Workers AI's catalog, or an offer not known yet.
+    const hosted = { dictation: 'cloudflare/@cf/deepgram/nova-3', speech: 'cloudflare/@cf/deepgram/aura-2-en:athena', decisions: 'cloudflare/@cf/cloudflare/clef-flash' };
     expect(shown({}, null)).toEqual(hosted);
-    expect(shown({}, { dictation: ['nova-3', 'whisper'], speech: ['aura-2-en'], images: [], decisions: ['clef-flash', 'clef', 'jev'] })).toEqual(hosted);
-    expect(shown({}, { dictation: ['whisper'], speech: [], images: [], decisions: ['clef'] })).toEqual({ dictation: 'cloudflare/whisper', speech: 'off', decisions: 'cloudflare/clef' });
-    expect(shown({}, { dictation: [], speech: [], images: [], decisions: [] })).toEqual({ dictation: 'off', speech: 'off', decisions: 'off' });
-    expect(shown({ dictation: 'cloudflare/nova-3' }, { dictation: [], speech: [], images: [], decisions: [] }).dictation).toBe('cloudflare/nova-3');
+    expect(shown({}, { dictation: offer('@cf/openai/whisper', '@cf/deepgram/nova-3'), speech: offer('@cf/deepgram/aura-2-es', '@cf/deepgram/aura-2-en'), images: offer(), decisions: offer('@cf/cloudflare/clef', '@cf/cloudflare/clef-flash', 'typesafe/jev') })).toEqual(hosted);
+    expect(shown({}, { dictation: offer('transcribe/streaming'), speech: offer('polly/generative'), images: offer(), decisions: offer('example/classifier') })).toEqual({ dictation: 'cloudflare/transcribe/streaming', speech: 'cloudflare/polly/generative:default', decisions: 'cloudflare/example/classifier' });
+    expect(shown({}, { dictation: offer(), speech: offer(), images: offer(), decisions: offer() })).toEqual({ dictation: 'off', speech: 'off', decisions: 'off' });
+    expect(shown({ dictation: 'cloudflare/@cf/deepgram/nova-3' }, { dictation: offer(), speech: offer(), images: offer(), decisions: offer() }).dictation).toBe('cloudflare/@cf/deepgram/nova-3');
   });
 
   it('replaces nested edits without losing custom siblings and replaces a whole subtree without resurrecting stale children', () => {

@@ -1,56 +1,54 @@
 /**
- * `generate_image` on Cloudflare Workers AI, for a profile whose Images service is `cloudflare/<model>`: Black Forest
- * Labs' FLUX models on the worker's AI binding, billed to the platform's Cloudflare account. As Cloudflare's model pages
- * and launch notes give them:
- * - FLUX.2 [dev], [klein] 4B and [klein] 9B (`@cf/black-forest-labs/flux-2-*`) take multipart form data only, passed to
- *   the binding as `{ multipart: { body, contentType } }`: `prompt` and up to 4 input images, binary, as
- *   `input_image_0` … `input_image_3` (each smaller than 512×512, the notes say). They answer `{ image }`, base64.
- * - FLUX.1 [schnell] (`@cf/black-forest-labs/flux-1-schnell`) takes JSON `{ prompt }` (at most 2,048 characters) and no
- *   input images, and answers `{ image }`, a base64 JPEG.
+ * `generate_image` on the worker's AI binding, for a profile whose Images service is `cloudflare/<model>`: a
+ * Text-to-Image model the binding lists, billed to the binding's account. A model takes JSON `{ prompt }` and no input
+ * images, the task's format (FLUX.1 [schnell], Leonardo's, a Cell catalog's Bedrock rows), unless `AI_MODEL_FORMATS`
+ * says it takes a multipart form: FLUX.2 (`@cf/black-forest-labs/flux-2-*`), passed to the binding as
+ * `{ multipart: { body, contentType } }`, `prompt` and up to 4 input images, binary, as `input_image_0` …
+ * `input_image_3` (each smaller than 512×512, Cloudflare's notes say). A model answers `{ image }` in base64, or the
+ * image's bytes (Leonardo's Phoenix).
  * Width and height are left to the model's defaults (FLUX.2: 1024×768): the tool's arguments carry no size. The image's
  * type is read from its bytes. A model the binding does not offer is refused before it is called.
  */
 import type { ImageContent } from '@earendil-works/pi-ai';
+import { aiModelFormat } from '@gitspace/protocol/inference';
+import { z } from 'zod';
 import { aiOffers } from './ai-offer.js';
 
-type Flux2 = '@cf/black-forest-labs/flux-2-klein-9b' | '@cf/black-forest-labs/flux-2-klein-4b' | '@cf/black-forest-labs/flux-2-dev';
-const FLUX_2: Readonly<Record<string, Flux2>> = {
-  'flux-2-klein-9b': '@cf/black-forest-labs/flux-2-klein-9b',
-  'flux-2-klein-4b': '@cf/black-forest-labs/flux-2-klein-4b',
-  'flux-2-dev': '@cf/black-forest-labs/flux-2-dev',
-};
-/** FLUX.2's form fields name four input images. */
-const FLUX_2_INPUT_IMAGES = 4;
+const ImageAnswer = z.object({ image: z.string() });
 
-/** Runs Workers AI's `model` (a `cloudflare/<model>` selector's model) and returns its image. */
+/** Runs the binding's `model` (a `cloudflare/<model>` selector's model) and returns its image. The binding's model types
+ * name only the ids they were written with: a listed id runs as an unknown model. */
 export async function workersAiImage(ai: Ai, model: string, input: { prompt: string; images?: readonly ImageContent[] }, signal?: AbortSignal): Promise<ImageContent> {
   await aiOffers.require(ai, 'images', model);
   const images = input.images ?? [];
-  let produced: string | undefined;
-  if (model === 'flux-1-schnell') {
-    if (images.length) throw new Error('FLUX.1 [schnell] takes no input images; FLUX.2 models do');
-    produced = (await ai.run('@cf/black-forest-labs/flux-1-schnell', { prompt: input.prompt }, { signal })).image;
+  const inputImages = aiModelFormat(model).multipartImages;
+  let answer: unknown;
+  if (inputImages === undefined) {
+    if (images.length) throw new Error(`${model} takes no input images`);
+    answer = await ai.run(model, { prompt: input.prompt }, { signal });
   } else {
-    const name = Object.hasOwn(FLUX_2, model) ? FLUX_2[model] : undefined;
-    if (!name) throw new Error('Workers AI has no such image model here');
-    if (images.length > FLUX_2_INPUT_IMAGES) throw new Error(`FLUX.2 takes at most ${FLUX_2_INPUT_IMAGES} input images, not ${images.length}`);
+    if (images.length > inputImages) throw new Error(`${model} takes at most ${inputImages} input images, not ${images.length}`);
     const form = new FormData();
     form.append('prompt', input.prompt);
     images.forEach((image, index) => form.append(`input_image_${index}`, new Blob([Buffer.from(image.data, 'base64')], { type: image.mimeType })));
     // A Response serializes the form and names its boundary in its content type, which the binding needs.
     const encoded = new Response(form);
     const contentType = encoded.headers.get('content-type');
-    produced = (await ai.run(name, { multipart: { body: encoded.body ?? undefined, ...(contentType ? { contentType } : {}) } }, { signal })).image;
+    answer = await ai.run(model, { multipart: { body: encoded.body ?? undefined, ...(contentType ? { contentType } : {}) } }, { signal });
   }
-  if (!produced) throw new Error('Workers AI returned no image');
-  return { type: 'image', mimeType: imageType(produced), data: produced };
+  let produced: string | undefined;
+  if (answer instanceof ReadableStream) produced = Buffer.from(await new Response(answer).arrayBuffer()).toString('base64');
+  else if (answer instanceof Uint8Array) produced = Buffer.from(answer).toString('base64');
+  else produced = ImageAnswer.safeParse(answer).data?.image;
+  if (!produced) throw new Error(`${model} returned no image`);
+  return { type: 'image', mimeType: imageType(produced, model), data: produced };
 }
 
 /** The type of a base64 image, from its first bytes. */
-function imageType(base64: string): string {
+function imageType(base64: string, model: string): string {
   const head = atob(base64.slice(0, 16));
   if (head.startsWith('\x89PNG')) return 'image/png';
   if (head.startsWith('\xff\xd8\xff')) return 'image/jpeg';
   if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp';
-  throw new Error('Workers AI returned an image of an unknown type');
+  throw new Error(`${model} returned an image of an unknown type`);
 }

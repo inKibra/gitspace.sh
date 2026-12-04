@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   applyInferenceSettings,
+  aiModelFormat,
   defaultServiceSelector,
   unofferedServiceReason,
   extractInferenceSettings,
@@ -102,37 +103,49 @@ describe('inference profile configuration boundaries', () => {
     for (const search of ['off', 'cloudflare/ceramic', 'cloudflare/linkup', 'cloudflare/exa', 'anthropic/claude-haiku-4-5', 'openai/gpt-5-mini', 'google/gemini-2.5-flash']) expect(accepts({ search })).toBe(true);
     for (const search of ['cloudflare/bing', 'cloudflare/', 'xai/grok-4', 'claude-haiku-4-5', '/model']) expect(accepts({ search })).toBe(false);
     expect(accepts({ 'search.provider': 'cloudflare/ceramic' })).toBe(false);
-    for (const dictation of ['off', 'cloudflare/nova-3', 'cloudflare/whisper', 'openai/gpt-4o-transcribe']) expect(accepts({ dictation })).toBe(true);
-    for (const dictation of ['cloudflare/flux', 'cloudflare/ceramic', 'anthropic/claude-haiku-4-5', 'whisper']) expect(accepts({ dictation })).toBe(false);
-    for (const images of ['off', 'cloudflare/flux-2-klein-9b', 'cloudflare/flux-2-klein-4b', 'cloudflare/flux-2-dev', 'cloudflare/flux-1-schnell', 'openrouter/google/gemini-2.5-flash-image', 'openai/gpt-image-1']) expect(accepts({ images })).toBe(true);
-    for (const images of ['cloudflare/stable-diffusion-xl', 'cloudflare/', 'flux-2-klein-9b', '/gpt-image-1', '']) expect(accepts({ images })).toBe(false);
-    for (const speech of ['off', 'cloudflare/aura-2-en:athena', 'cloudflare/aura-2-en:asteria', 'cloudflare/aura-2-en:zeus', 'openai/gpt-4o-mini-tts:coral']) expect(accepts({ speech })).toBe(true);
-    for (const speech of ['cloudflare/aura-2-en', 'cloudflare/aura-2-en:stella', 'cloudflare/aura-1:asteria', 'openai/gpt-4o-mini-tts:athena', 'anthropic/claude:athena', 'athena', '']) expect(accepts({ speech })).toBe(false);
-    for (const decisions of ['off', 'cloudflare/clef-flash', 'cloudflare/clef', 'cloudflare/jev', 'typesafe/jev-latest', 'openai/gpt-6-luna', 'openrouter/typesafe/jev-1.14']) expect(accepts({ decisions })).toBe(true);
-    for (const decisions of ['cloudflare/clef-omni', 'cloudflare/typesafe/jev', 'cloudflare/', 'clef-flash', '/gpt-6-luna', '']) expect(accepts({ decisions })).toBe(false);
+    for (const dictation of ['off', 'cloudflare/@cf/deepgram/nova-3', 'cloudflare/@cf/openai/whisper-large-v3-turbo', 'cloudflare/transcribe/streaming', 'openai/gpt-4o-transcribe']) expect(accepts({ dictation })).toBe(true);
+    for (const dictation of ['cloudflare/', 'anthropic/claude-haiku-4-5', 'whisper']) expect(accepts({ dictation })).toBe(false);
+    for (const images of ['off', 'cloudflare/@cf/black-forest-labs/flux-2-klein-9b', 'cloudflare/amazon.nova-canvas-v1:0', 'openrouter/google/gemini-2.5-flash-image', 'openai/gpt-image-1']) expect(accepts({ images })).toBe(true);
+    for (const images of ['cloudflare/', 'flux-2-klein-9b', '/gpt-image-1', '']) expect(accepts({ images })).toBe(false);
+    // A model's voices are its speakers when GitSpace knows them, else the model's own default voice.
+    for (const speech of ['off', 'cloudflare/@cf/deepgram/aura-2-en:athena', 'cloudflare/@cf/deepgram/aura-2-es:sirio', 'cloudflare/@cf/deepgram/aura-1:stella', 'cloudflare/polly/generative:default', 'openai/gpt-4o-mini-tts:coral']) expect(accepts({ speech })).toBe(true);
+    for (const speech of ['cloudflare/@cf/deepgram/aura-2-en', 'cloudflare/@cf/deepgram/aura-2-en:stella', 'cloudflare/polly/generative:joanna', 'openai/gpt-4o-mini-tts:athena', 'anthropic/claude:athena', 'athena', '']) expect(accepts({ speech })).toBe(false);
+    for (const decisions of ['off', 'cloudflare/@cf/cloudflare/clef-flash', 'cloudflare/typesafe/jev', 'typesafe/jev-latest', 'openai/gpt-6-luna', 'openrouter/typesafe/jev-1.14']) expect(accepts({ decisions })).toBe(true);
+    for (const decisions of ['cloudflare/', 'clef-flash', '/gpt-6-luna', '']) expect(accepts({ decisions })).toBe(false);
   });
 });
 
 describe("the install's AI offer", () => {
-  const voiceOnly = { dictation: ['nova-3'], speech: ['aura-2-en'], images: [], decisions: [] };
-  it('refuses a Cloudflare option the binding does not offer, naming the feature and its model; others are not its to refuse', () => {
-    expect(unofferedServiceReason('dictation', 'cloudflare/whisper', voiceOnly)).toBe("This install's AI doesn't offer dictation after recording (@cf/openai/whisper-large-v3-turbo).");
-    expect(unofferedServiceReason('dictation', 'cloudflare/nova-3', voiceOnly)).toBeNull();
-    expect(unofferedServiceReason('speech', 'cloudflare/aura-2-en:zeus', voiceOnly)).toBeNull();
-    expect(unofferedServiceReason('images', 'cloudflare/flux-1-schnell', voiceOnly)).toBe("This install's AI doesn't offer image generation with FLUX.1 [schnell] (@cf/black-forest-labs/flux-1-schnell).");
-    expect(unofferedServiceReason('decisions', 'cloudflare/clef', voiceOnly)).toBe("This install's AI doesn't offer Clef decisions (@cf/cloudflare/clef).");
+  const offer = (...models: string[]) => ({ models: models.map(model => ({ model, label: model })), refused: [] });
+  const voiceOnly = { dictation: offer('@cf/deepgram/nova-3'), speech: offer('@cf/deepgram/aura-2-en'), images: offer(), decisions: offer() };
+  it('refuses a binding model it does not offer, naming the model and the feature, or with the reason it gives; others are not its to refuse', () => {
+    expect(unofferedServiceReason('dictation', 'cloudflare/@cf/openai/whisper-large-v3-turbo', voiceOnly)).toBe("This install's AI doesn't offer @cf/openai/whisper-large-v3-turbo for dictation.");
+    expect(unofferedServiceReason('dictation', 'cloudflare/@cf/deepgram/nova-3', voiceOnly)).toBeNull();
+    expect(unofferedServiceReason('speech', 'cloudflare/@cf/deepgram/aura-2-en:zeus', voiceOnly)).toBeNull();
+    expect(unofferedServiceReason('images', 'cloudflare/@cf/black-forest-labs/flux-1-schnell', voiceOnly)).toBe("This install's AI doesn't offer @cf/black-forest-labs/flux-1-schnell for image generation.");
+    const flux = { ...voiceOnly, dictation: { ...voiceOnly.dictation, refused: [{ model: '@cf/deepgram/flux', reason: "GitSpace can't use @cf/deepgram/flux for dictation: it streams turn events." }] } };
+    expect(unofferedServiceReason('dictation', 'cloudflare/@cf/deepgram/flux', flux)).toBe("GitSpace can't use @cf/deepgram/flux for dictation: it streams turn events.");
     const others: [AiService, string][] = [['dictation', 'openai/whisper-1'], ['speech', 'openai/gpt-4o-mini-tts:nova'], ['images', 'openai/gpt-image-2'], ['decisions', 'off']];
     for (const [service, selector] of others) expect(unofferedServiceReason(service, selector, voiceOnly)).toBeNull();
     // Not known yet: everything is offered.
-    expect(unofferedServiceReason('dictation', 'cloudflare/whisper', null)).toBeNull();
+    expect(unofferedServiceReason('dictation', 'cloudflare/@cf/openai/whisper-large-v3-turbo', null)).toBeNull();
   });
-  it('takes the default when offered, else the next offered option, else off', () => {
-    expect(defaultServiceSelector('dictation', voiceOnly)).toBe('cloudflare/nova-3');
-    expect(defaultServiceSelector('dictation', { ...voiceOnly, dictation: ['whisper'] })).toBe('cloudflare/whisper');
-    expect(defaultServiceSelector('speech', voiceOnly)).toBe('cloudflare/aura-2-en:athena');
+  it('takes the default when offered, else the first model offered, else off', () => {
+    expect(defaultServiceSelector('dictation', voiceOnly)).toBe('cloudflare/@cf/deepgram/nova-3');
+    expect(defaultServiceSelector('dictation', { ...voiceOnly, dictation: offer('transcribe/streaming', '@cf/openai/whisper') })).toBe('cloudflare/transcribe/streaming');
+    expect(defaultServiceSelector('speech', voiceOnly)).toBe('cloudflare/@cf/deepgram/aura-2-en:athena');
+    expect(defaultServiceSelector('speech', { ...voiceOnly, speech: offer('@cf/deepgram/aura-2-es') })).toBe('cloudflare/@cf/deepgram/aura-2-es:sirio');
+    expect(defaultServiceSelector('speech', { ...voiceOnly, speech: offer('polly/generative') })).toBe('cloudflare/polly/generative:default');
     expect(defaultServiceSelector('images', voiceOnly)).toBe('off');
-    expect(defaultServiceSelector('images', { ...voiceOnly, images: ['flux-2-dev', 'flux-1-schnell'] })).toBe('cloudflare/flux-2-dev');
+    expect(defaultServiceSelector('images', { ...voiceOnly, images: offer('amazon.nova-canvas-v1:0', '@cf/black-forest-labs/flux-1-schnell') })).toBe('cloudflare/amazon.nova-canvas-v1:0');
     expect(defaultServiceSelector('decisions', voiceOnly)).toBe('off');
-    expect(defaultServiceSelector('decisions', null)).toBe('cloudflare/clef-flash');
+    expect(defaultServiceSelector('decisions', null)).toBe('cloudflare/@cf/cloudflare/clef-flash');
+  });
+  it('calls a model in its task format unless its family differs', () => {
+    expect(aiModelFormat('@cf/black-forest-labs/flux-2-klein-9b')).toEqual({ multipartImages: 4 });
+    expect(aiModelFormat('@cf/black-forest-labs/flux-2-pro')).toEqual({ multipartImages: 4 });
+    expect(aiModelFormat('@cf/black-forest-labs/flux-1-schnell')).toEqual({});
+    expect(aiModelFormat('@cf/openai/whisper')).toEqual({ audio: 'bytes' });
+    expect(aiModelFormat('amazon.nova-canvas-v1:0')).toEqual({});
   });
 });

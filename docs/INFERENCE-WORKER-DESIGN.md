@@ -41,18 +41,20 @@ flowchart LR
 - **What stays in the workspace object:** `generate_image` and `classify` (`generateImages`, `classify`). One call
   sends a prompt and at most a few images and gets one image or a short answer back, unlike a chat request carrying a
   whole context's images. `generate_image` loads stored input images (`images.load`) and stores its output as a
-  reference. The profile's Images service (`images`) picks who draws: `cloudflare/<model>` runs a FLUX model on the
-  worker's AI binding (`workers-ai-images.ts`), `<provider>/<model>` one of the profile's image models; unset, the
-  profile's first image model, else `cloudflare/flux-2-klein-9b`.
+  reference. The profile's Images service (`images`) picks who draws: `cloudflare/<model>` runs a Text-to-Image model
+  the worker's AI binding lists (`workers-ai-images.ts`), `<provider>/<model>` one of the profile's image models;
+  unset, the profile's first image model, else `cloudflare/@cf/black-forest-labs/flux-2-klein-9b` when the binding
+  lists it, else its first image model.
 - **Services off:** `search`, `dictation` and `images` each take `off` (`SERVICE_OFF`). An admission names the tools
   its profile turns off (`withoutTools`: `web_search` for search, `generate_image` for images), and the harness
   configures the conversation without them, so the model is not offered them from its next turn; `web_fetch` stays.
   Dictation off, the composer shows no microphone and the dictation socket refuses a recording.
 - **Decisions:** the profile's `decisions` service answers typed questions (bool, choice with criteria, score with
   criteria) about a state: history search's ranking (`historyJudgment`, in workspaces and ghosts), codemode's `judge`
-  and the code-only `decide` tool (`runProfileDecision`). `cloudflare/clef-flash` (the default), `cloudflare/clef`
-  and `cloudflare/jev` run on the platform's Cloudflare account: pi-ai's Workers AI System One transport with the
-  worker's AI binding as its `fetch` (`workers-ai-decisions.ts`, loaded on the first decision). `<provider>/<model>`
+  and the code-only `decide` tool (`runProfileDecision`). `cloudflare/<model>` runs a decision model the worker's AI
+  binding offers (Clef and Jev on Workers AI, `cloudflare/@cf/cloudflare/clef-flash` the default; a Cell catalog's
+  Text Classification rows): pi-ai's Workers AI System One transport with the worker's AI binding as its `fetch`
+  (`workers-ai-decisions.ts`, loaded on the first decision). `<provider>/<model>`
   is a classifier model of the profile's own credentials, through pi-ai's `classify` (TypeSafe, OpenAI Decisions,
   OpenRouter and the other catalogs with classifiers). Off, or a model that fails or answers out of shape, the
   profile's `fast` chat model answers with structured output and the decision's `fallback` says why. Each decision

@@ -25,7 +25,7 @@ test('a narration clip is synthesized once per voice and text, kept in the drive
   const drive = await workspace();
   const spoken: string[] = [];
   const synthesize = async (speaker: Speaker, text: string) => { spoken.push(`${speaker.voice}:${text}`); return mp3(100); };
-  const athena = clipSpeaker({ settings: { speech: 'cloudflare/aura-2-en:athena' } }, undefined, true, null);
+  const athena = clipSpeaker({ settings: { speech: 'cloudflare/@cf/deepgram/aura-2-en:athena' } }, undefined, true, null);
   const first = await speechClip({ drive, speaker: athena, text: 'The order is written.', synthesize });
   const again = await speechClip({ drive, speaker: athena, text: 'The order is written.', synthesize });
   expect(spoken).toEqual(['athena:The order is written.']);
@@ -35,7 +35,7 @@ test('a narration clip is synthesized once per voice and text, kept in the drive
   expect(kept).toHaveLength(1);
   expect(kept[0]).toMatchObject({ mediaType: 'audio/mpeg', size: 100 * 417, path: expect.stringMatching(/^\.speech\/[0-9a-f]{64}\.mp3$/u) });
   // The browser's own voice is another clip.
-  const zeus = clipSpeaker({ settings: { speech: 'cloudflare/aura-2-en:athena' } }, 'cloudflare/aura-2-en:zeus', true, null);
+  const zeus = clipSpeaker({ settings: { speech: 'cloudflare/@cf/deepgram/aura-2-en:athena' } }, 'cloudflare/@cf/deepgram/aura-2-en:zeus', true, null);
   await speechClip({ drive, speaker: zeus, text: 'The order is written.', synthesize });
   expect(spoken).toEqual(['athena:The order is written.', 'zeus:The order is written.']);
   expect(await drive.list(SPEECH_CLIP_FOLDER)).toHaveLength(2);
@@ -44,19 +44,20 @@ test('a narration clip is synthesized once per voice and text, kept in the drive
 test('narration is refused when the profile turned Speech off; a voice sample still speaks', async () => {
   const off = { settings: { speech: 'off' } };
   expect(() => clipSpeaker(off, undefined, true, null)).toThrow(/Speech is off in this inference profile/u);
-  expect(() => clipSpeaker(off, 'cloudflare/aura-2-en:luna', true, null)).toThrow(/Speech is off/u);
-  expect(clipSpeaker({ settings: {} }, undefined, true, null)).toEqual({ provider: 'cloudflare', model: 'aura-2-en', voice: 'athena' });
-  const sample = await speechClip({ drive: null, speaker: clipSpeaker(off, 'cloudflare/aura-2-en:luna', false, null), text: 'A sample.', synthesize: async () => mp3(10) });
+  expect(() => clipSpeaker(off, 'cloudflare/@cf/deepgram/aura-2-en:luna', true, null)).toThrow(/Speech is off/u);
+  expect(clipSpeaker({ settings: {} }, undefined, true, null)).toEqual({ provider: 'cloudflare', model: '@cf/deepgram/aura-2-en', voice: 'athena' });
+  const sample = await speechClip({ drive: null, speaker: clipSpeaker(off, 'cloudflare/@cf/deepgram/aura-2-en:luna', false, null), text: 'A sample.', synthesize: async () => mp3(10) });
   expect(sample.url.startsWith('data:audio/mpeg;base64,')).toBe(true);
   expect(Buffer.from(sample.url.slice('data:audio/mpeg;base64,'.length), 'base64').byteLength).toBe(10 * 417);
 });
 
-test("unset, narration speaks the install's Aura-2 when its AI offers it, and is refused with the reason when it does not", () => {
-  const offering = (speech: string[]) => ({ dictation: [], speech, images: [], decisions: [] });
-  expect(clipSpeaker({ settings: {} }, undefined, true, offering(['aura-2-en']))).toEqual({ provider: 'cloudflare', model: 'aura-2-en', voice: 'athena' });
-  expect(() => clipSpeaker({ settings: {} }, undefined, true, offering([]))).toThrow("This install's AI doesn't offer spoken narration (@cf/deepgram/aura-2-en). Walkthroughs show captions only.");
+test("unset, narration speaks the install's Aura-2 when its AI offers it, else its first speech model, and is refused with the reason when it offers none", () => {
+  const offering = (...speech: string[]) => ({ dictation: { models: [], refused: [] }, speech: { models: speech.map(model => ({ model, label: model })), refused: [] }, images: { models: [], refused: [] }, decisions: { models: [], refused: [] } });
+  expect(clipSpeaker({ settings: {} }, undefined, true, offering('polly/generative', '@cf/deepgram/aura-2-en'))).toEqual({ provider: 'cloudflare', model: '@cf/deepgram/aura-2-en', voice: 'athena' });
+  expect(clipSpeaker({ settings: {} }, undefined, true, offering('polly/generative'))).toEqual({ provider: 'cloudflare', model: 'polly/generative', voice: 'default' });
+  expect(() => clipSpeaker({ settings: {} }, undefined, true, offering())).toThrow("This install's AI offers no speech model for spoken narration. Walkthroughs show captions only.");
   // OpenAI's voices do not depend on the binding.
-  expect(clipSpeaker({ settings: { speech: 'openai/gpt-4o-mini-tts:nova' } }, undefined, true, offering([]))).toEqual({ provider: 'openai', model: 'gpt-4o-mini-tts', voice: 'nova' });
+  expect(clipSpeaker({ settings: { speech: 'openai/gpt-4o-mini-tts:nova' } }, undefined, true, offering())).toEqual({ provider: 'openai', model: 'gpt-4o-mini-tts', voice: 'nova' });
 });
 
 test('a duration is measured from the frames, or estimated from size and bitrate when they do not reach the end', () => {

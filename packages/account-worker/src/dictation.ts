@@ -1,6 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import { DEVICE_SOCKET_PROTOCOL, SERVICE_OFF, defaultServiceSelector, parseServiceSelector, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
+import { aiModelFormat } from '@gitspace/protocol/inference';
 import {
   DICTATION_FRAME_MAX_BYTES, DICTATION_MAX_BYTES, DICTATION_MAX_MS, DICTATION_SAMPLE_RATE, RuntimeDictationClientMessageSchema, RuntimeDictationQuerySchema,
   RuntimeIdentitySchema, type RuntimeDictationServerMessage,
@@ -14,29 +15,32 @@ import { requireVisibleWorkspace } from './runtime-access.js';
 /**
  * The composer's dictation socket (`DICTATION_PATH`, protocol in `@gitspace/protocol-runtime` dictation.ts): one of the
  * account's signed-in browsers, allowed to prompt, records into one socket per recording. The project's inference
- * profile picks the provider (`dictation`; unset, the first of Nova-3 and Whisper the AI binding offers):
- * - `cloudflare/nova-3`: Workers AI's `@cf/deepgram/nova-3`, over a WebSocket the binding opens; the audio is relayed as
- *   it arrives and Nova's results come back as interim text, and as final text once Nova finalizes a stretch of speech.
- * - `cloudflare/whisper`: Workers AI's `@cf/openai/whisper-large-v3-turbo`, given the whole recording as WAV after it stops.
+ * profile picks the provider (`dictation`; unset, Nova-3 when the AI binding offers it, else the first speech
+ * recognition model it offers):
+ * - `cloudflare/<model>`: a speech recognition model the worker's AI binding lists. One that streams (the offer's
+ *   `live`) gets the audio over a WebSocket the binding opens, in Nova-3's protocol, as it arrives; the stretch of
+ *   speech in progress comes back as interim text, and as final text once the model finalizes it. Any other is given
+ *   the whole recording as WAV after it stops, as `AI_MODEL_FORMATS` says the model takes it. While the binding has
+ *   answered no listing, a model is given the recording.
  * - `openai/<model>`: OpenAI's `POST /v1/audio/transcriptions` with an API key of the profile, read from the vault here;
  *   no key reaches the browser.
- * Both bill per audio minute; a recording stops at `DICTATION_MAX_MS` (`DICTATION_MAX_BYTES` of audio).
+ * A recording stops at `DICTATION_MAX_MS` (`DICTATION_MAX_BYTES` of audio).
  * `off` (`SERVICE_OFF`) refuses a recording with an error; the composer shows no microphone.
  */
 
-/** The Workers AI models dictation uses. */
+/** The AI binding's speech recognition, by model id. */
 export type DictationModels = {
-  /** A Nova-3 stream for 16 kHz linear16 audio with interim results, not yet accepted. */
-  live(): Promise<WebSocket>;
-  /** The text of a WAV recording. */
-  whisper(wav: Uint8Array<ArrayBuffer>): Promise<string>;
+  /** `model`'s stream for 16 kHz linear16 audio with interim results, in Nova-3's protocol, not yet accepted. */
+  live(model: string): Promise<WebSocket>;
+  /** The text of a recording of media type `type` (dictation's: `audio/wav`), by `model`. */
+  transcribe(model: string, audio: Uint8Array<ArrayBuffer>, type: string): Promise<string>;
 };
 
 /** A recording's provider: audio in as it arrives, `stop` when the recording ends (it sends the text it finished),
  * `close` when the browser left. `failed` settles with why the provider broke off mid-recording. */
 type Transcriber = { mode: 'live' | 'batch'; audio(frame: ArrayBuffer): void; stop(): Promise<void>; close(): void; failed: Promise<string> };
 
-/** How long Nova may take to finish what it heard after `Finalize` and `CloseStream`. */
+/** How long a stream may take to finish what it heard after `Finalize` and `CloseStream`. */
 const LIVE_DRAIN_MS = 10_000;
 /** Time past `DICTATION_MAX_MS` a recording's audio may take to arrive before the server stops it. */
 const LATE_AUDIO_MS = 30_000;
@@ -45,8 +49,8 @@ const BASE64_SLICE = 3 * 8192;
 const OPENAI_TRANSCRIPTIONS_URL = 'https://api.openai.com/v1/audio/transcriptions';
 const OpenAiTranscription = z.object({ text: z.string() });
 const OpenAiError = z.object({ error: z.object({ message: z.string() }) });
-/** What dictation reads of Nova's messages: `Results` carry the transcript of the stretch of speech in progress, final
- * once `is_final`; `Metadata` closes the stream and carries no text. */
+/** What dictation reads of Nova-3's stream messages: `Results` carry the transcript of the stretch of speech in
+ * progress, final once `is_final`; `Metadata` closes the stream and carries no text. */
 const NovaMessage = z.object({
   type: z.string(),
   is_final: z.boolean().optional(),
@@ -54,34 +58,55 @@ const NovaMessage = z.object({
   description: z.string().optional(),
   message: z.string().optional(),
 });
-/** Nova's streaming parameters through the binding, which passes them on as the stream's query: the stream refuses a
- * boolean, so flags go as `'true'`. The binding's model types describe Nova's batch input (an `audio` body, booleans, no
- * `sample_rate`); this view of the binding also takes the stream's. */
-type NovaStream = { encoding?: string; sample_rate?: string; interim_results?: boolean | string; punctuate?: boolean | string; smart_format?: boolean | string };
-type LiveModels = { '@cf/deepgram/nova-3': { inputs: NovaStream; postProcessedOutputs: unknown } };
+/** What dictation reads of a transcribed recording: Whisper's `text`, or Nova-3's (and Deepgram's) `results`. */
+const RecordingTranscript = z.object({
+  text: z.string().optional(),
+  results: z.object({ channels: z.array(z.object({ alternatives: z.array(z.object({ transcript: z.string().optional() })) })) }).optional(),
+});
+/** The model audio attachments are transcribed with when the binding offers it, or has answered no listing. */
+export const RECORDING_MODEL = '@cf/openai/whisper-large-v3-turbo';
 
 function described(error: unknown) { return error instanceof Error ? error.message : String(error); }
 function fail(status: number, code: string, message: string) { return Response.json({ status: 'error', error: { code, message } }, { status, headers: { 'cache-control': 'private, no-store' } }); }
 function send(socket: WebSocket, message: RuntimeDictationServerMessage): void { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }
 
-/** Workers AI's dictation models on the worker's `AI` binding; a model the binding does not offer is refused before it
- * is called. */
+/** The worker's `AI` binding's speech recognition; a model the binding does not offer is refused before it is called.
+ * The binding's model types name only the ids they were written with: a listed id runs as an unknown model. */
 export function workersAiDictation(ai: Ai): DictationModels {
-  const streaming: Ai<LiveModels> = ai;
   return {
-    async live() {
-      await aiOffers.require(ai, 'dictation', 'nova-3');
-      const response = await streaming.run('@cf/deepgram/nova-3', { encoding: 'linear16', sample_rate: String(DICTATION_SAMPLE_RATE), interim_results: 'true', punctuate: 'true', smart_format: 'true' }, { websocket: true });
-      if (!response.webSocket) throw new Error(`Workers AI did not open a Nova-3 stream (${response.status}: ${(await response.text()).slice(0, 300)})`);
+    async live(model) {
+      await aiOffers.require(ai, 'dictation', model);
+      // The binding passes these on as the stream's query, which refuses a boolean: flags go as `'true'`.
+      const response = await ai.run(model, { encoding: 'linear16', sample_rate: String(DICTATION_SAMPLE_RATE), interim_results: 'true', punctuate: 'true', smart_format: 'true' }, { websocket: true });
+      if (!(response instanceof Response)) throw new Error(`${model} did not answer its stream with a response`);
+      if (!response.webSocket) throw new Error(`${model} did not open a stream (${response.status}: ${(await response.text()).slice(0, 300)})`);
       return response.webSocket;
     },
-    async whisper(wav) {
-      await aiOffers.require(ai, 'dictation', 'whisper');
-      let audio = '';
-      for (let offset = 0; offset < wav.length; offset += BASE64_SLICE) audio += btoa(String.fromCharCode(...wav.subarray(offset, offset + BASE64_SLICE)));
-      return (await ai.run('@cf/openai/whisper-large-v3-turbo', { audio })).text;
+    async transcribe(model, recording, type) {
+      await aiOffers.require(ai, 'dictation', model);
+      const format = aiModelFormat(model).audio;
+      let audio: unknown;
+      if (format === 'base64') {
+        let encoded = '';
+        for (let offset = 0; offset < recording.length; offset += BASE64_SLICE) encoded += btoa(String.fromCharCode(...recording.subarray(offset, offset + BASE64_SLICE)));
+        audio = encoded;
+      } else if (format === 'bytes') audio = Array.from(recording);
+      else audio = { body: new Blob([recording]).stream(), contentType: type };
+      const answer = RecordingTranscript.parse(await ai.run(model, { audio }));
+      const text = answer.text ?? answer.results?.channels[0]?.alternatives[0]?.transcript;
+      if (text === undefined) throw new Error(`${model} answered no transcript`);
+      return text;
     },
   };
+}
+
+/** An audio attachment's text, by `RECORDING_MODEL` when the binding offers it or has answered no listing, else by the
+ * first speech recognition model it offers that takes a recording, else its first. */
+export async function workersAiRecording(ai: Ai, audio: Uint8Array<ArrayBuffer>, type: string): Promise<string> {
+  const offered = (await aiOffers.services(ai))?.dictation.models;
+  const model = !offered || offered.some(entry => entry.model === RECORDING_MODEL) ? RECORDING_MODEL : (offered.find(entry => !entry.live) ?? offered[0])?.model;
+  if (model === undefined) throw new Error(`This install's AI offers no speech recognition model to transcribe recordings.`);
+  return workersAiDictation(ai).transcribe(model, audio, type);
 }
 
 /** 16 kHz mono PCM16 frames as one WAV file. */
@@ -99,10 +124,10 @@ export function dictationWav(frames: readonly Uint8Array[]): Uint8Array<ArrayBuf
   return wav;
 }
 
-/** Nova relayed: audio goes to the stream as it arrives; the stretch of speech in progress comes back as interim text and
- * as final text once Nova finalizes it. On stop, `Finalize` flushes what Nova still holds and `CloseStream` ends the
- * stream; interim text left unfinalized when it closes is final. */
-function novaTranscriber(socket: WebSocket, upstream: WebSocket): Transcriber {
+/** A stream in Nova-3's protocol relayed: audio goes to the stream as it arrives; the stretch of speech in progress
+ * comes back as interim text and as final text once `model` finalizes it. On stop, `Finalize` flushes what it still
+ * holds and `CloseStream` ends the stream; interim text left unfinalized when it closes is final. */
+function novaTranscriber(socket: WebSocket, upstream: WebSocket, model: string): Transcriber {
   upstream.accept();
   const failed = Promise.withResolvers<string>(), drained = Promise.withResolvers<void>();
   let open = '', stopping = false;
@@ -111,7 +136,7 @@ function novaTranscriber(socket: WebSocket, upstream: WebSocket): Transcriber {
     const parsed = NovaMessage.safeParse(JSON.parse(event.data));
     if (!parsed.success) return;
     const message = parsed.data;
-    if (message.type === 'Error') { failed.resolve(`Nova-3: ${message.description ?? message.message ?? 'stream error'}`); upstream.close(); return; }
+    if (message.type === 'Error') { failed.resolve(`${model}: ${message.description ?? message.message ?? 'stream error'}`); upstream.close(); return; }
     const transcript = message.type === 'Results' ? message.channel?.alternatives[0]?.transcript : undefined;
     if (transcript === undefined) return;
     if (message.is_final) {
@@ -123,8 +148,8 @@ function novaTranscriber(socket: WebSocket, upstream: WebSocket): Transcriber {
     open = transcript;
     send(socket, { type: 'interim', text: open });
   });
-  upstream.addEventListener('close', event => { drained.resolve(); if (!stopping) failed.resolve(`Nova-3 ended the stream${event.reason ? `: ${event.reason}` : ''}`); });
-  upstream.addEventListener('error', () => { drained.resolve(); if (!stopping) failed.resolve('Nova-3 ended the stream'); });
+  upstream.addEventListener('close', event => { drained.resolve(); if (!stopping) failed.resolve(`${model} ended the stream${event.reason ? `: ${event.reason}` : ''}`); });
+  upstream.addEventListener('error', () => { drained.resolve(); if (!stopping) failed.resolve(`${model} ended the stream`); });
   return {
     mode: 'live',
     audio(frame) { if (upstream.readyState === 1) upstream.send(frame); },
@@ -195,19 +220,20 @@ export async function openAiTranscription(vault: DurableObjectStub<CredentialVau
   return OpenAiTranscription.parse(await response.json()).text;
 }
 
-/** The provider the project's profile names for dictation; unset, the first dictation model the AI binding offers. */
+/** The provider the project's profile names for dictation; unset, the default dictation model the AI binding offers. */
 async function transcriber(socket: WebSocket, env: Env, models: DictationModels, projectId: string): Promise<Transcriber> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { profile } = await vault.resolveCloudInference(projectId);
   const configured = profile.settings.dictation;
   const value = configured ?? defaultServiceSelector('dictation', await aiOffers.services(env.AI));
-  if (configured === undefined && value === SERVICE_OFF) throw new Error("This install's AI doesn't offer dictation. Choose OpenAI in Inference → Services.");
+  if (configured === undefined && value === SERVICE_OFF) throw new Error("This install's AI offers no speech recognition model for dictation. Choose OpenAI in Inference → Services.");
   if (value === SERVICE_OFF) throw new Error('Dictation is off in this inference profile. Turn it on in Inference → Services.');
   const selector = typeof value === 'string' ? parseServiceSelector(value) : null;
-  // Refused before recording starts, not after Whisper is handed the recording.
-  if (selector?.provider === 'cloudflare') await aiOffers.require(env.AI, 'dictation', selector.id);
-  if (selector?.provider === 'cloudflare' && selector.id === 'nova-3') return novaTranscriber(socket, await models.live());
-  if (selector?.provider === 'cloudflare' && selector.id === 'whisper') return batchTranscriber(socket, wav => models.whisper(wav));
+  if (selector?.provider === 'cloudflare') {
+    // Refused before recording starts, not after the model is handed the recording.
+    const offered = await aiOffers.require(env.AI, 'dictation', selector.id);
+    return offered?.live ? novaTranscriber(socket, await models.live(selector.id), selector.id) : batchTranscriber(socket, wav => models.transcribe(selector.id, wav, 'audio/wav'));
+  }
   if (selector?.provider === 'openai') return batchTranscriber(socket, wav => openAiTranscription(vault, profile.id, selector.id, wav));
   throw new Error(`This inference profile's dictation provider (${JSON.stringify(value)}) is not supported`);
 }

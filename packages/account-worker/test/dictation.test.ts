@@ -1,13 +1,15 @@
-import { env } from 'cloudflare:workers';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, DEVICE_SOCKET_PROTOCOL, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
 import { DICTATION_PATH, RuntimeDictationServerMessageSchema, type RuntimeDictationServerMessage } from '@gitspace/protocol-runtime';
 import { serveDictation, type DictationModels } from '../src/dictation.js';
+import { CredentialVaultDO } from '../src/index.js';
+import { workersAiRow } from './fixtures/workers-ai-catalog.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const origin = 'https://test.gitspace.sh';
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); Reflect.deleteProperty(env, 'AI'); });
 
 /** A project with one workspace whose inference profile dictates with `dictation`, and an OpenAI API key in it. */
 async function workspace(dictation: string) {
@@ -59,8 +61,16 @@ function results(transcript: string, final: boolean) {
   return JSON.stringify({ type: 'Results', channel_index: [0, 1], is_final: final, speech_final: final, channel: { alternatives: [{ transcript, confidence: 0.9, words: [] }] } });
 }
 
-test('relays a live recording to Nova-3 and returns its results as interim and final text, the unfinalized rest on stop', async () => {
+test('an old saved cloudflare/nova-3 still dictates live with Nova-3, relaying its results as interim and final text, the unfinalized rest on stop', async () => {
   const query = await workspace('cloudflare/nova-3');
+  // The vault names a saved option by its model id when it next starts.
+  const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+  await runInDurableObject(vault, (_instance, state) => { new CredentialVaultDO(state, env); });
+  const { profiles, assignments } = await vault.ensureInference();
+  const assigned = assignments.find(entry => entry.projectId === query.projectId)?.profileId;
+  expect(profiles.find(entry => entry.id === assigned)?.settings.dictation).toBe('cloudflare/@cf/deepgram/nova-3');
+  // Workers AI's catalog says Nova-3 streams.
+  Object.assign(env, { AI: { models: async () => [workersAiRow('@cf/deepgram/nova-3', 'Automatic Speech Recognition', true), workersAiRow('@cf/openai/whisper-large-v3-turbo', 'Automatic Speech Recognition')] } });
   const nova = new WebSocketPair();
   const provider = nova[1];
   const heard: Uint8Array[] = [], controls: unknown[] = [], closing = Promise.withResolvers<void>();
@@ -75,7 +85,8 @@ test('relays a live recording to Nova-3 and returns its results as interim and f
     provider.send(JSON.stringify({ type: 'Metadata', request_id: 'request', duration: 0.5, channels: 1 }));
     provider.close(1000);
   });
-  const browser = await dictate(query, { live: async () => nova[0], whisper: async () => { throw new Error('Whisper is not this profile\'s dictation'); } });
+  const streamed: string[] = [];
+  const browser = await dictate(query, { live: async model => { streamed.push(model); return nova[0]; }, transcribe: async () => { throw new Error('Nova-3 streams'); } });
   await browser.ready;
   const frames = audio();
   for (const frame of frames) browser.socket.send(frame);
@@ -95,6 +106,7 @@ test('relays a live recording to Nova-3 and returns its results as interim and f
     { type: 'done' },
   ]);
   expect(controls).toEqual([{ type: 'Finalize' }, { type: 'CloseStream' }]);
+  expect(streamed).toEqual(['@cf/deepgram/nova-3']);
 });
 
 test('uploads a finished recording as WAV to OpenAI with the profile\'s API key and returns the transcription', async () => {
@@ -108,7 +120,7 @@ test('uploads a finished recording as WAV to OpenAI with the profile\'s API key 
     requests.push({ url: request.url, authorization: request.headers.get('authorization'), model: form.get('model'), file: form.get('file') });
     return Response.json({ text: ' Fix the login page. ' });
   });
-  const browser = await dictate(query, { live: async () => { throw new Error('Nova-3 is not this profile\'s dictation'); }, whisper: async () => { throw new Error('Whisper is not this profile\'s dictation'); } });
+  const browser = await dictate(query, { live: async () => { throw new Error('Nova-3 is not this profile\'s dictation'); }, transcribe: async () => { throw new Error('The AI binding is not this profile\'s dictation'); } });
   await browser.ready;
   for (const frame of audio()) browser.socket.send(frame);
   browser.socket.send(JSON.stringify({ type: 'stop' }));
@@ -126,6 +138,6 @@ test('uploads a finished recording as WAV to OpenAI with the profile\'s API key 
 test('refuses a recording when the profile turns dictation off', async () => {
   const query = await workspace('off');
   const unused = async (): Promise<never> => { throw new Error('No provider runs while dictation is off'); };
-  const browser = await dictate(query, { live: unused, whisper: unused });
+  const browser = await dictate(query, { live: unused, transcribe: unused });
   expect(await browser.done).toEqual([{ type: 'error', message: expect.stringContaining('Dictation is off in this inference profile. Turn it on in Inference → Services.') }]);
 });

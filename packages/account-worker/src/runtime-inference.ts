@@ -279,9 +279,10 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         write: (hash, description) => ctx.storage.put(key('image-description', hash), description),
       } });
     },
-    /** Runs generate_image with the profile's Images service: `cloudflare/<model>` on Workers AI, `<provider>/<model>`
-     * an image model of the profile; unset, the profile's first image model, else the first FLUX model the AI binding
-     * offers. A `model` argument takes the service's place. A failure names the selector and where to change it. */
+    /** Runs generate_image with the profile's Images service: `cloudflare/<model>` an image model of the AI binding,
+     * `<provider>/<model>` an image model of the profile; unset, the profile's first image model, else the binding's
+     * default image model. A `model` argument takes the service's place. A failure names the selector and where to
+     * change it. */
     async generateImage(input: { args: z.infer<typeof RuntimeGenerateImageArgumentsSchema>; conversationId: string; signal?: AbortSignal }): Promise<RuntimeToolResult['content']> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
       const configured = admission.profile.settings.images;
@@ -299,8 +300,8 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           }
           if (selected !== undefined) throw new Error('no credential of this profile can use that model');
         }
-        if (selector === SERVICE_OFF) throw new Error("this install's AI offers no FLUX model and this profile has no image model");
-        // `selector` is `cloudflare/<model>` here. Billed to the platform account's Workers AI usage.
+        if (selector === SERVICE_OFF) throw new Error("this install's AI offers no image model and this profile has none");
+        // `selector` is `cloudflare/<model>` here, billed to the AI binding's account.
         return [await workersAiImage(env.AI, selector.slice('cloudflare/'.length), input.args, input.signal)];
       } catch (error) {
         if (input.signal?.aborted) throw error;

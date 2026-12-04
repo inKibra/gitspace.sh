@@ -1,7 +1,7 @@
 import { installDomains } from './install-domains.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type ComposioSetupRpcView, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
-import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SEARCH_MODEL_PROVIDERS, SERVICE_OFF, contextLimitsSchema, defaultServiceSelector, inferenceSettingSection, parseModelRoleSelector, unofferedServiceReason, type AiService, type AiServices } from '@gitspace/protocol/inference';
+import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SEARCH_MODEL_PROVIDERS, SERVICE_OFF, contextLimitsSchema, defaultServiceSelector, inferenceSettingSection, parseModelRoleSelector, unofferedServiceReason, type AiServices } from '@gitspace/protocol/inference';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { cloudImageOperationActive, cloudImageOperationCancellable, cloudImageSelectionSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
@@ -66,6 +66,7 @@ import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
+import { aiServiceOptions } from './inference-settings.js';
 import type { PasskeyListView, PasskeyView } from '@gitspace/protocol/passkey-access';
 import { listPasskeys, PasskeyError, passkeysSupported, preparePasskeyEnrollment, revokePasskey, type PasskeyEnrollment, type StepUp } from './passkeys.js';
 import { MCP_STEP_UP_CAPABILITIES } from '@gitspace/protocol/mcp-authorization';
@@ -280,27 +281,9 @@ const CLOUDFLARE_SEARCH_OPTIONS: readonly ModelOption[] = [
   { value: 'cloudflare/linkup', label: 'Cloudflare · Linkup' },
   { value: 'cloudflare/exa', label: 'Cloudflare · Exa · not zero-retention' },
 ];
-/** Dictation on Cloudflare Workers AI, run on GitSpace's account: Nova-3 transcribes while you speak, Whisper after you stop. */
-const CLOUDFLARE_DICTATION_OPTIONS: readonly ModelOption[] = [
-  { value: 'cloudflare/nova-3', label: 'Cloudflare · Nova-3 · live' },
-  { value: 'cloudflare/whisper', label: 'Cloudflare · Whisper · after you stop' },
-];
 /** OpenAI's transcription models, run with an OpenAI API key of the profile after you stop. */
 const OPENAI_DICTATION_OPTIONS: readonly ModelOption[] = ['gpt-transcribe', 'gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1']
   .map((model) => ({ value: `openai/${model}`, label: `OpenAI · ${model} · after you stop` }));
-/** Image generation on Cloudflare Workers AI, run on GitSpace's account: FLUX.2 edits up to 4 input images, FLUX.1 [schnell] none. */
-const CLOUDFLARE_IMAGE_OPTIONS: readonly ModelOption[] = [
-  { value: 'cloudflare/flux-2-klein-9b', label: 'Cloudflare · FLUX.2 [klein] 9B' },
-  { value: 'cloudflare/flux-2-klein-4b', label: 'Cloudflare · FLUX.2 [klein] 4B' },
-  { value: 'cloudflare/flux-2-dev', label: 'Cloudflare · FLUX.2 [dev]' },
-  { value: 'cloudflare/flux-1-schnell', label: 'Cloudflare · FLUX.1 [schnell] · no input images' },
-];
-/** Decisions on Cloudflare Workers AI, run on GitSpace's account. */
-const CLOUDFLARE_DECISION_OPTIONS: readonly ModelOption[] = [
-  { value: 'cloudflare/clef-flash', label: 'Cloudflare · Clef-flash · fastest' },
-  { value: 'cloudflare/clef', label: 'Cloudflare · Clef · most accurate, reads images' },
-  { value: 'cloudflare/jev', label: 'Cloudflare · Jev · TypeSafe\'s model on Workers AI' },
-];
 /** A service's provider: one of `options`, or a stored selector this profile can no longer run, shown as such with
  * `reason` (the install's refusal), or else as a provider to connect. */
 function ServicePicker({ label, value, options, reason = null, modelsReady, disabled, onChange }: { label: string; value: string; options: readonly ModelOption[]; reason?: string | null; modelsReady: boolean; disabled: boolean; onChange(value: string): void }) {
@@ -360,11 +343,9 @@ export function RuntimeSettingsEditor({ runtimeSettings, runtimeGeneration, onSe
   const dictationItem = runtimeSettings.find((item) => item.path === 'dictation');
   const dictation = dictationItem ? String(parseValue(dictationItem) ?? '') : '';
   const imagesItem = runtimeSettings.find((item) => item.path === 'images');
-  // Unset, images go to the profile's first image model, else the first FLUX model the install's AI offers.
+  // Unset, images go to the profile's first image model, else the install's AI's default image model.
   const firstImageModel = imageModels[0];
   const images = (imagesItem ? String(parseValue(imagesItem) ?? '') : '') || (firstImageModel ? `${firstImageModel.provider}/${firstImageModel.id}` : defaultServiceSelector('images', ai));
-  // A Cloudflare option is listed only when the install's AI offers its model.
-  const offered = (service: AiService) => (option: ModelOption) => unofferedServiceReason(service, option.value, ai) === null;
   const speechItem = runtimeSettings.find((item) => item.path === 'speech');
   const speech = speechItem ? String(parseValue(speechItem) ?? '') : '';
   const decisionsItem = runtimeSettings.find((item) => item.path === 'decisions');
@@ -437,17 +418,17 @@ export function RuntimeSettingsEditor({ runtimeSettings, runtimeGeneration, onSe
         {searchItem ? <SettingRow title="Web search" description="Runs the agents' web_search tool: Cloudflare's Web Search API on GitSpace's account, or a model of this profile's Anthropic, OpenAI or Gemini credentials searching on that account. Off, agents are not given web_search.">
           <ServicePicker label="Web search" value={search} options={[OFF_OPTION, ...CLOUDFLARE_SEARCH_OPTIONS, ...modelOptions(models.filter((model) => Object.hasOwn(SEARCH_MODEL_PROVIDERS, model.provider)))]} modelsReady={modelsReady} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(searchItem.path, value))} />
         </SettingRow> : null}
-        {dictationItem ? <SettingRow title="Dictation" description="Transcribes the composer's microphone: Cloudflare Workers AI on GitSpace's account, or OpenAI with this profile's OpenAI API key. Off, the composer has no microphone.">
-          <ServicePicker label="Dictation" value={dictation} options={[OFF_OPTION, ...CLOUDFLARE_DICTATION_OPTIONS.filter(offered('dictation')), ...(openAiKey ? OPENAI_DICTATION_OPTIONS : [])]} reason={unofferedServiceReason('dictation', dictation, ai)} modelsReady={providers !== undefined && !providers.loading} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(dictationItem.path, value))} />
+        {dictationItem ? <SettingRow title="Dictation" description="Transcribes the composer's microphone: a speech recognition model of this install's AI, live when it streams, or OpenAI with this profile's OpenAI API key. Off, the composer has no microphone.">
+          <ServicePicker label="Dictation" value={dictation} options={[OFF_OPTION, ...aiServiceOptions('dictation', ai), ...(openAiKey ? OPENAI_DICTATION_OPTIONS : [])]} reason={unofferedServiceReason('dictation', dictation, ai)} modelsReady={providers !== undefined && !providers.loading} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(dictationItem.path, value))} />
         </SettingRow> : null}
-        {imagesItem ? <SettingRow title="Images" description="Runs the agents' generate_image tool: Cloudflare Workers AI on GitSpace's account, or an image model of this profile's credentials. Unset, the profile's first image model, else Cloudflare · FLUX.2 [klein] 9B, or the next FLUX model this install's AI offers. Off, agents are not given generate_image.">
-          <ServicePicker label="Images" value={images} options={[OFF_OPTION, ...CLOUDFLARE_IMAGE_OPTIONS.filter(offered('images')), ...modelOptions(imageModels)]} reason={unofferedServiceReason('images', images, ai)} modelsReady={modelsReady} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(imagesItem.path, value))} />
+        {imagesItem ? <SettingRow title="Images" description="Runs the agents' generate_image tool: an image model of this install's AI, or of this profile's credentials. Unset, the profile's first image model, else FLUX.2 [klein] 9B when this install's AI offers it, else its first image model. Off, agents are not given generate_image.">
+          <ServicePicker label="Images" value={images} options={[OFF_OPTION, ...aiServiceOptions('images', ai), ...modelOptions(imageModels)]} reason={unofferedServiceReason('images', images, ai)} modelsReady={modelsReady} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(imagesItem.path, value))} />
         </SettingRow> : null}
-        {speechItem ? <SettingRow title="Speech" description="Narrates walkthroughs: Deepgram Aura-2 on Cloudflare Workers AI on GitSpace's account, or OpenAI with this profile's OpenAI API key. A player can switch to another voice in one browser. Off, walkthroughs show captions only.">
+        {speechItem ? <SettingRow title="Speech" description="Narrates walkthroughs: a speech model of this install's AI, or OpenAI with this profile's OpenAI API key. A player can switch to another voice in one browser. Off, walkthroughs show captions only.">
           <SpeechServicePicker value={speech} profileId={profileId} openAiKey={openAiKey} ai={ai} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(speechItem.path, value))} />
         </SettingRow> : null}
-        {decisionsItem ? <SettingRow title="Decisions" description="Answers typed questions: history search's ranking, codemode's judge and the agents' decide tool. Cloudflare models run on GitSpace's Cloudflare account; the others on this profile's credentials. Off, or when the model fails, the profile's Fast model answers.">
-          <ServicePicker label="Decisions" value={decisions} options={[OFF_OPTION, ...CLOUDFLARE_DECISION_OPTIONS.filter(offered('decisions')), ...modelOptions(decisionModels)]} reason={unofferedServiceReason('decisions', decisions, ai)} modelsReady={modelsReady} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(decisionsItem.path, value))} />
+        {decisionsItem ? <SettingRow title="Decisions" description="Answers typed questions: history search's ranking, codemode's judge and the agents' decide tool. A decision model of this install's AI, or of this profile's credentials. Off, or when the model fails, the profile's Fast model answers.">
+          <ServicePicker label="Decisions" value={decisions} options={[OFF_OPTION, ...aiServiceOptions('decisions', ai), ...modelOptions(decisionModels)]} reason={unofferedServiceReason('decisions', decisions, ai)} modelsReady={modelsReady} disabled={saving} onChange={(value) => settle(onSetRuntimeSetting(decisionsItem.path, value))} />
         </SettingRow> : null}
       </SettingRows>
     </Group>;

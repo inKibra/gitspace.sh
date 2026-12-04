@@ -10,9 +10,9 @@ const jsonObject = z.record(z.string(), RuntimeJsonSchema);
 const outputSchema = z.union([z.boolean(), jsonObject]);
 const completionArgs = z.object({ prompt: z.string().min(1), model: z.string().min(1).optional(), system: z.string().optional(), schema: outputSchema.optional() }).strict();
 type DecisionQuestions = z.infer<typeof RuntimeDecideArgumentsSchema>['questions'];
-/** The Decisions service's `cloudflare/<option>` models (`CLOUDFLARE_DECISION_MODELS`), run on the platform's
- * Cloudflare account; the account worker answers them with its AI binding. */
-export type CloudflareDecisions = (option: string, context: ClassifierContext, signal?: AbortSignal) => Promise<ClassifierResult>;
+/** The Decisions service's `cloudflare/<model>` models, by the model id the account worker's AI binding lists; the
+ * account worker answers them with that binding. */
+export type CloudflareDecisions = (model: string, context: ClassifierContext, signal?: AbortSignal) => Promise<ClassifierResult>;
 /** What a decision spent: tokens and cost at the model's catalog price. */
 export type DecisionUsage = { input: number; output: number; costUsd: number };
 /** A decision's answers by question id. `model` answered them: the profile's `decisions` selector, or the `fast` role's

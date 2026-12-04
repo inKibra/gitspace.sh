@@ -4,6 +4,7 @@ import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeIdentitySchema, type ServiceUsage } from '@gitspace/protocol-runtime';
 import type { AttemptRunner, InferenceAttempt } from '@gitspace/runtime-core/inference';
 import { createCloudRuntimeInference } from '../src/runtime-inference.js';
+import { cellRow, workersAiRow } from './fixtures/workers-ai-catalog.js';
 
 const stamp = '2026-01-01T00:00:00.000Z';
 afterEach(() => { vi.restoreAllMocks(); });
@@ -79,16 +80,16 @@ it('decides with the profile\'s Decisions service on the AI binding, falls back 
 
   // Unset: Clef-flash on the platform's Cloudflare account, priced from pi-ai's catalog.
   await admitted(2);
-  expect(await decide()).toEqual({ answers, model: 'cloudflare/clef-flash', usage: { input: 1_000_000, output: 0, costUsd: 0.038 }, fallback: null });
+  expect(await decide()).toEqual({ answers, model: 'cloudflare/@cf/cloudflare/clef-flash', usage: { input: 1_000_000, output: 0, costUsd: 0.038 }, fallback: null });
   expect(run).toHaveBeenLastCalledWith('@cf/cloudflare/clef-flash', expect.objectContaining({ state: { title: 'Fix login' }, questions: expect.objectContaining({ risky: { type: 'noul', instructions: 'Could this break sign-in?', criteria: { true: 'Yes', false: 'No' } } }) }), {});
-  await admitted(3, 'cloudflare/jev');
-  expect(await decide()).toMatchObject({ answers, model: 'cloudflare/jev', fallback: null });
+  await admitted(3, 'cloudflare/typesafe/jev');
+  expect(await decide()).toMatchObject({ answers, model: 'cloudflare/typesafe/jev', fallback: null });
   expect(run).toHaveBeenLastCalledWith('typesafe/jev', expect.anything(), {});
   expect(attempts).toEqual([]);
 
   // A failing model, and off: the fast model answers, and says why.
   failing = true;
-  expect(await decide()).toEqual({ answers: fastAnswers, model: `anthropic/${chat.id}`, usage: { input: 300, output: 50, costUsd: 0.002 }, fallback: expect.stringContaining('cloudflare/jev: ') });
+  expect(await decide()).toEqual({ answers: fastAnswers, model: `anthropic/${chat.id}`, usage: { input: 300, output: 50, costUsd: 0.002 }, fallback: expect.stringContaining('cloudflare/typesafe/jev: ') });
   await admitted(4, 'off');
   expect(await decide()).toMatchObject({ answers: fastAnswers, model: `anthropic/${chat.id}`, fallback: 'Decisions is off' });
   expect(attempts).toHaveLength(2);
@@ -97,20 +98,15 @@ it('decides with the profile\'s Decisions service on the AI binding, falls back 
   expect(await runtime.modelHelper({ conversationId: 'conversation', operation: 'judge', args: { state: 'Fix login', questions } })).toEqual(fastAnswers);
   await vi.waitFor(() => expect(recorded).toHaveLength(5));
   expect(recorded.slice(0, 3)).toEqual([
-    { service: 'decision', profileId: 'profile', model: 'cloudflare/clef-flash', requests: 1, input: 1_000_000, output: 0, costUsd: 0.038 },
-    { service: 'decision', profileId: 'profile', model: 'cloudflare/jev', requests: 1, input: 1_000_000, output: 0, costUsd: 0.042 },
+    { service: 'decision', profileId: 'profile', model: 'cloudflare/@cf/cloudflare/clef-flash', requests: 1, input: 1_000_000, output: 0, costUsd: 0.038 },
+    { service: 'decision', profileId: 'profile', model: 'cloudflare/typesafe/jev', requests: 1, input: 1_000_000, output: 0, costUsd: 0.042 },
     { service: 'decision', profileId: 'profile', model: `anthropic/${chat.id}`, requests: 1, input: 300, output: 50, costUsd: 0.002 },
   ]);
 });
 
-/** A Cell catalog row for `name`: Cell marks the rows it adds with their provider. */
-function cellRow(name: string, task: string) {
-  return { id: name, source: 1, name, description: '', task: { id: task, name: task, description: '' }, tags: [], properties: [{ property_id: 'provider', value: 'aws' }] };
-}
-
-it("falls back to the fast model when the install's AI offers no decision model, and takes the next one it offers", async () => {
+it("falls back to the fast model when the install's AI offers no decision model, and takes the first one it offers: Clef on Workers AI, or a Cell catalog's Text Classification row", async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Decisions go through the AI binding or the inference worker'); });
-  const decider = async (listed: string[]) => {
+  const decider = async (listed: AiModelsSearchObject[]) => {
     const bodies = new Map<string, unknown>();
     const state = { storage: {
       get: async (key: string) => bodies.get(key),
@@ -130,7 +126,7 @@ it("falls back to the fast model when the install's AI offers no decision model,
       recordServiceUsage: async () => undefined,
     };
     const run = vi.fn(async (model: string) => ({ model, answers: wireAnswers, usage: { input_tokens: 10, output_tokens: 0 } }));
-    const models = vi.fn(async () => listed.map(name => cellRow(name, name.includes('clef') ? 'Text Generation' : name.includes('nova') ? 'Automatic Speech Recognition' : 'Text-to-Speech')));
+    const models = vi.fn(async () => listed);
     const attempt: AttemptRunner = async function* (request) {
       const reply: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: JSON.stringify(fastAnswers) }], api: request.model.api, provider: request.model.provider, model: request.model.id, stopReason: 'stop', timestamp: 0, usage: { input: 3, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 8, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
       yield { type: 'response', status: 200, headers: {} };
@@ -146,12 +142,16 @@ it("falls back to the fast model when the install's AI offers no decision model,
     return { decision: await runtime.decide({ conversationId: 'conversation', args: { state: { title: 'Fix login' }, questions } }), run, chat };
   };
 
-  // Only Aura-2 and Nova-3: no Clef, so the fast model answers with the refusal, and the binding runs nothing.
-  const voiceOnly = await decider(['@cf/deepgram/aura-2-en', '@cf/deepgram/nova-3']);
-  expect(voiceOnly.decision).toMatchObject({ answers: fastAnswers, model: `anthropic/${voiceOnly.chat.id}`, fallback: "cloudflare/clef-flash: This install's AI doesn't offer Clef-flash decisions (@cf/cloudflare/clef-flash)." });
+  // Only Aura-2 and Nova-3: no decision model, so the fast model answers with the refusal, and the binding runs nothing.
+  const voiceOnly = await decider([cellRow('@cf/deepgram/aura-2-en', 'Text-to-Speech', 'aws'), cellRow('@cf/deepgram/nova-3', 'Automatic Speech Recognition', 'aws')]);
+  expect(voiceOnly.decision).toMatchObject({ answers: fastAnswers, model: `anthropic/${voiceOnly.chat.id}`, fallback: "cloudflare/@cf/cloudflare/clef-flash: This install's AI doesn't offer @cf/cloudflare/clef-flash for decisions." });
   expect(voiceOnly.run).not.toHaveBeenCalled();
-  // Clef without Clef-flash: an unset service takes Clef.
-  const clefOnly = await decider(['@cf/cloudflare/clef']);
-  expect(clefOnly.decision).toMatchObject({ answers, model: 'cloudflare/clef', fallback: null });
+  // Workers AI's Clef without Clef-flash (listed as Text Generation): an unset service takes Clef.
+  const clefOnly = await decider([workersAiRow('@cf/cloudflare/clef', 'Text Generation'), workersAiRow('@cf/huggingface/distilbert-sst-2-int8', 'Text Classification')]);
+  expect(clefOnly.decision).toMatchObject({ answers, model: 'cloudflare/@cf/cloudflare/clef', fallback: null });
   expect(clefOnly.run).toHaveBeenCalledWith('@cf/cloudflare/clef', expect.anything(), {});
+  // A Cell catalog's Bedrock decision row: asked in Clef's System One input, priced at nothing GitSpace knows.
+  const bedrock = await decider([cellRow('example/classifier', 'Text Classification', 'aws'), cellRow('example/chat-small', 'Text Generation', 'aws')]);
+  expect(bedrock.decision).toEqual({ answers, model: 'cloudflare/example/classifier', usage: { input: 10, output: 0, costUsd: 0 }, fallback: null });
+  expect(bedrock.run).toHaveBeenCalledWith('example/classifier', expect.objectContaining({ state: { title: 'Fix login' }, questions: expect.objectContaining({ risky: expect.objectContaining({ type: 'noul' }) }) }), {});
 });

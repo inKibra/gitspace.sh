@@ -53,37 +53,37 @@ function inference(speechSetting: string | undefined): InferenceController {
 const render = (speechSetting: string | undefined) => act(async () => root.render(<InferenceContext.Provider value={inference(speechSetting)}><SpeechProvider projectId="project-1" workspaceId="workspace-1"><Probe /></SpeechProvider></InferenceContext.Provider>));
 
 it('speaks in the project profile’s voice until this browser picks another, and remembers that choice per account', async () => {
-  await render('cloudflare/aura-2-en:athena');
-  expect(speech?.voice).toEqual({ id: 'cloudflare/aura-2-en:athena', label: 'Athena' });
+  await render('cloudflare/@cf/deepgram/aura-2-en:athena');
+  expect(speech?.voice).toEqual({ id: 'cloudflare/@cf/deepgram/aura-2-en:athena', label: 'Athena' });
   expect(speech?.voices).toHaveLength(40);
-  await act(async () => speech!.setBrowserVoice('cloudflare/aura-2-en:zeus'));
-  expect(speech?.voice).toEqual({ id: 'cloudflare/aura-2-en:zeus', label: 'Zeus' });
-  expect(window.localStorage.getItem(browserVoiceKey('account-1'))).toBe('cloudflare/aura-2-en:zeus');
+  await act(async () => speech!.setBrowserVoice('cloudflare/@cf/deepgram/aura-2-en:zeus'));
+  expect(speech?.voice).toEqual({ id: 'cloudflare/@cf/deepgram/aura-2-en:zeus', label: 'Zeus' });
+  expect(window.localStorage.getItem(browserVoiceKey('account-1'))).toBe('cloudflare/@cf/deepgram/aura-2-en:zeus');
   // Another page load reads the browser's choice back.
   await act(() => root.unmount());
   root = createRoot(container);
-  await render('cloudflare/aura-2-en:athena');
-  expect(speech?.voice?.id).toBe('cloudflare/aura-2-en:zeus');
+  await render('cloudflare/@cf/deepgram/aura-2-en:athena');
+  expect(speech?.voice?.id).toBe('cloudflare/@cf/deepgram/aura-2-en:zeus');
   await act(async () => speech!.setBrowserVoice(null));
-  expect(speech?.voice?.id).toBe('cloudflare/aura-2-en:athena');
+  expect(speech?.voice?.id).toBe('cloudflare/@cf/deepgram/aura-2-en:athena');
 });
 
 it('keeps the project profile’s voice, raising nothing, when this browser’s storage cannot be read', async () => {
   storage.unreadable = true;
-  window.localStorage.setItem(browserVoiceKey('account-1'), 'cloudflare/aura-2-en:zeus');
-  await render('cloudflare/aura-2-en:athena');
-  expect(speech?.voice).toEqual({ id: 'cloudflare/aura-2-en:athena', label: 'Athena' });
+  window.localStorage.setItem(browserVoiceKey('account-1'), 'cloudflare/@cf/deepgram/aura-2-en:zeus');
+  await render('cloudflare/@cf/deepgram/aura-2-en:athena');
+  expect(speech?.voice).toEqual({ id: 'cloudflare/@cf/deepgram/aura-2-en:athena', label: 'Athena' });
 });
 
 it('asks for a line once per voice and text, in the voice heard, and has no voice when the profile turned Speech off', async () => {
-  window.localStorage.setItem(browserVoiceKey('account-1'), 'cloudflare/aura-2-en:luna');
+  window.localStorage.setItem(browserVoiceKey('account-1'), 'cloudflare/@cf/deepgram/aura-2-en:luna');
   await render(undefined);
   const signal = new AbortController().signal;
   const [first, second] = await Promise.all([speech!.clip('The slot is held.', signal), speech!.clip('The slot is held.', signal)]);
   expect(first).toEqual({ url: 'https://test.gitspace.sh/files/clip', durationMs: 2100 });
   expect(second).toEqual(first);
   expect(clip).toHaveBeenCalledTimes(1);
-  expect(clip).toHaveBeenCalledWith({ workspace: { projectId: 'project-1', workspaceId: 'workspace-1' }, text: 'The slot is held.', voice: 'cloudflare/aura-2-en:luna' });
+  expect(clip).toHaveBeenCalledWith({ workspace: { projectId: 'project-1', workspaceId: 'workspace-1' }, text: 'The slot is held.', voice: 'cloudflare/@cf/deepgram/aura-2-en:luna' });
   await render('off');
   expect(speech?.voice).toBeNull();
   expect(await speech!.clip('The slot is held.', signal)).toBeNull();
