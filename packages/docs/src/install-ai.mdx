@@ -31,3 +31,7 @@ Without these models:
 - **Unset services:** each takes the next model the binding offers, or turns off when there is none.
 
 GitSpace keeps the binding's answer in memory for 24 hours. A failed read isn't kept: the last answer stands. Until the binding has answered once, everything is offered. Web search has no listing; a failed search reports why.
+
+## Setting up the providers on Cell
+
+On an inkibra Cell fleet (AWS or GCP), the install's fleet profile chooses which providers serve these models: a Cloudflare provider, Deepgram, AWS and Exa, or a mix. The setup, with the exact configuration, secrets and permissions for each, is in inkibra-cell's [Running GitSpace on Cell](https://github.com/inKibra/public/blob/develop/packages/inkibra-cell/docs/gitspace.md).
