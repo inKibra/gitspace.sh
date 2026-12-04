@@ -1,11 +1,12 @@
 import { accountObject } from './account-objects.js';
 import { createHash } from 'node:crypto';
 import { deviceHasCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
-import { DEFAULT_INFERENCE_PROFILE_ID, DEFAULT_SPEECH_SELECTOR, SERVICE_OFF, parseSpeechSelector, speechVoices, type InferenceProfile, type SpeechClipResult } from '@gitspace/protocol/inference';
+import { CLOUDFLARE_SERVICE_MODELS, DEFAULT_INFERENCE_PROFILE_ID, SERVICE_OFF, aiRefusal, defaultServiceSelector, parseSpeechSelector, speechVoices, type AiServices, type InferenceProfile, type SpeechClipResult } from '@gitspace/protocol/inference';
 import { speechClipContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { requireRuntimeAccess } from './account-runtime-rpc.js';
+import { aiOffers } from './ai-offer.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { CredentialVaultDO } from './application.js';
 import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
@@ -15,8 +16,10 @@ import { workspaceDrive, type WorkspaceDrive } from './workspace-drive.js';
 
 /**
  * Speech for walkthrough narration (`speech.clip`, docs/BLOCK-DOCUMENTS-DESIGN.md slice C). The inference profile's
- * `speech` selector (`DEFAULT_SPEECH_SELECTOR` when unset) names the model and voice:
- * - `cloudflare/aura-2-en:<voice>`: Deepgram Aura-2 on Workers AI through the worker's `AI` binding, as MP3.
+ * `speech` selector (unset: `DEFAULT_SPEECH_SELECTOR` when the AI binding offers Aura-2, else off) names the model and
+ * voice:
+ * - `cloudflare/aura-2-en:<voice>`: Deepgram Aura-2 on Workers AI through the worker's `AI` binding, as MP3, refused
+ *   before the binding is called when it does not offer Aura-2.
  * - `openai/<model>:<voice>`: OpenAI's `POST /v1/audio/speech` with an API key of the profile, as MP3.
  * A narration clip is kept in the workspace's drive under `SPEECH_CLIP_FOLDER`, named by the SHA-256 of its model,
  * voice and text, so the same line in the same voice is synthesized once however often and by whomever it is played;
@@ -40,8 +43,10 @@ export function speechSynthesis(ai: Ai, vault: DurableObjectStub<CredentialVault
   const speaking: Ai<SpeechModels> = ai;
   return async (speaker, text) => {
     let response: Response;
-    if (speaker.provider === 'cloudflare' && speaker.model === 'aura-2-en') response = await speaking.run('@cf/deepgram/aura-2-en', { text, speaker: speaker.voice, encoding: 'mp3' }, { returnRawResponse: true });
-    else if (speaker.provider === 'openai') {
+    if (speaker.provider === 'cloudflare' && speaker.model === 'aura-2-en') {
+      await aiOffers.require(ai, 'speech', speaker.model);
+      response = await speaking.run('@cf/deepgram/aura-2-en', { text, speaker: speaker.voice, encoding: 'mp3' }, { returnRawResponse: true });
+    } else if (speaker.provider === 'openai') {
       response = await openAiKeyRequest(vault, profileId, 'speech', key => fetch(OPENAI_SPEECH_URL, {
         method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
         body: JSON.stringify({ model: speaker.model, voice: speaker.voice, input: text, response_format: 'mp3' }),
@@ -90,11 +95,13 @@ export function mp3Duration(bytes: Uint8Array): Pick<SpeechClipResult, 'duration
   return { durationMs: Math.round(bytes.length * 8 / first.bitrate * 1000), duration: 'estimated' };
 }
 
-/** The voice a clip is spoken in: `voice` when given, else the profile's `speech`. Narration is refused when the
- * profile's Speech is off; a sample (`narration` false) names its voice and speaks it either way. */
-export function clipSpeaker(profile: Pick<InferenceProfile, 'settings'>, voice: string | undefined, narration: boolean): Speaker {
-  const configured = profile.settings.speech ?? DEFAULT_SPEECH_SELECTOR;
-  if (narration && configured === SERVICE_OFF) throw new Error(OFF_MESSAGE);
+/** The voice a clip is spoken in: `voice` when given, else the profile's `speech`, unset the default `ai` offers.
+ * Narration is refused when the profile's Speech is off, or unset with no speech model offered; a sample (`narration`
+ * false) names its voice and speaks it either way. */
+export function clipSpeaker(profile: Pick<InferenceProfile, 'settings'>, voice: string | undefined, narration: boolean, ai: AiServices | null): Speaker {
+  const stored = profile.settings.speech;
+  const configured = stored ?? defaultServiceSelector('speech', ai);
+  if (narration && configured === SERVICE_OFF) throw new Error(stored === undefined ? `${aiRefusal(CLOUDFLARE_SERVICE_MODELS.speech['aura-2-en']!)} Walkthroughs show captions only.` : OFF_MESSAGE);
   const value = voice ?? configured;
   const speaker = typeof value === 'string' ? parseSpeechSelector(value) : null;
   if (!speaker || !speechVoices(speaker.provider, speaker.model).some(entry => entry.id === speaker.voice)) throw new Error(`This inference profile's speech voice (${JSON.stringify(value)}) is not supported`);
@@ -141,7 +148,7 @@ export function speechCloudProcedures(env: Env, userId: string, deviceId: string
       }
       return ok(await speechClip({
         drive: workspace ? workspaceDrive(env, workspace) : null,
-        speaker: clipSpeaker(profile, input.voice, workspace !== null),
+        speaker: clipSpeaker(profile, input.voice, workspace !== null, await aiOffers.services(env.AI)),
         text: input.text,
         synthesize: speechSynthesis(env.AI, vault, profile.id),
       }));

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import {
   applyInferenceSettings,
+  defaultServiceSelector,
+  unofferedServiceReason,
   extractInferenceSettings,
   inferenceCredentialPaths,
   inferenceSettingsSchema,
   stripInferenceSettings,
+  type AiService,
 } from '../src/inference.js';
 
 describe('inference profile configuration boundaries', () => {
@@ -107,5 +110,29 @@ describe('inference profile configuration boundaries', () => {
     for (const speech of ['cloudflare/aura-2-en', 'cloudflare/aura-2-en:stella', 'cloudflare/aura-1:asteria', 'openai/gpt-4o-mini-tts:athena', 'anthropic/claude:athena', 'athena', '']) expect(accepts({ speech })).toBe(false);
     for (const decisions of ['off', 'cloudflare/clef-flash', 'cloudflare/clef', 'cloudflare/jev', 'typesafe/jev-latest', 'openai/gpt-6-luna', 'openrouter/typesafe/jev-1.14']) expect(accepts({ decisions })).toBe(true);
     for (const decisions of ['cloudflare/clef-omni', 'cloudflare/typesafe/jev', 'cloudflare/', 'clef-flash', '/gpt-6-luna', '']) expect(accepts({ decisions })).toBe(false);
+  });
+});
+
+describe("the install's AI offer", () => {
+  const voiceOnly = { dictation: ['nova-3'], speech: ['aura-2-en'], images: [], decisions: [] };
+  it('refuses a Cloudflare option the binding does not offer, naming the feature and its model; others are not its to refuse', () => {
+    expect(unofferedServiceReason('dictation', 'cloudflare/whisper', voiceOnly)).toBe("This install's AI doesn't offer dictation after recording (@cf/openai/whisper-large-v3-turbo).");
+    expect(unofferedServiceReason('dictation', 'cloudflare/nova-3', voiceOnly)).toBeNull();
+    expect(unofferedServiceReason('speech', 'cloudflare/aura-2-en:zeus', voiceOnly)).toBeNull();
+    expect(unofferedServiceReason('images', 'cloudflare/flux-1-schnell', voiceOnly)).toBe("This install's AI doesn't offer image generation with FLUX.1 [schnell] (@cf/black-forest-labs/flux-1-schnell).");
+    expect(unofferedServiceReason('decisions', 'cloudflare/clef', voiceOnly)).toBe("This install's AI doesn't offer Clef decisions (@cf/cloudflare/clef).");
+    const others: [AiService, string][] = [['dictation', 'openai/whisper-1'], ['speech', 'openai/gpt-4o-mini-tts:nova'], ['images', 'openai/gpt-image-2'], ['decisions', 'off']];
+    for (const [service, selector] of others) expect(unofferedServiceReason(service, selector, voiceOnly)).toBeNull();
+    // Not known yet: everything is offered.
+    expect(unofferedServiceReason('dictation', 'cloudflare/whisper', null)).toBeNull();
+  });
+  it('takes the default when offered, else the next offered option, else off', () => {
+    expect(defaultServiceSelector('dictation', voiceOnly)).toBe('cloudflare/nova-3');
+    expect(defaultServiceSelector('dictation', { ...voiceOnly, dictation: ['whisper'] })).toBe('cloudflare/whisper');
+    expect(defaultServiceSelector('speech', voiceOnly)).toBe('cloudflare/aura-2-en:athena');
+    expect(defaultServiceSelector('images', voiceOnly)).toBe('off');
+    expect(defaultServiceSelector('images', { ...voiceOnly, images: ['flux-2-dev', 'flux-1-schnell'] })).toBe('cloudflare/flux-2-dev');
+    expect(defaultServiceSelector('decisions', voiceOnly)).toBe('off');
+    expect(defaultServiceSelector('decisions', null)).toBe('cloudflare/clef-flash');
   });
 });

@@ -1,3 +1,5 @@
+import { aiOffers } from './ai-offer.js';
+
 /** Documents the Workers AI converter reads as Markdown, by extension. Images are read as images, text as text. */
 const DOCUMENT_TYPES: Record<string, string> = {
   pdf: 'application/pdf',
@@ -24,8 +26,9 @@ const PART_CHARACTERS = 512 * 1024;
 
 /** Converts a document to Markdown once per content: the result is kept in the workspace object by content hash, or
  * not kept with no `storage` (a ghost keeps nothing). A scanned document (pages without a text layer) is an error that
- * says so, not an empty read. A file that is not a document gives null. `mediaType`, when given, decides what the file
- * is instead of its name's extension, and also admits HTML, CSV and XML. */
+ * says so, not an empty read. A file that is not a document gives null. A document of a type the AI binding does not
+ * list as converted (`toMarkdown().supported()`) is refused before it is sent. `mediaType`, when given, decides what
+ * the file is instead of its name's extension, and also admits HTML, CSV and XML. */
 export type DocumentMarkdown = (name: string, bytes: Uint8Array<ArrayBuffer>, mediaType?: string) => Promise<string | null>;
 
 export function createDocumentMarkdown(storage: DurableObjectStorage | null, ai: Ai): DocumentMarkdown {
@@ -37,6 +40,8 @@ export function createDocumentMarkdown(storage: DurableObjectStorage | null, ai:
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     const cached = storage?.sql.exec<{ text: string }>('SELECT text FROM document_markdown WHERE hash=? ORDER BY part', hash).toArray() ?? [];
     if (cached.length) return cached.map(row => row.text).join('');
+    const converts = await aiOffers.documentTypes(ai);
+    if (converts && !converts.has(type.toLowerCase())) throw new Error(`This install's AI doesn't offer document conversion for ${name} (${type}).`);
     const [converted] = await ai.toMarkdown([{ name, blob: new Blob([bytes], { type }) }]);
     if (!converted || converted.format !== 'markdown') throw new Error(`${name} could not be converted to text${converted && 'error' in converted ? `: ${converted.error}` : ''}`);
     const contents = converted.data.split('## Contents').slice(1).join('## Contents');

@@ -9,7 +9,8 @@ describe('document Markdown', () => {
   it('converts a document once per content, and gives null for a file that is not a document', async () => {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`documents-${crypto.randomUUID()}`), async (_instance, state) => {
       const toMarkdown = vi.fn(async () => converted('# report.pdf\n## Metadata\n- PDFFormatVersion=1.4\n## Contents\n### Page 1\nRevenue was 42 million.\n'));
-      const markdown = createDocumentMarkdown(state.storage, { toMarkdown } as unknown as Ai);
+      // Asked with no files, the binding lists the types it converts.
+      const markdown = createDocumentMarkdown(state.storage, { toMarkdown: (files?: unknown) => files === undefined ? { supported: async () => [{ extension: '.pdf', mimeType: 'application/pdf' }] } : toMarkdown() } as unknown as Ai);
       const bytes = new TextEncoder().encode('%PDF-1.4 report');
       expect(await markdown('report.pdf', bytes)).toContain('Revenue was 42 million.');
       expect(await markdown('copy-of-report.pdf', new Uint8Array(bytes))).toContain('Revenue was 42 million.');

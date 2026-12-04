@@ -82,7 +82,7 @@ import {
   GoalRecordViewCodec,
 } from './inspector-contract.js';
 import { SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
-import { InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
+import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
 import { CreditsViewSchema } from './credits.js';
 import {
   ComposioPluginAuthorizationViewCodec,
@@ -1963,15 +1963,17 @@ const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** The settings a tab shows; read again on each `settings` live notice. `user` is the requesting principal's own settings
  * (profile, Git author, defaults); `owner` is the profile of the account's Owner, whose principal is `accountId`, and its
  * `handle` is the account's handle. `runtime` and `git` are the account's. `principalId` is the principal the requesting
- * device acts as and `accountRole` its account role. Workers before `owner` send the Owner's settings as `user`; workers
- * before principals send no `accountId` or `principalId`; workers before roles send no `accountRole`. */
+ * device acts as and `accountRole` its account role. `ai` is what the install's AI binding offers GitSpace's Cloudflare
+ * services; it is absent while the binding has answered no listing, and every option is offered then. Workers before
+ * `owner` send the Owner's settings as `user`; workers before principals send no `accountId` or `principalId`; workers
+ * before roles send no `accountRole`; workers before `ai` send none. */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.object({
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
-    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })),
+    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), ai: wire.optional(AiServicesCodec),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();

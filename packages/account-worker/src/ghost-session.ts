@@ -14,7 +14,7 @@ import { createGhostTools, type GhostTarget, type GhostTools } from './ghost-too
 import type { GhostAgentReply, GhostAgentRequest, GhostAsker, GhostSpec } from './ghost.js';
 import { acrossRelease } from './release-worker.js';
 import { historyJudgment, recordDecisionUsage } from './runtime-inference.js';
-import { workersAiDecisions } from './workers-ai-decisions.js';
+import { workersAiDecisionService } from './workers-ai-decisions.js';
 import { readRuntimeTranscript } from './runtime-transcript-reader.js';
 
 /** The model answering for a ghost: `provider/model`, and one streamed request. */
@@ -392,7 +392,7 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
     tools: createGhostTools({
       env, target, driveAsOf, documentMarkdown: createDocumentMarkdown(null, env.AI),
       judge: (state, questions) => historyJudgment(async args => {
-        const decision = await runProfileDecision(models, args, { settings: profile.settings, cloudflare: workersAiDecisions(env.AI) });
+        const decision = await runProfileDecision(models, args, await workersAiDecisionService(env.AI, profile.settings));
         recordDecisionUsage(env, profile.id, decision);
         return decision.answers;
       }, state, questions),

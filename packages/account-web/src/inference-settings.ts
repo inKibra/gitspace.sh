@@ -1,9 +1,14 @@
-import { applyInferenceSettings, extractInferenceSettings, inferenceSettingSection, inferenceSettingsSchema, type InferenceProfile } from '@gitspace/protocol/inference';
+import { applyInferenceSettings, defaultServiceSelector, extractInferenceSettings, inferenceSettingSection, inferenceSettingsSchema, type AiService, type AiServices, type InferenceProfile } from '@gitspace/protocol/inference';
 import type { RuntimeSettingValue } from '@gitspace/protocol';
 import type { RuntimeSettingView } from './SettingsPage.js';
 
-/** Never read shared account values as a profile fallback, even with an older metadata producer. */
-export function profileSettingViews(schema: readonly RuntimeSettingView[], profile: InferenceProfile): { items: RuntimeSettingView[]; missingDefaults: string[] } {
+/** Services whose unset value is the default the install's AI offers (`defaultServiceSelector`). Images' unset value
+ * stays unset: the editor shows the profile's first image model before the binding's default. */
+const OFFERED_DEFAULTS: Readonly<Record<string, AiService>> = { dictation: 'dictation', speech: 'speech', decisions: 'decisions' };
+
+/** Never read shared account values as a profile fallback, even with an older metadata producer. An unset service
+ * shows what it runs: its default when `ai` offers it, else the next option `ai` offers, else off. */
+export function profileSettingViews(schema: readonly RuntimeSettingView[], profile: InferenceProfile, ai: AiServices | null): { items: RuntimeSettingView[]; missingDefaults: string[] } {
   const config = applyInferenceSettings({}, profile.settings);
   const items: RuntimeSettingView[] = [];
   const missingDefaults: string[] = [];
@@ -18,7 +23,8 @@ export function profileSettingViews(schema: readonly RuntimeSettingView[], profi
     for (const part of item.path.split('.')) {
       value = value !== null && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, part) ? (value as Record<string, unknown>)[part] : undefined;
     }
-    const valueJson = value === undefined ? item.defaultJson : JSON.stringify(value);
+    const service = Object.hasOwn(OFFERED_DEFAULTS, item.path) ? OFFERED_DEFAULTS[item.path] : undefined;
+    const valueJson = value !== undefined ? JSON.stringify(value) : service ? JSON.stringify(defaultServiceSelector(service, ai)) : item.defaultJson;
     if (valueJson === undefined) { missingDefaults.push(item.path); continue; }
     items.push({ ...item, valueJson });
   }

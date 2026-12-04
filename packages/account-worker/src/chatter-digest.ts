@@ -262,7 +262,7 @@ export async function projectDecider(env: Env, projectId: string): Promise<Diges
 /** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate (the account's id
  * for decisions no workspace asks). */
 export async function profileDecider(env: Env, profile: InferenceProfile, workspaceId: string): Promise<DigestDecide> {
-  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisions }, { recordDecisionUsage }, { gatewayFetch }, { accountCreditMeter }] = await Promise.all([
+  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisionService }, { recordDecisionUsage }, { gatewayFetch }, { accountCreditMeter }] = await Promise.all([
     import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'), import('./gitspace-credits.js'),
   ]);
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
@@ -282,7 +282,7 @@ export async function profileDecider(env: Env, profile: InferenceProfile, worksp
   await catalog.refresh({ allowNetwork: true });
   const models = await catalog.scope({ pins });
   return async args => {
-    const decision = await runProfileDecision(models, args, { settings: profile.settings, cloudflare: workersAiDecisions(env.AI) });
+    const decision = await runProfileDecision(models, args, await workersAiDecisionService(env.AI, profile.settings));
     recordDecisionUsage(env, profile.id, decision);
     return { answers: decision.answers, model: decision.model };
   };

@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { InferenceAssignment, InferenceProfile, InferenceState } from '@gitspace/protocol/inference';
+import type { AiServices, InferenceAssignment, InferenceProfile, InferenceState } from '@gitspace/protocol/inference';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
-import { useAccountInference } from './SynchronizationProvider.js';
+import { useAccountInference, useAiServices } from './SynchronizationProvider.js';
 
 export interface InferenceController {
   state: InferenceState | null;
+  /** What the install's AI binding offers the Cloudflare services; null or absent, every option. */
+  ai?: AiServices | null;
   loading: boolean;
   pending: boolean;
   error: string | null;
@@ -22,6 +24,7 @@ export function useInference(): InferenceController | null { return useContext(I
 /** The only browser projection of canonical profile/assignment state; never persisted locally. */
 export function InferenceProvider({ children }: { children: ReactNode }) {
   const query = useAccountInference();
+  const ai = useAiServices();
   const [committed, setCommitted] = useState<InferenceState | null>(null);
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -62,6 +65,7 @@ export function InferenceProvider({ children }: { children: ReactNode }) {
   };
   const value: InferenceController = {
     state,
+    ai,
     loading: query.state === 'pending',
     pending,
     error: query.state === 'failure' ? rpcErrorMessage(query.error, 'Load inference profiles') : mutationError,

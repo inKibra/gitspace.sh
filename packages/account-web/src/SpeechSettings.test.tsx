@@ -82,3 +82,26 @@ it('the onboarding Voice step lists the voices with samples and Off, and saves t
   await act(async () => button('Captions only, no voice')!.click());
   expect(update).toHaveBeenLastCalledWith(profile, 'Default', { speech: 'off' });
 });
+
+const noSpeech = { dictation: ['nova-3'], speech: [], images: [], decisions: [] };
+
+it("offers Aura-2 only when the install's AI does, and labels a saved Aura-2 voice it does not offer with the reason", async () => {
+  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('off')]} runtimeGeneration={1} ai={noSpeech} saving={false} onSetRuntimeSetting={async () => undefined} />));
+  await act(() => document.body.querySelector<HTMLElement>('[aria-label="Speech"]')!.click());
+  expect([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent)).toEqual(['Off · captions only']);
+  await act(() => root.render(<></>));
+  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('cloudflare/aura-2-en:athena')]} runtimeGeneration={1} ai={noSpeech} saving={false} onSetRuntimeSetting={async () => undefined} />));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("This install's AI doesn't offer spoken narration (@cf/deepgram/aura-2-en).");
+  expect(button('Play the Athena sample')).toBeNull();
+  await act(() => document.body.querySelector<HTMLElement>('[aria-label="Speech"]')!.click());
+  expect([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent)).toEqual(['Off · captions only', 'cloudflare/aura-2-en (not available here)']);
+});
+
+it("the onboarding Voice step offers only Off when the install's AI offers no voice", async () => {
+  const profile: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 3, settings: {}, createdAt: stamp, updatedAt: stamp };
+  const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 3, profiles: [profile], assignments: [] };
+  const inference: InferenceController = { state, ai: noSpeech, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
+  await act(() => root.render(<InferenceContext.Provider value={inference}><VoiceSetup /></InferenceContext.Provider>));
+  expect(button('Narrate with Athena')).toBeNull();
+  expect(button('Captions only, no voice')?.getAttribute('aria-pressed')).toBe('true');
+});

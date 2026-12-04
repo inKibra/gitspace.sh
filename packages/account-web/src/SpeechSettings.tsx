@@ -3,7 +3,7 @@
 import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { PlayCircle, StopCircle } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AURA_2_EN_VOICES, DEFAULT_INFERENCE_PROFILE_ID, DEFAULT_SPEECH_SELECTOR, SERVICE_OFF, parseServiceSelector, parseSpeechSelector, speechVoices } from '@gitspace/protocol/inference';
+import { AURA_2_EN_VOICES, DEFAULT_INFERENCE_PROFILE_ID, DEFAULT_SPEECH_SELECTOR, SERVICE_OFF, defaultServiceSelector, parseServiceSelector, parseSpeechSelector, speechVoices, unofferedServiceReason, type AiServices } from '@gitspace/protocol/inference';
 import { glyph } from './glyph.js';
 import { useInference } from './InferenceContext.js';
 import { updatedProfileSettings } from './inference-settings.js';
@@ -71,15 +71,18 @@ function SampleButton({ voice, label, sample }: { voice: string; label: string; 
   return <Button variant="ghost" size="compact" type="button" aria-pressed={playing} aria-label={`${playing ? 'Stop' : 'Play'} the ${label} sample`} leadingIcon={playing ? StopGlyph : PlayGlyph} onClick={() => sample.toggle(voice)}>{playing ? 'Stop' : 'Sample'}</Button>;
 }
 
-/** The Services row's control: provider and model (or Off), the voice with its description, and a sample of it. */
-export function SpeechServicePicker({ value, profileId, openAiKey, disabled, onChange }: { value: string; profileId: string; openAiKey: boolean; disabled: boolean; onChange(value: string): void }) {
+/** The Services row's control: provider and model (or Off), the voice with its description, and a sample of it. Aura-2
+ * is offered when the install's AI (`ai`; null, every model) offers it; a stored Aura-2 voice it does not offer is
+ * shown as unavailable, with the reason. */
+export function SpeechServicePicker({ value, profileId, openAiKey, ai = null, disabled, onChange }: { value: string; profileId: string; openAiKey: boolean; ai?: AiServices | null; disabled: boolean; onChange(value: string): void }) {
   const sample = useVoiceSample(profileId);
   const selector = value === SERVICE_OFF ? null : parseSpeechSelector(value || DEFAULT_SPEECH_SELECTOR);
   const model = selector ? `${selector.provider}/${selector.model}` : SERVICE_OFF;
   const voices = selector ? speechVoices(selector.provider, selector.model) : [];
   const voice = voices.find((entry) => entry.id === selector?.voice);
-  const models = [CLOUDFLARE_SPEECH_MODEL, ...(openAiKey || selector?.provider === 'openai' ? [OPENAI_SPEECH_MODEL] : [])];
-  if (selector && !models.some((option) => option.value === model)) models.push({ value: model, label: model });
+  const unavailable = selector ? unofferedServiceReason('speech', value || DEFAULT_SPEECH_SELECTOR, ai) : null;
+  const models = [...(unofferedServiceReason('speech', DEFAULT_SPEECH_SELECTOR, ai) === null ? [CLOUDFLARE_SPEECH_MODEL] : []), ...(openAiKey || selector?.provider === 'openai' ? [OPENAI_SPEECH_MODEL] : [])];
+  if (selector && !models.some((option) => option.value === model)) models.push({ value: model, label: unavailable ? `${model} (not available here)` : model });
   // Another model keeps the voice when it has one of that name, else takes its first (Aura-2: the default voice).
   const chooseModel = (next: string): void => {
     if (next === model) return;
@@ -91,7 +94,7 @@ export function SpeechServicePicker({ value, profileId, openAiKey, disabled, onC
   };
   return <span className="flex flex-col items-end gap-1">
     <span className="flex flex-wrap items-center justify-end gap-2">
-      {selector && voice ? <SampleButton voice={value || DEFAULT_SPEECH_SELECTOR} label={voice.label} sample={sample} /> : null}
+      {selector && voice && !unavailable ? <SampleButton voice={value || DEFAULT_SPEECH_SELECTOR} label={voice.label} sample={sample} /> : null}
       {selector ? <Select value={selector.voice} disabled={disabled} onValueChange={(next) => { if (next && next !== selector.voice) onChange(`${model}:${next}`); }}>
         <SelectTrigger aria-label="Speech voice" className="w-40" />
         <SelectContent>{voices.map((entry, index) => <SelectItem key={entry.id} value={entry.id} index={index}>{entry.label}</SelectItem>)}</SelectContent>
@@ -101,20 +104,23 @@ export function SpeechServicePicker({ value, profileId, openAiKey, disabled, onC
         <SelectContent>{[{ value: SERVICE_OFF, label: 'Off · captions only' }, ...models].map((option, index) => <SelectItem key={option.value} value={option.value} index={index}>{option.label}</SelectItem>)}</SelectContent>
       </Select>
     </span>
+    {unavailable ? <span role="alert" className="max-w-80 text-right text-caption text-destructive">{unavailable}</span> : null}
     {voice?.description ? <span className="max-w-80 text-right text-caption text-muted-foreground">{voice.label}: {voice.description}</span> : null}
     {sample.error ? <span role="alert" className="max-w-80 text-right text-caption text-destructive">{sample.error}</span> : null}
   </span>;
 }
 
-/** The onboarding Voice step: what narration is, every Aura voice with a sample, and Off, saved to the Default profile.
- * Nothing here blocks Continue. */
+/** The onboarding Voice step: what narration is, every Aura voice with a sample when the install's AI offers Aura-2,
+ * and Off, saved to the Default profile. Nothing here blocks Continue. */
 export function VoiceSetup(): ReactNode {
   const inference = useInference();
   const profile = inference?.state?.profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
   const sample = useVoiceSample(DEFAULT_INFERENCE_PROFILE_ID);
   const [error, setError] = useState<string | null>(null);
+  const ai = inference?.ai ?? null;
   const stored = profile?.settings.speech;
-  const selected = typeof stored === 'string' ? stored : DEFAULT_SPEECH_SELECTOR;
+  const selected = typeof stored === 'string' ? stored : defaultServiceSelector('speech', ai);
+  const voices = unofferedServiceReason('speech', DEFAULT_SPEECH_SELECTOR, ai) === null ? AURA_2_EN_VOICES : [];
   const choose = (value: string): void => {
     if (!inference || !profile || value === selected || inference.pending) return;
     setError(null);
@@ -125,14 +131,14 @@ export function VoiceSetup(): ReactNode {
     <section aria-label="Narration voice" className="flex flex-col gap-3">
       <h2 className="text-subtitle font-semibold text-foreground">Narration voice</h2>
       {!profile ? <p role="status" className="text-caption text-muted-foreground">Loading the Default inference profile…</p> : <CardGroup orientation="inline" border="outlined" separated>
-        {AURA_2_EN_VOICES.map((voice, index) => {
+        {voices.map((voice, index) => {
           const value = `${CLOUDFLARE_SPEECH_MODEL.value}:${voice.id}`;
           return <Card key={voice.id} index={index} size="compact" selected={selected === value} onClick={() => choose(value)} label={`Narrate with ${voice.label}`}>
             <CardHeader><CardTitle>{voice.label}{value === DEFAULT_SPEECH_SELECTOR ? <Badge size="compact" color="gray">Default</Badge> : null}{selected === value ? <Badge size="compact" color="blue">Selected</Badge> : null}</CardTitle><CardDescription>{voice.description}</CardDescription></CardHeader>
             <CardFooter><SampleButton voice={value} label={voice.label} sample={sample} /></CardFooter>
           </Card>;
         })}
-        <Card index={AURA_2_EN_VOICES.length} size="compact" selected={selected === SERVICE_OFF} onClick={() => choose(SERVICE_OFF)} label="Captions only, no voice">
+        <Card index={voices.length} size="compact" selected={selected === SERVICE_OFF} onClick={() => choose(SERVICE_OFF)} label="Captions only, no voice">
           <CardHeader><CardTitle>Off (captions only){selected === SERVICE_OFF ? <Badge size="compact" color="blue">Selected</Badge> : null}</CardTitle><CardDescription>Walkthroughs play silently; each frame&rsquo;s line shows as its caption.</CardDescription></CardHeader>
         </Card>
       </CardGroup>}

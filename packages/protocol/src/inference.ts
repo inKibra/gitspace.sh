@@ -70,24 +70,39 @@ export const searchSelectorSchema = z.string().refine(value => {
   const selector = parseServiceSelector(value);
   return value === SERVICE_OFF || (selector !== null && (selector.provider === 'cloudflare' ? Object.hasOwn(CLOUDFLARE_SEARCH_PROVIDERS, selector.id) : Object.hasOwn(SEARCH_MODEL_PROVIDERS, selector.provider)));
 }, 'Web search is off, cloudflare/ceramic, cloudflare/linkup, cloudflare/exa, or an anthropic, openai or google model');
+/** A `cloudflare/<option>` of a service: the model the install's AI binding runs it with, and the feature it is, as a
+ * refusal names it. `unlisted`: Workers AI runs it, but its catalog (`AI.models()`) does not list it. */
+export interface CloudflareServiceModel { model: string; feature: string; unlisted?: true }
 /** Dictation on Cloudflare Workers AI: `nova-3` transcribes live, `whisper` after recording stops. */
-export const CLOUDFLARE_DICTATION_MODELS: Readonly<Record<string, true>> = { 'nova-3': true, whisper: true };
+export const CLOUDFLARE_DICTATION_MODELS: Readonly<Record<string, CloudflareServiceModel>> = {
+  'nova-3': { model: '@cf/deepgram/nova-3', feature: 'live dictation' },
+  whisper: { model: '@cf/openai/whisper-large-v3-turbo', feature: 'dictation after recording' },
+};
 export const DEFAULT_DICTATION_SELECTOR = 'cloudflare/nova-3';
 export const dictationSelectorSchema = z.string().refine(value => {
   const selector = parseServiceSelector(value);
   return value === SERVICE_OFF || (selector !== null && (selector.provider === 'cloudflare' ? Object.hasOwn(CLOUDFLARE_DICTATION_MODELS, selector.id) : selector.provider === 'openai'));
 }, 'Dictation is off, cloudflare/nova-3, cloudflare/whisper, or an openai transcription model');
-/** Image generation on Cloudflare Workers AI: Black Forest Labs' FLUX models (`@cf/black-forest-labs/<model>`). */
-export const CLOUDFLARE_IMAGE_MODELS: Readonly<Record<string, true>> = { 'flux-2-klein-9b': true, 'flux-2-klein-4b': true, 'flux-2-dev': true, 'flux-1-schnell': true };
+/** Image generation on Cloudflare Workers AI: Black Forest Labs' FLUX models. */
+export const CLOUDFLARE_IMAGE_MODELS: Readonly<Record<string, CloudflareServiceModel>> = {
+  'flux-2-klein-9b': { model: '@cf/black-forest-labs/flux-2-klein-9b', feature: 'image generation with FLUX.2 [klein] 9B' },
+  'flux-2-klein-4b': { model: '@cf/black-forest-labs/flux-2-klein-4b', feature: 'image generation with FLUX.2 [klein] 4B' },
+  'flux-2-dev': { model: '@cf/black-forest-labs/flux-2-dev', feature: 'image generation with FLUX.2 [dev]' },
+  'flux-1-schnell': { model: '@cf/black-forest-labs/flux-1-schnell', feature: 'image generation with FLUX.1 [schnell]' },
+};
 /** The image service when `images` is unset and the profile has no image model of its own. */
 export const DEFAULT_IMAGES_SELECTOR = 'cloudflare/flux-2-klein-9b';
 export const imagesSelectorSchema = z.string().refine(value => {
   const selector = parseServiceSelector(value);
   return value === SERVICE_OFF || (selector !== null && (selector.provider !== 'cloudflare' || Object.hasOwn(CLOUDFLARE_IMAGE_MODELS, selector.id)));
 }, 'Images is off, cloudflare/flux-2-klein-9b, cloudflare/flux-2-klein-4b, cloudflare/flux-2-dev, cloudflare/flux-1-schnell, or a provider/model image model of the profile');
-/** Decisions on Cloudflare Workers AI: Cloudflare's Clef models (`@cf/cloudflare/clef-flash`, `@cf/cloudflare/clef`)
- * and TypeSafe's Jev hosted there (`typesafe/jev`). */
-export const CLOUDFLARE_DECISION_MODELS: Readonly<Record<string, true>> = { 'clef-flash': true, clef: true, jev: true };
+/** Decisions on Cloudflare Workers AI: Cloudflare's Clef models and TypeSafe's Jev hosted there, which Workers AI's
+ * catalog does not list. */
+export const CLOUDFLARE_DECISION_MODELS: Readonly<Record<string, CloudflareServiceModel>> = {
+  'clef-flash': { model: '@cf/cloudflare/clef-flash', feature: 'Clef-flash decisions' },
+  clef: { model: '@cf/cloudflare/clef', feature: 'Clef decisions' },
+  jev: { model: 'typesafe/jev', feature: 'Jev decisions', unlisted: true },
+};
 export const DEFAULT_DECISIONS_SELECTOR = 'cloudflare/clef-flash';
 export const decisionsSelectorSchema = z.string().refine(value => {
   const selector = parseServiceSelector(value);
@@ -162,6 +177,48 @@ export const speechSelectorSchema = z.string().refine(value => {
   const selector = parseSpeechSelector(value);
   return value === SERVICE_OFF || (selector !== null && speechVoices(selector.provider, selector.model).some(voice => voice.id === selector.voice));
 }, 'Speech is off, cloudflare/aura-2-en:<voice> with an Aura-2 voice, or openai/<tts model>:<voice>');
+/** The services whose `cloudflare/<option>`s run on the install's AI binding. */
+export type AiService = 'dictation' | 'speech' | 'images' | 'decisions';
+/** Each service's `cloudflare/<option>`s, its default first: an unset service whose default the binding does not offer
+ * takes the next one it does. Speech's option is its model (`aura-2-en`), without the voice. */
+export const CLOUDFLARE_SERVICE_MODELS: Readonly<Record<AiService, Readonly<Record<string, CloudflareServiceModel>>>> = {
+  dictation: CLOUDFLARE_DICTATION_MODELS,
+  speech: { 'aura-2-en': { model: '@cf/deepgram/aura-2-en', feature: 'spoken narration' } },
+  images: CLOUDFLARE_IMAGE_MODELS,
+  decisions: CLOUDFLARE_DECISION_MODELS,
+};
+const SERVICE_DEFAULTS: Readonly<Record<AiService, string>> = { dictation: DEFAULT_DICTATION_SELECTOR, speech: DEFAULT_SPEECH_SELECTOR, images: DEFAULT_IMAGES_SELECTOR, decisions: DEFAULT_DECISIONS_SELECTOR };
+/** The `cloudflare/<option>`s of each service the install's AI binding offers. Where it is not known (`null`: the
+ * binding has answered no listing yet, or the worker predates this), every option is offered. */
+export const aiServicesSchema = z.strictObject({ dictation: z.array(z.string()), speech: z.array(z.string()), images: z.array(z.string()), decisions: z.array(z.string()) });
+export type AiServices = z.infer<typeof aiServicesSchema>;
+/** The refusal for a `cloudflare/<option>` whose model the install's AI binding does not offer. */
+export function aiRefusal(entry: CloudflareServiceModel): string {
+  return `This install's AI doesn't offer ${entry.feature} (${entry.model}).`;
+}
+/** The `cloudflare/<option>` `selector` names for `service`; null for off, another provider, or an option it lacks. */
+function cloudflareServiceOption(service: AiService, selector: string): string | null {
+  const parsed = service === 'speech' ? parseSpeechSelector(selector) : parseServiceSelector(selector);
+  if (parsed?.provider !== 'cloudflare') return null;
+  const option = 'model' in parsed ? parsed.model : parsed.id;
+  return Object.hasOwn(CLOUDFLARE_SERVICE_MODELS[service], option) ? option : null;
+}
+/** Why `selector` cannot run for `service` here: the refusal for a `cloudflare/<option>` that `ai` does not offer; null
+ * for an offered one, off, another provider's selector, or an offer not known. */
+export function unofferedServiceReason(service: AiService, selector: string, ai: AiServices | null): string | null {
+  const option = cloudflareServiceOption(service, selector);
+  if (ai === null || option === null || ai[service].includes(option)) return null;
+  return aiRefusal(CLOUDFLARE_SERVICE_MODELS[service][option]!);
+}
+/** What an unset `service` runs on the AI binding: its default when `ai` offers it, else the first option it offers,
+ * else off. */
+export function defaultServiceSelector(service: AiService, ai: AiServices | null): string {
+  const fallback = SERVICE_DEFAULTS[service];
+  if (unofferedServiceReason(service, fallback, ai) === null) return fallback;
+  const option = Object.keys(CLOUDFLARE_SERVICE_MODELS[service]).find(candidate => ai?.[service].includes(candidate));
+  if (option === undefined) return SERVICE_OFF;
+  return service === 'speech' ? `cloudflare/${option}:${speechVoices('cloudflare', option)[0]!.id}` : `cloudflare/${option}`;
+}
 const serviceSelectors: Readonly<Record<string, z.ZodType<string>>> = { search: searchSelectorSchema, dictation: dictationSelectorSchema, images: imagesSelectorSchema, speech: speechSelectorSchema, decisions: decisionsSelectorSchema };
 /** One ownership map shared by migration, editors and isolated runtime composition. */
 export function inferenceSettingSection(path: string): InferenceSettingSection | null {
@@ -354,3 +411,4 @@ export const InferenceDeleteInputCodec = wire.serializable((value): value is Inf
 export const InferenceAssignInputCodec = wire.serializable((value): value is InferenceAssignInput => inferenceAssignInputSchema.safeParse(value).success, { id: 'gitspace/inference-assign/v1', jsonSchema: inferenceAssignInputSchema });
 export const SpeechClipInputCodec = wire.serializable((value): value is SpeechClipInput => speechClipInputSchema.safeParse(value).success, { id: 'gitspace/speech-clip-input/v1', jsonSchema: speechClipInputSchema });
 export const SpeechClipCodec = wire.serializable((value): value is SpeechClipResult => speechClipSchema.safeParse(value).success, { id: 'gitspace/speech-clip/v1', jsonSchema: speechClipSchema });
+export const AiServicesCodec = wire.serializable((value): value is AiServices => aiServicesSchema.safeParse(value).success, { id: 'gitspace/ai-services/v1', jsonSchema: aiServicesSchema });

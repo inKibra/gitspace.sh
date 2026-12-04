@@ -91,3 +91,27 @@ it('offers Decisions on Cloudflare and on the profile\'s own decision models', a
   await render('typesafe/jev-latest', []);
   expect(container.querySelector('[role="alert"]')).not.toBeNull();
 });
+
+it("lists only the Cloudflare models the install's AI offers, and labels a saved one it does not offer with the reason", async () => {
+  const item = (path: string, value: string): RuntimeSettingView => ({ path, label: path, tab: 'services', description: null, kind: 'string', valueJson: JSON.stringify(value), options: [], credential: false });
+  const voiceOnly = { dictation: ['nova-3'], speech: ['aura-2-en'], images: [], decisions: [] };
+  const options = async (label: string, value: string, ai: typeof voiceOnly | null) => {
+    await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[item(label.toLowerCase(), value)]} runtimeGeneration={1} models={[]} modelsReady ai={ai} saving={false} onSetRuntimeSetting={async () => undefined} />));
+    const input = container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    await act(() => { input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    const shown = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent);
+    await act(() => root.render(<></>));
+    return shown;
+  };
+  // Hosted: every Cloudflare model, as before.
+  expect(await options('Dictation', 'cloudflare/nova-3', null)).toEqual(['Off', 'Cloudflare · Nova-3 · live', 'Cloudflare · Whisper · after you stop']);
+  expect(await options('Images', 'off', null)).toEqual(['Off', 'Cloudflare · FLUX.2 [klein] 9B', 'Cloudflare · FLUX.2 [klein] 4B', 'Cloudflare · FLUX.2 [dev]', 'Cloudflare · FLUX.1 [schnell] · no input images']);
+  // An install offering only Aura-2 and Nova-3.
+  expect(await options('Dictation', 'cloudflare/nova-3', voiceOnly)).toEqual(['Off', 'Cloudflare · Nova-3 · live']);
+  expect(await options('Images', 'off', voiceOnly)).toEqual(['Off']);
+  expect(await options('Decisions', 'off', voiceOnly)).toEqual(['Off']);
+  // A saved selection it does not offer stays selected, labelled, with the reason.
+  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[item('dictation', 'cloudflare/whisper')]} runtimeGeneration={1} models={[]} modelsReady ai={voiceOnly} saving={false} onSetRuntimeSetting={async () => undefined} />));
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Dictation"]')?.value).toBe('cloudflare/whisper (not available here)');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("This install's AI doesn't offer dictation after recording (@cf/openai/whisper-large-v3-turbo).");
+});

@@ -2,7 +2,7 @@ import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { Message, Models } from '@earendil-works/pi-ai';
 import { DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch, type WebSearchProvider } from 'agents/websearch';
-import { DEFAULT_IMAGES_SELECTOR, DEFAULT_SEARCH_SELECTOR, MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, inferenceProfileSchema, modelRoleThinkingSchema, parseServiceSelector, type InferenceProfile } from '@gitspace/protocol/inference';
+import { DEFAULT_SEARCH_SELECTOR, MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, defaultServiceSelector, inferenceProfileSchema, modelRoleThinkingSchema, parseServiceSelector, type InferenceProfile } from '@gitspace/protocol/inference';
 import { RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, RuntimeWebSearchArgumentsSchema, type RuntimeSnapshot, type RuntimeToolResult, type ServiceUsage } from '@gitspace/protocol-runtime';
 import { ModelSelectionIntentSchema, type ModelSelectionIntent, type SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import {
@@ -12,7 +12,8 @@ import {
 } from '@gitspace/runtime-core/inference';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
 import { workersAiImage } from './workers-ai-images.js';
-import { workersAiDecisions } from './workers-ai-decisions.js';
+import { workersAiDecisionService } from './workers-ai-decisions.js';
+import { aiOffers } from './ai-offer.js';
 import { acrossRelease } from './release-worker.js';
 import { AdmissionActorSchema, holdersOf, inferenceKey as key, type AdmissionActor } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -198,7 +199,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   async function decide(input: { args: z.infer<typeof RuntimeJsonSchema>; conversationId: string; signal?: AbortSignal }): Promise<ProfileDecision> {
     const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
     const models = await admittedView(input.conversationId, admission, false).models;
-    const decision = await runProfileDecision(models, input.args, { settings: admission.profile.settings, cloudflare: workersAiDecisions(env.AI), ...(input.signal ? { signal: input.signal } : {}) });
+    const decision = await runProfileDecision(models, input.args, { ...await workersAiDecisionService(env.AI, admission.profile.settings), ...(input.signal ? { signal: input.signal } : {}) });
     recordDecisionUsage(env, admission.profile.id, decision);
     return decision;
   }
@@ -279,15 +280,15 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       } });
     },
     /** Runs generate_image with the profile's Images service: `cloudflare/<model>` on Workers AI, `<provider>/<model>`
-     * an image model of the profile; unset, the profile's first image model, else `DEFAULT_IMAGES_SELECTOR`. A `model`
-     * argument takes the service's place. A failure names the selector and where to change it. */
+     * an image model of the profile; unset, the profile's first image model, else the first FLUX model the AI binding
+     * offers. A `model` argument takes the service's place. A failure names the selector and where to change it. */
     async generateImage(input: { args: z.infer<typeof RuntimeGenerateImageArgumentsSchema>; conversationId: string; signal?: AbortSignal }): Promise<RuntimeToolResult['content']> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
       const configured = admission.profile.settings.images;
       if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Services.');
       const selected = input.args.model ?? (typeof configured === 'string' ? configured : undefined);
       const target = selected === undefined ? null : parseServiceSelector(selected);
-      let selector = selected ?? DEFAULT_IMAGES_SELECTOR;
+      let selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));
       try {
         if (target?.provider !== 'cloudflare') {
           const models = await admittedView(input.conversationId, admission, false).models;
@@ -298,6 +299,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           }
           if (selected !== undefined) throw new Error('no credential of this profile can use that model');
         }
+        if (selector === SERVICE_OFF) throw new Error("this install's AI offers no FLUX model and this profile has no image model");
         // `selector` is `cloudflare/<model>` here. Billed to the platform account's Workers AI usage.
         return [await workersAiImage(env.AI, selector.slice('cloudflare/'.length), input.args, input.signal)];
       } catch (error) {

@@ -54,6 +54,7 @@ import type { ProjectViewer } from './project-authority.js';
 import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, teamReaches, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
+import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
@@ -213,11 +214,12 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return result.status === 'conflict' ? err(errors.SettingsConflict(result)) : ok(runtimeView(result.value));
     } catch (error) { return err(errors.OperationFailed({ operation: 'set runtime setting', message: message(error) })); }
   });
-  /** The principal's own settings as `user`, and the Owner's profile, which holds the account handle, as `owner`. */
+  /** The principal's own settings as `user`, the Owner's profile, which holds the account handle, as `owner`, and what
+   * the install's AI binding offers as `ai` once it has answered. */
   const settingsState = server.implement(settingsStateContract).handler(async ({ errors }) => {
     try {
-      const [account, own] = await Promise.all([accountSettings.snapshot(), principalId === userId ? null : settings.get(deviceId)]);
-      return ok({ ...account, user: own ?? account.user, owner: account.user.profile, accountId: userId, principalId, accountRole });
+      const [account, own, ai] = await Promise.all([accountSettings.snapshot(), principalId === userId ? null : settings.get(deviceId), aiOffers.services(env.AI)]);
+      return ok({ ...account, user: own ?? account.user, owner: account.user.profile, accountId: userId, principalId, accountRole, ...(ai ? { ai } : {}) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read settings', message: message(error) })); }
   });

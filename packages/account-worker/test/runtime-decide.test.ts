@@ -102,3 +102,56 @@ it('decides with the profile\'s Decisions service on the AI binding, falls back 
     { service: 'decision', profileId: 'profile', model: `anthropic/${chat.id}`, requests: 1, input: 300, output: 50, costUsd: 0.002 },
   ]);
 });
+
+/** A Cell catalog row for `name`: Cell marks the rows it adds with their provider. */
+function cellRow(name: string, task: string) {
+  return { id: name, source: 1, name, description: '', task: { id: task, name: task, description: '' }, tags: [], properties: [{ property_id: 'provider', value: 'aws' }] };
+}
+
+it("falls back to the fast model when the install's AI offers no decision model, and takes the next one it offers", async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Decisions go through the AI binding or the inference worker'); });
+  const decider = async (listed: string[]) => {
+    const bodies = new Map<string, unknown>();
+    const state = { storage: {
+      get: async (key: string) => bodies.get(key),
+      put: async (key: string, value: unknown) => { bodies.set(key, structuredClone(value)); },
+      delete: async (key: string) => bodies.delete(key),
+      list: async ({ prefix }: { prefix: string }) => new Map([...bodies].filter(([key]) => key.startsWith(prefix))),
+    } } as unknown as DurableObjectState;
+    let profile: InferenceProfile = { version: 1, id: 'profile', name: 'Profile', revision: 1, settings: {}, createdAt: stamp, updatedAt: stamp };
+    const accounts = [{ id: 'key', provider: 'anthropic', type: 'api_key', revision: 1, expiresAt: null, identity: 'key' }];
+    const vault = {
+      resolveCloudInference: async () => ({ profile, assignmentRevision: 1 }),
+      cloudInferenceCatalog: async () => ({ profile, assignmentRevision: 1, catalogJson: null, accounts }),
+      cloudCredentialAccounts: async () => accounts,
+      cloudResolveCredential: async () => ({ id: 'key', provider: 'anthropic', revision: 1, credential: { type: 'api_key', key: 'sk-ant-api-key' } }),
+      cloudCredentialFailure: async () => ({ label: 'key', until: 0 }),
+      cloudProfileCatalog: async () => '{}',
+      recordServiceUsage: async () => undefined,
+    };
+    const run = vi.fn(async (model: string) => ({ model, answers: wireAnswers, usage: { input_tokens: 10, output_tokens: 0 } }));
+    const models = vi.fn(async () => listed.map(name => cellRow(name, name.includes('clef') ? 'Text Generation' : name.includes('nova') ? 'Automatic Speech Recognition' : 'Text-to-Speech')));
+    const attempt: AttemptRunner = async function* (request) {
+      const reply: AssistantMessage = { role: 'assistant', content: [{ type: 'text', text: JSON.stringify(fastAnswers) }], api: request.model.api, provider: request.model.provider, model: request.model.id, stopReason: 'stop', timestamp: 0, usage: { input: 3, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 8, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+      yield { type: 'response', status: 200, headers: {} };
+      yield { type: 'start', partial: reply };
+      yield { type: 'done', reason: 'stop', message: reply };
+    };
+    const environment = { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault }, AI: { run, models } } as unknown as Env;
+    const runtime = await createCloudRuntimeInference(state, environment, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], attempt, () => null, { hold: async () => {}, flush: async () => {} });
+    const chat = (await runtime.session.catalog()).models[0]!;
+    profile = { ...profile, revision: 2, settings: { 'modelRoles.default': `anthropic/${chat.id}`, 'modelRoles.fast': `anthropic/${chat.id}` } };
+    await runtime.admitInference({ conversationId: 'conversation', requestId: 'request-2' });
+    await runtime.bindInferenceConversation('conversation', new AbortController().signal, [], ['request-2'], { fastMode: false });
+    return { decision: await runtime.decide({ conversationId: 'conversation', args: { state: { title: 'Fix login' }, questions } }), run, chat };
+  };
+
+  // Only Aura-2 and Nova-3: no Clef, so the fast model answers with the refusal, and the binding runs nothing.
+  const voiceOnly = await decider(['@cf/deepgram/aura-2-en', '@cf/deepgram/nova-3']);
+  expect(voiceOnly.decision).toMatchObject({ answers: fastAnswers, model: `anthropic/${voiceOnly.chat.id}`, fallback: "cloudflare/clef-flash: This install's AI doesn't offer Clef-flash decisions (@cf/cloudflare/clef-flash)." });
+  expect(voiceOnly.run).not.toHaveBeenCalled();
+  // Clef without Clef-flash: an unset service takes Clef.
+  const clefOnly = await decider(['@cf/cloudflare/clef']);
+  expect(clefOnly.decision).toMatchObject({ answers, model: 'cloudflare/clef', fallback: null });
+  expect(clefOnly.run).toHaveBeenCalledWith('@cf/cloudflare/clef', expect.anything(), {});
+});

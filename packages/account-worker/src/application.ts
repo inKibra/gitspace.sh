@@ -147,6 +147,7 @@ import { admitPortableRelease } from './portable-release.js';
 import { CHANNEL_PREFIX, publishedFrontendTreeHash, publishedRelease, publishedStageInput, releaseFile } from './channel.js';
 import { acrossRelease, deployReleaseWorker, ReleaseUpdatingError, restartObjectsForRelease } from './release-worker.js';
 import { creditRefusalSentence, GITSPACE_PROVIDER, type CreditsOffer } from '@gitspace/protocol/credits';
+import { aiOffers, offeredChatModels } from './ai-offer.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
@@ -4106,13 +4107,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** The profile's chat, image and decision models for pickers: those its accounts offer, each with when it is
-   * unavailable and why. */
+   * unavailable and why. GitSpace's Workers AI rows (`workers-ai/<model>`) are listed only when the AI binding offers
+   * the model, or while it has answered no listing. */
   async cloudModels(profileId: string) {
     const catalog = await this.profileCatalog(profileId);
     const accounts = await this.cloudCredentialAccounts(profileId);
     const settings = this.requireInferenceProfile(profileId).settings;
+    const offer = await aiOffers.models(this.env.AI);
     const now = Date.now();
-    return { models: listCloudModels(settings, catalog, accounts, now), imageModels: listCloudModelsOfType('image', settings, catalog, accounts, now), decisionModels: listCloudModelsOfType('classifier', settings, catalog, accounts, now) };
+    return { models: offeredChatModels(listCloudModels(settings, catalog, accounts, now), offer), imageModels: listCloudModelsOfType('image', settings, catalog, accounts, now), decisionModels: listCloudModelsOfType('classifier', settings, catalog, accounts, now) };
   }
 
   /** pi.dev's published rows, by provider shard, shared by every profile of the account (pi keeps their 4-hour TTL). */

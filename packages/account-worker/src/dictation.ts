@@ -1,11 +1,12 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
-import { DEFAULT_DICTATION_SELECTOR, DEVICE_SOCKET_PROTOCOL, SERVICE_OFF, parseServiceSelector, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
+import { DEVICE_SOCKET_PROTOCOL, SERVICE_OFF, defaultServiceSelector, parseServiceSelector, scopeAllowsWorkspace, socketProtocolProof } from '@gitspace/protocol';
 import {
   DICTATION_FRAME_MAX_BYTES, DICTATION_MAX_BYTES, DICTATION_MAX_MS, DICTATION_SAMPLE_RATE, RuntimeDictationClientMessageSchema, RuntimeDictationQuerySchema,
   RuntimeIdentitySchema, type RuntimeDictationServerMessage,
 } from '@gitspace/protocol-runtime';
 import { accountAccessResponse, activeAccount } from './account-access.js';
+import { aiOffers } from './ai-offer.js';
 import type { CredentialVaultDO } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, withDeviceAuthority } from './device-authority.js';
 import { requireVisibleWorkspace } from './runtime-access.js';
@@ -13,7 +14,7 @@ import { requireVisibleWorkspace } from './runtime-access.js';
 /**
  * The composer's dictation socket (`DICTATION_PATH`, protocol in `@gitspace/protocol-runtime` dictation.ts): one of the
  * account's signed-in browsers, allowed to prompt, records into one socket per recording. The project's inference
- * profile picks the provider (`dictation`, `DEFAULT_DICTATION_SELECTOR` when unset):
+ * profile picks the provider (`dictation`; unset, the first of Nova-3 and Whisper the AI binding offers):
  * - `cloudflare/nova-3`: Workers AI's `@cf/deepgram/nova-3`, over a WebSocket the binding opens; the audio is relayed as
  *   it arrives and Nova's results come back as interim text, and as final text once Nova finalizes a stretch of speech.
  * - `cloudflare/whisper`: Workers AI's `@cf/openai/whisper-large-v3-turbo`, given the whole recording as WAV after it stops.
@@ -63,16 +64,19 @@ function described(error: unknown) { return error instanceof Error ? error.messa
 function fail(status: number, code: string, message: string) { return Response.json({ status: 'error', error: { code, message } }, { status, headers: { 'cache-control': 'private, no-store' } }); }
 function send(socket: WebSocket, message: RuntimeDictationServerMessage): void { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }
 
-/** Workers AI's dictation models on the worker's `AI` binding. */
+/** Workers AI's dictation models on the worker's `AI` binding; a model the binding does not offer is refused before it
+ * is called. */
 export function workersAiDictation(ai: Ai): DictationModels {
   const streaming: Ai<LiveModels> = ai;
   return {
     async live() {
+      await aiOffers.require(ai, 'dictation', 'nova-3');
       const response = await streaming.run('@cf/deepgram/nova-3', { encoding: 'linear16', sample_rate: String(DICTATION_SAMPLE_RATE), interim_results: 'true', punctuate: 'true', smart_format: 'true' }, { websocket: true });
       if (!response.webSocket) throw new Error(`Workers AI did not open a Nova-3 stream (${response.status}: ${(await response.text()).slice(0, 300)})`);
       return response.webSocket;
     },
     async whisper(wav) {
+      await aiOffers.require(ai, 'dictation', 'whisper');
       let audio = '';
       for (let offset = 0; offset < wav.length; offset += BASE64_SLICE) audio += btoa(String.fromCharCode(...wav.subarray(offset, offset + BASE64_SLICE)));
       return (await ai.run('@cf/openai/whisper-large-v3-turbo', { audio })).text;
@@ -191,13 +195,17 @@ export async function openAiTranscription(vault: DurableObjectStub<CredentialVau
   return OpenAiTranscription.parse(await response.json()).text;
 }
 
-/** The provider the project's profile names for dictation. */
+/** The provider the project's profile names for dictation; unset, the first dictation model the AI binding offers. */
 async function transcriber(socket: WebSocket, env: Env, models: DictationModels, projectId: string): Promise<Transcriber> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const { profile } = await vault.resolveCloudInference(projectId);
-  const value = profile.settings.dictation ?? DEFAULT_DICTATION_SELECTOR;
+  const configured = profile.settings.dictation;
+  const value = configured ?? defaultServiceSelector('dictation', await aiOffers.services(env.AI));
+  if (configured === undefined && value === SERVICE_OFF) throw new Error("This install's AI doesn't offer dictation. Choose OpenAI in Inference → Services.");
   if (value === SERVICE_OFF) throw new Error('Dictation is off in this inference profile. Turn it on in Inference → Services.');
   const selector = typeof value === 'string' ? parseServiceSelector(value) : null;
+  // Refused before recording starts, not after Whisper is handed the recording.
+  if (selector?.provider === 'cloudflare') await aiOffers.require(env.AI, 'dictation', selector.id);
   if (selector?.provider === 'cloudflare' && selector.id === 'nova-3') return novaTranscriber(socket, await models.live());
   if (selector?.provider === 'cloudflare' && selector.id === 'whisper') return batchTranscriber(socket, wav => models.whisper(wav));
   if (selector?.provider === 'openai') return batchTranscriber(socket, wav => openAiTranscription(vault, profile.id, selector.id, wav));

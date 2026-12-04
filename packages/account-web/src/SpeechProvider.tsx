@@ -3,7 +3,7 @@
 // workspace's drive by the worker and here in memory per voice and text (`speech-clips.ts`: a few made at a time, a
 // frame's own clip first).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { DEFAULT_INFERENCE_PROFILE_ID, DEFAULT_SPEECH_SELECTOR, SERVICE_OFF, parseSpeechSelector, speechVoices } from '@gitspace/protocol/inference';
+import { DEFAULT_INFERENCE_PROFILE_ID, SERVICE_OFF, defaultServiceSelector, parseSpeechSelector, speechVoices } from '@gitspace/protocol/inference';
 import { currentDevice } from './device-session.js';
 import { useInference } from './InferenceContext.js';
 import { rpcClient } from './rpc-client.js';
@@ -18,11 +18,12 @@ function storedVoice(accountId: string): string | null {
 }
 
 export function SpeechProvider({ projectId, workspaceId, children }: { projectId: string; workspaceId: string; children: ReactNode }) {
-  const state = useInference()?.state;
+  const inference = useInference();
+  const state = inference?.state;
   const profileId = state?.assignments.find((assignment) => assignment.projectId === projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
   const stored = state?.profiles.find((profile) => profile.id === profileId)?.settings.speech;
-  // Unknown until the profiles load: captions until then.
-  const configured = state ? typeof stored === 'string' ? stored : DEFAULT_SPEECH_SELECTOR : SERVICE_OFF;
+  // Unknown until the profiles load: captions until then. Unset, the voice the install's AI offers, else captions.
+  const configured = state ? typeof stored === 'string' ? stored : defaultServiceSelector('speech', inference?.ai ?? null) : SERVICE_OFF;
   const [accountId, setAccountId] = useState<string | null>(null);
   const [override, setOverride] = useState<string | null>(null);
   useEffect(() => {

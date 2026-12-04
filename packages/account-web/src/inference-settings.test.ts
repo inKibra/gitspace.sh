@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyInferenceSettings, type InferenceProfile } from '@gitspace/protocol/inference';
+import { applyInferenceSettings, type AiServices, type InferenceProfile } from '@gitspace/protocol/inference';
 import { profileSettingViews, updatedProfileSettings } from './inference-settings.js';
 import type { RuntimeSettingView } from './SettingsPage.js';
 
@@ -16,7 +16,7 @@ describe('profile settings projection', () => {
       field('enabledModels', '["account-private/*"]', '[]'),
       field('modelRoles', '{"default":"account/model"}', '{}'),
       field('terminal.shell', '"account shell"', '"bash"'),
-    ], profile);
+    ], profile, null);
     const values = Object.fromEntries(view.items.map((item) => [item.path, JSON.parse(item.valueJson)]));
     expect(values.enabledModels).toEqual([]);
     expect(values.modelRoles).toEqual({ default: 'private/missing-model', taste: 'private/taste-model' });
@@ -25,9 +25,22 @@ describe('profile settings projection', () => {
   });
 
   it('reports missing default metadata instead of exposing the account value', () => {
-    const view = profileSettingViews([field('enabledModels', '["private-account/*"]')], profile);
+    const view = profileSettingViews([field('enabledModels', '["private-account/*"]')], profile, null);
     expect(view.missingDefaults).toEqual(['enabledModels']);
     expect(view.items.some((item) => item.path === 'enabledModels')).toBe(false);
+  });
+
+  it("shows an unset service as what runs: the default the install's AI offers, else the next, else off; a stored one as stored", () => {
+    const services = [field('dictation', '"cloudflare/nova-3"', '"cloudflare/nova-3"'), field('speech', '"cloudflare/aura-2-en:athena"', '"cloudflare/aura-2-en:athena"'), field('decisions', '"cloudflare/clef-flash"', '"cloudflare/clef-flash"')];
+    const shown = (settings: InferenceProfile['settings'], ai: AiServices | null) => Object.fromEntries(profileSettingViews(services, { ...profile, settings }, ai).items
+      .filter((item) => ['dictation', 'speech', 'decisions'].includes(item.path)).map((item) => [item.path, JSON.parse(item.valueJson)]));
+    // Hosted: the full catalog, or an offer not known yet.
+    const hosted = { dictation: 'cloudflare/nova-3', speech: 'cloudflare/aura-2-en:athena', decisions: 'cloudflare/clef-flash' };
+    expect(shown({}, null)).toEqual(hosted);
+    expect(shown({}, { dictation: ['nova-3', 'whisper'], speech: ['aura-2-en'], images: [], decisions: ['clef-flash', 'clef', 'jev'] })).toEqual(hosted);
+    expect(shown({}, { dictation: ['whisper'], speech: [], images: [], decisions: ['clef'] })).toEqual({ dictation: 'cloudflare/whisper', speech: 'off', decisions: 'cloudflare/clef' });
+    expect(shown({}, { dictation: [], speech: [], images: [], decisions: [] })).toEqual({ dictation: 'off', speech: 'off', decisions: 'off' });
+    expect(shown({ dictation: 'cloudflare/nova-3' }, { dictation: [], speech: [], images: [], decisions: [] }).dictation).toBe('cloudflare/nova-3');
   });
 
   it('replaces nested edits without losing custom siblings and replaces a whole subtree without resurrecting stale children', () => {

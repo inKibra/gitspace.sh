@@ -7,7 +7,7 @@ import { flushIncidentOutbox } from './incident-outbox.js';
 import { accountDirectorySource } from './account-directory-transport.js';
 import { liveNotices, liveState, useLiveChanges } from './live-notices.js';
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
-import { InferenceStateCodec } from '@gitspace/protocol/inference';
+import { InferenceStateCodec, type AiServices } from '@gitspace/protocol/inference';
 import { settingsStateContract } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ACCOUNT_GROUP, savedCopy, schemaForm, type SavedCopy } from './first-paint-cache.js';
@@ -74,6 +74,11 @@ export function useViewer(): Viewer | null {
 export function useAccountHandle(): string | null {
   const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
   return value ? (value.owner ?? value.user.profile).handle : null;
+}
+/** What the install's AI binding offers GitSpace's Cloudflare services; null, every option, until the worker says. */
+export function useAiServices(): AiServices | null {
+  const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
+  return value?.ai ?? null;
 }
 export function useAccountGitIdentity() {
   const snapshot = useSynchronizedResource('settings', settingsSource, savedSettings);

@@ -12,7 +12,7 @@ import { currentDevice } from './device-session.js';
 import type { GitSpaceShellProps, SessionControlsProps } from './GitSpaceShell.js';
 import type { ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { InferenceContext, type InferenceController } from './InferenceContext.js';
-import { INFERENCE_PROFILE_VERSION, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
+import { INFERENCE_PROFILE_VERSION, type AiServices, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
 
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(), deviceRejected: vi.fn() }));
 
@@ -471,12 +471,12 @@ it('says plainly when the microphone is blocked, and opens no dictation', async 
   expect(DictationSocket.all).toEqual([]);
 });
 
-it("shows no microphone when the project's inference profile turns dictation off", async () => {
+it("shows no microphone when the project's inference profile turns dictation off, or the install's AI offers no dictation and OpenAI is not chosen", async () => {
   microphone(async () => ({ getTracks: () => [{ stop() {} }] }));
   const stamp = '2026-01-01T00:00:00.000Z';
-  const composer = (settings: InferenceProfile['settings']) => {
+  const composer = (settings: InferenceProfile['settings'], ai: AiServices | null = null) => {
     const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 1, profiles: [{ version: INFERENCE_PROFILE_VERSION, id: 'profile', name: 'Profile', revision: 1, settings, createdAt: stamp, updatedAt: stamp }], assignments: [{ projectId: verticalSliceFixture.workspace.projectId, profileId: 'profile', revision: 1 }] };
-    const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
+    const inference: InferenceController = { state, ai, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
     root.render(<InferenceContext.Provider value={inference}>
       <Composer workspace={verticalSliceFixture.workspace} running={false} pending={false} onSend={async () => undefined} />
     </InferenceContext.Provider>);
@@ -488,5 +488,16 @@ it("shows no microphone when the project's inference profile turns dictation off
 
   // Unset, dictation runs on the default provider.
   await act(() => composer({}));
+  expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
+
+  // An install whose AI offers no dictation model: no microphone, unless the profile dictates with OpenAI.
+  const voiceless = { dictation: [], speech: ['aura-2-en'], images: [], decisions: [] };
+  await act(() => composer({}, voiceless));
+  expect(container.querySelector('button[aria-label="Dictate"]')).toBeNull();
+  await act(() => composer({ dictation: 'cloudflare/nova-3' }, voiceless));
+  expect(container.querySelector('button[aria-label="Dictate"]')).toBeNull();
+  await act(() => composer({ dictation: 'openai/gpt-4o-transcribe' }, voiceless));
+  expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
+  await act(() => composer({}, { ...voiceless, dictation: ['nova-3'] }));
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
 });

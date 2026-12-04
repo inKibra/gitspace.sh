@@ -8,9 +8,10 @@
  * - FLUX.1 [schnell] (`@cf/black-forest-labs/flux-1-schnell`) takes JSON `{ prompt }` (at most 2,048 characters) and no
  *   input images, and answers `{ image }`, a base64 JPEG.
  * Width and height are left to the model's defaults (FLUX.2: 1024×768): the tool's arguments carry no size. The image's
- * type is read from its bytes.
+ * type is read from its bytes. A model the binding does not offer is refused before it is called.
  */
 import type { ImageContent } from '@earendil-works/pi-ai';
+import { aiOffers } from './ai-offer.js';
 
 type Flux2 = '@cf/black-forest-labs/flux-2-klein-9b' | '@cf/black-forest-labs/flux-2-klein-4b' | '@cf/black-forest-labs/flux-2-dev';
 const FLUX_2: Readonly<Record<string, Flux2>> = {
@@ -23,6 +24,7 @@ const FLUX_2_INPUT_IMAGES = 4;
 
 /** Runs Workers AI's `model` (a `cloudflare/<model>` selector's model) and returns its image. */
 export async function workersAiImage(ai: Ai, model: string, input: { prompt: string; images?: readonly ImageContent[] }, signal?: AbortSignal): Promise<ImageContent> {
+  await aiOffers.require(ai, 'images', model);
   const images = input.images ?? [];
   let produced: string | undefined;
   if (model === 'flux-1-schnell') {
