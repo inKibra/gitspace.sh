@@ -83,7 +83,8 @@ export function SpeechServicePicker({ value, profileId, openAiKey, ai = null, di
   const voices = selector ? speechVoices(selector.provider, selector.model) : [];
   const voice = voices.find((entry) => entry.id === selector?.voice);
   const unavailable = selector ? unofferedServiceReason('speech', current, ai) : null;
-  const models = [...aiServiceOptions('speech', ai), ...(openAiKey || selector?.provider === 'openai' ? [OPENAI_SPEECH_MODEL] : [])];
+  // A refused model is listed but not choosable; saved, it is shown as this profile's unavailable value instead.
+  const models = [...aiServiceOptions('speech', ai).filter((option) => !(option.disabled && option.value === model)), ...(openAiKey || selector?.provider === 'openai' ? [OPENAI_SPEECH_MODEL] : [])];
   if (selector && !models.some((option) => option.value === model)) models.push({ value: model, label: unavailable ? `${model} (not available here)` : model });
   // Another model keeps the voice when it has one of that name, else takes the default's (Aura-2: Athena), else its first.
   const chooseModel = (next: string): void => {

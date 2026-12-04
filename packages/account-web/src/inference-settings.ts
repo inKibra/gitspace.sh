@@ -4,14 +4,15 @@ import type { ModelOption } from './ModelCombobox.js';
 import type { RuntimeSettingView } from './SettingsPage.js';
 
 /** A service's models on the install's AI binding as picker choices, `cloudflare/<model>` (speech: the model, without
- * its voice), by their catalog labels (dictation: live, or after you stop); before the binding has answered, the
- * service's default alone. */
+ * its voice), by their catalog labels (dictation: live, or after you stop), then the models it refuses, not choosable,
+ * with why; before the binding has answered, the service's default alone. */
 export function aiServiceOptions(service: AiService, ai: AiServices | null): ModelOption[] {
   if (!ai) {
     const model = cloudflareServiceModel(service, defaultServiceSelector(service, null));
     return model === null ? [] : [{ value: `cloudflare/${model}`, label: model }];
   }
-  return ai[service].models.map((entry) => ({ value: `cloudflare/${entry.model}`, label: service === 'dictation' ? `${entry.label} · ${entry.live ? 'live' : 'after you stop'}` : entry.label }));
+  const offered = ai[service].models.map((entry) => ({ value: `cloudflare/${entry.model}`, label: service === 'dictation' ? `${entry.label} · ${entry.live ? 'live' : 'after you stop'}` : entry.label }));
+  return [...offered, ...ai[service].refused.map((entry) => ({ value: `cloudflare/${entry.model}`, label: entry.model, unavailable: `Not available: ${entry.reason}`, disabled: true }))];
 }
 
 /** Services whose unset value is the default the install's AI offers (`defaultServiceSelector`). Images' unset value

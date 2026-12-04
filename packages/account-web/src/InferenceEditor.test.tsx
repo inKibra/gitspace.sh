@@ -122,7 +122,17 @@ it("lists the models the install's AI offers each service, and labels a saved on
   };
   // Not known yet: the default.
   expect(await options('Dictation', 'cloudflare/@cf/deepgram/nova-3', null)).toEqual(['Off', '@cf/deepgram/nova-3']);
-  expect(await options('Dictation', 'cloudflare/@cf/deepgram/nova-3', hosted)).toEqual(['Off', 'openai/whisper · after you stop', 'deepgram/nova-3 · live']);
+  // Offered models first, then each refused one, with why, not choosable.
+  expect(await options('Dictation', 'cloudflare/@cf/deepgram/nova-3', hosted)).toEqual(['Off', 'openai/whisper · after you stop', 'deepgram/nova-3 · live', `@cf/deepgram/flux· Not available: ${flux.reason}`]);
+  const saved: string[] = [];
+  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[item('dictation', 'cloudflare/@cf/deepgram/nova-3')]} runtimeGeneration={1} models={[]} modelsReady ai={hosted} saving={false} onSetRuntimeSetting={async (_path, value) => { saved.push(String(value)); }} />));
+  const dictation = container.querySelector<HTMLInputElement>('[aria-label="Dictation"]')!;
+  await act(() => { dictation.focus(); dictation.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+  const refused = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.startsWith('@cf/deepgram/flux'))!;
+  expect(refused.getAttribute('aria-disabled')).toBe('true');
+  await act(() => { refused.click(); });
+  expect(saved).toEqual([]);
+  await act(() => root.render(<></>));
   expect(await options('Images', 'off', hosted)).toEqual(['Off', 'black-forest-labs/flux-2-klein-9b', 'leonardo/phoenix-1.0']);
   expect(await options('Dictation', 'off', cell)).toEqual(['Off', 'transcribe/streaming · live']);
   expect(await options('Images', 'off', cell)).toEqual(['Off', 'amazon.nova-canvas-v1:0']);
@@ -133,4 +143,6 @@ it("lists the models the install's AI offers each service, and labels a saved on
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("This install's AI doesn't offer @cf/openai/whisper-large-v3-turbo for dictation.");
   await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[item('dictation', 'cloudflare/@cf/deepgram/flux')]} runtimeGeneration={1} models={[]} modelsReady ai={hosted} saving={false} onSetRuntimeSetting={async () => undefined} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(flux.reason);
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Dictation"]')?.value).toBe('cloudflare/@cf/deepgram/flux (not available here)');
+  expect(await options('Dictation', 'cloudflare/@cf/deepgram/flux', hosted)).toEqual(['cloudflare/@cf/deepgram/flux (not available here)', 'Off', 'openai/whisper · after you stop', 'deepgram/nova-3 · live']);
 });

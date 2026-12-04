@@ -56,7 +56,7 @@ export function ModelCombobox({ options, value, onValueChange, ariaLabel, placeh
           <span className={`flex min-w-0 items-baseline gap-2${option.unavailable ? ' text-muted-foreground' : ''}`}>
             <span className="truncate">{option.label}</span>
             {option.provider ? <span className="shrink-0 text-caption text-muted-foreground">{option.provider}</span> : null}
-            {option.unavailable ? <span className="shrink-0 text-caption text-muted-foreground">· {option.unavailable}</span> : null}
+            {option.unavailable ? <span className="min-w-0 text-caption text-muted-foreground [text-wrap:pretty]">· {option.unavailable}</span> : null}
           </span>
         </ComboboxItem>;
       }}</ComboboxList>

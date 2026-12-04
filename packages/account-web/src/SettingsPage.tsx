@@ -287,10 +287,11 @@ const OPENAI_DICTATION_OPTIONS: readonly ModelOption[] = ['gpt-transcribe', 'gpt
 /** A service's provider: one of `options`, or a stored selector this profile can no longer run, shown as such with
  * `reason` (the install's refusal), or else as a provider to connect. */
 function ServicePicker({ label, value, options, reason = null, modelsReady, disabled, onChange }: { label: string; value: string; options: readonly ModelOption[]; reason?: string | null; modelsReady: boolean; disabled: boolean; onChange(value: string): void }) {
-  const known = options.some((option) => option.value === value);
+  // A refused model is listed but not choosable; saved, it is shown as this profile's unavailable value instead.
+  const known = options.some((option) => option.value === value && !option.disabled);
   return <span className="flex items-center gap-2">
     {!known && (modelsReady || reason) ? <span role="alert" className="max-w-64 text-caption text-destructive">{reason ?? 'This model is unavailable in this profile. Connect its provider or choose another.'}</span> : null}
-    <ModelCombobox options={known ? options : [{ value, label: modelsReady || reason ? `${value} (not available here)` : value }, ...options]} value={value} disabled={disabled} ariaLabel={label}
+    <ModelCombobox options={known ? options : [{ value, label: modelsReady || reason ? `${value} (not available here)` : value }, ...options.filter((option) => option.value !== value)]} value={value} disabled={disabled} ariaLabel={label}
       onValueChange={(next) => { if (next && next !== value) onChange(next); }} />
   </span>;
 }
