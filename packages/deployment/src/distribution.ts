@@ -101,13 +101,3 @@ export function versionAtLeast(actual: string, required: string): boolean {
   }
   return true;
 }
-
-export function distributionBaseUrl(apiUrl: string): URL {
-  const override = process.env.GITSPACE_DISTRIBUTION_URL;
-  const url = override ? new URL(`${override.replace(/\/+$/u, '')}/`) : new URL('/distribution/v1/', apiUrl);
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
-    || url.username || url.password || url.search || url.hash) {
-    throw new Error('GitSpace distribution URL must be HTTPS (HTTP is allowed only for a local release smoke server), with no credentials, query, or fragment.');
-  }
-  return url;
-}
