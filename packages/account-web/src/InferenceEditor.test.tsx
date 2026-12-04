@@ -6,8 +6,11 @@ import { RuntimeSettingsEditor, type RuntimeSettingView } from './SettingsPage.j
 
 let root: Root;
 let container: HTMLDivElement;
+let animationDescriptor: PropertyDescriptor | undefined;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+  if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -15,6 +18,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount());
   container.remove();
+  if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
   vi.unstubAllGlobals();
 });
 
