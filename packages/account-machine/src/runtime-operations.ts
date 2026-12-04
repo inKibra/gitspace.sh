@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { daemonClientForProject, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
+import { daemonClientForProject, SupervisorRequestError, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
 import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
@@ -11,7 +11,7 @@ import type { CloudSpaceCheckpointAuthority } from './cloud-space-authority.js';
 import type { MachineMcpCoordinator } from './local-mcp.js';
 import { RuntimeProcessExitedInputSchema, RuntimeBashCommandArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeImportRefArgumentsSchema, RuntimePublishCommitArgumentsSchema, RuntimeMcpDiscoverArgumentsSchema, discoveredMcpTools } from '@gitspace/protocol-runtime';
 import { repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
-import { workspaceProcessVisible } from './workspace-process.js';
+import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-process.js';
 import { commitAttributionEnvironment, personGitHubEnvironment, type CommitHooks } from './commit-attribution.js';
 import { redactKnown } from '@gitspace/protocol/redact';
 import type { CheckoutLease, GitHubAttemptAccess } from './github-credential-helper.js';
@@ -179,7 +179,7 @@ function reportExits(client: DaemonBrokerClient, started: DaemonSnapshot, identi
 }
 
 /** `environmentRevision`: the project's command environment, which a started process's environment is built on
- * (`workspaceCommandEnvironment`). */
+ * (`workspaceCommandEnvironment`), and a restarted one's when its start gave no `env` of its own. */
 export function machineProcessOperation(options: { services: WorkspaceServiceManager; reportProcessExit: ProcessExitReporter; environmentRevision: CloudSpaceCheckpointAuthority['environmentRevision'] }): ExecutorOperationHandler {
   const watching = new Set<string>();
   return async (dispatch, local, signal) => {
@@ -188,8 +188,14 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
       const owner = `workspace:${dispatch.projectId}:${dispatch.workspaceId}`;
       const mutate = async (request: DaemonRequest) => {
         try { return await client.request(request, signal); }
-        catch (error) { throw new Error('Supervisor mutation outcome requires reconciliation', { cause: error }); }
+        catch (error) {
+          // Refused before anything stopped: the refusal is the outcome.
+          if (error instanceof SupervisorRequestError && error.code === 'ENVIRONMENT_UNAVAILABLE') throw error;
+          throw new Error('Supervisor mutation outcome requires reconciliation', { cause: error });
+        }
       };
+      // The workspace's command environment, as an agent's `bash` gets it.
+      const commandEnvironment = async () => workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
       /** An ad hoc process with a ready port gets its machine URL, and a workspace URL only where a pin points one at it. */
       const registerProcess = async (name: string, port: number) => {
         const service: LocalHttpService = { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, generation: dispatch.generation, source: 'process', name, ports: [{ name: 'http', port }] };
@@ -209,10 +215,10 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
           const existing = await client.request({ op: 'describe', name: args.spec.name }, signal);
           if (existing.op !== 'describe' || !await workspaceProcessVisible(local.rootPath, existing)) throw new Error('Process name belongs to a private or out-of-workspace process');
         }
-        // The process starts with the workspace's command environment, as an agent's `bash` does, and nothing else of
-        // the machine's; `visibility: 'public'` keeps it a workspace process (`workspaceProcessVisible`).
-        const base = await workspaceCommandEnvironment({ roots: { workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, revision: await options.environmentRevision(local.attachment.projectId), projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId });
-        const spec: DaemonStartSpec = { ...args.spec, cwd: args.spec.cwd ? await checkoutPath(local.rootPath, args.spec.cwd) : local.rootPath, env: { ...base, ...args.spec.env }, inheritEnv: false, visibility: 'public' };
+        // The process starts with the workspace's command environment and nothing else of the machine's;
+        // `visibility: 'public'` keeps it a workspace process (`workspaceProcessVisible`). Without `env` of its own, a
+        // restart builds its environment again (`rebuildableEnv`), since the supervisor keeps no value across its restart.
+        const spec: DaemonStartSpec = { ...args.spec, cwd: args.spec.cwd ? await checkoutPath(local.rootPath, args.spec.cwd) : local.rootPath, env: { ...await commandEnvironment(), ...args.spec.env }, inheritEnv: false, rebuildableEnv: Object.keys(args.spec.env).length === 0, visibility: 'public' };
         const result = await mutate({ op: 'start', spec, owner });
         if (result.op !== 'start') throw new Error('Invalid supervisor start response');
         reportExits(client, result.daemon, { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId }, options.reportProcessExit, watching);
@@ -236,7 +242,8 @@ export function machineProcessOperation(options: { services: WorkspaceServiceMan
       }
       const existing = await client.request({ op: 'describe', name: args.name, ...(args.op === 'status' || args.op === 'describe' || args.op === 'stop' ? { instanceId: args.instanceId, restartCount: args.restartCount } : {}) }, signal);
       if (existing.op !== 'describe' || !await workspaceProcessVisible(local.rootPath, existing)) throw new Error('Private or out-of-workspace processes are not accessible');
-      const result = args.op === 'send' || args.op === 'stop' || args.op === 'restart' ? await mutate(args) : args.op === 'status' || args.op === 'describe' ? existing : await client.request(args, signal);
+      const result = args.op === 'restart' ? await mutate(await workspaceProcessRestart(existing, commandEnvironment, args.timeoutMs))
+        : args.op === 'send' || args.op === 'stop' ? await mutate(args) : args.op === 'status' || args.op === 'describe' ? existing : await client.request(args, signal);
       if (args.op === 'stop') await options.services.releaseService(dispatch.workspaceId, 'process', args.name);
       if (args.op === 'restart' && result.op === 'restart') reportExits(client, result.daemon, { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId }, options.reportProcessExit, watching);
       if (args.op === 'status' && result.op === 'describe' && result.daemon.state !== 'exited' && result.daemon.state !== 'failed') reportExits(client, result.daemon, { projectId: dispatch.projectId, workspaceId: dispatch.workspaceId }, options.reportProcessExit, watching);

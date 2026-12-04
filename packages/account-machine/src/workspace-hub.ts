@@ -267,7 +267,8 @@ export class WorkspaceHubTerminalCoordinator {
   }
 
   /** A user shell in the space's ready checkout on this machine, with the workspace's command environment
-   * (`workspaceCommandEnvironment`). */
+   * (`workspaceCommandEnvironment`) over the rest of the machine's, which its supervisor adds: it is the person's own
+   * interactive shell, where their tools (`SSH_AUTH_SOCK`) belong. */
   async createShell(spaceId: string): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
@@ -311,11 +312,15 @@ export class WorkspaceHubTerminalCoordinator {
         return this.view(spaceId, described.daemon, described.spec);
       }
     } catch { /* Service is not running yet. */ }
+    // A service gets `env` alone, unlike a person's shell (`createShell`); `visibility: 'public'` keeps it a workspace
+    // process (`workspaceProcessVisible`).
     const spec: DaemonStartSpec = {
       name,
       application,
       args,
       env,
+      inheritEnv: false,
+      visibility: 'public',
       cwd,
       pty: false,
       restart: 'no',

@@ -62,6 +62,8 @@ const SET = createHash('sha256').update(JSON.stringify({ hooks: HOOKS, wrapper: 
 const WRAPPER_BYTES = Buffer.from(WRAPPER);
 /** The set's directory and each hook: readable and runnable, writable by no one. */
 const READ_ONLY = 0o555;
+/** Differences a `commit_hooks_replaced` event lists; it counts the rest (`moreDifferences`). */
+const LOGGED_DIFFERENCES = 10;
 
 /**
  * GitSpace's wrapper hooks, the `core.hooksPath` of every attributed agent command. Agent commands run as the machine's
@@ -91,7 +93,8 @@ export class CommitHooks {
 
   /** The directory, once it holds exactly the set: every hook a regular read-only file with the wrapper's bytes, the
    * directory read-only, nothing else in it. Any other directory is moved aside and a fresh set takes its place before
-   * this resolves, and `commit_hooks_replaced` goes to the machine log with the difference. Checks run one at a time. */
+   * this resolves, and `commit_hooks_replaced` goes to the machine log with the differences found. Checks run one at a
+   * time. */
   verified(): Promise<string> {
     const check = this.#checks.then(() => this.#check(true));
     this.#checks = check.catch(() => undefined);
@@ -99,9 +102,12 @@ export class CommitHooks {
   }
 
   async #check(reportMissing: boolean): Promise<string> {
-    const difference = await differenceFromSet(this.directory);
-    if (difference === null) return this.directory;
-    if (difference !== 'missing' || reportMissing) console.error(JSON.stringify({ event: 'commit_hooks_replaced', directory: this.directory, difference }));
+    const differences = await differencesFromSet(this.directory);
+    if (differences.length === 0) return this.directory;
+    if (differences[0] !== 'missing' || reportMissing) {
+      const more = differences.length - LOGGED_DIFFERENCES;
+      console.error(JSON.stringify({ event: 'commit_hooks_replaced', directory: this.directory, differences: differences.slice(0, LOGGED_DIFFERENCES), ...(more > 0 ? { moreDifferences: more } : {}) }));
+    }
     const staging = await mkdtemp(join(this.root, '.staging-'));
     await Promise.all(HOOKS.map(async hook => {
       const path = join(staging, hook);
@@ -124,33 +130,38 @@ function missing(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
-/** How `directory` differs from the wrapper set, or null when it is the set. */
-async function differenceFromSet(directory: string): Promise<string | null> {
+/** How `directory` differs from the wrapper set: `missing` or `not a directory` alone; otherwise its mode, each extra
+ * entry, and each hook missing, not a regular file, unreadable, or of another mode or content. None when it is the set. */
+async function differencesFromSet(directory: string): Promise<string[]> {
   const stats = await lstat(directory).catch((error: unknown) => {
     if (missing(error)) return null;
     throw error;
   });
-  if (!stats) return 'missing';
-  if (!stats.isDirectory()) return 'not a directory';
-  if ((stats.mode & 0o7777) !== READ_ONLY) return `directory mode ${(stats.mode & 0o7777).toString(8)}`;
-  try {
-    const entries = await readdir(directory);
-    const extra = entries.filter(entry => !HOOKS.includes(entry));
-    if (extra.length) return `extra ${extra.join(', ')}`;
-    const absent = HOOKS.filter(hook => !entries.includes(hook));
-    if (absent.length) return `absent ${absent.join(', ')}`;
-    const changed = await Promise.all(HOOKS.map(async hook => {
-      const path = join(directory, hook);
+  if (!stats) return ['missing'];
+  if (!stats.isDirectory()) return ['not a directory'];
+  const differences: string[] = [];
+  if ((stats.mode & 0o7777) !== READ_ONLY) differences.push(`directory mode ${(stats.mode & 0o7777).toString(8)}`);
+  const entries = await readdir(directory).catch((error: unknown) => {
+    differences.push(`unreadable: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  });
+  if (entries === null) return differences;
+  for (const entry of entries) if (!HOOKS.includes(entry)) differences.push(`extra ${entry}`);
+  const hooks = await Promise.all(HOOKS.map(async (hook): Promise<string[]> => {
+    if (!entries.includes(hook)) return [`${hook} missing`];
+    const path = join(directory, hook);
+    try {
       const file = await lstat(path);
-      if (!file.isFile()) return `${hook} not a regular file`;
-      if ((file.mode & 0o7777) !== READ_ONLY) return `${hook} mode ${(file.mode & 0o7777).toString(8)}`;
-      if (file.size !== WRAPPER_BYTES.length || !(await readFile(path)).equals(WRAPPER_BYTES)) return `${hook} content`;
-      return null;
-    }));
-    return changed.find(difference => difference !== null) ?? null;
-  } catch (error) {
-    return `unreadable: ${error instanceof Error ? error.message : String(error)}`;
-  }
+      if (!file.isFile()) return [`${hook} not a regular file`];
+      const found: string[] = [];
+      if ((file.mode & 0o7777) !== READ_ONLY) found.push(`${hook} mode ${(file.mode & 0o7777).toString(8)}`);
+      if (file.size !== WRAPPER_BYTES.length || !(await readFile(path)).equals(WRAPPER_BYTES)) found.push(`${hook} content`);
+      return found;
+    } catch (error) {
+      return [`${hook} unreadable: ${error instanceof Error ? error.message : String(error)}`];
+    }
+  }));
+  return [...differences, ...hooks.flat()];
 }
 
 /** Removes `path`, making each directory under it writable first: the sets are read-only. */

@@ -3,7 +3,7 @@ import { checkoutPath, checkpointRepository, type LocalAttachment } from '@gitsp
 import { RuntimeServiceOperationSchema, type RuntimeService } from '@gitspace/protocol-runtime/services';
 import type { z } from 'zod';
 import { parseServiceDefinitions, readServicesJson, type LocalHttpService, type WorkspaceServiceManager } from './workspace-services.js';
-import { workspaceProcessVisible } from './workspace-process.js';
+import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-process.js';
 
 /** A declared service or visible ad hoc process of the attachment, with its `http` ports (port numbers once known). */
 interface LocalServiceEntry {
@@ -102,7 +102,7 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   if (current.source === 'process') {
     const process = processes.find(item => item.daemon.name === current.terminalName);
     if (!process) throw new Error('Process unavailable');
-    const restarted = await client.request({ op: 'restart', name: current.terminalName });
+    const restarted = await client.request(await workspaceProcessRestart(process, () => manager.commandEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId), undefined));
     if (restarted.op !== 'restart') throw new Error('Invalid supervisor restart response');
     let daemon = restarted.daemon;
     if (process.spec.ready) {
@@ -120,7 +120,9 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   const ports = await manager.allocateDefinitionPorts(attachment.workspaceId, definition);
   const env = await manager.serviceEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId, definitions, definition, ports);
   const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
-  const started = await client.request({ op: 'start', owner, spec: { name: current.terminalName, application: definition.command, args: definition.args, cwd, env, pty: false, restart: 'no', persist: true, detached: false, ready } });
+  // A declared service gets its environment alone, as a `proc start` process does; `visibility: 'public'` keeps it a
+  // workspace process (`workspaceProcessVisible`).
+  const started = await client.request({ op: 'start', owner, spec: { name: current.terminalName, application: definition.command, args: definition.args, cwd, env, inheritEnv: false, visibility: 'public', pty: false, restart: 'no', persist: true, detached: false, ready } });
   if (started.op !== 'start') throw new Error('Invalid supervisor start response');
   let daemon = started.daemon;
   if (ready) {

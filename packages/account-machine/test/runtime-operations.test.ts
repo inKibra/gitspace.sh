@@ -413,3 +413,49 @@ test('proc start runs a process with the workspace command environment, as bash 
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('after its supervisor restarts, a proc process restarts with the workspace command environment built again, and one started with env of its own must be started again', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'machine-proc-recovered-'));
+  const repo = join(root, 'repo');
+  git(root, 'init', '-q', '-b', 'main', repo);
+  let revision = { n: 1, terminal: { env: { REVISION_MODE: 'first' } } };
+  // The checkout's supervisor starts from this process, so it carries the variable; the process must not.
+  process.env.MACHINE_ONLY_VARIABLE = 'machine';
+  const operations = machineOperationalTools({
+    get environments() { return unexpected(); }, get services() { return unexpected(); }, reportProcessExit: async () => {}, get authority() { return unexpected(); }, environmentRevision: async () => revision, get mcp() { return unexpected(); },
+    get gitRemote() { return unexpected(); }, get originEnvironment() { return unexpected(); }, get github() { return unexpected(); }, get commitHooks() { return unexpected(); },
+    get shells() { return unexpected(); }, get scriptSecrets() { return unexpected(); }, get scriptPrompts() { return unexpected(); },
+  });
+  const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['proc'], updatedAt: new Date().toISOString() });
+  const local = { attachment, rootPath: repo, executionSecret: 'secret', prerequisitesComplete: true };
+  const proc = async (args: object) => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation', conversationKind: 'main',
+      taskId: 't', requestId: 'request', attemptId: randomUUID(), tool: 'proc', args, deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
+    });
+    await operations.proc!(dispatch, local, AbortSignal.timeout(20_000));
+  };
+  try {
+    await proc({ op: 'start', spec: { name: 'rebuilt', application: '/usr/bin/env', pty: false } });
+    await proc({ op: 'start', spec: { name: 'own-env', application: '/usr/bin/env', pty: false, env: { OWN: 'value' } } });
+    const client = await daemonClientForProject(repo);
+    for (const name of ['rebuilt', 'own-env']) expect(await client.request({ op: 'wait', name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
+    const first = await client.request({ op: 'logs', name: 'rebuilt' });
+    if (first.op !== 'logs') throw new Error('Expected a logs response');
+    // The supervisor restarts: the next request starts another, which recovers both records without their environments.
+    await client.request({ op: 'shutdown' });
+    revision = { n: 2, terminal: { env: { REVISION_MODE: 'second' } } };
+    await proc({ op: 'restart', name: 'rebuilt' });
+    expect(await client.request({ op: 'wait', name: 'rebuilt', for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false, daemon: { restartCount: 1, exitCode: 0 } });
+    const second = await client.request({ op: 'logs', name: 'rebuilt', lines: 1_000, cursor: first.cursor });
+    if (second.op !== 'logs') throw new Error('Expected a logs response');
+    const seen = Object.fromEntries(second.text.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    expect(seen).toEqual(await workspaceCommandEnvironment({ roots: { workspace: repo, firstRepository: repo }, revision, projectId: 'project', workspaceId: 'workspace' }));
+    expect(seen).toMatchObject({ REVISION_MODE: 'second', GITSPACE_WORKSPACE_ID: 'workspace' });
+    await expect(proc({ op: 'restart', name: 'own-env' })).rejects.toThrow('start it again');
+  } finally {
+    delete process.env.MACHINE_ONLY_VARIABLE;
+    await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

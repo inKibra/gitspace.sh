@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { terminalStreamResource, type MachineLiveNotice } from '@gitspace/protocol';
 import { closeDaemonClients, daemonClientForProject } from '@gitspace/supervisor';
 import { WorkspaceHubTerminalCoordinator, type WorkspaceCheckouts } from '../src/workspace-hub.js';
+import { WorkspaceServiceManager } from '../src/workspace-services.js';
+import { workspaceProcessVisible } from '../src/workspace-process.js';
 import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
+import { HostedRoutesFake } from './hosted-routes-fake.js';
 import type { TerminalSnapshot } from '../src/terminal-stream.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 
@@ -58,6 +61,17 @@ function checkouts(held = new Map<string, string>(), use: WorkspaceCheckouts['us
     environmentRevision: async (projectId) => projectId === 'project-a' ? revision : null,
     signedCallers: async () => null,
   };
+}
+
+/** Runs `run` with `SSH_AUTH_SOCK` set to `socket`, as a machine service's own environment may hold it: a checkout's
+ * supervisor started meanwhile carries it. */
+async function withAgentSocket(socket: string, run: () => Promise<void>): Promise<void> {
+  const previous = process.env.SSH_AUTH_SOCK;
+  process.env.SSH_AUTH_SOCK = socket;
+  try { await run(); } finally {
+    if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = previous;
+  }
 }
 
 const roots: string[] = [];
@@ -218,6 +232,43 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     if (described.op !== 'describe') throw new Error('Expected Hub describe response');
     const expected = await workspaceCommandEnvironment({ roots: { workspace: cachePath, firstRepository: cachePath }, revision, projectId: 'project-a', workspaceId: 'workspace-a' });
     expect(described.spec.envNames.toSorted()).toEqual(Object.keys(expected).toSorted());
+  }, 20_000);
+
+  it('starts a declared service with its composed environment alone: its workspace ids and own env, and no machine variable outside the allowlist', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-workspace-hub-service-'));
+    roots.push(root);
+    const cachePath = join(root, 'workspace');
+    mkdirSync(join(cachePath, '.gitspace'), { recursive: true });
+    writeFileSync(join(cachePath, '.gitspace', 'services.json'), JSON.stringify({ services: [{ name: 'probe', command: '/bin/sh', args: ['-c', 'printf "seen:%s|%s|%s|%s\\n" "$GITSPACE_PROJECT_ID" "$GITSPACE_WORKSPACE_ID" "$OWN" "${SSH_AUTH_SOCK-unset}"; exec sleep 30'], env: { OWN: 'service' } }] }));
+    const held = checkouts(new Map([['workspace-a', cachePath]]));
+    const manager = new WorkspaceServiceManager(held, new WorkspaceHubTerminalCoordinator('machine-a', held), 'machine-a', join(root, 'runtime'), null, null, new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+    await withAgentSocket(join(root, 'agent.sock'), async () => {
+      try {
+        const service = await manager.start('workspace-a', 'probe');
+        const hub = await daemonClientForProject(cachePath);
+        expect(await hub.request({ op: 'wait', name: service.terminalName, pattern: 'seen:[^\\n]*\\n', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false, matched: 'seen:project-a|workspace-a|service|unset\n' });
+        // It is still a workspace process, which `proc list` shows.
+        const described = await hub.request({ op: 'describe', name: service.terminalName });
+        if (described.op !== 'describe') throw new Error('Expected Hub describe response');
+        expect(await workspaceProcessVisible(cachePath, described)).toBe(true);
+      } finally { await manager.dispose(); }
+    });
+  }, 20_000);
+
+  it('keeps the machine\'s own variables in a person\'s shell, beneath the workspace command environment', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-workspace-hub-shell-'));
+    roots.push(root);
+    const cachePath = join(root, 'workspace');
+    mkdirSync(cachePath, { recursive: true });
+    const socket = join(root, 'agent.sock');
+    const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]])));
+    await withAgentSocket(socket, async () => {
+      const terminal = await coordinator.createShell('workspace-a');
+      await coordinator.send('workspace-a', terminal.name, 'printf "seen:%s|%s\\n" "$GITSPACE_WORKSPACE_ID" "${SSH_AUTH_SOCK-unset}"; exit\r');
+      const hub = await daemonClientForProject(cachePath);
+      expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
+      expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain(`seen:workspace-a|${socket}`);
+    });
   }, 20_000);
 
   it('announces each commit of an observed cache shell and its output, and stops observing what nobody watches', async () => {

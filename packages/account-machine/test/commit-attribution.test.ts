@@ -192,12 +192,13 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
   }
 }, 30_000);
 
-/** The `commit_hooks_replaced` differences written to the machine log through `error`. */
-function replacements(error: Mock<typeof console.error>): string[] {
-  const event = z.object({ event: z.literal('commit_hooks_replaced'), difference: z.string() });
+/** The `commit_hooks_replaced` events written to the machine log through `error`: the differences each lists, and how
+ * many more it counts. */
+function replacements(error: Mock<typeof console.error>): Array<{ differences: string[]; moreDifferences?: number }> {
+  const event = z.object({ event: z.literal('commit_hooks_replaced'), differences: z.array(z.string()), moreDifferences: z.number().int().positive().optional() });
   return error.mock.calls.flatMap(([line]) => {
     const parsed = typeof line === 'string' && line.startsWith('{') ? event.safeParse(JSON.parse(line)) : null;
-    return parsed?.success ? [parsed.data.difference] : [];
+    return parsed?.success ? [{ differences: parsed.data.differences, moreDifferences: parsed.data.moreDifferences }] : [];
   });
 }
 
@@ -242,7 +243,8 @@ test('hooks an agent command plants beside GitSpace\'s wrappers are gone, and ne
     expect(existsSync(ran)).toBe(false);
     expect(readdirSync(hooks.directory).sort()).toEqual(installed);
     expect(statSync(hooks.directory).mode & 0o777).toBe(0o555);
-    expect(replacements(error)).toEqual(['directory mode 755']);
+    // Every difference is logged, the replaced and the added hook by name, not only the directory's mode.
+    expect(replacements(error)).toEqual([{ differences: expect.arrayContaining(['directory mode 755', 'extra push-to-checkout', 'reference-transaction content']) }]);
     // Nothing else is left beside the set.
     expect(readdirSync(join(root, 'commit-hooks'))).toEqual([basename(hooks.directory)]);
   } finally {
@@ -272,12 +274,19 @@ test('a GitSpace hook changed in place, or made writable, is restored before the
     chmodSync(join(hooks.directory, 'pre-commit'), 0o755);
     await commitAttributionEnvironment(turn, base, hooks);
     expect(statSync(join(hooks.directory, 'pre-commit')).mode & 0o777).toBe(0o555);
-    expect(replacements(error)).toEqual(['prepare-commit-msg content', 'pre-commit mode 755']);
+    // Every hook made writable: the event lists the first ten differences and counts the rest.
+    for (const hook of readdirSync(hooks.directory)) chmodSync(join(hooks.directory, hook), 0o755);
+    await commitAttributionEnvironment(turn, base, hooks);
+    const [changed, writable, everyHook] = replacements(error);
+    expect([changed, writable]).toEqual([{ differences: ['prepare-commit-msg content'] }, { differences: ['pre-commit mode 755'] }]);
+    expect(everyHook?.differences).toHaveLength(10);
+    expect(everyHook?.differences.every(difference => difference.endsWith(' mode 755'))).toBe(true);
+    expect(everyHook?.moreDifferences).toBe(readdirSync(hooks.directory).length - 10);
     // An intact set is left as it is.
     const kept = statSync(hooks.directory).ino;
     await commitAttributionEnvironment(turn, base, hooks);
     expect(statSync(hooks.directory).ino).toBe(kept);
-    expect(replacements(error)).toHaveLength(2);
+    expect(replacements(error)).toHaveLength(3);
   } finally {
     error.mockRestore();
     cleanup();
@@ -307,7 +316,7 @@ test('a start removes other releases\' sets, the earlier layout\'s hooks and int
     expect(restarted.directory).toBe(first.directory);
     expect(readdirSync(hooksRoot)).toEqual([basename(first.directory)]);
     expect(readdirSync(restarted.directory).sort()).toEqual(installed);
-    expect(replacements(error)).toEqual(['extra post-update']);
+    expect(replacements(error)).toEqual([{ differences: ['extra post-update'] }]);
     // Another start over an intact set keeps it and logs nothing.
     const kept = statSync(restarted.directory).ino;
     expect((await CommitHooks.install(hooksRoot)).directory).toBe(first.directory);

@@ -230,7 +230,7 @@ test('recovery requires fresh bindings even when ambient environment supplies th
   const previous = process.env.TOKEN;
   process.env.TOKEN = 'ambient-is-not-a-binding';
   try {
-    await expect(recovered.request({ op: 'restart', name: initial.name })).rejects.toThrow('bindings are unavailable');
+    await expect(recovered.request({ op: 'restart', name: initial.name })).rejects.toMatchObject({ code: 'ENVIRONMENT_UNAVAILABLE' });
     await recovered.request({ op: 'start', spec: { ...initial, env: { TOKEN: 'fresh-binding', EXPECTED: 'fresh-binding' } } });
     const waited = await recovered.request({ op: 'wait', name: initial.name, for: 'exit', timeoutMs: 5000 });
     if (waited.op !== 'wait') throw new Error('Unexpected response');
@@ -239,6 +239,28 @@ test('recovery requires fresh bindings even when ambient environment supplies th
     if (previous === undefined) delete process.env.TOKEN;
     else process.env.TOKEN = previous;
   }
+});
+
+test('a restart after recovery launches with the environment its caller builds again, which later restarts keep', async () => {
+  const supervisor = await fixture();
+  const initial = { ...spec('rebuilt-env', 'printf "%s|%s\\n" "$MODE" "${OLD-unset}"'), env: { MODE: 'first', OLD: 'only-at-start' }, inheritEnv: false, rebuildableEnv: true };
+  await supervisor.request({ op: 'start', spec: initial });
+  await supervisor.request({ op: 'wait', name: initial.name, for: 'exit', timeoutMs: 5000 });
+  await supervisor.request({ op: 'shutdown' });
+  const recovered = new ProcessSupervisor(supervisor.root);
+  fixtures.push({ root: supervisor.root, supervisor: recovered });
+  await recovered.recover();
+  await expect(recovered.request({ op: 'restart', name: initial.name })).rejects.toMatchObject({ code: 'ENVIRONMENT_UNAVAILABLE', message: expect.stringContaining('start it again') });
+  await recovered.request({ op: 'restart', name: initial.name, env: { MODE: 'rebuilt' } });
+  await recovered.request({ op: 'wait', name: initial.name, for: 'exit', timeoutMs: 5000 });
+  await recovered.request({ op: 'restart', name: initial.name });
+  await recovered.request({ op: 'wait', name: initial.name, for: 'exit', timeoutMs: 5000 });
+  const logs = await recovered.request({ op: 'logs', name: initial.name });
+  if (logs.op !== 'logs') throw new Error('Unexpected response');
+  expect(logs.text).toBe('first|only-at-start\nrebuilt|unset\nrebuilt|unset\n');
+  const described = await recovered.request({ op: 'describe', name: initial.name });
+  if (described.op !== 'describe') throw new Error('Unexpected response');
+  expect(described.spec).toMatchObject({ envNames: ['MODE'], rebuildableEnv: true });
 });
 
 test('completed legacy records are scrubbed on recovery without executing their command', async () => {
@@ -255,7 +277,7 @@ test('completed legacy records are scrubbed on recovery without executing their 
   const metadata = await readFile(join(directory, 'meta.json'), 'utf8');
   expect(metadata).not.toContain('legacy-secret-canary');
   expect(JSON.parse(metadata).spec.envNames).toEqual(['TOKEN']);
-  await expect(supervisor.request({ op: 'restart', name: 'legacy' })).rejects.toThrow('bindings are unavailable');
+  await expect(supervisor.request({ op: 'restart', name: 'legacy' })).rejects.toMatchObject({ code: 'ENVIRONMENT_UNAVAILABLE' });
   await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 

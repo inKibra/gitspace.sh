@@ -456,10 +456,11 @@ export class ProcessSupervisor {
       case 'describe': return { op: 'describe', daemon: { ...run.stored.daemon }, spec: structuredClone(run.stored.spec) };
       case 'stop': await this.stop(run, request.timeoutMs ?? 5000); await this.drain(run); return { op: 'stop', daemon: { ...run.stored.daemon } };
       case 'restart':
-        if (run.stored.spec.envNames.some(name => !run.bindings || !Object.hasOwn(run.bindings, name))) {
-          throw new Error('Process environment bindings are unavailable; supply a fresh start after confirmed cleanup');
+        if (request.env === undefined && run.stored.spec.envNames.some(name => !run.bindings || !Object.hasOwn(run.bindings, name))) {
+          throw new SupervisorRequestError('ENVIRONMENT_UNAVAILABLE', `Process ${request.name} lost the environment it started with when its supervisor restarted; start it again`);
         }
         await this.stop(run, request.timeoutMs ?? 5000); await this.drain(run);
+        if (request.env !== undefined) { run.bindings = { ...request.env }; run.stored.spec.envNames = Object.keys(request.env); }
         run.stored.daemon.restartCount++;
         run.launching = this.launch(run); await run.launching;
         return { op: 'restart', daemon: { ...run.stored.daemon } };

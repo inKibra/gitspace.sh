@@ -1,6 +1,8 @@
 // The base environment of every command a machine starts for a workspace: an agent's `bash` (and the approved scripts
-// that run through it), a `proc start` process, a declared service and a person's hub terminal. Lifecycle scripts keep
-// their own wider environment and add only `machinePlatformEnvironment`.
+// that run through it), a `proc start` process, a declared service and a person's hub terminal. Each starts with it
+// alone (`inheritEnv: false`) except the hub terminal, whose supervisor adds the rest of the machine's environment
+// beneath it: that is a person's interactive shell, and their own tools (`SSH_AUTH_SOCK`) belong there. Lifecycle scripts
+// keep their own wider environment and add only `machinePlatformEnvironment`.
 import { readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';

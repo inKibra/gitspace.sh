@@ -219,14 +219,19 @@ export class WorkspaceServiceManager {
       });
     });
   }
+  /** A workspace's command environment in the checkout at `roots` (`workspaceCommandEnvironment`), with the project's
+   * current revision. */
+  async commandEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string): Promise<Record<string, string>> {
+    return workspaceCommandEnvironment({ roots, revision: await this.checkouts.environmentRevision(projectId), projectId, workspaceId });
+  }
   /** A declared service's environment: the workspace's command environment in the checkout at `roots`
-   * (`workspaceCommandEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
+   * (`commandEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
    * current revision names in its Signed callers, or with no revision of every declared service (`definitions`), named
-   * from the declared port order either way. */
+   * from the declared port order either way. A service starts with this alone (`inheritEnv: false`). */
   async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
-    const [revision, signedCallers] = await Promise.all([this.checkouts.environmentRevision(projectId), this.checkouts.signedCallers(projectId)]);
+    const [base, signedCallers] = await Promise.all([this.commandEnvironment(roots, projectId, workspaceId), this.checkouts.signedCallers(projectId)]);
     const env: Record<string, string> = {
-      ...await workspaceCommandEnvironment({ roots, revision, projectId, workspaceId }), ...definition.env,
+      ...base, ...definition.env,
       GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
       ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers, definitions))),
     };

@@ -5,7 +5,9 @@ export const TERMINAL_OUTPUT_WORKER_ARG = '--gitspace-terminal-output';
 /** A broker's shutdown still running after this (a process whose output never closes) ends the broker anyway: the
  * records stay on disk and the next broker recovers them. */
 export const SHUTDOWN_DEADLINE_MS = 30_000;
-export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'SUPERVISOR_FAILURE']);
+/** `ENVIRONMENT_UNAVAILABLE`: a `restart` without `env` of a process whose start environment the supervisor no longer
+ * holds (it was recovered after a supervisor restart); it was refused before anything stopped. */
+export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'ENVIRONMENT_UNAVAILABLE', 'SUPERVISOR_FAILURE']);
 export class SupervisorRequestError extends Error {
   constructor(readonly code: z.infer<typeof SupervisorErrorCodeSchema>, message: string) {
     super(message);
@@ -23,6 +25,9 @@ const timeout = z.number().int().positive().max(2_147_483_647);
 export const DaemonSpecSchema = z.object({
   name, application: z.string().min(1), args: z.array(z.string()), envNames: z.array(z.string()), cwd: z.string().min(1),
   inheritEnv: z.boolean().optional(),
+  /** The caller's record that it can build this start's whole `env` again, so it may bring it to a `restart` (`env`).
+   * The supervisor keeps no environment value across its own restart. */
+  rebuildableEnv: z.boolean().optional(),
   visibility: z.enum(['public', 'private']).optional(),
   pty: z.boolean(), restart: z.enum(['no', 'on-failure', 'always']), persist: z.boolean(), detached: z.boolean(),
   ready: z.object({ log: z.string().optional(), port: z.number().int().min(1).max(65535).optional(), host: z.string().optional(), timeoutMs: timeout.optional() }).optional(),
@@ -53,7 +58,10 @@ export const DaemonRequestSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('list') }),
   z.object({ op: z.literal('describe'), name, instanceId: z.string().uuid().optional(), restartCount: z.number().int().nonnegative().optional() }),
   z.object({ op: z.literal('stop'), name, instanceId: z.string().uuid().optional(), restartCount: z.number().int().nonnegative().optional(), timeoutMs: timeout.optional() }),
-  z.object({ op: z.literal('restart'), name, timeoutMs: timeout.optional() }),
+  /** `env`: the environment the process launches with from now on, built again by a caller that started it with
+   * `rebuildableEnv`. Without it a restart launches with the environment the supervisor holds, and is refused
+   * (`ENVIRONMENT_UNAVAILABLE`) when a supervisor restart has lost it. */
+  z.object({ op: z.literal('restart'), name, timeoutMs: timeout.optional(), env: z.record(z.string(), z.string()).optional() }),
   z.object({ op: z.literal('send'), name, data: z.string().optional(), text: z.string().optional(), enter: z.boolean().optional(), keys: z.array(z.enum(['ENTER', 'TAB', 'ESCAPE', 'CTRL_C', 'CTRL_D', 'UP', 'DOWN', 'LEFT', 'RIGHT'])).optional(), signal: z.enum(['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGKILL']).optional(), cols: z.number().int().positive().optional(), rows: z.number().int().positive().optional() }),
   z.object({ op: z.literal('wait'), name, for: z.enum(['ready', 'exit']).optional(), pattern: z.string().optional(), timeoutMs: timeout.optional() }),
   z.object({ op: z.literal('logs'), name, lines: z.number().int().positive().max(10000).optional(), head: z.boolean().optional(), grep: z.string().optional(), follow: z.boolean().optional(), cursor: z.number().int().nonnegative().optional(), renderTerminalRows: z.boolean().optional(), timeoutMs: timeout.optional() }),
