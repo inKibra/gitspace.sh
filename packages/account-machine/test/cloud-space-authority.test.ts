@@ -557,6 +557,60 @@ describe('cloud application data store', () => {
     await expect(store.put('objects/canceled', new Uint8Array([1]))).rejects.toBe(failure);
     expect(requests).toBe(1);
   });
+
+  describe('reads', () => {
+    const content = new TextEncoder().encode('release blob');
+    const hash = `sha256:${new Bun.CryptoHasher('sha256').update(content).digest('hex')}`;
+    const reset = () => new TypeError('fetch failed', { cause: Object.assign(new Error('The socket connection was closed unexpectedly'), { code: 'ECONNRESET' }) });
+    const reading = (respond: (request: number) => Response) => {
+      let requests = 0;
+      const store = new CloudDataCheckpointBlobStore({
+        baseUrl: 'https://control.example', userId: 'user-a', machineId: 'machine-a',
+        signingPrivateKey: new Uint8Array(32).fill(5),
+        fetcher: Object.assign(async () => respond(++requests), { preconnect: fetch.preconnect }),
+      });
+      return { store, requests: () => requests };
+    };
+    const stored = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: { 'x-gitspace-sha256': hash, 'content-length': String(content.byteLength) } });
+
+    it('retries a read whose connection reset twice and returns its bytes', async () => {
+      const { store, requests } = reading((request) => { if (request <= 2) throw reset(); return stored(content); });
+      const sleep = spyOn(Bun, 'sleep').mockResolvedValue(undefined);
+      const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        expect(await store.get('releases/blob', hash)).toEqual(content);
+        expect(requests()).toBe(3);
+        expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([250, 500]);
+        expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([1, 2].map((attempt) => ({ event: 'data_get_retry', key: 'releases/blob', attempt, maxAttempts: 10, code: 'ECONNRESET' })));
+      } finally { sleep.mockRestore(); warn.mockRestore(); }
+    });
+
+    it('does not retry bytes that fail their digest', async () => {
+      const { store, requests } = reading(() => stored(new TextEncoder().encode('release blod')));
+      await expect(store.get('releases/blob', hash)).rejects.toThrow('failed integrity verification');
+      expect(requests()).toBe(1);
+    });
+
+    it('does not retry an aborted read', async () => {
+      const failure = new DOMException('Canceled', 'AbortError');
+      const { store, requests } = reading(() => { throw failure; });
+      await expect(store.get('releases/blob', hash)).rejects.toBe(failure);
+      expect(requests()).toBe(1);
+    });
+
+    it('reports the last failure once every attempt has failed', async () => {
+      const failures: Error[] = [];
+      const { store, requests } = reading(() => { const failure = reset(); failures.push(failure); throw failure; });
+      const sleep = spyOn(Bun, 'sleep').mockResolvedValue(undefined);
+      const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const error = await store.get('releases/blob', hash).catch((failure: unknown) => failure);
+        expect(failures).toHaveLength(10);
+        expect(error).toBe(failures[9]);
+        expect(requests()).toBe(10);
+      } finally { sleep.mockRestore(); warn.mockRestore(); }
+    });
+  });
 });
 
 describe('expired signed requests', () => {

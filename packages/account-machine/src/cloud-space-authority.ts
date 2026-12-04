@@ -100,9 +100,9 @@ const dataFailureCodes: Record<string, string> = {
   'data.multipart.abort': 'DATA_MULTIPART_FAILED',
 };
 
-const uploadMaxAttempts = 10;
+const transferMaxAttempts = 10;
 
-const uploadRetryCodes: Record<string, true> = {
+const transferRetryCodes: Record<string, true> = {
   ECONNRESET: true, ECONNREFUSED: true, ECONNABORTED: true, EPIPE: true,
   ETIMEDOUT: true, EAI_AGAIN: true, ENETDOWN: true, ENETUNREACH: true,
   EHOSTUNREACH: true, ERR_NETWORK: true, ERR_SOCKET_CLOSED: true,
@@ -110,16 +110,17 @@ const uploadRetryCodes: Record<string, true> = {
   ConnectionClosed: true, ConnectionRefused: true, Timeout: true, FailedToOpenSocket: true,
 };
 
-function retryableUploadError(error: unknown): boolean {
+/** The HTTP status or transport code that makes an upload or download failure transient; null when it is permanent. */
+function transientTransferCode(error: unknown): number | string | null {
   if (error instanceof CloudSpaceAuthorityError) {
     const status = error.details.status;
-    return typeof status === 'number' && (status === 408 || status === 429 || (status >= 500 && status <= 599));
+    return typeof status === 'number' && (status === 408 || status === 429 || (status >= 500 && status <= 599)) ? status : null;
   }
   for (let cause = error, depth = 0; cause instanceof Error && depth < 5; cause = cause.cause, depth += 1) {
-    if (cause.name === 'AbortError') return false;
-    if ('code' in cause && typeof cause.code === 'string' && Object.hasOwn(uploadRetryCodes, cause.code)) return true;
+    if (cause.name === 'AbortError') return null;
+    if ('code' in cause && typeof cause.code === 'string' && Object.hasOwn(transferRetryCodes, cause.code)) return cause.code;
   }
-  return false;
+  return null;
 }
 
 /** The Worker checks signature age before acting, so an expired request changed nothing and may be re-signed. */
@@ -274,9 +275,20 @@ export class CloudDataCheckpointBlobStore implements StreamingBlobStore {
     }
   }
 
+  /** Bounded retries of transient failures; every attempt verifies its bytes, so a mismatch or missing object is final. */
   async get(key: string, expectedHash?: string, maxBytes = 64 * 1024 * 1024, workspace?: DataWorkspace): Promise<Uint8Array | null> {
-    const source = await this.download(key, { maxBytes, ...(expectedHash === undefined ? {} : { hash: expectedHash }), ...(workspace === undefined ? {} : { workspace }) });
-    return source === null ? null : collectBytes(source, maxBytes);
+    for (let index = 0; ; index += 1) {
+      try {
+        const source = await this.download(key, { maxBytes, ...(expectedHash === undefined ? {} : { hash: expectedHash }), ...(workspace === undefined ? {} : { workspace }) });
+        return source === null ? null : await collectBytes(source, maxBytes);
+      } catch (error) {
+        const code = transientTransferCode(error);
+        // The last attempt's error is the one reported.
+        if (index + 1 >= transferMaxAttempts || code === null) throw error;
+        console.warn(JSON.stringify({ event: 'data_get_retry', key, attempt: index + 1, maxAttempts: transferMaxAttempts, code }));
+        await Bun.sleep(Math.min(250 * 2 ** index, 5_000));
+      }
+    }
   }
 
   getStream(key: string, expected: { hash?: string; size: number }, workspace?: DataWorkspace): Promise<AsyncIterable<Uint8Array> | null> {
@@ -380,11 +392,11 @@ export class CloudDataCheckpointBlobStore implements StreamingBlobStore {
     let resigned = false;
     for (let index = 0; ; index += 1) {
       try {
-        return await attempt({ uploadId, objectKey: key, byteCount, attempt: index + 1, maxAttempts: uploadMaxAttempts, targetOrigin: url.origin });
+        return await attempt({ uploadId, objectKey: key, byteCount, attempt: index + 1, maxAttempts: transferMaxAttempts, targetOrigin: url.origin });
       } catch (error) {
         // A slow upload can outlive its signature; one fresh signature is enough, a second expiry is not transient.
         const expired = !resigned && requestExpired(error);
-        if (index + 1 >= uploadMaxAttempts || !(expired || retryableUploadError(error))) throw error;
+        if (index + 1 >= transferMaxAttempts || !(expired || transientTransferCode(error) !== null)) throw error;
         if (expired) {
           resigned = true;
           continue;
