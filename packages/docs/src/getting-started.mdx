@@ -7,7 +7,7 @@ icon: play
 
 # Getting started
 
-Start at [gitspace.sh](https://gitspace.sh). You need an invitation and a permanent account handle. You do not need to install anything to create an account or use cloud machines.
+Start at [platform.gitspace.sh](https://platform.gitspace.sh). You need an invitation and a permanent account handle. You do not need to install anything to create an account or use cloud machines.
 
 ## 1. Create an invited account
 
@@ -27,7 +27,7 @@ To connect another browser, enroll a passkey under **Settings › Passkeys and d
 Joining someone else's team? You don't create an account. Open the invite link they sent you on their team's address, choose **Join**, and create a passkey. See [Teams](/teams#invite-people).
 </Note>
 
-If initial account creation was interrupted, return to gitspace.sh and choose **Resume with a saved recovery key**. Enter the same handle and key. Recovery does not create a second account or consume another invitation for a completed account. Keep the original invitation until initial account creation finishes.
+If initial account creation was interrupted, return to platform.gitspace.sh and choose **Resume with a saved recovery key**. Enter the same handle and key. Recovery does not create a second account or consume another invitation for a completed account. Keep the original invitation until initial account creation finishes.
 
 ## 2. Choose where machine work runs
 
@@ -63,7 +63,7 @@ In the browser, choose **Generate pairing command**. Copy that command to the co
 curl -fsSL https://<handle>.gitspace.sh/install | sh -s -- --pair <short-lived-pairing-token>
 ```
 
-Add `--label <name>` after the token to name the computer; it defaults to the host name. The client is installed at `~/.local/bin/gitspace`; add that directory to your PATH to run `gitspace` by name. Without an account, `curl -fsSL https://gitspace.sh/install | sh` installs the platform's current client.
+Add `--label <name>` after the token to name the computer; it defaults to the host name. The client is installed at `~/.local/bin/gitspace`; add that directory to your PATH to run `gitspace` by name. The client always installs from your account: there is no installer without one.
 
 The computer generates its own keys. Compare its name and signing key in the browser with the terminal, then choose **Approve this computer**. The command downloads the verified runtime and starts it. Keep the terminal open until setup reports readiness, then check that the browser shows **Connected**.
 
