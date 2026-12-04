@@ -3910,15 +3910,15 @@ export const DeploymentStatusWireCodec = wire.object({
     machines: wire.record(wire.object({ sha: wire.nullable(wire.string), generation: wire.nullable(wire.string) })),
   }),
   releases: wire.array(ReleaseRecordWireCodec),
-  /** Each machine's admission to agent execution: `state` `ready` means it speaks the execution protocol, not that it
-   * runs `releaseSha`, the release it is asked to follow. `runningSha` is the release it runs; `update` is its move to
-   * `releaseSha` when it runs another (`failed` with the machine's reason). Both are absent from an older Worker. */
+  /** Each machine's admission to agent execution: `admission` `ready` means it speaks the execution protocol, not that
+   * it runs `targetSha`, the release it is asked to follow. `runningSha` is the release it runs; `update` is its move to
+   * `targetSha` when it runs another (`failed` with the machine's reason). */
   machineExecution: wire.optional(wire.record(wire.object({
     version: wire.nullable(wire.number), required: wire.literal(1),
-    state: wire.enum(['ready', 'updating', 'blocked']),
-    releaseSha: wire.nullable(wire.string), error: wire.nullable(wire.string),
-    runningSha: wire.optional(wire.nullable(wire.string)),
-    update: wire.optional(wire.nullable(wire.object({ sha: wire.string, state: wire.enum(['updating', 'failed']), error: wire.nullable(wire.string) }))),
+    admission: wire.enum(['ready', 'updating', 'blocked']),
+    targetSha: wire.nullable(wire.string), error: wire.nullable(wire.string),
+    runningSha: wire.nullable(wire.string),
+    update: wire.nullable(wire.object({ sha: wire.string, state: wire.enum(['updating', 'failed']), error: wire.nullable(wire.string) })),
   }))),
   machineFeatures: wire.optional(wire.record(wire.array(wire.string))),
   launch: wire.nullable(LaunchProgressWireCodec),

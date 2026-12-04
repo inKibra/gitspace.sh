@@ -101,6 +101,7 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { notifyBrowsers } from './live-notices.js';
 import {
   stageReleaseInputSchema,
+  machineDeploymentStatusSchema,
   machineProtocolInputSchema,
   launchProgressSchema,
   launcherStartedInputSchema,
@@ -6456,7 +6457,9 @@ const worker = {
               break;
             case 'deploy.status':
               await ensureDefaultRelease(env, body.userId);
-              value = await releases.status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId);
+              // A machine reads no `machineExecution`, and one on an older release parses it in names status no
+              // longer sends (`state`/`releaseSha`), so machines get none.
+              value = machineDeploymentStatusSchema.parse(await releases.status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId));
               break;
             case 'deploy.launchProgress':
               await releases.recordLaunchProgress(body.machineId, launchProgressSchema.parse(body.payload));

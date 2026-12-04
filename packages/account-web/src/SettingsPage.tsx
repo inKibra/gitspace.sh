@@ -1220,8 +1220,8 @@ export function SourceSettings({ deployment, machines, onBackToDefault, onCheckC
         return <SettingRow key={machineId} title={machineName(machineId)} description={<span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : undefined}>{release.text}</span>}><RunningBadge sha={running.sha} generation={running.generation} /></SettingRow>;
       })}
     </SettingRows></Group>
-    {Object.entries(deployment.machineExecution ?? {}).filter(([, execution]) => execution.state !== 'ready').map(([machineId, execution]) => <Group key={machineId} title={execution.state === 'blocked' ? 'Machine update blocked' : 'Updating machine'}><SettingRows>
-      <SettingRow title={machineName(machineId)} description={execution.error ?? `Updating to ${execution.releaseSha ? shortSha(execution.releaseSha) : 'the default release'} before agent execution. Workspaces, builds, and Launch remain available.`}><Badge color={execution.state === 'blocked' ? 'red' : 'blue'}>{execution.state === 'blocked' ? 'Needs attention' : 'Updating'}</Badge></SettingRow>
+    {Object.entries(deployment.machineExecution ?? {}).filter(([, execution]) => execution.admission !== 'ready').map(([machineId, execution]) => <Group key={machineId} title={execution.admission === 'blocked' ? 'Machine update blocked' : 'Updating machine'}><SettingRows>
+      <SettingRow title={machineName(machineId)} description={execution.error ?? `Updating to ${execution.targetSha ? shortSha(execution.targetSha) : 'the default release'} before agent execution. Workspaces, builds, and Launch remain available.`}><Badge color={execution.admission === 'blocked' ? 'red' : 'blue'}>{execution.admission === 'blocked' ? 'Needs attention' : 'Updating'}</Badge></SettingRow>
     </SettingRows></Group>)}
     <Group title="Desired"><SettingRows>
       <SettingRow title="Default release" description={install ? 'The release this install was last deployed with. A target with no selection, and every new computer, follows it; a machine launch is a trial in front of it.'

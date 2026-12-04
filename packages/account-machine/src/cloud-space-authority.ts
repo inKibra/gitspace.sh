@@ -1,4 +1,4 @@
-import { deploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
+import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { collectBytes, streamBytes, WorkspaceDomainError, WorkspaceFailureSchema } from '@gitspace/protocol-workspace';
 import {
@@ -11,7 +11,6 @@ import {
   type CloudProjectSummary,
   type CloudWorkspaceDefinition,
   type ControlOperation,
-  type DeploymentStatus,
   type ReleaseRecord,
   type ReleaseTarget,
   type StageReleaseInput,
@@ -597,8 +596,8 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     }
   }
 
-  async deploymentStatus(): Promise<DeploymentStatus> {
-    return deploymentStatusSchema.parse(await this.call('deploy.status', {}));
+  async deploymentStatus(): Promise<MachineDeploymentStatus> {
+    return machineDeploymentStatusSchema.parse(await this.call('deploy.status', {}));
   }
 
   async reportLaunchProgress(progress: LaunchProgress): Promise<void> {

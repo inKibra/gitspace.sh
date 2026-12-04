@@ -611,16 +611,16 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       .map((row) => this.parseRecord(row.record_json, desired.worker));
     const machineExecution: NonNullable<DeploymentStatus['machineExecution']> = {};
     for (const machineId of currentIds) {
-      const admission = await this.machineExecutionAdmission(machineId);
+      const { version, required, state: admission, releaseSha: targetSha, error } = await this.machineExecutionAdmission(machineId);
       const runningSha = machines[machineId]?.sha ?? null;
-      const target = admission.releaseSha === null || admission.releaseSha === runningSha ? null : admission.releaseSha;
+      const target = targetSha === null || targetSha === runningSha ? null : targetSha;
       const record = target === null ? undefined : releases.find((release) => release.sha === target);
       // The machine's own report of failing the release it is asked to follow, kept on that release's record.
       const failed = record?.status.machines[machineId] === 'failed';
       const update: MachineReleaseUpdate | null = target === null ? null
         : failed ? { sha: target, state: 'failed', error: record?.machineErrors?.[machineId] ?? null }
         : { sha: target, state: 'updating', error: null };
-      machineExecution[machineId] = { ...admission, runningSha, update };
+      machineExecution[machineId] = { version, required, admission, targetSha, error, runningSha, update };
     }
     const machineFeatures: NonNullable<DeploymentStatus['machineFeatures']> = {};
     for (const [machineId, report] of Object.entries(await this.machineReports())) if (currentIds.has(machineId) && report.features.length) machineFeatures[machineId] = report.features;

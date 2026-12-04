@@ -358,9 +358,10 @@ export function commandSandboxLabel(sandbox: CommandSandbox | null): string {
   if (sandbox === 'unavailable') return 'unavailable';
   return `Landlock ABI ${sandbox.slice('landlock-abi-'.length)}`;
 }
-/** A machine's admission to agent execution. `state` is the execution protocol's: `ready` means the machine speaks
- * the protocol this account requires, not that it runs `releaseSha`; `releaseSha` is the release it is asked to
- * follow. */
+/** A machine's admission to agent execution, as the machine reads it (`deploy.machineProtocol` and its enrollment).
+ * Machines on older releases read these names, so they stay: `state` is the execution protocol's, `ready` meaning the
+ * machine speaks the protocol this account requires, not that it runs `releaseSha`, the release it is asked to follow.
+ * Deployment status names them `admission` and `targetSha` (`machineExecutionStatusSchema`). */
 export const machineExecutionAdmissionSchema = z.object({
   version: z.number().int().positive().nullable(),
   required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),
@@ -377,12 +378,18 @@ export const machineReleaseUpdateSchema = z.object({
   error: z.string().nullable(),
 });
 export type MachineReleaseUpdate = z.infer<typeof machineReleaseUpdateSchema>;
-/** A machine's admission in deployment status, with the release it runs (`runningSha`, null when it reported none)
- * and its update to `releaseSha` when it does not run that release (`update`, null when it does or follows none). Both
- * are absent from an account Worker that predates them. */
-export const machineExecutionStatusSchema = machineExecutionAdmissionSchema.extend({
-  runningSha: z.string().nullable().optional(),
-  update: machineReleaseUpdateSchema.nullable().optional(),
+/** A machine in deployment status: `admission` is the execution protocol's (`ready` means the machine speaks the
+ * protocol this account requires, not that it runs `targetSha`); `targetSha` is the release it is asked to follow;
+ * `runningSha` the release it runs (null when it reported none); `update` its move to `targetSha` when it runs another
+ * (null when it does or follows none). */
+export const machineExecutionStatusSchema = z.object({
+  version: z.number().int().positive().nullable(),
+  required: z.literal(MACHINE_EXECUTION_PROTOCOL_VERSION),
+  admission: z.enum(['ready', 'updating', 'blocked']),
+  targetSha: z.string().nullable(),
+  error: z.string().nullable(),
+  runningSha: z.string().nullable(),
+  update: machineReleaseUpdateSchema.nullable(),
 });
 export type MachineExecutionStatus = z.infer<typeof machineExecutionStatusSchema>;
 
@@ -442,6 +449,11 @@ export const deploymentStatusSchema = z.object({
   upgrades: accountUpgradesSchema.optional(),
 });
 export type DeploymentStatus = z.infer<typeof deploymentStatusSchema>;
+/** Deployment status as a machine reads it (`deploy.status`): without `machineExecution`, which no machine reads. The
+ * account sends machines none, since older machines parse it as `state`/`releaseSha`; an older account Worker sends it
+ * in those names, which this schema drops. */
+export const machineDeploymentStatusSchema = deploymentStatusSchema.omit({ machineExecution: true });
+export type MachineDeploymentStatus = z.infer<typeof machineDeploymentStatusSchema>;
 
 /** Body the tenant sends the platform to swap its own worker. */
 export const platformDeployRequestSchema = z.object({

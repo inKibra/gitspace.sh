@@ -14,6 +14,8 @@ import {
   deploymentStatusSchema,
   INSTALL_UPGRADES_SENTENCE,
   MACHINE_EXECUTION_PROTOCOL_VERSION,
+  machineExecutionAdmissionSchema,
+  machineReleaseUpdateSchema,
   platformDeployRequestSchema,
   releaseRecordSchema,
   RELEASES_INSTALL_MANAGED,
@@ -317,12 +319,19 @@ describe('tenant releases', () => {
     await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION });
     await releases.launch({ sha: taken.sha, targets: ['machine'] });
     const execution = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).machineExecution?.['machine-a'];
-    expect(await execution()).toMatchObject({ releaseSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'updating', error: null } });
+    expect(await execution()).toMatchObject({ targetSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'updating', error: null } });
     await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' });
-    // `state` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
-    expect(await execution()).toMatchObject({ state: 'ready', releaseSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });
+    // `admission` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
+    expect(await execution()).toEqual({ version: MACHINE_EXECUTION_PROTOCOL_VERSION, required: MACHINE_EXECUTION_PROTOCOL_VERSION, admission: 'ready', targetSha: taken.sha, error: null, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });
+    // What a machine reads keeps its names, so one on an older release still follows its target: its admission says
+    // `state`/`releaseSha`, and its status carries no `machineExecution` for the older schema (rc.98's) to refuse.
+    expect(await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION })).toEqual({ version: MACHINE_EXECUTION_PROTOCOL_VERSION, required: MACHINE_EXECUTION_PROTOCOL_VERSION, state: 'ready', releaseSha: taken.sha, error: null });
+    const sent = await control('deploy.status', {});
+    expect(sent).not.toHaveProperty('machineExecution');
+    const olderMachineStatus = deploymentStatusSchema.extend({ machineExecution: z.record(z.string(), machineExecutionAdmissionSchema.extend({ runningSha: z.string().nullable().optional(), update: machineReleaseUpdateSchema.nullable().optional() })).optional() });
+    expect(olderMachineStatus.parse(sent).desired.machine).toBe(taken.sha);
     await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-b', status: 'applied' });
-    expect(await execution()).toMatchObject({ releaseSha: taken.sha, runningSha: taken.sha, update: null });
+    expect(await execution()).toMatchObject({ targetSha: taken.sha, runningSha: taken.sha, update: null });
   });
 
   it('launching the selected release to machines again tells the machines, which is how one that failed it hears to try again', async () => {

@@ -91,7 +91,7 @@ export const failedUpdateFixture: DeploymentStatusView = {
     { ...deploymentStatusFixture.releases[0]!, sha: RC95, label: 'v0.2.0-rc.95', status: { worker: 'applied', frontend: 'applied', machines: { studio: 'failed' } }, machineErrors: { studio: BUN_MISMATCH } },
     { ...deploymentStatusFixture.releases[0]!, sha: RC94, label: 'v0.2.0-rc.94', status: { worker: 'applied', frontend: 'applied', machines: { studio: 'applied' } } },
   ],
-  machineExecution: { studio: { version: 1, required: 1, state: 'ready', releaseSha: RC95, error: null, runningSha: RC94, update: { sha: RC95, state: 'failed', error: BUN_MISMATCH } } },
+  machineExecution: { studio: { version: 1, required: 1, admission: 'ready', targetSha: RC95, error: null, runningSha: RC94, update: { sha: RC95, state: 'failed', error: BUN_MISMATCH } } },
 };
 
 /** The running launch above as this browser followed it: install done, worker built and uploaded, machine building. */

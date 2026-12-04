@@ -74,8 +74,8 @@ export function releaseLabel(status: DeploymentStatusView, sha: string): string 
 }
 
 /** One machine's release as a person reads it: the release it runs, then its update to the release it is asked to
- * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). An account Worker
- * that reports no update falls back to the machine's admission: blocked with its reason, or updating. */
+ * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). A machine with no
+ * update shows its admission instead: blocked with its reason, or updating. */
 export function machineReleaseText(status: DeploymentStatusView | null, machineId: string): { text: string; tone: 'muted' | 'warning' } {
   const execution = status?.machineExecution?.[machineId];
   const sha = execution?.runningSha ?? status?.current.machines[machineId]?.sha ?? null;
@@ -83,8 +83,8 @@ export function machineReleaseText(status: DeploymentStatusView | null, machineI
   const update = execution?.update;
   if (status && update?.state === 'failed') return { text: `${on} · Update to ${releaseLabel(status, update.sha)} failed: ${update.error ?? 'the machine reported no reason'}`, tone: 'warning' };
   if (status && update?.state === 'updating') return { text: `${on} · Updating to ${releaseLabel(status, update.sha)}…`, tone: 'muted' };
-  if (execution?.state === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, tone: 'warning' };
-  if (execution?.state === 'updating') return { text: `${on} · updating`, tone: 'muted' };
+  if (execution?.admission === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, tone: 'warning' };
+  if (execution?.admission === 'updating') return { text: `${on} · updating`, tone: 'muted' };
   return { text: on, tone: 'muted' };
 }
 

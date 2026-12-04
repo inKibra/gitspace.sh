@@ -18,7 +18,7 @@ import {
 } from '@gitspace/deployment/machine-assembly';
 import { nativeMirrorKey, portableFileKey, portableManifestSchema, type MachineNativeFile, type PortableManifest } from '@gitspace/protocol/machine-release';
 import { verifyNativeFile } from '../../deployment/src/native-runtime.js';
-import type { DeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace/protocol';
+import type { MachineDeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace/protocol';
 import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import { reportedMachineFeatures } from './command-sandbox.js';
 import { z } from 'zod';
@@ -37,7 +37,7 @@ import { followReleaseClient } from './release-client.js';
 
 
 export interface ReleaseFollowerAuthority {
-  deploymentStatus(): Promise<DeploymentStatus>;
+  deploymentStatus(): Promise<MachineDeploymentStatus>;
   reportMachineApplied(input: { sha: string; target: 'machine'; generation: string; status: 'applied' | 'failed'; error?: string }): Promise<ReleaseRecord>;
   reportMachineChannelApplied(input: { target: 'machine'; generation: string }): Promise<void>;
   machineProtocol(input: z.input<typeof machineProtocolInputSchema>): Promise<MachineExecutionAdmission>;

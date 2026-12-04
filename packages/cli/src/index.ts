@@ -5,7 +5,7 @@ import { closeSync, existsSync, openSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest, type DeploymentStatus } from '@gitspace/protocol';
+import { MACHINE_PAIRING_TTL_MS, createRelayAuthorization, createServerClock, decodeMachinePairingToken, releaseTargetSchema, sendSigned, signRpcRequest, type MachineDeploymentStatus } from '@gitspace/protocol';
 import { commandSandboxLabel, parseCommandSandbox, type CommandSandbox } from '@gitspace/protocol/deployment';
 import { credentialProtocolBase64, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { Command } from 'commander';
@@ -323,7 +323,7 @@ machine.command('recover').description('Build and activate selected tenant relea
     if (await recovery.exited !== 0) throw new Error('Source recovery did not confirm activation; inspect the account deployment progress for the selected targets.');
   });
 /** A release as status names it: its label and short sha, or the channel build a machine runs without a release. */
-function releaseName(sha: string | null, status: DeploymentStatus | null): string {
+function releaseName(sha: string | null, status: MachineDeploymentStatus | null): string {
   if (sha === null) return 'channel build';
   const label = status?.releases.find(release => release.sha === sha)?.label;
   return label ? `${label} (${sha.slice(0, 12)})` : sha.slice(0, 12);

@@ -95,7 +95,7 @@ it('shows a machine that failed its release update with the reason, in warning s
   expect(release?.textContent).toBe('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
   expect(release?.className).toContain('text-warning');
   const execution = failedUpdateFixture.machineExecution!.studio!;
-  await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.releaseSha!, state: 'updating', error: null } } } });
+  await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha!, state: 'updating', error: null } } } });
   expect(container.querySelector('[data-machine="studio"]')?.textContent).toContain('On v0.2.0-rc.94 · Updating to v0.2.0-rc.95…');
   expect(container.querySelector('[data-machine="studio"] [role="alert"]')).toBeNull();
 });

@@ -6,7 +6,7 @@ import type { ExecutorJournal, LocalAttachment } from '@gitspace/runtime-machine
 import { executableManifestPath, readExecutableFile, sha256, validateExecutableArtifact } from '@gitspace/deployment/manifest';
 import { hashArtifactPath, workspaceRevision } from '@gitspace/deployment';
 import type { BuiltArtifact, BuiltExecutableArtifact } from '@gitspace/deployment';
-import { launchSourceSchema, releaseTargetSchema, workerManifestSchema, workerModuleKey, workerReleaseMetadataSchema, type DeploymentStatus, type LaunchProgress, type LaunchSource, type ReleaseArtifact, type ReleaseRecord, type ReleaseSource, type ReleaseTarget, type StageReleaseInput, type TenantDesired, type WorkerReleaseMetadata } from '@gitspace/protocol';
+import { launchSourceSchema, releaseTargetSchema, workerManifestSchema, workerModuleKey, workerReleaseMetadataSchema, type LaunchProgress, type LaunchSource, type MachineDeploymentStatus, type ReleaseArtifact, type ReleaseRecord, type ReleaseSource, type ReleaseTarget, type StageReleaseInput, type TenantDesired, type WorkerReleaseMetadata } from '@gitspace/protocol';
 import { portableFileKey, portableManifestSchema } from '@gitspace/protocol/machine-release';
 import { FRONTEND_TRANSFER_CONCURRENCY, forEachConcurrent, releaseObjectKeys, type FrontendManifest } from './release-objects.js';
 import { z } from 'zod';
@@ -109,7 +109,7 @@ export function deploymentSource(attachments: readonly LocalAttachment[], machin
 }
 
 export interface ReleaseAuthority {
-  deploymentStatus(): Promise<DeploymentStatus>;
+  deploymentStatus(): Promise<MachineDeploymentStatus>;
   stageRelease(input: StageReleaseInput): Promise<ReleaseRecord>;
   launchRelease(sha: string, targets: ReleaseTarget[]): Promise<{ record: ReleaseRecord; desired: TenantDesired }>;
   /** The account keeps the latest launch so every browser can follow it, whichever machine answers or none does. */
