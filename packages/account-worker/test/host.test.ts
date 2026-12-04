@@ -84,6 +84,61 @@ describe('platformHost', () => {
     await expect(host.releases.workerVersion('u-someone-else')).rejects.toThrow('Tenant identity does not match');
   });
 
+  describe('a swap Cloudflare refused for startup CPU', () => {
+    const startupRejection = { error: { code: 'UPLOAD_REJECTED', message: 'Cloudflare rejected the script upload (HTTP 400): 10021: Error: Script startup exceeded CPU time limit.' } };
+    const otherRejection = { error: { code: 'UPLOAD_REJECTED', message: 'Cloudflare rejected the script upload (HTTP 400): 10027: Script too large.' } };
+    const applied = { sha: 'release-sha', healthy: true, revertedTo: null, appliedMigrationTag: null, startupTimeMs: 502 };
+
+    /** A host whose platform answers each `/deploy` with the next of `answers`. */
+    function answering(answers: Response[]): { host: PlatformHost; deploys: () => number } {
+      let deploys = 0;
+      const bound: PlatformEnv = { ...env, TENANT_ID: TENANT, PLATFORM_URL: PLATFORM, PLATFORM_TOKEN: TOKEN };
+      bound.PLATFORM_SERVICE = {
+        fetch: () => {
+          const answer = answers[deploys++];
+          if (!answer) throw new Error('unexpected /deploy');
+          return Promise.resolve(answer);
+        },
+        connect: () => { throw new Error('unused'); },
+      };
+      return { host: platformHost(bound), deploys: () => deploys };
+    }
+
+    async function swapWithTimers(host: PlatformHost): Promise<unknown> {
+      vi.useFakeTimers();
+      try {
+        const swapped = host.releases.swap(deploy);
+        await vi.advanceTimersByTimeAsync(2_000);
+        return await swapped;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    test('is asked once more, and the second answer is the swap', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { host, deploys } = answering([Response.json(startupRejection, { status: 502 }), Response.json(applied)]);
+      expect(await swapWithTimers(host)).toEqual({ status: 'applied', error: null, startupTimeMs: 502 });
+      expect(deploys()).toBe(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"worker_startup_retry","sha":"release-sha"'));
+    });
+
+    test('another upload rejection is not asked again', async () => {
+      const { host, deploys } = answering([Response.json(otherRejection, { status: 502 }), Response.json(applied)]);
+      const swapped = await swapWithTimers(host);
+      expect(swapped).toMatchObject({ status: 'failed', startupTimeMs: null });
+      expect(deploys()).toBe(1);
+    });
+
+    test('refused twice, the swap fails naming both attempts', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { host, deploys } = answering([Response.json(startupRejection, { status: 502 }), Response.json(startupRejection, { status: 502 })]);
+      const swapped = await swapWithTimers(host);
+      expect(swapped).toMatchObject({ status: 'failed', startupTimeMs: null, error: expect.stringMatching(/^Both \/deploy attempts failed\. First: Platform \/deploy failed with HTTP 502: .*10021.* Second: Platform \/deploy failed with HTTP 502: .*10021/) });
+      expect(deploys()).toBe(2);
+    });
+  });
+
   test('inbound is the platform token', () => {
     expect(platform(true).host.inbound).toEqual({ token: TOKEN });
   });

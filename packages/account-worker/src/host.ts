@@ -59,6 +59,42 @@ function platformFetch(env: PlatformEnv, path: string, init?: RequestInit): Prom
   return env.PLATFORM_SERVICE ? env.PLATFORM_SERVICE.fetch(request) : fetch(request);
 }
 
+/** The pause before asking again for a swap Cloudflare refused for startup CPU. */
+const STARTUP_RETRY_DELAY_MS = 2_000;
+
+/** The platform's error body for a non-OK `/deploy`. */
+const platformErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
+
+/** Whether a `/deploy` error body is Cloudflare refusing the upload because the script's startup exceeded its CPU limit. */
+function isStartupRejection(text: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  const body = platformErrorSchema.safeParse(parsed);
+  return body.success && body.data.error.code === 'UPLOAD_REJECTED' && /\b10021\b/.test(body.data.error.message);
+}
+
+/** One POST `/deploy`, and whether it failed as Cloudflare's startup CPU rejection. */
+async function deployOnce(env: PlatformEnv, body: PlatformDeployRequest & { accountId: string }): Promise<{ swap: WorkerSwap; startupRejected: boolean }> {
+  try {
+    const response = await platformFetch(env, '/deploy', { method: 'POST', body: JSON.stringify(body) });
+    if (!response.ok) {
+      const text = await response.text();
+      return { swap: { status: 'failed', error: `Platform /deploy failed with HTTP ${response.status}: ${text.slice(0, 512)}`, startupTimeMs: null }, startupRejected: isStartupRejection(text) };
+    }
+    const result = platformDeployResponseSchema.parse(await response.json());
+    const startupTimeMs = result.startupTimeMs ?? null;
+    if (result.revertedTo !== null) return { swap: { status: 'failed', error: `Platform reverted to ${result.revertedTo}: ${result.sha} did not pass its health probe`, startupTimeMs }, startupRejected: false };
+    if (!result.healthy) return { swap: { status: 'failed', error: `Platform reported ${result.sha} unhealthy`, startupTimeMs }, startupRejected: false };
+    return { swap: { status: 'applied', error: null, startupTimeMs }, startupRejected: false };
+  } catch (error) {
+    return { swap: { status: 'failed', error: error instanceof Error ? error.message : 'Platform /deploy failed', startupTimeMs: null }, startupRejected: false };
+  }
+}
+
 async function platformJson(env: PlatformEnv, path: string, init?: RequestInit): Promise<unknown> {
   const response = await platformFetch(env, path, init);
   if (!response.ok) throw new Error(`Platform request failed (${response.status}): ${(await response.text()).slice(0, 512)}`);
@@ -83,19 +119,19 @@ export function platformHost(env: PlatformEnv): PlatformHost {
         const version = state.deployment.active;
         return { sha: version === 'channel' || version?.startsWith('channel:') ? null : version, version, startupTimeMs: state.deployment.startupTimeMs ?? null };
       },
-      /** Asks the platform to swap this account's Worker to a release (`/deploy`); only a healthy swap of it is applied. */
+      /** Asks the platform to swap this account's Worker to a release (`/deploy`); only a healthy swap of it is applied.
+       * A swap Cloudflare refused for startup CPU (10021) is asked once more: startup time varies by ±300 ms for one
+       * bundle, and a refused upload leaves the platform's deployment unchanged. */
       async swap(body) {
-        try {
-          const response = await platformFetch(env, '/deploy', { method: 'POST', body: JSON.stringify(body) });
-          if (!response.ok) return { status: 'failed', error: `Platform /deploy failed with HTTP ${response.status}: ${(await response.text()).slice(0, 512)}`, startupTimeMs: null };
-          const result = platformDeployResponseSchema.parse(await response.json());
-          const startupTimeMs = result.startupTimeMs ?? null;
-          if (result.revertedTo !== null) return { status: 'failed', error: `Platform reverted to ${result.revertedTo}: ${result.sha} did not pass its health probe`, startupTimeMs };
-          if (!result.healthy) return { status: 'failed', error: `Platform reported ${result.sha} unhealthy`, startupTimeMs };
-          return { status: 'applied', error: null, startupTimeMs };
-        } catch (error) {
-          return { status: 'failed', error: error instanceof Error ? error.message : 'Platform /deploy failed', startupTimeMs: null };
-        }
+        const first = await deployOnce(env, body);
+        if (!first.startupRejected) return first.swap;
+        console.warn(JSON.stringify({ event: 'worker_startup_retry', sha: body.sha, error: first.swap.error }));
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, STARTUP_RETRY_DELAY_MS);
+        await promise;
+        const second = await deployOnce(env, body);
+        if (second.swap.status === 'applied') return second.swap;
+        return { ...second.swap, error: `Both /deploy attempts failed. First: ${first.swap.error} Second: ${second.swap.error}` };
       },
     },
     /** The platform binds the request to its stored tenant identity, not caller headers. */
