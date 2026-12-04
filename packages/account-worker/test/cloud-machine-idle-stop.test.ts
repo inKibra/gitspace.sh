@@ -7,7 +7,7 @@ import { RuntimeAttachInputSchema } from '@gitspace/protocol-runtime';
 import { AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
 import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import { controlFleetMachine } from '../src/application.js';
-import { CLOUD_MACHINE_IDLE_STOP_MS, type FleetCatalogDO } from '../src/fleet-catalog.js';
+import { CLOUD_MACHINE_IDLE_STOP_MS, MACHINE_PLACEMENT_READ_ATTEMPTS, type FleetCatalogDO } from '../src/fleet-catalog.js';
 import { SpaceAuthorityDO } from '../src/index.js';
 import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -67,6 +67,15 @@ async function legacyPlacement(projectId: string, workspaceId: string, machineId
     storage.storage.sql.exec('INSERT INTO space_authority(id,project_id,space_id,resume_machine_id,record_json) VALUES(1,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json', projectId, workspaceId, JSON.stringify(record));
   });
 }
+
+/** A workspace whose placement record no longer parses, so every read of it fails. */
+async function unreadable(projectId: string, workspaceId: string) {
+  await runInDurableObject(space(workspaceId), (_instance, storage) => {
+    storage.storage.sql.exec("INSERT INTO space_authority(id,project_id,space_id,resume_machine_id,record_json) VALUES(1,?,?,NULL,'not json') ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json", projectId, workspaceId);
+  });
+}
+const unreadWorkspaces = (fleet = catalog()) => runInDurableObject(fleet, (_instance: FleetCatalogDO, state) =>
+  state.storage.sql.exec<{ workspace_id: string }>('SELECT workspace_id FROM machine_placement_reads ORDER BY workspace_id').toArray().map(row => row.workspace_id));
 
 /** Runs the catalog's alarm at the time its idle check is due; the workerd alarm, set for that time too, has not fired. */
 async function idleCheck(fleet = catalog()) {
@@ -134,6 +143,7 @@ it('builds the placement index 20 workspaces per idle check and stops nothing un
 
   await idleCheck();
   expect(objects(placements).size).toBe(20);
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 25 workspaces left to check.' });
   await idleCheck();
   expect(objects(placements).size).toBe(40);
   expect(actions).toEqual([]);
@@ -184,4 +194,71 @@ it('starts a fleet catalog holding only the tables from before the placement ind
 
   expect(await restarted.getMachine(sandbox.id)).toMatchObject({ id: sandbox.id, state: 'online', provider: 'cloudflare-sandbox' });
   expect(await restarted.machinePlacements(sandbox.id)).toEqual([expect.objectContaining({ spaceId: workspaceIds[1], machineId: sandbox.id, state: 'open' })]);
+});
+
+it('completes the placement index when a workspace deleted after the listing can no longer be read', async () => {
+  const fleet = catalog();
+  await fleet.putMachine(sandbox);
+  const { projectId, workspaceIds } = await workspaces(25);
+  const actions = provider();
+  await idleLongEnough();
+  await idleCheck();
+  expect(await unreadWorkspaces()).toEqual(workspaceIds.slice(20));
+
+  const deleted = workspaceIds[22]!;
+  await unreadable(projectId, deleted);
+  expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).removeWorkspace(deleted)).toBe(true);
+  await idleCheck();
+
+  expect(await unreadWorkspaces()).toEqual([]);
+  expect(actions).toEqual(['status', 'prepare-replacement', 'sleep']);
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'offline', desiredState: 'offline', error: null });
+});
+
+it('names a workspace that keeps failing to read on the running machine and keeps idle stop paused', async () => {
+  const fleet = catalog();
+  await fleet.putMachine(sandbox);
+  const { projectId, workspaceIds } = await workspaces(3);
+  const broken = workspaceIds[1]!;
+  await unreadable(projectId, broken);
+  const actions = provider();
+  await idleLongEnough();
+
+  for (let attempt = 1; attempt < MACHINE_PLACEMENT_READ_ATTEMPTS; attempt += 1) {
+    await idleCheck();
+    expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 1 workspace left to check.' });
+  }
+  await idleCheck();
+  const machine = await fleet.getMachine(sandbox.id);
+  expect(machine).toMatchObject({ state: 'online', desiredState: 'online', operationId: null });
+  expect(machine?.error).toMatch(new RegExp(`^Idle stop is paused: GitSpace could not read workspace “${broken}” \\(${broken}\\) ${MACHINE_PLACEMENT_READ_ATTEMPTS} times in a row \\(.*not valid JSON.*\\)\\. An unread workspace may hold work on this machine, so it keeps running; GitSpace retries every 5 minutes\\.$`));
+  await idleLongEnough();
+  await idleCheck();
+  expect(actions).toEqual([]);
+  expect(await unreadWorkspaces()).toEqual([broken]);
+  // A stop asked for directly names it too.
+  await expect(controlFleetMachine(env, env.ACCOUNT_ID, sandbox.id, 'sleep')).rejects.toThrow(`Machine placement index is incomplete (could not read ${broken}: `);
+  expect(actions).not.toContain('sleep');
+});
+
+it('recovers from a workspace read that failed, clears the idle-stop status and stops the machine once idle', async () => {
+  const fleet = catalog();
+  await fleet.putMachine(sandbox);
+  const { projectId, workspaceIds } = await workspaces(3);
+  const flaky = workspaceIds[0]!;
+  await unreadable(projectId, flaky);
+  const actions = provider();
+
+  await idleCheck();
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 1 workspace left to check.' });
+  await legacyPlacement(projectId, flaky, null, 'closed');
+  await idleCheck();
+  expect(await unreadWorkspaces()).toEqual([]);
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: null });
+  expect(await idleSince()).toEqual(expect.any(Number));
+
+  await idleLongEnough();
+  await idleCheck();
+  expect(actions).toEqual(['status', 'prepare-replacement', 'sleep']);
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'offline', desiredState: 'offline', error: null });
 });

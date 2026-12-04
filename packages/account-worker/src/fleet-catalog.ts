@@ -51,6 +51,13 @@ const MachineLossReasonSchema = z.enum(['machine-destroyed', 'machine-revoked'])
 const MACHINE_PLACEMENT_INDEX = 'machine-placement-index';
 /** Workspaces one idle alarm run reads while the placement index is being built; the next batch follows at once. */
 const MACHINE_PLACEMENT_INDEX_BATCH = 20;
+/** Consecutive failed reads after which the idle stop names an unread workspace on each running cloud machine. */
+export const MACHINE_PLACEMENT_READ_ATTEMPTS = 3;
+/** Every idle-stop status written as a machine's `error` begins with this, so the idle stop replaces or clears only its own. */
+const IDLE_STOP_PAUSED = 'Idle stop is paused';
+/** A listed workspace whose placement read failed: its name when the account still lists it, and the failed reads so far. */
+type UnreadWorkspace = { workspaceId: string; name: string | null; failures: number; reason: string };
+type PlacementIndexProgress = { complete: boolean; progressed: boolean; remaining: number; failed: UnreadWorkspace[] };
 /** Set once the stops an earlier release's operation expiry left timed out were reopened for the expiry to settle. */
 const STOP_TIMEOUTS_RESETTLED = 'stop-timeouts-resettled';
 /** The error an earlier release's `expireMachineOperations` wrote on a stop whose provider answered online or offline. */
@@ -330,9 +337,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   /** Stops (sleeps, never destroys) running cloud sandboxes nobody intends to use. A machine's intent is read only
    * from the workspaces the catalog indexes for it: its attachments (`machineWorkspaces`) and its legacy placements
    * (`machinePlacements`; an open one is intent the cloud cannot observe). While the one-time placement index is being
-   * built, each run reads `MACHINE_PLACEMENT_INDEX_BATCH` workspaces for it and stops nothing. The due stops run side
-   * by side, so a run lasts as long as its slowest stop. Sleep checkpoints first and keeps the machine for Start; a
-   * refused checkpoint is recorded on the machine and the next idle window retries. */
+   * built, each run reads `MACHINE_PLACEMENT_INDEX_BATCH` workspaces for it and stops nothing; each running machine's
+   * `error` says why (`idleStopStatus`) until the index is built. A workspace that cannot be read keeps every machine
+   * running, since it may hold an open placement on one. The due stops run side by side, so a run lasts as long as its
+   * slowest stop. Sleep checkpoints first and keeps the machine for Start; a refused checkpoint is recorded on the
+   * machine and the next idle window retries. */
   private async stopIdleSandboxes(now: number): Promise<void> {
     const watched = this.storedMachines().filter((machine) => {
       const running = machine.provider === 'cloudflare-sandbox' && machine.state === 'online' && machine.desiredState === 'online' && machine.operationId === null;
@@ -342,8 +351,10 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (watched.length === 0) return this.scheduleAlarm('idle', null);
     const index = await this.indexMachinePlacements(MACHINE_PLACEMENT_INDEX_BATCH).catch((error: unknown) => {
       console.error(JSON.stringify({ event: 'machine_placement_index_failed', message: error instanceof Error ? error.message : String(error) }));
-      return { complete: false, progressed: false };
+      return null;
     });
+    if (index === null) return this.scheduleAlarm('idle', now + CLOUD_MACHINE_IDLE_CHECK_MS);
+    this.showIdleStopStatus(watched, idleStopStatus(index));
     if (!index.complete) return this.scheduleAlarm('idle', index.progressed ? now : now + CLOUD_MACHINE_IDLE_CHECK_MS);
     const due: string[] = [];
     for (const machine of watched) {
@@ -364,6 +375,17 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       console.error(JSON.stringify({ event: 'cloud_machine_auto_stop_failed', machineId, errorName: error instanceof Error ? error.name : 'UnknownError' }));
     })));
     await this.scheduleAlarm('idle', now + CLOUD_MACHINE_IDLE_CHECK_MS);
+  }
+
+  /** Writes the idle stop's status as the `error` of each of `machines` still running with no transition, replacing
+   * only an earlier status; an error an action recorded stays. Null clears the status. */
+  private showIdleStopStatus(machines: FleetMachineDefinition[], status: string | null): void {
+    for (const { id } of machines) {
+      const current = this.storedMachine(id);
+      if (!current || current.state !== 'online' || current.desiredState !== 'online' || current.operationId !== null) continue;
+      if (current.error !== null && !current.error.startsWith(IDLE_STOP_PAUSED)) continue;
+      this.saveMachine({ ...current, error: status });
+    }
   }
 
   private armProvisioning(): Promise<void> {
@@ -878,10 +900,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
 
   /** The legacy placements naming `machineId` as holder, read only from the workspaces the placement index holds for
    * it (`indexMachinePlacements`, completed first). A row whose workspace no longer names the machine is dropped.
-   * Throws when the index cannot be completed or a placement cannot be read. */
+   * Throws when the index cannot be completed, naming the workspaces it could not read, or a placement cannot be read. */
   async machinePlacements(machineId: string): Promise<SpaceAuthorityRecord[]> {
     validateId(machineId);
-    if (!(await this.indexMachinePlacements(null)).complete) throw new Error('Machine placement index is incomplete; retry shortly');
+    const index = await this.indexMachinePlacements(null);
+    if (!index.complete) {
+      const unread = index.failed.map(workspace => `${workspace.name ?? workspace.workspaceId}: ${workspace.reason.slice(0, 300)}`).join('; ');
+      throw new Error(`Machine placement index is incomplete${unread ? ` (could not read ${unread})` : ''}; retry shortly`);
+    }
     const rows = this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string }>('SELECT project_id,workspace_id FROM machine_placements WHERE machine_id=? ORDER BY workspace_id', machineId).toArray();
     const placements = await visitBounded(rows, row => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${row.workspace_id}`).get());
     const held: SpaceAuthorityRecord[] = [];
@@ -898,12 +924,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
    * holder, so once every workspace listed when the index began has been read the index holds every placement with a
    * holder; a workspace created later has none. The first call lists the account's workspaces into
    * `machine_placement_reads`; each call reads `limit` of them (all when null), `visitBounded`, the ones failed least
-   * often first, and a workspace whose read fails stays listed. Calls run one at a time. Answers whether the index is
-   * built and whether this call read any workspace. */
-  private indexMachinePlacements(limit: number | null): Promise<{ complete: boolean; progressed: boolean }> {
-    const run = this.placementIndexing.then(async () => {
+   * often first. A workspace whose read fails stays listed with its failure counted, unless the account no longer lists
+   * it (`listSpaces`, asked again after a failed read): a deleted workspace holds no placement, so it leaves the list.
+   * Calls run one at a time. Answers whether the index is built, whether this call took any workspace off the list,
+   * how many remain, and the listed workspaces whose read failed in this call. */
+  private indexMachinePlacements(limit: number | null): Promise<PlacementIndexProgress> {
+    const run = this.placementIndexing.then(async (): Promise<PlacementIndexProgress> => {
       const stored = await this.ctx.storage.get(MACHINE_PLACEMENT_INDEX);
-      if (stored === true) return { complete: true, progressed: false };
+      if (stored === true) return { complete: true, progressed: false, remaining: 0, failed: [] };
       if (stored !== 'listed') {
         const spaces = await this.listSpaces();
         this.ctx.storage.transactionSync(() => {
@@ -911,24 +939,44 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         });
         await this.ctx.storage.put(MACHINE_PLACEMENT_INDEX, 'listed');
       }
-      const batch = this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM machine_placement_reads ORDER BY failures,workspace_id LIMIT ?', limit ?? -1).toArray();
-      const read = await visitBounded(batch, async (row): Promise<boolean> => {
+      const batch = this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string; failures: number }>('SELECT workspace_id,project_id,failures FROM machine_placement_reads ORDER BY failures,workspace_id LIMIT ?', limit ?? -1).toArray();
+      const reasons = await visitBounded(batch, async (row): Promise<string | null> => {
         try {
           const placement = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${row.workspace_id}`).get();
           this.ctx.storage.transactionSync(() => {
             if (placement?.machineId) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_placements(machine_id,workspace_id,project_id) VALUES(?,?,?)', placement.machineId, row.workspace_id, row.project_id);
             this.ctx.storage.sql.exec('DELETE FROM machine_placement_reads WHERE workspace_id=?', row.workspace_id);
           });
-          return true;
+          return null;
         } catch (error) {
-          console.error(JSON.stringify({ event: 'machine_placement_index_failed', workspaceId: row.workspace_id, message: error instanceof Error ? error.message : String(error) }));
-          this.ctx.storage.sql.exec('UPDATE machine_placement_reads SET failures=failures+1 WHERE workspace_id=?', row.workspace_id);
-          return false;
+          const reason = error instanceof Error ? error.message : String(error);
+          console.error(JSON.stringify({ event: 'machine_placement_index_failed', workspaceId: row.workspace_id, message: reason }));
+          return reason;
         }
       });
-      const complete = this.ctx.storage.sql.exec('SELECT workspace_id FROM machine_placement_reads LIMIT 1').toArray().length === 0;
-      if (complete) await this.ctx.storage.put(MACHINE_PLACEMENT_INDEX, true);
-      return { complete, progressed: read.includes(true) };
+      const unread = batch.flatMap((row, index) => {
+        const reason = reasons[index];
+        return typeof reason === 'string' ? [{ row, reason }] : [];
+      });
+      const listed = unread.length === 0 ? null : await this.listSpaces().catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'machine_placement_index_listing_failed', message: error instanceof Error ? error.message : String(error) }));
+        return null;
+      });
+      const failed: UnreadWorkspace[] = [];
+      this.ctx.storage.transactionSync(() => {
+        for (const { row, reason } of unread) {
+          const space = listed?.find(item => item.spaceId === row.workspace_id);
+          if (listed && !space) {
+            this.ctx.storage.sql.exec('DELETE FROM machine_placement_reads WHERE workspace_id=?', row.workspace_id);
+          } else {
+            this.ctx.storage.sql.exec('UPDATE machine_placement_reads SET failures=failures+1 WHERE workspace_id=?', row.workspace_id);
+            failed.push({ workspaceId: row.workspace_id, name: space?.name ?? null, failures: row.failures + 1, reason });
+          }
+        }
+      });
+      const remaining = this.ctx.storage.sql.exec<{ remaining: number }>('SELECT COUNT(*) AS remaining FROM machine_placement_reads').one().remaining;
+      if (remaining === 0) await this.ctx.storage.put(MACHINE_PLACEMENT_INDEX, true);
+      return { complete: remaining === 0, progressed: failed.length < batch.length, remaining, failed };
     });
     this.placementIndexing = run.then(() => undefined, () => undefined);
     return run;
@@ -1200,6 +1248,20 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         return normalizeMachine(value);
       });
   }
+}
+
+/** What the idle stop shows on each running cloud machine for the placement index's progress (`stopIdleSandboxes`):
+ * nothing once it is built; the workspaces read `MACHINE_PLACEMENT_READ_ATTEMPTS` times without success, the first
+ * named with its last reason; otherwise how many workspaces are left to read. */
+function idleStopStatus(index: PlacementIndexProgress): string | null {
+  if (index.complete) return null;
+  const stuck = index.failed.filter(workspace => workspace.failures >= MACHINE_PLACEMENT_READ_ATTEMPTS);
+  const first = stuck[0];
+  if (!first) return `${IDLE_STOP_PAUSED} while GitSpace checks this account's workspaces for work held on its machines: ${index.remaining} ${index.remaining === 1 ? 'workspace' : 'workspaces'} left to check.`;
+  const others = stuck.length - 1;
+  return `${IDLE_STOP_PAUSED}: GitSpace could not read workspace ${first.name === null ? first.workspaceId : `“${first.name}” (${first.workspaceId})`} ${first.failures} times in a row (${first.reason.slice(0, 300)}).`
+    + (others > 0 ? ` ${others} more ${others === 1 ? 'workspace' : 'workspaces'} could not be read either.` : '')
+    + ` An unread workspace may hold work on this machine, so it keeps running; GitSpace retries every ${CLOUD_MACHINE_IDLE_CHECK_MS / 60_000} minutes.`;
 }
 
 function normalizeMachine(value: Partial<FleetMachineDefinition> & Pick<FleetMachineDefinition, 'id' | 'label' | 'state' | 'rpcEndpoint'>): FleetMachineDefinition {
