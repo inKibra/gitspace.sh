@@ -167,7 +167,8 @@ describe('account Chrome pairing authority', () => {
     const other = await device.request('/api/browser-relay/project-status', { projectId: crypto.randomUUID() });
     expect(await other.json()).toMatchObject({ status: 'ok', value: { revision: 0, defaultPairingId: null } });
     const pairingId = crypto.randomUUID();
-    expect((await device.request('/api/browser-relay/project-update', { projectId, expectedRevision: 1, preferences: { defaultPairingId: pairingId, approvals: [{ pairingId }] } })).status).toBe(409);
+    // An unknown pairing is unknown here as on every other relay route.
+    expect((await device.request('/api/browser-relay/project-update', { projectId, expectedRevision: 1, preferences: { defaultPairingId: pairingId, approvals: [{ pairingId }] } })).status).toBe(404);
     expect((await device.request('/api/browser-relay/chrome', { pairingId, name: 'Work' })).status).toBe(404);
     expect((await device.request('/api/browser-relay/chrome', { pairingId, name: '' })).status).toBe(400);
   });

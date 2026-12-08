@@ -223,7 +223,7 @@ describe('Slack buttons (A6)', () => {
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: emailed.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     const byEmail = await suggestion(seen, emailed, channel, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' });
     await click(seen, emailed.slackUserId, channel, 'gs.do', byEmail.value);
-    expect(await answered(seen, 6)).toMatch(/^GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace\. <https:\/\/[^|]+\/settings\?page=profile&amp;[^|]+\|Link this Slack account>/u);
+    expect(await answered(seen, 6)).toMatch(/^GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace\. <https:\/\/[^|]+\/settings\?page=slack&amp;[^|]+\|Link this Slack account>/u);
     expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
     // Refused before it was taken: once linked, the same button still works.
     await runInDurableObject(vault(), (_instance, state) => {

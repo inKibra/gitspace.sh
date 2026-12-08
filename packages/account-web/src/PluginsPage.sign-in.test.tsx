@@ -54,7 +54,7 @@ async function type(label: string, value: string) {
 type Create = (scope: McpConnectionScope, connection: McpConnectionDraftInput, clientSecret: string | undefined) => Promise<void>;
 /** Opens Add custom plugin under `owner` (Team | Yours) with a Streamable HTTP server filled in. */
 async function openAddDialog(onCreate: Create, owner: 'Team' | 'Yours' = 'Team') {
-  await act(() => root.render(<Toasts><PluginsPage
+  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co"
     projects={[]} connections={[]} teamRefusal={null} grants={[]} machines={[]} browsers={browsers}
     composioCatalog={{ configured: true, toolkits: [] }}
     onAuthorizeComposio={async () => 'https://connect.composio.test'} onReconnectComposio={async () => 'https://connect.composio.test'}
@@ -123,7 +123,7 @@ type SetGrant = (projectId: string, connectionId: string, projectSpaceEnabled: b
 /** The team's Ledger server pinned to ledger-cloud-2 (`state`), opened in Manage plugin, with its project-space switch for Riverbend turned on. */
 async function turnOnLedger(state: string, onSetGrant: SetGrant) {
   const now = new Date();
-  await act(() => root.render(<Toasts><PluginsPage
+  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co"
     projects={[{ id: 'riverbend', name: 'Riverbend' }]} teamRefusal={null} grants={[]} browsers={browsers} composioCatalog={{ configured: false, toolkits: [] }}
     onSignIn={async () => null} onAuthorizeComposio={async () => ''} onReconnectComposio={async () => ''} onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop}
     connections={[{

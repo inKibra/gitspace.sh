@@ -326,7 +326,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   // sponsor's, an Owner's or an Admin's (`BOT_MANAGED_PROCEDURES`); a person has none here.
   const asBot = async (): Promise<string> => {
     const caller = (await vault.teamPeople()).find((entry) => entry.principalId === principalId);
-    if (caller?.kind !== 'bot') throw new Error('Only a bot has its own secrets here: open its settings with Settings for. Your own values are under My secrets');
+    if (caller?.kind !== 'bot') throw new Error('Only a bot has its own secrets here: open its settings with Settings for. Your own values are under Settings › Secrets & values, Yours');
     return principalId;
   };
   const listBotSecrets = server.implement(listBotSecretsContract).handler(async ({ errors }) => {

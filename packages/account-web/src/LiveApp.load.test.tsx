@@ -165,15 +165,15 @@ it('ends the loading state with a way out when the workspace is not in the linke
   expect(exits).toContain('All projects');
 });
 
-it('opens an old Plugins link as Settings → Plugins, a full page in place of the sidebar, and Back to work opens the board', async () => {
+it('opens an old Plugins → Browsers link as Settings → Browsers, a full page in place of the sidebar, and Back to work opens the board', async () => {
   window.history.replaceState(null, '', '/plugins?tab=browsers&manage=pairing-a');
   const user = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Robin Meadowlark', handle: 'meadowlark' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
   rpc.answers.set('settings.state', async () => ({ status: 'ok', value: { user, runtime: { generation: 1, content: '', checksum: '', updatedAt: stamp, updatedBy: 'browser' }, git: null } }));
   await load();
-  await vi.waitFor(() => expect(container.querySelector('[data-settings-nav="plugins"][aria-current="page"]')).not.toBeNull(), { timeout: PAGE_LOAD_MS });
-  // Plugins reads `manage` as it opens, then takes it out of the address.
+  await vi.waitFor(() => expect(container.querySelector('[data-settings-nav="browsers"][aria-current="page"]')).not.toBeNull(), { timeout: PAGE_LOAD_MS });
+  // Browsers reads `manage` as it opens, then takes it out of the address.
   const opened = new URL(window.location.href);
-  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('tab')]).toEqual(['/settings', 'plugins', 'browsers']);
+  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('tab')]).toEqual(['/settings', 'browsers', null]);
   expect(container.querySelector('nav[aria-label="Navigate"]')).toBeNull();
   await act(async () => { container.querySelector<HTMLElement>('[data-back]')?.click(); });
   await vi.waitFor(() => expect(container.querySelector('nav[aria-label="Navigate"]')).not.toBeNull(), { timeout: PAGE_LOAD_MS });

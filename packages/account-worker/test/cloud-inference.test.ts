@@ -483,7 +483,7 @@ describe('Cloud inference credential authority', () => {
     await runInDurableObject(vault, (_instance, state) => {
       state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES ('p-maya', 'person', 'Maya', 1, 'member', 'active')");
     });
-    await runInDurableObject(vault, instance => expect(instance.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).rejects.toThrow('A subscription is personal once two or more people are active: connect it under Settings › My inference.'));
+    await runInDurableObject(vault, instance => expect(instance.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).rejects.toThrow('A subscription is personal once two or more people are active: connect it under Settings › Inference, Yours.'));
     await expect(vault.cloudLoginStart({ profileId: personalCredentialsId('p-maya'), providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
     // API keys stay the team's to add.
     await vault.cloudSetApiKey({ profileId: 'default', providerId: 'openai', key: 'team-key' });

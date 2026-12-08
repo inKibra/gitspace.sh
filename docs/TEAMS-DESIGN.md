@@ -50,13 +50,19 @@ Settings and Project settings; their live state moved to the dashboards and Need
 
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
-- **The personal section**, for you: Profile, Git identity, Voice, Defaults, Inference, Plugins, Skills, Machines,
-  My secrets, My approved scripts, Passkeys and devices, MCP clients. For a bot, see section 10.
-- **The team section**, titled with the team's name ("Crumb & Co"): People & roles, Bots, Inference, Plugins, Skills,
-  Machines, Machine profiles, Secrets, Approved scripts, Projects, Domains, Source & releases, GitHub App, Audit log
-  (Owners and Admins only).
-- **Scope comes from placement in the nav.** Each item lives in exactly one scope and no list mixes scopes. The earlier
-  **Team | Mine | someone ▾** switch is removed.
+- **The personal section**, "You · <name>": Profile, Git identity (author, the SSH key your own machines use, your
+  GitHub), Defaults, Agent preferences, Passkeys and devices, MCP clients, Slack (your Slack links). For a bot, see
+  section 10.
+- **The team section**, titled with the team's name ("Crumb & Co"): People & roles (with Bots), Inference, Plugins,
+  Browsers, Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the App and the team
+  machines' SSH key, whose public key Owners and Admins see), Domains, Source, Runtime, Audit log (Owners and Admins
+  only).
+- **One page per resource, with Team | Yours**, as Settings › Machines has it. A resource that can be the team's or a
+  person's (Inference, Plugins, Browsers, Skills, Secrets & values, Approved scripts, Machines) has one page in the team
+  section with a **Team | Yours** toggle: it opens on Team for Owners and Admins and on Yours for everyone else, and
+  `?whose=team|yours` names a side. Team lists the team's, and for Owners and Admins other people's own where the page
+  shows them; Yours lists the viewer's own. A list that holds more than one owner badges each row Team, Yours or
+  "<Name>'s". The old My inference, My secrets and My approved scripts addresses open their resource's page on Yours.
 - **Someone else's pages** are reached from **People › person**: read-only, with **Revoke** (section 5).
 - **Every Settings action is a real dialog or wizard**, built from account-web's Dialog components with a step
   indicator. The mock's `flows/` folder is the reference for each one.

@@ -538,7 +538,7 @@ export class SlackApp {
     this.vault.sql.exec('DELETE FROM slack_link_offers WHERE expires_at <= ?', now);
     this.vault.sql.exec('INSERT INTO slack_link_offers(token, team_id, slack_user_id, name, expires_at) VALUES (?, ?, ?, ?, ?)', token, teamId, slackUserId, name, now + SLACK_LINK_TTL_MS);
     const linkUrl = new URL('/settings', this.vault.env.ACCOUNT_URL);
-    linkUrl.searchParams.set('page', 'profile');
+    linkUrl.searchParams.set('page', 'slack');
     linkUrl.searchParams.set(SLACK_LINK_PARAM, token);
     return linkUrl.href;
   }

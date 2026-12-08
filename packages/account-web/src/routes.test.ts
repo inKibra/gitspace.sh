@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsPageFromLocation, settingsScopeFromLocation, settingsUrl, yoursSettingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -69,7 +69,7 @@ describe('Settings addresses', () => {
     expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('settings');
     expect(canonical('/inference?profile=client-a')).toBe('/settings?profile=client-a&page=inference');
     expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?profile=client-a&tab=providers&page=inference');
-    expect(canonical('/plugins?tab=browsers&manage=pairing-a')).toBe('/settings?tab=browsers&manage=pairing-a&page=plugins');
+    expect(canonical('/plugins?tab=browsers&manage=pairing-a')).toBe('/settings?manage=pairing-a&page=browsers');
     expect(canonical('/plugins/?project=project-a&workspace=space-a')).toBe('/settings?page=plugins');
     expect(canonical('/skills')).toBe('/settings?page=skills');
     expect(canonical('/secrets')).toBe('/settings?page=secrets');
@@ -85,11 +85,27 @@ describe('Settings addresses', () => {
     expect(canonical('/board?group=phase')).toBeNull();
   });
 
+  it('opens the viewer’s old own pages as their resource’s page on Yours, Plugins’ Browsers as Browsers, and a Slack link on Slack', () => {
+    expect(canonical('/settings?page=my-inference')).toBe('/settings?page=inference&whose=yours');
+    expect(canonical('/settings?page=my-secrets')).toBe('/settings?page=secrets&whose=yours');
+    expect(canonical('/settings?page=my-scripts')).toBe('/settings?page=approved-scripts&whose=yours');
+    expect(settingsPageFromLocation({ pathname: '/settings', search: '?page=my-scripts' })).toBe('approved-scripts');
+    expect(settingsScopeFromLocation({ search: '?page=my-scripts' })).toBe('yours');
+    // A bot's old page is the bot's page, with no side.
+    expect(canonical('/settings?page=my-secrets&bot=b-release')).toBe('/settings?page=secrets&bot=b-release');
+    expect(settingsScopeFromLocation({ search: '?page=my-secrets&bot=b-release' })).toBeNull();
+    expect(canonical('/settings?page=plugins&tab=browsers&pair=project-a')).toBe('/settings?page=browsers&pair=project-a');
+    expect(browserPluginsUrl('project-a').search).toBe('?page=browsers&pair=project-a');
+    expect(canonical('/settings?page=profile&slack-link=token-a')).toBe('/settings?page=slack&slack-link=token-a');
+    expect(canonical('/settings?page=slack&slack-link=token-a')).toBeNull();
+    expect(yoursSettingsUrl('inference', new URL('https://gitspace.test/board')).search).toBe('?page=inference&whose=yours');
+  });
+
   it('leaves a page’s own parameters behind on another page, and keeps them on the same one', () => {
-    const plugins = new URL('https://gitspace.test/settings?page=plugins&tab=browsers&pair=project-a&machine=machine-a');
-    expect(settingsUrl('plugins', new URL(plugins)).href).toBe(plugins.href);
-    expect(settingsUrl('inference', new URL(plugins)).href).toBe('https://gitspace.test/settings?page=inference&machine=machine-a');
-    expect(setProductRoute(new URL(plugins), 'board').href).toBe('https://gitspace.test/board?machine=machine-a');
+    const browsers = new URL('https://gitspace.test/settings?page=browsers&pair=project-a&whose=team&machine=machine-a');
+    expect(settingsUrl('browsers', new URL(browsers)).href).toBe(browsers.href);
+    expect(settingsUrl('inference', new URL(browsers)).href).toBe('https://gitspace.test/settings?page=inference&machine=machine-a');
+    expect(setProductRoute(new URL(browsers), 'board').href).toBe('https://gitspace.test/board?machine=machine-a');
   });
 });
 

@@ -1,9 +1,11 @@
 // Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then your own
-// pages, then the account's. Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`. Someone who
-// manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its own pages in place of yours
-// (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
+// pages ("You · <name>"), then the team's (under the team's name). Every page is one entry of SETTINGS_PAGES, addressed
+// as `/settings?page=<id>`. A resource that can be the team's or a person's has one page, in the team's group, with a
+// Team | Yours toggle (`scope.tsx`), as Machines has it. Someone who manages a bot gets "Settings for" above them
+// (Q-B9): picking a bot shows its own pages in place of yours (`bot-settings.tsx`), addressed as
+// `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageTextSquare01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -16,20 +18,20 @@ import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useHandle } from '../handle.js';
 import { AuditLogPage } from './audit.js';
-import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
+import { ApprovedScriptsSettings } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsFor } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { useRefreshProviderConnected } from '../inbox/data.js';
-import { MySecretsSettings } from './my-secrets.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { SlackLinkSettings } from './slack-link.js';
+import { useTeamName } from './scope.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
 
-/** The pages the app renders with their own data, canvas and header. */
-export type SettingsSurfaceId = 'inference' | 'plugins' | 'skills' | 'secrets';
+/** The pages the app renders with their own data, canvas and header (the team's name as its kicker). */
+export type SettingsSurfaceId = 'inference' | 'plugins' | 'browsers' | 'skills' | 'secrets';
 
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
@@ -42,8 +44,9 @@ export interface SettingsFrameProps extends SettingsPageProps {
   onBack(): void;
 }
 
-/** `action`: the account action a viewer needs to see the page; others never see its nav entry. */
-interface PageBase { group: 'you' | 'account'; icon: IconComponent; action?: AccountAction }
+/** `group`: the viewer's own pages (`you`) or the team's (`team`). `action`: the account action a viewer needs to see
+ * the page; others never see its nav entry. */
+interface PageBase { group: 'you' | 'team'; icon: IconComponent; action?: AccountAction }
 /** A page of settings sections, under a header with its label and description. */
 interface SectionsPage extends PageBase { description: string; Page: ComponentType<SettingsPageProps>; Actions: ComponentType<SettingsPageProps> }
 type SettingsPageEntry = SectionsPage | (PageBase & { surface: SettingsSurfaceId });
@@ -57,35 +60,35 @@ function NoActions() {
 function RuntimeAdvanced(props: SettingsPageProps) {
   return <RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" />;
 }
-/** The viewer's own provider accounts; each read refreshes the Inbox's "Connect a model provider" row, which reads them. */
-function OwnInference() {
+/** The viewer's own provider accounts, the Yours side of Inference; each read refreshes the Inbox's "Connect a model
+ * provider" row, which reads them. */
+export function OwnInference() {
   const refreshProviderConnected = useRefreshProviderConnected();
   return <MyInferenceSettings onRead={() => void refreshProviderConnected()} />;
 }
 
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
-  profile: { group: 'you', icon: glyph(User01), description: 'Your name and appearance, shared by every machine, the account’s GitSpace handle, and the Slack users @GitSpace answers as you.', Page: (props) => <><ProfileSettings {...props} /><SlackLinkSettings /></>, Actions: SaveChanges },
-  git: { group: 'you', icon: glyph(GitBranch01), description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.', Page: GitSettings, Actions: SaveChanges },
+  profile: { group: 'you', icon: glyph(User01), description: 'Your name and appearance, shared by every machine, and the account’s GitSpace handle.', Page: ProfileSettings, Actions: SaveChanges },
+  git: { group: 'you', icon: glyph(GitBranch01), description: 'How commits from turns you start are authored, the SSH key your own machines use, and your GitHub.', Page: GitSettings, Actions: SaveChanges },
   defaults: { group: 'you', icon: glyph(Sliders01), description: 'Cloud-owned defaults for new work.', Page: DefaultsSettings, Actions: SaveChanges },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you like agents to work for you: tone, habits, what to ask first. An agent gets them as a message on the turns you start, not on automations’ turns; with several people, the latest message’s sender’s apply. Plain text, never a secret value.', Page: () => <MyAgentPreferences />, Actions: NoActions },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'Passkeys and connected browsers; each has its own revocable key.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you over MCP, each limited to the projects and capabilities you give it.', Page: McpAccessSettings, Actions: SaveState },
-  'my-inference': { group: 'you', icon: glyph(Stars01), description: 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.', Page: OwnInference, Actions: NoActions },
-  'my-secrets': { group: 'you', icon: glyph(Lock01), description: 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.', Page: MySecretsSettings, Actions: NoActions },
-  'my-scripts': { group: 'you', icon: glyph(Code02), description: 'Scripts approved “For me”, and the team and project scripts your agents may also run. Revoke or edit your own here.', Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
-  people: { group: 'account', icon: glyph(Users01), description: 'People, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
-  audit: { group: 'account', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
-  inference: { group: 'account', icon: glyph(Stars01), surface: 'inference' },
-  plugins: { group: 'account', icon: glyph(PuzzlePiece01), surface: 'plugins' },
-  skills: { group: 'account', icon: glyph(BookOpen01), surface: 'skills' },
-  secrets: { group: 'account', icon: glyph(Lock01), surface: 'secrets' },
-  'approved-scripts': { group: 'account', icon: glyph(Code02), description: 'Scripts approved for agents: the team’s, and the project and personal ones you can see, each with its versions and who approved them.', Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
-  machines: { group: 'account', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: SaveChanges },
-  'machine-profiles': { group: 'account', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
-  runtime: { group: 'account', icon: glyph(Settings02), description: 'Shared runtime configuration for every inference profile. Models, agents and providers are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },
-  domains: { group: 'account', icon: glyph(Globe02), description: 'Your globally reserved GitSpace namespace.', Page: HostnameSettings, Actions: SaveState },
-  source: { group: 'account', icon: glyph(Rocket02), description: 'The account-owned worker, machine runtime, and frontend. Launch any target independently from the GitSpace project; return to stable here.', Page: SourceSettings, Actions: SaveState },
-  github: { group: 'account', icon: glyph(GitPullRequest), description: 'An App of your own that GitHub installs on your repositories; it links your projects and sends their webhooks here.', Page: GitHubSettings, Actions: SaveState },
+  slack: { group: 'you', icon: glyph(MessageChatCircle), description: 'The Slack users @GitSpace answers as you, with what you can see in GitSpace.', Page: () => <SlackLinkSettings />, Actions: NoActions },
+  people: { group: 'team', icon: glyph(Users01), description: 'People, bots, allowed email domains, and the roles that decide what each may do.', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
+  inference: { group: 'team', icon: glyph(Stars01), surface: 'inference' },
+  plugins: { group: 'team', icon: glyph(PuzzlePiece01), surface: 'plugins' },
+  browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
+  skills: { group: 'team', icon: glyph(BookOpen01), surface: 'skills' },
+  secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
+  'approved-scripts': { group: 'team', icon: glyph(Code02), description: 'Scripts approved for agents, each with its versions and who approved them. Team: the team’s, and the project and personal ones you can see. Yours: those approved for you, and the team and project ones your agents may also run.', Page: ({ projects }) => <ApprovedScriptsSettings projects={projects} />, Actions: NoActions },
+  machines: { group: 'team', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: SaveChanges },
+  'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
+  github: { group: 'team', icon: glyph(GitPullRequest), description: 'The team’s GitHub App, which GitHub installs on your repositories to link your projects and send their webhooks here, and the SSH key team machines use.', Page: GitHubSettings, Actions: SaveState },
+  domains: { group: 'team', icon: glyph(Globe02), description: 'Your globally reserved GitSpace namespace.', Page: HostnameSettings, Actions: SaveState },
+  source: { group: 'team', icon: glyph(Rocket02), description: 'The account-owned worker, machine runtime, and frontend. Launch any target independently from the GitSpace project; return to stable here.', Page: SourceSettings, Actions: SaveState },
+  runtime: { group: 'team', icon: glyph(Settings02), description: 'Shared runtime configuration for every inference profile. Models, agents and providers are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },
+  audit: { group: 'team', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the account, kept for a year: team changes, prompts, phase moves, approvals, resources and settings.', Page: AuditLogPage, Actions: NoActions },
 };
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
@@ -93,6 +96,7 @@ export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, .
   // The viewer's own name, as the account's people name them.
   const viewerName = useHandle()?.viewerName?.trim() || null;
   const you = `You · ${viewerName ?? 'you'}`;
+  const team = useTeamName();
   const entry = SETTINGS_PAGES[page];
   const viewer = useViewer();
   const managed = useManagedBots(viewer?.accountRole ?? null);
@@ -118,7 +122,7 @@ export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, .
     {bot ? <NavGroup id="bot" title={`Bot · ${botName}`}>{BOT_PAGE_IDS.map((candidate) =>
       item(candidate, BOT_PAGES[candidate]?.(botName).label ?? SETTINGS_PAGE_LABELS[candidate], candidate === botPage, bot.principalId))}</NavGroup>
       : <NavGroup id="you" title={you}>{group('you')}</NavGroup>}
-    <NavGroup id="account" title="Account">{group('account')}</NavGroup>
+    <NavGroup id="team" title={team}>{group('team')}</NavGroup>
   </>;
   // A bot's pages, for someone who manages it; anyone else is told why not.
   const refusal = viewer === null ? null : whyAccount(viewer.accountRole, 'account.bots');
@@ -131,7 +135,7 @@ export function SettingsPage({ page, bot: botId, surfaces, onOpenPage, onBack, .
     {botView !== null ? <div key={`${botId}:${botPage}`} data-settings-page={botPage} data-settings-for-bot={botId} className="flex min-h-0 flex-1 flex-col">{botView}</div>
       : 'surface' in entry ? <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">{surfaces[entry.surface]}</div>
       : <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col"><PageCanvas>
-        <PageHeader kicker={entry.group === 'you' ? you : 'Account · Settings'} title={SETTINGS_PAGE_LABELS[page]} description={entry.description} actions={<entry.Actions {...props} />} />
+        <PageHeader kicker={entry.group === 'you' ? you : team} title={SETTINGS_PAGE_LABELS[page]} description={entry.description} actions={<entry.Actions {...props} />} />
         <div className="flex flex-col gap-8"><entry.Page {...props} /></div>
       </PageCanvas></div>}
   </FullPage>;

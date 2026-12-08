@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { applyInferenceSettings, DEFAULT_INFERENCE_PROFILE_ID, type InferenceProfile } from '@gitspace/protocol/inference';
 import type { AvailableModel } from '@gitspace/protocol';
-import { Badge, Button, Card, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, ThinkingIndicator } from '@gitspace/ui';
+import { Badge, Button, Card, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtlePanel, ThinkingIndicator } from '@gitspace/ui';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { parseRoleModel, RuntimeSettingsEditor, type RuntimeSettingView, type SettingsTab } from './SettingsPage.js';
 import type { ProvidersSectionProps } from './ProvidersSection.js';
@@ -10,6 +10,7 @@ import { rpcErrorMessage } from './rpc-error-message.js';
 import { profileSettingViews, updatedProfileSettings } from './inference-settings.js';
 import { useToasts } from './toasts.js';
 import { GITSPACE_DEFAULT_ROLES } from './GitSpaceCredits.js';
+import { ScopeTabs, useSettingsScope } from './settings/scope.js';
 
 /** Used on both the profile detail and project settings; no second assignment store. */
 export function ProjectInferenceSelector({ projectId, projectName }: { projectId: string; projectName: string }) {
@@ -56,6 +57,9 @@ export interface InferencePageProps {
   providers: ProvidersSectionProps;
   onboarding?: boolean;
   initialTab?: 'Models' | 'Providers';
+  /** Settings › Inference (absent in onboarding): its kicker (the team's name), the viewer's own provider accounts for
+   * its Yours side, and why the viewer can't edit the team's profiles (`account.inference`), or null when they can. */
+  settings?: { kicker: string; own: ReactNode; teamRefusal: string | null };
 }
 
 export type OnboardingInferenceGate = 'loading' | 'connect-provider' | 'models-error' | 'choose-default' | 'ready';
@@ -79,7 +83,9 @@ export function onboardingInferenceGate({ profile, models, modelsReady, modelsEr
   return defaultModel && parseRoleModel(defaultModel, models).known ? 'ready' : 'choose-default';
 }
 
-export function InferencePage({ inference, selectedProfileId, onSelectProfile, projects, schema, schemaLoading, schemaError, onRefreshSchema, models, imageModels, decisionModels, modelsReady, modelsLoading, modelsError, providers, onboarding = false, initialTab }: InferencePageProps) {
+export function InferencePage({ inference, selectedProfileId, onSelectProfile, projects, schema, schemaLoading, schemaError, onRefreshSchema, models, imageModels, decisionModels, modelsReady, modelsLoading, modelsError, providers, onboarding = false, initialTab, settings }: InferencePageProps) {
+  // Team | Yours, as on Machines: those who edit the team's profiles open on Team, everyone else on their own accounts.
+  const { scope, choose } = useSettingsScope(settings === undefined || settings.teamRefusal === null);
   const [dialog, setDialog] = useState<{ action: 'create' | 'rename' | 'duplicate' | 'delete'; profile: InferenceProfile | null } | null>(null);
   const [name, setName] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -170,6 +176,18 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
       <DialogFooter><Button variant="secondary" disabled={inference.pending} onClick={() => setDialog(null)}>Cancel</Button><Button variant="primary" loading={inference.pending} disabled={inference.pending || (dialog?.action !== 'delete' && !name.trim())} onClick={() => void submit()}>{dialog?.action === 'delete' ? 'Delete profile' : dialog?.action === 'rename' ? 'Save name' : dialog?.action === 'duplicate' ? 'Duplicate without credentials' : 'Create profile'}</Button></DialogFooter>
     </DialogContent></Dialog>
   </>;
-  if (onboarding) return <div className="flex flex-col gap-6">{content}</div>;
-  return <PageCanvas><PageHeader kicker="Configuration" title="Inference" description="Choose a complete inference configuration and credential scope for each project." actions={<><Button variant="ghost" disabled={inference.loading} onClick={() => void inference.refresh()}>Refresh</Button><Button variant="primary" disabled={!state || inference.pending} onClick={() => open('create')}>New profile</Button></>} /><div className="flex flex-col gap-8">{content}</div></PageCanvas>;
+  if (onboarding || settings === undefined) return <div className="flex flex-col gap-6">{content}</div>;
+  const index = scope === 'Yours' ? 1 : 0;
+  return <PageCanvas><PageHeader kicker={settings.kicker} title="Inference" description="The team’s inference profiles, one per project, and your own provider accounts."
+    actions={scope === 'Team' ? <><Button variant="ghost" disabled={inference.loading} onClick={() => void inference.refresh()}>Refresh</Button><Button variant="primary" disabled={!state || inference.pending} onClick={() => open('create')}>New profile</Button></> : undefined} />
+    <div className="flex flex-col gap-2 pb-6">
+      <ScopeTabs scope={scope} onChoose={choose} idPrefix="inference-scope" />
+      <p data-inference-owner={scope} className="text-body text-muted-foreground">{scope === 'Yours'
+        ? 'Your own provider accounts: subscriptions and API keys only you see. A profile that allows their kind pays with them while you hold a workspace or start its turn; otherwise the team’s pay.'
+        : settings.teamRefusal === null
+          ? 'The team’s inference profiles: a complete inference configuration and credential scope for each project.'
+          : `${settings.teamRefusal}: Owners and Admins edit the team’s profiles. Under Yours, connect your own accounts.`}</p>
+    </div>
+    <TabsSubtlePanel index={index} selectedIndex={index} idPrefix="inference-scope" className="flex flex-col gap-8">{scope === 'Yours' ? settings.own : content}</TabsSubtlePanel>
+  </PageCanvas>;
 }

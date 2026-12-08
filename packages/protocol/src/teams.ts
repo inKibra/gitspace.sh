@@ -265,7 +265,7 @@ export function handleSeed(input: { activePeople: number; seeded: boolean; promp
 /** A subscription (an OAuth sign-in) is someone's own once the account has `HANDLE_ENFORCED_PEOPLE` active people: a
  * profile then refuses a new one, and the subscriptions it already has stay (Q-P6). A solo account signs in as before. */
 export function teamSubscriptionRefusal(activePeople: number): string | null {
-  return activePeople >= HANDLE_ENFORCED_PEOPLE ? 'A subscription is personal once two or more people are active: connect it under Settings › My inference.' : null;
+  return activePeople >= HANDLE_ENFORCED_PEOPLE ? 'A subscription is personal once two or more people are active: connect it under Settings › Inference, Yours.' : null;
 }
 
 /** How a `runtime.session` command is gated. `read`: any member, with a reading device. `workspace`: the role that may

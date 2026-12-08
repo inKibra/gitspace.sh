@@ -1,5 +1,5 @@
 import { DEFAULT_GITSPACE_SKILLS, skillUpdateSchema, skillViewSchema, type SkillListScope, type SkillUpdate, type SkillView } from '@gitspace/protocol/skills-contract';
-import { accountObject, personalSkillsName, principalObject } from './account-objects.js';
+import { accountObject, personalObjectName, principalObject } from './account-objects.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 interface SkillOverrideRow extends Record<string, SqlStorageValue> {
@@ -19,7 +19,7 @@ export class SkillRevisionConflict extends Error {
 }
 
 /** One skill list's changes to the GitSpace skills: the team's (the account id's object) or one person's own
- * (`personalSkillsName`). A skill no change names is the team's as GitSpace ships it, and off in a person's own. */
+ * (`personalObjectName`). A skill no change names is the team's as GitSpace ships it, and off in a person's own. */
 export class UserSkillsDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -91,5 +91,5 @@ export function teamSkills(env: Env, accountId: string): SkillList {
 
 /** `principalId`'s own skills, on only while they act or hold a workspace (TEAMS-DESIGN §7). */
 export function personalSkills(env: Env, accountId: string, principalId: string): SkillList {
-  return skillList(principalObject(env.USER_SKILLS, personalSkillsName(accountId, principalId)), 'personal');
+  return skillList(principalObject(env.USER_SKILLS, personalObjectName(accountId, principalId)), 'personal');
 }

@@ -395,13 +395,12 @@ export const SettingsSyncStateCodec = wire.object({
   status: wire.enum(['connecting', 'synced', 'offline', 'conflict', 'error']),
   message: wire.nullable(wire.string),
 });
-export const GitIdentityViewCodec = wire.object({
-  generation: wire.number,
-  publicKey: wire.string,
-  fingerprint: wire.string,
-  updatedAt: wire.string,
-  updatedBy: wire.string,
-});
+const gitIdentityViewShape = { generation: wire.number, publicKey: wire.string, fingerprint: wire.string, updatedAt: wire.string, updatedBy: wire.string };
+/** An SSH identity GitSpace keeps for Git: the one a person's own machines use (`settings.git.get`). */
+export const GitIdentityViewCodec = wire.object(gitIdentityViewShape);
+/** The team machines' SSH identity as `settings.state` sends it: `publicKey` null for whoever doesn't manage team
+ * machines, who see its fingerprint only. */
+export const TeamGitIdentityViewCodec = wire.object({ ...gitIdentityViewShape, publicKey: wire.nullable(wire.string) });
 export const SettingsChangedEventCodec = wire.object({
   userRevision: wire.number,
   runtimeGeneration: wire.number,
@@ -1235,6 +1234,8 @@ export const revokeScriptContract = gitspaceRpc.procedure().input(runtimeWire(Re
 export const editScriptContract = gitspaceRpc.procedure().input(runtimeWire(EditScriptInputSchema, 'gitspace/script-edit/v1'))
   .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
+/** The caller's own SSH identity: the one their own machines use (a bot's for a bot), null until their first own
+ * machine creates it. The team machines' identity is `settings.state`'s `git`. */
 export const getGitIdentityContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -2011,16 +2012,17 @@ export const setRuntimeSettingContract = gitspaceRpc
 const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** The settings a tab shows; read again on each `settings` live notice. `user` is the requesting principal's own settings
  * (profile, Git author, defaults); `owner` is the profile of the account's Owner, whose principal is `accountId`, and its
- * `handle` is the account's handle. `runtime` and `git` are the account's. `principalId` is the principal the requesting
- * device acts as and `accountRole` its account role. `ai` is what the install's AI binding offers GitSpace's Cloudflare
- * services; it is absent while the binding has answered no listing, and every option is offered then. Workers before
- * `owner` send the Owner's settings as `user`; workers before principals send no `accountId` or `principalId`; workers
- * before roles send no `accountRole`; workers before `ai` send none. */
+ * `handle` is the account's handle. `runtime` is the account's; `git` is the team machines' SSH identity, its
+ * `publicKey` null for a principal who doesn't manage team machines (`account.resources`). `principalId` is the
+ * principal the requesting device acts as and `accountRole` its account role. `ai` is what the install's AI binding
+ * offers GitSpace's Cloudflare services; it is absent while the binding has answered no listing, and every option is
+ * offered then. Workers before `owner` send the Owner's settings as `user`; workers before principals send no
+ * `accountId` or `principalId`; workers before roles send no `accountRole`; workers before `ai` send none. */
 export const settingsStateContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.object({
-    user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(GitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
+    user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(TeamGitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
     owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), ai: wire.optional(AiServicesCodec),
   }))

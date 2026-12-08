@@ -1,4 +1,4 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, personalObjectName, principalObject } from './account-objects.js';
 import { accountHostname, accountUrl, domainsFromSettings, handleOfAccountHostname, hostedServiceSuffix, relayUrl as relayUrlOf, withDomainsPage } from '@gitspace/protocol-environment/domains';
 import { registerLazyBedrockProvider } from '@earendil-works/pi-ai/lazy-bedrock-provider';
 import { machineProjectBaseUpdate, runtimeMachineControl } from './account-runtime-control.js';
@@ -3951,7 +3951,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * sealed credential is a marker: the gateway is read from the offer each time it resolves. */
   async cloudEnableCredits(profileId: string): Promise<void> {
     await this.ensureInference();
-    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not under My inference.');
+    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not among your own accounts (Inference, Yours).');
     this.credentialProfile(profileId);
     if (!await this.creditsOffer()) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
     const rows = this.ctx.storage.sql.exec<{ row_id: number; state: string }>('SELECT rowid AS row_id, state FROM inference_credentials WHERE profile_id = ? AND provider = ? ORDER BY rowid', profileId, GITSPACE_PROVIDER).toArray();
@@ -6607,9 +6607,10 @@ const worker = {
         }
         if (body.operation.startsWith('settings.')) {
           // A machine credential acts for the owner principal, the account id. The Git SSH identity is the account's
-          // (the team key), or on a person's or bot's own machine their own (TEAMS-DESIGN §7, P5).
+          // (the team key), or on a person's or bot's own machine their own (TEAMS-DESIGN §7, P5); the first Owner's
+          // own is apart from the team's (`personalObjectName`).
           const owner = body.operation.startsWith('settings.git.') ? (await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId))?.owner : undefined;
-          const identitySettings = owner === undefined ? accountObject(env.USER_SETTINGS, body.userId) : principalObject(env.USER_SETTINGS, owner);
+          const identitySettings = owner === undefined ? accountObject(env.USER_SETTINGS, body.userId) : principalObject(env.USER_SETTINGS, personalObjectName(body.userId, owner));
           let value: unknown;
           switch (body.operation) {
             case 'settings.get':

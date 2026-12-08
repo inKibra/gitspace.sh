@@ -10,13 +10,14 @@ import { Toasts } from './toasts.js';
 const team = DEFAULT_GITSPACE_SKILLS.map((skill) => ({ ...skill, revision: 1 }));
 const personal = team.map((skill) => ({ ...skill, enabled: false }));
 const REFUSAL = 'Your account role (Member) can\'t manage team plugins and skills';
-const page = (teamRefusal: string | null, update: SkillsPageProps['update']) => <Toasts><SkillsPage projects={[{ id: 'project-a', name: 'GitSpace' }]} skills={{ team, personal }} teamRefusal={teamRefusal} update={update} /></Toasts>;
+const page = (teamRefusal: string | null, update: SkillsPageProps['update']) => <Toasts><SkillsPage kicker="Crumb & Co" projects={[{ id: 'project-a', name: 'GitSpace' }]} skills={{ team, personal }} teamRefusal={teamRefusal} update={update} /></Toasts>;
 const unused: SkillsPageProps['update'] = async () => { throw new Error('not called'); };
 
 let container: HTMLDivElement;
 let root: Root;
 let animationDescriptor: PropertyDescriptor | undefined;
 beforeEach(() => {
+  window.history.replaceState(null, '', '/settings?page=skills');
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
   if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });

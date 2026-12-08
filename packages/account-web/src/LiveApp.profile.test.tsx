@@ -105,7 +105,8 @@ afterEach(async () => {
 it('shows a Member their own profile, empty until they name themself, with the account handle read only, and saves only theirs', async () => {
   await openProfile('p-mina', 'member', settingsOf(3, { displayName: '', handle: null }));
   expect(field('Display name')?.value).toBe('');
-  expect(container.textContent).not.toContain('RC Tester');
+  // The Owner's name titles the team's group (the account's display name), never the Member's own profile.
+  expect(container.querySelector('main')?.textContent).not.toContain('RC Tester');
   expect(field('GitSpace handle')).toBeNull();
   const handle = field('Account handle');
   expect([handle?.value, handle?.disabled]).toEqual(['rc-test', true]);

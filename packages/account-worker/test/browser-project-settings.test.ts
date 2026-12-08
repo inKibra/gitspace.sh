@@ -115,7 +115,9 @@ test('project settings reject stale concurrent update and unconfirmed identities
   const results = await Promise.allSettled([relay.setProjectSettings('project', 0, preferences), relay.setProjectSettings('project', 0, { defaultPairingId: null, approvals: [] })]);
   expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1); expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
   expect((await relay.projectSettings('other-project')).browsers.every(browser => !browser.approved)).toBe(true);
-  await expect(relay.setProjectSettings('other-project', 0, { defaultPairingId: null, approvals: [{ pairingId: crypto.randomUUID() }] })).rejects.toThrow(/confirm/i);
+  await expect(relay.setProjectSettings('other-project', 0, { defaultPairingId: null, approvals: [{ pairingId: crypto.randomUUID() }] })).rejects.toThrow('Unknown browser pairing');
+  const pending = await relay.pair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: (await keys()).publicKey }, 'wss://account.test/api/browser-relay/extension');
+  await expect(relay.setProjectSettings('other-project', 0, { defaultPairingId: null, approvals: [{ pairingId: pending.pairingId }] })).rejects.toThrow('Browser fingerprint confirmation required');
 }));
 test('personal project approvals cannot authorize another relay owner', () => fixture(async (relay, chrome) => {
   const browser = await chrome('Owner A');

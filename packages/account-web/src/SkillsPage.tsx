@@ -22,8 +22,6 @@ import {
   SelectItem,
   SelectTrigger,
   Switch,
-  TabsSubtle,
-  TabsSubtleItem,
   TabsSubtlePanel,
 } from '@gitspace/ui';
 import { BookOpen01, SearchMd, Stars01 } from '@untitledui/icons';
@@ -33,8 +31,11 @@ import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProjectAssignmentMatrix } from './ProjectAssignmentMatrix.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useToasts } from './toasts.js';
+import { ScopeBadge, ScopeTabs, useSettingsScope } from './settings/scope.js';
 
 export interface SkillsPageProps {
+  /** The header's kicker: the team's name, whose Settings group holds the page. */
+  kicker: string;
   projects: readonly { id: string; name: string }[];
   /** The team's skill list and the viewer's own. */
   skills: Readonly<Record<SkillListScope, readonly SkillView[]>>;
@@ -52,7 +53,8 @@ const SkillGlyph = glyph(Stars01);
 export function SkillsPage(props: SkillsPageProps) {
   const [query, setQuery] = useState('');
   // Team | Yours, as on Machines: Owners and Admins open on the team's skills, everyone else on their own.
-  const [whose, setWhose] = useState<SkillListScope>(props.teamRefusal === null ? 'team' : 'personal');
+  const { scope, choose } = useSettingsScope(props.teamRefusal === null);
+  const whose: SkillListScope = scope === 'Yours' ? 'personal' : 'team';
   const [lists, setLists] = useState<Record<SkillListScope, SkillView[]>>({ team: [...props.skills.team], personal: [...props.skills.personal] });
   useEffect(() => setLists({ team: [...props.skills.team], personal: [...props.skills.personal] }), [props.skills]);
   const records = lists[whose];
@@ -83,16 +85,13 @@ export function SkillsPage(props: SkillsPageProps) {
   useToasts([error && expandedSkill === null ? { key: `skills:${error}`, tone: 'error', message: error, onDismiss: () => setActionError(null) } : null]);
   return <PageCanvas>
     <PageHeader
-      kicker="Account configuration"
+      kicker={props.kicker}
       title="Skills"
-      description="Manage your account skill library and choose which project and workspace agents discover each skill."
+      description="The team’s skill library and your own, and which project and workspace agents discover each skill."
     />
 
     <div className="flex flex-col gap-2 pb-4">
-      <TabsSubtle selectedIndex={whose === 'personal' ? 1 : 0} idPrefix="skill-scope" onSelect={(index) => { setWhose(index === 1 ? 'personal' : 'team'); setExpanded(null); }}>
-        <TabsSubtleItem index={0} label="Team" />
-        <TabsSubtleItem index={1} label="Yours" />
-      </TabsSubtle>
+      <ScopeTabs scope={scope} idPrefix="skill-scope" onChoose={(next) => { choose(next); setExpanded(null); }} />
       <p data-skills-owner={whose} className="text-body text-muted-foreground">{whose === 'personal'
         ? 'Your own skills: on in turns you start and in workspaces you hold, as well as the team’s. Turn one on here to use it where the team’s is off.'
         : props.teamRefusal === null
@@ -118,7 +117,7 @@ export function SkillsPage(props: SkillsPageProps) {
               <span className="text-caption tabular-nums text-muted-foreground">revision {skill.revision}{skill.exceptions.length ? ` · ${skill.exceptions.length} project exceptions` : ''}</span>
             </CardHeader>
             <CardFooter className="gap-2">
-              <Badge color={whose === 'team' ? 'gray' : 'blue'}>{whose === 'team' ? 'Team' : 'Yours'}</Badge>
+              <ScopeBadge whose={whose === 'team' ? 'team' : 'yours'} />
               <Badge variant="dot" color="gray">{skill.source === 'gitspace' ? 'GitSpace' : 'User'}</Badge>
               <Badge color={skill.assignments.length ? 'blue' : 'gray'}>{SCOPE_LABEL[skill.scope]}{skill.assignments.length ? ` · ${skill.assignments.length} custom` : ''}</Badge>
               <Button variant="ghost" onClick={() => setExpanded(skill.id)}>{editable ? 'Manage access' : 'View access'}</Button>

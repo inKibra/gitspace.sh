@@ -136,7 +136,7 @@ const NOTICE_NOUN: Readonly<Record<RevokeTarget['kind'], string>> = { device: 'd
 export function noticeTitle(notice: PrincipalNotice): string {
   switch (notice.kind) {
     case 'credential.revoked': return `${notice.actor} revoked your ${NOTICE_NOUN[notice.credential.kind]} ${notice.credential.label}`;
-    case 'provider.signin-refused': return `The provider refused your own ${notice.account.provider} account ${notice.account.label}; it pays for nothing until you sign it in again in My inference`;
+    case 'provider.signin-refused': return `The provider refused your own ${notice.account.provider} account ${notice.account.label}; it pays for nothing until you sign it in again in Settings › Inference, Yours`;
     case 'handle.requested': return `${notice.actor} asked you for the handle of ${notice.workspace.name}${notice.note ? `: “${notice.note}”` : ''}`;
     case 'handle.request-accepted': return notice.mode === 'add' ? `${notice.actor} gave you the handle of ${notice.workspace.name}; you hold it together` : `${notice.actor} handed ${notice.workspace.name} to you`;
     case 'handle.request-declined': return `${notice.actor} declined your request for the handle of ${notice.workspace.name}`;

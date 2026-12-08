@@ -1,10 +1,10 @@
-// The approved-script libraries (TEAMS-DESIGN §14, approvals map §4a, §4g): Settings › Approved scripts (the team's,
-// with the project and personal ones the viewer can see behind a filter), My approved scripts (the viewer's own), a
-// bot's approved scripts under "Settings for", and a project's list in its Environment. `scripts.list` answers only
+// The approved-script libraries (TEAMS-DESIGN §14, approvals map §4a, §4g): Settings › Approved scripts, by Team | Yours
+// (Team: the team's, with the project and personal ones the viewer can see behind a filter; Yours: the viewer's own),
+// a bot's approved scripts under "Settings for", and a project's list in its Environment. `scripts.list` answers only
 // what the viewer may see; each page picks its part. Each row opens the script: its versions with who approved each and
 // for which scope, its usage, Edit (a new pending version, or the pending one replaced), Revoke (typed name and
 // passkey), Promote (the approved version for a wider scope) and the approval page of a pending version.
-import { Button } from '@gitspace/ui';
+import { Button, TabsSubtlePanel } from '@gitspace/ui';
 import { Building07, Code02, Fingerprint01, FolderClosed } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import { SCRIPT_USAGE_MAX, undeclaredVariables, widerScope, type ApprovedScriptView, type ScriptReview, type ScriptScopeKind, type ScriptUsage, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
@@ -17,6 +17,7 @@ import { liveScriptActions, type ScriptCardActions } from '../scripts/ScriptAppr
 import { useViewer } from '../SynchronizationProvider.js';
 import { personName, useConfirmedChange } from './team-flows.js';
 import { Act, ChipPicker, ChoiceCards, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf, type Choice } from './team-kit.js';
+import { ScopeTabs, useSettingsScope } from './scope.js';
 
 /** Revoke version `n`, or the whole script; `projectId` for a project script. */
 interface RevokeInput { scriptId: string; scope: ScriptScopeKind; projectId?: string; n?: number }
@@ -387,8 +388,8 @@ export function TeamScriptsPage({ projects, actions = liveLibraryActions }: { pr
   </>;
 }
 
-/** A principal's approved scripts: the viewer's own (`principalId` null, My approved scripts), or a bot's under
- * "Settings for". */
+/** A principal's approved scripts: the viewer's own (`principalId` null, the Yours side of Approved scripts), or a
+ * bot's under "Settings for". */
 export function PrincipalScriptsPage({ principalId, botName = null, projects, actions = liveLibraryActions }: { principalId: string | null; botName?: string | null; projects: ReadonlyArray<{ id: string; name: string }>; actions?: ScriptLibraryActions }) {
   const { context, library, placeholder } = useLibraryContext(actions, projects);
   if (placeholder !== null || context === null || library.scripts === null) return placeholder;
@@ -404,6 +405,20 @@ export function PrincipalScriptsPage({ principalId, botName = null, projects, ac
     {botName ? null : <Section title="Your agents may also run" description="Team scripts, and the scripts of the projects you can see; a project’s scripts run only in that project.">
       {usable.length ? <ScriptRows scripts={usable} label="Team and project scripts" context={context} onChanged={library.replace} /> : <Note>None.</Note>}
     </Section>}
+  </>;
+}
+
+/** Settings › Approved scripts: Team, the team's library (Owners and Admins decide it, `account.credentials`, and open
+ * on it); Yours, the viewer's own (everyone else opens on it). */
+export function ApprovedScriptsSettings({ projects, actions = liveLibraryActions }: { projects: ReadonlyArray<{ id: string; name: string }>; actions?: ScriptLibraryActions }) {
+  const viewer = useViewer();
+  const { scope, choose } = useSettingsScope(viewer === null || whyAccount(viewer.accountRole, 'account.credentials') === null);
+  const index = scope === 'Yours' ? 1 : 0;
+  return <>
+    <ScopeTabs scope={scope} onChoose={choose} idPrefix="scripts-scope" />
+    <TabsSubtlePanel index={index} selectedIndex={index} idPrefix="scripts-scope" className="flex flex-col gap-8">
+      {scope === 'Yours' ? <PrincipalScriptsPage principalId={null} projects={projects} actions={actions} /> : <TeamScriptsPage projects={projects} actions={actions} />}
+    </TabsSubtlePanel>
   </>;
 }
 

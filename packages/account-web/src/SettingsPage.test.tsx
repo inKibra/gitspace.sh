@@ -24,7 +24,7 @@ describe('Settings as a full page', () => {
   const noop = async (): Promise<void> => undefined;
   const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
   const props: SettingsPageProps = {
-    settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', gitIdentity: null,
+    settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
     onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onCreateSandbox: noop,
     cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
     onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
@@ -34,21 +34,38 @@ describe('Settings as a full page', () => {
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onBackToDefault: noop, onCheckCanonical: noop,
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
-  const surfaces: SettingsFrameProps['surfaces'] = { inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
+  const surfaces: SettingsFrameProps['surfaces'] = { inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
   const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 
-  it('lists your pages, then the account’s, beside the page the address names', () => {
+  it('lists your own pages, then the team’s under its name, beside the page the address names', () => {
     const root = document.createElement('div');
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('[data-settings-group="you"]')?.textContent).toContain('You · Robin Meadowlark');
-    expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'My inference', 'My secrets', 'My approved scripts']);
-    expect(labels(root, 'account')).toEqual(['People & roles', 'Audit log', 'Inference', 'Plugins', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Runtime', 'Domains', 'Source', 'GitHub']);
+    expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
+    // The team's group is titled with the team's name (the account's display name), never "Account".
+    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Robin');
+    expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');
+    // A team page's kicker is the team's name.
+    expect(root.querySelector('main')?.textContent).toContain('Robin');
+    expect(root.querySelector('main')?.textContent).not.toContain('Account · Settings');
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
+  });
+
+  it('lists the same groups for every role, the Audit log only for Owners and Admins, and no “My …” pages', () => {
+    const root = document.createElement('div');
+    for (const role of ['owner', 'admin', 'member'] as const) {
+      session.role = role;
+      root.innerHTML = renderToStaticMarkup(frame('profile'));
+      expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
+      expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', ...(role === 'member' ? [] : ['Audit log'])]);
+      expect(root.textContent).not.toMatch(/My (inference|secrets|approved scripts)/u);
+    }
+    session.role = 'owner';
   });
 
   it('lists the Audit log for Owners and Admins, and never for a Member', () => {

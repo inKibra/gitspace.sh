@@ -5,7 +5,7 @@ import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema, EnvironmentBundleSchema, P
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@gitspace/ui';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
-import { navigateProductUrl, settingsUrl } from '../routes.js';
+import { navigateProductUrl, settingsUrl, yoursSettingsUrl } from '../routes.js';
 import { useAccountMachines, useEnvironmentSynchronization, useViewer } from '../SynchronizationProvider.js';
 import { useToasts } from '../toasts.js';
 import { useRetainedQueryValue, useRetainedRead } from '../useRetainedRead.js';
@@ -232,7 +232,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
         if (result.method === 'resolve') setNotice(`Kept the ${keep} version of ${path}; the other is backed up at ${result.backup}.`);
       })}
       onOpenSecrets={() => navigateProductUrl(settingsUrl('secrets'))}
-      onOpenMySecrets={() => navigateProductUrl(settingsUrl('my-secrets'))}
+      onOpenMySecrets={() => navigateProductUrl(yoursSettingsUrl('secrets'))}
       onEditValue={(name, value) => mutate(async () => { const result = await rpcClient.environment.putValue({ spaceId, scope: workspace ? 'workspace' : 'project', name, value }); if (result.status === 'error') throw result.error; })}
       onOpenAgentSetup={onOpenAgentSetup}
       browser={browser}

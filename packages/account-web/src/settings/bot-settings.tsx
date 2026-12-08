@@ -25,19 +25,19 @@ import { Facts, Field, FlowError, Hint, Note, refusalOf, Row, Rows, Section } fr
 
 /** A bot's page: its nav label and its description, for the bot named `name`. */
 type BotPage = (name: string) => { label: string; description: string };
-/** The pages a bot has, by the id of the viewer's own page each mirrors. */
+/** The pages a bot has, by the id of the viewer's page each mirrors: its own, or the Yours side of a resource's page. */
 export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   profile: (name) => ({ label: 'Profile', description: `${name}’s name, handle, sponsor and projects.` }),
   git: (name) => ({ label: 'Git identity', description: `The commit author of turns ${name} starts, and its own fine-grained GitHub token.` }),
   defaults: (name) => ({ label: 'Defaults', description: `What a new run ${name} starts begins with.` }),
   agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. An agent gets them as a message on the turns ${name} starts. Plain text, never a secret value.` }),
-  'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
-  'my-secrets': (name) => ({ label: `${name}’s secrets`, description: `${name}’s own secrets: only turns ${name} starts use them, under each one’s rule.` }),
-  'my-scripts': (name) => ({ label: 'Approved scripts', description: `Scripts approved For ${name}: only ${name}’s agents run them, while it holds the workspace. Its sponsor revokes and edits them.` }),
+  inference: (name) => ({ label: 'Inference', description: `${name}’s own provider accounts, API keys only. A profile that allows their kind pays with them while ${name} holds a workspace or starts its turn; otherwise the team’s pay.` }),
+  secrets: (name) => ({ label: `${name}’s secrets`, description: `${name}’s own secrets: only turns ${name} starts use them, under each one’s rule.` }),
+  'approved-scripts': (name) => ({ label: 'Approved scripts', description: `Scripts approved For ${name}: only ${name}’s agents run them, while it holds the workspace. Its sponsor revokes and edits them.` }),
   passkeys: (name) => ({ label: 'Sign-ins', description: `How ${name} signs in over MCP: connected apps and client secrets, each with its slice of ${name}’s projects and capabilities.` }),
 };
 /** The bot's nav, in order: Sign-ins last. */
-export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'my-secrets', 'my-scripts', 'passkeys'];
+export const BOT_PAGE_IDS: readonly SettingsPageId[] = ['profile', 'git', 'defaults', 'agent', 'inference', 'secrets', 'approved-scripts', 'passkeys'];
 
 /** The bot page `page` opens: MCP clients are part of Sign-ins, and a page a bot lacks opens its Profile. */
 export function botPageOf(page: SettingsPageId): SettingsPageId {
@@ -72,9 +72,9 @@ export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { 
   const info = (BOT_PAGES[page] ?? BOT_PAGES.profile)?.(name);
   const body: ReactNode = page === 'git' || page === 'defaults' ? <BotSettingsForm key={page} client={client} page={page} bot={bot} machines={machines} />
     : page === 'agent' ? <AgentPreferencesEditor key={bot.principalId} api={preferences} owner={name} />
-    : page === 'my-inference' ? <MyInferenceSettings client={client} bot />
-    : page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
-    : page === 'my-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
+    : page === 'inference' ? <MyInferenceSettings client={client} bot />
+    : page === 'secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
+    : page === 'approved-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
     : page === 'passkeys' ? <BotSignIns bot={bot} projects={projects} />
     : <BotProfile bot={bot} onChanged={onChanged} />;
   return <PageCanvas>

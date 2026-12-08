@@ -1,4 +1,4 @@
-// You › My inference: the person's own provider accounts (`personal.providers.*`), shown with the Inference page's
+// Settings › Inference, Yours: the person's own provider accounts (`personal.providers.*`), shown with the Inference page's
 // provider cards. Only they see them, Owners included. A profile pays with them, of the kinds it allows
 // (Inference › Providers), while they hold a workspace or start its turn (`orderedAccounts`). A bot's Inference page is
 // the same over `botRpcClient`, with API keys only: a bot signs in to no subscription.

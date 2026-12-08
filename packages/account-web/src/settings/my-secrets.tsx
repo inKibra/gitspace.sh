@@ -1,4 +1,4 @@
-// You › My secrets: the values a person's projects ask each holder for (`secrets.personal.*`), set or not, as the
+// Settings › Secrets & values, Yours: the values a person's projects ask each holder for (`secrets.personal.*`), set or not, as the
 // teams mock's PersonalSecretsPage shows them. Only the person lists and sets theirs, Owners included. GitSpace uses a
 // value instead of the project's or the team's secret of the same name in workspaces its owner holds, for their own
 // runs, under the project's rule for it, which they may narrow and never widen (`narrowRule`, checked by the cloud).
@@ -34,7 +34,7 @@ const personalSecretsApi: PersonalSecretsApi = {
   projectRoles: () => settled(rpcClient.projectRoles.list({})),
 };
 
-/** The Settings page: My secrets over the cloud's `secrets.personal.*`. */
+/** Secrets & values' Yours side over the cloud's `secrets.personal.*`. */
 export function MySecretsSettings({ projects }: Pick<SettingsPageProps, 'projects'>) {
   return <PersonalSecretsPage api={personalSecretsApi} projects={projects} />;
 }

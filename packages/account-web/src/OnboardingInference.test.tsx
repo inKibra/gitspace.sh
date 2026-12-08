@@ -37,7 +37,7 @@ function Onboarding({ providers, models, modelsReady, defaultModel, credits, pro
     settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
     inferenceSetup={<InferencePage onboarding initialTab="Providers" inference={inference} selectedProfileId={DEFAULT_INFERENCE_PROFILE_ID} onSelectProfile={() => undefined} projects={[]} schema={schema} schemaLoading={false} schemaError={null} onRefreshSchema={() => undefined} models={models} imageModels={[]} decisionModels={[]} modelsReady={modelsReady} modelsLoading={!modelsReady} modelsError={null} providers={section} />}
     inferenceGate={gate}
-    gitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
+    teamGitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
     cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop}
     onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} machineViewer={null} machinePeople={[]} onSetMachineOwner={noop} devices={[]} onRevokeDevice={noop} onSignOut={noop}
     composioSetup={null} onPutComposioSetup={noop} onDeleteComposioSetup={noop}

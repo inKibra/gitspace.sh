@@ -1,4 +1,4 @@
-// A project's asks (`secrets.asks.*`): the values it asks each holder for, each their own, set in You › My secrets.
+// A project's asks (`secrets.asks.*`): the values it asks each holder for, each their own, set in Settings › Secrets & values, Yours.
 // Every member sees them and their rule; its Leads (`secrets.rules`) add, describe and remove them and change their rule
 // (Edit rule, with a passkey). Removing one deletes every person's value for it.
 import { Button, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
@@ -44,7 +44,7 @@ export function SecretAsksSection({ projectId, projectName, edits, api, roles, n
   return <section className="flex flex-col gap-3" aria-label="Asked of each holder">
     <div className="flex items-center justify-between gap-3"><h3 className="text-body font-semibold">{projectName} · asked of each holder</h3>
       {edits ? <Button variant="secondary" disabled={busy} onClick={() => setDraft({ name: '', description: '', editing: false })}>Ask holders for a value</Button> : null}</div>
-    <p className="text-body text-muted-foreground">Values {projectName} asks every holder for, each their own, set in You › My secrets. A holder’s value is used instead of the project’s or the team’s secret of the same name, only in workspaces they hold and for their own runs, under the ask’s rule; a holder may narrow it for their own value. Each starts under the rule Leads and Engineers, only while holding. {edits ? 'Edit rule changes it, as browser autofill on named sites.' : 'Leads add and remove asks and change their rule.'}</p>
+    <p className="text-body text-muted-foreground">Values {projectName} asks every holder for, each their own, set in Settings › Secrets & values, Yours. A holder’s value is used instead of the project’s or the team’s secret of the same name, only in workspaces they hold and for their own runs, under the ask’s rule; a holder may narrow it for their own value. Each starts under the rule Leads and Engineers, only while holding. {edits ? 'Edit rule changes it, as browser autofill on named sites.' : 'Leads add and remove asks and change their rule.'}</p>
     {error && draft === null ? <FlowError>{error}</FlowError> : null}
     {asks === null ? <Hint>Loading…</Hint> : asks.length ? <Table>
       <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>What it is</TableHead><TableHead>Rule</TableHead><TableHead>Set by</TableHead><TableHead><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader>
@@ -84,7 +84,7 @@ function AskDialog({ draft, projectName, send, onClose }: { draft: Draft; projec
     try { await send(name.trim(), description.trim()); onClose(); }
     catch (cause) { setError(refusalOf(cause, 'Save the ask')); setBusy(false); }
   };
-  return <FlowDialog id="secret-ask" title={draft.editing ? `What ${projectName} asks as ${draft.name}` : `Ask ${projectName}’s holders for a value`} description="Each holder sets their own in You › My secrets; nobody else sees it." onClose={onClose}
+  return <FlowDialog id="secret-ask" title={draft.editing ? `What ${projectName} asks as ${draft.name}` : `Ask ${projectName}’s holders for a value`} description="Each holder sets their own in Settings › Secrets & values, Yours; nobody else sees it." onClose={onClose}
     footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void save()}>Save</Button></>}>
     {draft.editing ? null : <Field label="Name" value={name} onChange={setName} placeholder="FIGMA_TOKEN" hint="An environment variable name: uppercase letters, digits and underscores." />}
     <Field label="What each holder sets" value={description} onChange={setDescription} placeholder="Your Figma personal access token" onEnter={() => void save()} />

@@ -1,4 +1,4 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, personalObjectName, principalObject } from './account-objects.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
@@ -114,9 +114,11 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
-  // Profile, Git author and defaults belong to the principal; runtime config, the Git SSH identity and the snapshot to the account.
+  // Profile, Git author and defaults belong to the principal; runtime config, the team's Git SSH identity and the
+  // snapshot to the account. The SSH identity of the principal's own machines is `personalObjectName`'s.
   const settings = principalObject(env.USER_SETTINGS, principalId);
   const accountSettings = accountObject(env.USER_SETTINGS, userId);
+  const ownGitSettings = principalObject(env.USER_SETTINGS, personalObjectName(userId, principalId));
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   const deviceRecords = async () => {
     const [root, records] = await Promise.all([vault.rootPublicKey(), vault.listDeviceGrants()]);
@@ -188,9 +190,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return ok(result.value);
     } catch (error) { return err(errors.OperationFailed({ operation: 'reserve user handle', message: message(error) })); }
   });
+  /** The SSH identity the caller's own machines use; null until their first own machine creates it. */
   const getGit = server.implement(getGitIdentityContract).handler(async ({ errors }) => {
     try {
-      const identity = await accountSettings.getGitIdentity();
+      const identity = await ownGitSettings.getGitIdentity();
       if (!identity) return ok(null);
       const { privateKey: _privateKey, ...view } = identity;
       return ok(view);
@@ -215,11 +218,13 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     } catch (error) { return err(errors.OperationFailed({ operation: 'set runtime setting', message: message(error) })); }
   });
   /** The principal's own settings as `user`, the Owner's profile, which holds the account handle, as `owner`, and what
-   * the install's AI binding offers as `ai` once it has answered. */
+   * the install's AI binding offers as `ai` once it has answered. `git` is the team machines' SSH identity, with its
+   * public key only for those who manage team machines (`account.resources`). */
   const settingsState = server.implement(settingsStateContract).handler(async ({ errors }) => {
     try {
       const [account, own, ai] = await Promise.all([accountSettings.snapshot(), principalId === userId ? null : settings.get(deviceId), aiOffers.services(env.AI)]);
-      return ok({ ...account, user: own ?? account.user, owner: account.user.profile, accountId: userId, principalId, accountRole, ...(ai ? { ai } : {}) });
+      const git = account.git && whyAccount(accountRole, 'account.resources') !== null ? { ...account.git, publicKey: null } : account.git;
+      return ok({ ...account, git, user: own ?? account.user, owner: account.user.profile, accountId: userId, principalId, accountRole, ...(ai ? { ai } : {}) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read settings', message: message(error) })); }
   });

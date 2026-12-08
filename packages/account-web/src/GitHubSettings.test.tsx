@@ -43,13 +43,29 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 function render(overrides: Partial<ComponentProps<typeof GitHubSettings>> = {}) {
-  return act(() => root.render(<GitHubSettings github={noApp} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused} {...overrides} />));
+  return act(() => root.render(<GitHubSettings github={noApp} teamGitIdentity={null} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused} {...overrides} />));
 }
 async function click(label: string) {
   const target = [...document.body.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label);
   if (!target) throw new Error(`Missing button: ${label}`);
   await act(async () => { target.click(); });
 }
+
+it('shows the team machines’ SSH key: its public key to those who manage team machines, its fingerprint to everyone else', async () => {
+  const team = { generation: 3, publicKey: 'ssh-ed25519 AAAAteam', fingerprint: 'SHA256:team', updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'machine-a' };
+  await render({ github: installed, teamGitIdentity: team });
+  const key = document.body.querySelector('[data-team-ssh-key="SHA256:team"]');
+  expect(key?.textContent).toContain('SHA256:team');
+  expect(key?.textContent).toContain('Team');
+  expect(key?.textContent).toContain('ssh-ed25519 AAAAteam');
+  expect(document.body.textContent).toContain('Team machines’ SSH key');
+  // A Member's settings send the fingerprint only.
+  await render({ github: installed, teamGitIdentity: { ...team, publicKey: null } });
+  expect(document.body.querySelector('[data-team-ssh-key="SHA256:team"]')?.textContent).toContain('Owners and Admins see its public key');
+  expect(document.body.textContent).not.toContain('ssh-ed25519 AAAAteam');
+  await render({ teamGitIdentity: null });
+  expect(document.body.textContent).toContain('No team SSH key yet');
+});
 
 it('creates the App by POSTing the returned manifest to GitHub in this tab', async () => {
   const submitted: HTMLFormElement[] = [];

@@ -2,10 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ListedAccountSecret, ListedProjectSecret, SecretAsk, SecretRuleView } from '@gitspace/protocol/rpc-contract';
+import type { ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretRuleView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { Toasts } from './toasts.js';
+import { PersonalSecretsPage, type PersonalSecretsApi } from './settings/my-secrets.js';
 
 const passkey = vi.hoisted(() => ({ requestStepUp: vi.fn(), withPasskey: vi.fn() }));
 vi.mock('./passkeys.js', () => ({ requestStepUp: passkey.requestStepUp }));
@@ -52,6 +53,7 @@ afterEach(async () => {
 async function open(accountRole: AccountRole, lead: boolean) {
   const setRule = vi.fn<ProjectSecretsProps['setRule']>(async (_target, change) => ({ stored: true, revision: 1, rule: change.kind === 'rule' ? change.rule : { ...shellKey.rule.rule, delivery: { kind: 'scripts' }, shellForbidden: true } }));
   const props: ProjectSecretsProps = {
+    kicker: 'Crumb & Co',
     projects: [{ id: 'crumb', name: 'Crumb' }],
     access: { accountRole, editsRulesIn: (projectId) => lead && projectId === 'crumb' },
     listAccount: async () => [team], putAccount: vi.fn(), deleteAccount: vi.fn(), grant: vi.fn(), revoke: vi.fn(),
@@ -186,4 +188,47 @@ it('lets a project’s Lead change an ask’s rule to browser autofill on a site
   expect(asks.setRule).toHaveBeenCalledWith('crumb', 'FIGMA_TOKEN', rule, 'proof-1');
   expect(dialog()?.getAttribute('data-flow-step')).toBe('done');
   expect(document.body.querySelector('[data-ask-rule="FIGMA_TOKEN"]')).not.toBeNull();
+});
+
+it('opens Owners and Admins on the team’s secrets and a Member on their own values (the page that was My secrets), or on the side the address names', async () => {
+  const mine: PersonalSecret = { projectId: 'crumb', name: 'FIGMA_TOKEN', description: 'Your Figma personal access token', value: null, bound: figma.rule, narrowed: null };
+  const ownApi: PersonalSecretsApi = { list: vi.fn(async () => [mine]), set: vi.fn(), remove: vi.fn(), setRule: vi.fn(), projectRoles: async () => ROLES };
+  const render = async (accountRole: AccountRole, address: string) => {
+    window.history.replaceState(null, '', address);
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await act(() => root.render(<Toasts><ProjectSecretsPage kicker="Crumb & Co" own={<PersonalSecretsPage api={ownApi} projects={[{ id: 'crumb', name: 'Crumb' }]} />}
+      projects={[{ id: 'crumb', name: 'Crumb' }]} access={{ accountRole, editsRulesIn: () => false }}
+      listAccount={async () => [team]} putAccount={vi.fn()} deleteAccount={vi.fn()} grant={vi.fn()} revoke={vi.fn()} list={async () => []} put={vi.fn()} delete={vi.fn()}
+      listValues={async () => ({ global: {}, project: {} })} putValue={vi.fn()} deleteValue={vi.fn()} listProjectRoles={async () => ROLES} setRule={vi.fn()} asks={asks} /></Toasts>));
+    await act(async () => {});
+  };
+  const owner = () => document.body.querySelector('[data-secrets-owner]')?.getAttribute('data-secrets-owner');
+  for (const role of ['owner', 'admin', 'member'] as const) {
+    await render(role, '/settings?page=secrets');
+    expect(document.body.textContent).toContain('Crumb & Co');
+    if (role === 'member') {
+      expect(owner()).toBe('Yours');
+      // My secrets' sections: what projects ask of you, and your values.
+      expect(document.body.textContent).toContain('Waiting on you');
+      expect(document.body.textContent).toContain('FIGMA_TOKEN');
+      expect(document.body.querySelector('[aria-label="Account secrets"]')).toBeNull();
+    } else {
+      expect(owner()).toBe('Team');
+      expect(document.body.querySelector('[aria-label="Account secrets"]')?.textContent).toContain('SHARED');
+      expect(document.body.textContent).not.toContain('Waiting on you');
+    }
+  }
+  await render('owner', '/settings?page=secrets&whose=yours');
+  expect(owner()).toBe('Yours');
+  await click([...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('Team')));
+  expect(owner()).toBe('Team');
+  expect(new URL(window.location.href).searchParams.get('whose')).toBe('team');
+});
+
+it('has no Team | Yours in a project’s settings, which pass no own values', async () => {
+  window.history.replaceState(null, '', '/settings?project=crumb&page=secrets');
+  await open('member', false);
+  expect(document.body.querySelector('[data-secrets-owner]')).toBeNull();
+  expect(document.body.querySelector('[aria-label="Account secrets"]')).not.toBeNull();
 });

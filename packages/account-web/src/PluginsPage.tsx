@@ -47,12 +47,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { glyph } from './glyph.js';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProjectAssignmentMatrix } from './ProjectAssignmentMatrix.js';
-import { BrowserPlugins, PairChromeDialog, type BrowserPluginsState, type PairChromeRequest } from './BrowserPlugins.js';
+import { BrowserPlugins, PairChromeDialog, useLinkedPairing, type BrowserPluginsState } from './BrowserPlugins.js';
 import { useToasts } from './toasts.js';
+import { ScopeTabs, useSettingsScope } from './settings/scope.js';
 import { AddMachineServer, type ServerMachine, type TestedTool } from './plugins/AddMachineServer.js';
 
 /** Every change names the `scope` of the connection it acts on: the team's or the viewer's own. */
 export interface PluginsPageProps {
+  /** The header's kicker: the group whose page this is (the team's name in Settings, the project's in its settings). */
+  kicker: string;
   /** The plugin providers' account setup (Composio's API key), shown under the header. */
   providers?: ReactNode;
   /** The viewer's own connections and the team's. */
@@ -92,8 +95,8 @@ export interface PluginsPageProps {
   onSetGrant(projectId: string, connectionId: string, projectSpaceEnabled: boolean, workspacesEnabled: boolean, expectedRevision: number, confirmOffline: boolean): Promise<void>;
   onRevokeGrant(projectId: string, connectionId: string, expectedRevision: number): Promise<void>;
   onRefresh(): Promise<void>;
-  /** Plugins → Browsers: your paired Chromes and their project approvals. */
-  browsers: BrowserPluginsState;
+  /** A project's Plugins → Browsers: the paired Chromes and their approvals there; Settings has its own Browsers page. */
+  browsers?: BrowserPluginsState;
 }
 
 type Transport = 'stdio' | 'http' | 'sse';
@@ -158,22 +161,14 @@ export function PluginsPage(props: PluginsPageProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [label, setLabel] = useState('');
   const [target, setTarget] = useState<Target>('workspace');
-  // `?tab=browsers` opens Browsers; `&pair=<project>` also opens the pairing dialog with that project chosen,
-  // `&resume=<pairingId>` (an extension that paired itself from its folder) that pairing's dialog where Resume opens it,
-  // and `&manage=<pairingId>` (Approve… in a Chrome's popup) that Chrome's Manage Chrome.
-  const [linked] = useState(() => typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search));
-  const [tab, setTab] = useState(() => linked.get('tab') === 'browsers' ? 2 : props.connections.some((connection) => connection.transport.type !== 'composio') ? 1 : 0);
-  // Team | Yours: the team's plugins, or the viewer's own.
-  const [scope, setScope] = useState<McpConnectionScope>('team');
-  const [pairing, setPairing] = useState<PairChromeRequest | null>(() => linked.get('resume') ? { projectId: null, pairingId: linked.get('resume')! } : linked.has('pair') ? { projectId: linked.get('pair') || null } : null);
-  useEffect(() => {
-    if (!linked.has('pair') && !linked.has('manage') && !linked.has('resume')) return;
-    const url = new URL(window.location.href);
-    url.searchParams.delete('pair');
-    url.searchParams.delete('manage');
-    url.searchParams.delete('resume');
-    window.history.replaceState(window.history.state, '', url);
-  }, [linked]);
+  // `?tab=browsers` opens Browsers, where `useLinkedPairing` reads what the address asks of it.
+  const linked = useLinkedPairing();
+  const browsers = props.browsers;
+  const [tab, setTab] = useState(() => browsers && linked.tab === 'browsers' ? 2 : props.connections.some((connection) => connection.transport.type !== 'composio') ? 1 : 0);
+  // Team | Yours, as on Machines: those who manage the team's plugins open on Team, everyone else on Yours.
+  const { scope: side, choose } = useSettingsScope(props.teamRefusal === null);
+  const scope: McpConnectionScope = side === 'Yours' ? 'personal' : 'team';
+  const { pairing, setPairing } = linked;
   const [machineId, setMachineId] = useState('');
   const [transport, setTransport] = useState<Transport>('http');
   const [command, setCommand] = useState('');
@@ -310,14 +305,12 @@ export function PluginsPage(props: PluginsPageProps) {
   // The open dialog shows the same error inline.
   useToasts([error && expandedConnection === null && connectedToolkit === null && !creatingCustom ? { key: `plugins:${error}`, tone: 'error', message: error, onDismiss: () => setActionError(null) } : null]);
   return <PageCanvas>
-    <PageHeader kicker="Account configuration" title="Plugins" description="The team’s plugins and your own. A plugin reaches agents only in the projects that turn it on. Runtime diagnostics are separate and never required for management." />
+    <PageHeader kicker={props.kicker} title="Plugins" description="The team’s plugins and your own. A plugin reaches agents only in the projects that turn it on. Runtime diagnostics are separate and never required for management." />
     {props.providers ? <div className="flex flex-col gap-3 pb-6">{props.providers}</div> : null}
 
     {tab !== 2 ? <div className="flex flex-col gap-2 pb-4">
-      <TabsSubtle selectedIndex={scope === 'team' ? 0 : 1} onSelect={(index) => { setScope(index === 0 ? 'team' : 'personal'); setExpanded(null); }} idPrefix="plugins-owner" aria-label="Whose plugins">
-        <TabsSubtleItem index={0} label={`Team · ${props.connections.filter((connection) => connection.scope === 'team').length}`} />
-        <TabsSubtleItem index={1} label={`Yours · ${props.connections.filter((connection) => connection.scope === 'personal').length}`} />
-      </TabsSubtle>
+      <ScopeTabs scope={side} idPrefix="plugins-owner" onChoose={(next) => { choose(next); setExpanded(null); }}
+        labels={{ Team: `Team · ${props.connections.filter((connection) => connection.scope === 'team').length}`, Yours: `Yours · ${props.connections.filter((connection) => connection.scope === 'personal').length}` }} />
       <p data-plugins-owner={scope} className="text-body text-muted-foreground">{scope === 'personal'
         ? 'Your own plugins: used in turns you start and in workspaces you hold, where a project turns them on. Where a team plugin reaches the same service, yours is used.'
         : props.teamRefusal === null
@@ -329,10 +322,10 @@ export function PluginsPage(props: PluginsPageProps) {
       <TabsSubtle selectedIndex={tab} onSelect={setTab} idPrefix="plugins-source" aria-label="Plugin source">
         <TabsSubtleItem index={0} label={`Composio plugins · ${composioConnections.length}`} />
         <TabsSubtleItem index={1} label={`Custom plugins · ${customConnections.length}`} />
-        <TabsSubtleItem index={2} label={`Browsers · ${props.browsers.relay?.pairings.filter((browser) => browser.state === 'confirmed').length ?? 0}`} />
+        {browsers ? <TabsSubtleItem index={2} label={`Browsers · ${browsers.relay?.pairings.filter((browser) => browser.state === 'confirmed').length ?? 0}`} /> : null}
       </TabsSubtle>
       <InputGroup className="w-full sm:ml-auto sm:max-w-xs"><InputField index={0} label="Filter plugins" labelHidden icon={SearchGlyph} placeholder="Search plugins" value={query} onChange={setQuery} /></InputGroup>
-      <Button variant="ghost" leadingIcon={RefreshGlyph} aria-label="Refresh plugins" onClick={() => void settle('refresh', tab === 2 ? props.browsers.refresh : props.onRefresh)} disabled={pending !== null}>Refresh</Button>
+      <Button variant="ghost" leadingIcon={RefreshGlyph} aria-label="Refresh plugins" onClick={() => void settle('refresh', tab === 2 && browsers ? browsers.refresh : props.onRefresh)} disabled={pending !== null}>Refresh</Button>
       {tab === 1 ? <Button variant="secondary" leadingIcon={ServerGlyph} onClick={() => setAddingServer(true)}>Add server on a machine</Button> : null}
       {tab === 1 && editable ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button> : null}
       {tab === 2 ? <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setPairing({ projectId: null })}>Pair a Chrome</Button> : null}
@@ -377,10 +370,10 @@ export function PluginsPage(props: PluginsPageProps) {
         </Card>;
       })}</CardGroup> : <EmptyState icon={<PuzzlePiece01 width={22} height={22} strokeWidth={1.5} />} title={customConnections.length ? 'No matching custom plugins' : 'No custom plugins connected'} description={customConnections.length ? 'Change the filter to see these custom plugins.' : 'Connect a local stdio, Streamable HTTP, or SSE MCP server.'} action={customConnections.length || !editable ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button>} />}
     </TabsSubtlePanel>
-    <TabsSubtlePanel index={2} selectedIndex={tab} idPrefix="plugins-source">
-      <BrowserPlugins projects={props.projects} browsers={props.browsers} query={query} onPair={setPairing} manage={linked.get('manage')} />
-    </TabsSubtlePanel>
-    {pairing ? <PairChromeDialog request={pairing} projects={props.projects} browsers={props.browsers} onClose={() => setPairing(null)} /> : null}
+    {browsers ? <TabsSubtlePanel index={2} selectedIndex={tab} idPrefix="plugins-source">
+      <BrowserPlugins projects={props.projects} browsers={browsers} query={query} onPair={setPairing} manage={linked.manage} />
+    </TabsSubtlePanel> : null}
+    {pairing && browsers ? <PairChromeDialog request={pairing} projects={props.projects} browsers={browsers} onClose={() => setPairing(null)} /> : null}
     {addingServer ? <AddMachineServer teamRefusal={props.teamRefusal} viewerId={props.viewerId} machines={props.machines} projects={props.projects} onTest={props.onTest} onCreate={props.onCreate} onSetGrant={props.onSetGrant} onClose={() => setAddingServer(false)} /> : null}
     {tab !== 2 ? <section aria-label="Runtime diagnostics" className="mt-8 flex flex-col gap-3 border-t border-border pt-6">
       <h2 className="text-subtitle font-semibold">Runtime diagnostics</h2>

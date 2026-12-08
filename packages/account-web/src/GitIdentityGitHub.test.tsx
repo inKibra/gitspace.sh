@@ -7,10 +7,11 @@ import type { GitHubPerson } from '@gitspace/protocol/github';
 import { GitSettings } from './SettingsPage.js';
 
 // `vi.mock` is hoisted above the imports, so the factory reaches `person` through `vi.hoisted`.
-const { person } = vi.hoisted(() => ({
+const { person, gitGet } = vi.hoisted(() => ({
   person: { get: vi.fn(), set: vi.fn(), signIn: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), token: { set: vi.fn() } },
+  gitGet: vi.fn(),
 }));
-vi.mock('./rpc-client.js', () => ({ rpcClient: { github: { person } }, stepUpRpcClient: vi.fn() }));
+vi.mock('./rpc-client.js', () => ({ rpcClient: { github: { person }, settings: { git: { get: gitGet } } }, stepUpRpcClient: vi.fn() }));
 
 const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Ada', handle: 'ada' }, git: { authorName: 'Ada Lane', authorEmail: 'ada@example.invalid' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: '2026-11-30T00:00:00.000Z', updatedBy: 'browser' };
 const nothing: GitHubPerson = { login: null, source: null, tokens: [], appName: 'GitSpace acme' };
@@ -20,7 +21,9 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  for (const call of [person.get, person.set, person.signIn, person.connect, person.disconnect, person.token.set]) call.mockReset();
+  for (const call of [person.get, person.set, person.signIn, person.connect, person.disconnect, person.token.set, gitGet]) call.mockReset();
+  person.get.mockResolvedValue({ status: 'ok', value: nothing });
+  gitGet.mockResolvedValue({ status: 'ok', value: null });
   window.history.replaceState(null, '', '/settings?page=git');
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -30,8 +33,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 async function render() {
-  await act(async () => root.render(<GitSettings settings={settings} gitIdentity={null} onChange={() => undefined} />));
+  await act(async () => root.render(<GitSettings settings={settings} onChange={() => undefined} />));
 }
+
+it('shows the caller’s own SSH key, the one their own machines use, and says their first own machine makes it', async () => {
+  gitGet.mockResolvedValue({ status: 'ok', value: { generation: 1, publicKey: 'ssh-ed25519 AAAAown', fingerprint: 'SHA256:own', updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'desk' } });
+  await render();
+  const own = document.body.querySelector('[data-own-ssh-key="SHA256:own"]');
+  expect(own?.textContent).toContain('Yours');
+  expect(own?.textContent).toContain('ssh-ed25519 AAAAown');
+  expect(gitGet).toHaveBeenCalledWith({});
+  // The team machines' key is never on this page.
+  expect(document.body.textContent).not.toContain('Team machines’ SSH key');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  gitGet.mockResolvedValue({ status: 'ok', value: null });
+  await render();
+  expect(document.body.querySelector('[data-own-ssh-key]')).toBeNull();
+  expect(document.body.textContent).toContain('Your first own machine creates it');
+});
 function button(label: string, row: string): HTMLButtonElement {
   const rows = [...document.body.querySelectorAll('[data-slot="card"], section, div')].filter((candidate) => candidate.textContent?.includes(row));
   const found = rows.flatMap((candidate) => [...candidate.querySelectorAll('button')]).find((candidate) => candidate.textContent?.trim() === label);

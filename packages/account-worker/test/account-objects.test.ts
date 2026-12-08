@@ -1,9 +1,10 @@
 // Object naming (`account-objects.ts`) and the account's hostname handle, which the Worker reads from account state:
 // a settings profile with no handle neither refuses account RPC nor stops a machine from enrolling. Settings RPC reads
-// a device's profile from its principal's object and runtime config and the Git identity from the account's.
+// a device's profile from its principal's object, runtime config and the team's Git identity from the account's, and
+// the Git identity of the caller's own machines from `personalObjectName`'s.
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { createDeviceBinding, createRelayAuthorization, credentialProtocolBase64, signCredentialAuthorityGrant, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
+import { createDeviceBinding, createRelayAuthorization, createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant, signDeviceInvite, signRpcRequest } from '@gitspace/protocol';
 import { accountHostname, domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/domains';
 import { parse, stringify } from 'devalue';
 import { describe, expect, it } from 'vitest';
@@ -63,7 +64,7 @@ describe('the hostname handle comes from account state', () => {
 });
 
 describe('settings split between the principal and the account', () => {
-  it('reads and writes a non-owner device\'s profile in its principal\'s object, and runtime config and Git identity in the account\'s', async () => {
+  it('reads and writes a non-owner device\'s profile in its principal\'s object, runtime config and the team Git identity in the account\'s, and its own Git identity in its own', async () => {
     const { userId, vault } = await bootstrapped();
     const owner = env.USER_SETTINGS.getByName(userId);
     const helper = env.USER_SETTINGS.getByName('helper');
@@ -101,7 +102,63 @@ describe('settings split between the principal and the account', () => {
     expect(await rpc('settings.runtime.set', { expectedGeneration: ownerRuntime.generation, path: 'toolExecution', valueJson: '"sequential"' })).toMatchObject({ status: 'ok' });
     expect((await owner.getRuntime()).generation).toBe(ownerRuntime.generation + 1);
     expect((await helper.getRuntime()).generation).toBe(0);
-    expect(await rpc('settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 owner' } });
-    expect(await rpc('settings.state')).toMatchObject({ status: 'ok', value: { git: { publicKey: 'ssh-ed25519 owner' }, runtime: { generation: ownerRuntime.generation + 1 } } });
+    // As a Member, the helper's own key is their own machines' (none yet); the team's shows them its fingerprint only.
+    await runInDurableObject(vault, (_instance, state) => { state.storage.sql.exec("UPDATE principals SET account_role = 'member' WHERE principal_id = 'helper'"); });
+    invalidateDeviceAuthority();
+    expect(await rpc('settings.git.get')).toMatchObject({ status: 'ok', value: null });
+    expect(await rpc('settings.state')).toMatchObject({ status: 'ok', value: { git: { publicKey: null, fingerprint: 'SHA256:owner' }, runtime: { generation: ownerRuntime.generation + 1 } } });
+    await helper.updateGitIdentity('fixture', { expectedGeneration: 0, privateKey: 'helper-private-'.padEnd(64, 'k'), publicKey: 'ssh-ed25519 helper', fingerprint: 'SHA256:helper' });
+    expect(await rpc('settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 helper' } });
+  });
+});
+
+describe('the first Owner\'s own machines have their own SSH key, apart from the team\'s', () => {
+  it('keeps the team key in the account id\'s object and gives the first Owner\'s own machines `<accountId>:first-owner`\'s', async () => {
+    const { userId, vault } = await bootstrapped();
+    // Before this release the first Owner's own machines used the account id's object: the team's key.
+    const team = env.USER_SETTINGS.getByName(userId);
+    await team.updateGitIdentity('fixture', { expectedGeneration: 0, privateKey: 'team-private-'.padEnd(64, 'k'), publicKey: 'ssh-ed25519 team', fingerprint: 'SHA256:team' });
+    const machine = (id: string) => ({ id, label: id, state: 'offline' as const, desiredState: 'online' as const, kind: 'physical' as const, provider: 'physical' as const, rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null });
+    const catalog = env.FLEET_CATALOG.getByName(userId);
+    const keys = new Map<string, Uint8Array>();
+    for (const id of ['team-desk', 'own-desk']) {
+      const signing = ed25519.utils.randomSecretKey();
+      keys.set(id, signing);
+      await vault.registerDevice(signCredentialAuthorityGrant({
+        version: 1, userId, machineId: id, generation: 1, capabilities: ['storage.access'],
+        signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signing)),
+        exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(x25519.utils.randomSecretKey())),
+      }, tenantRootPrivateKey));
+      await catalog.putMachine(machine(id));
+    }
+    await catalog.setMachineOwner('own-desk', userId);
+    const control = async (machineId: string, operation: 'settings.git.get' | 'settings.git.update', payload: Record<string, unknown> = {}): Promise<unknown> => {
+      const response = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId, machineId, operation, payload, signingPrivateKey: keys.get(machineId)! })) });
+      return response.json();
+    };
+
+    expect(await control('team-desk', 'settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 team' } });
+    // The first Owner's own machine finds no key of theirs and makes one; the team's stays where it was.
+    expect(await control('own-desk', 'settings.git.get')).toMatchObject({ status: 'ok', value: null });
+    expect(await control('own-desk', 'settings.git.update', { expectedGeneration: 0, privateKey: 'own-private-'.padEnd(64, 'k'), publicKey: 'ssh-ed25519 own', fingerprint: 'SHA256:own' })).toMatchObject({ status: 'ok' });
+    expect(await control('own-desk', 'settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 own' } });
+    expect(await control('team-desk', 'settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 team' } });
+    expect((await team.getGitIdentity())?.publicKey).toBe('ssh-ed25519 team');
+    expect((await env.USER_SETTINGS.getByName(`${userId}:first-owner`).getGitIdentity())?.publicKey).toBe('ssh-ed25519 own');
+
+    // In Settings the first Owner's Git identity is their own machines' key, and the team's (with its public key) is GitHub's.
+    const browser = crypto.getRandomValues(new Uint8Array(32));
+    const invite = signDeviceInvite({ version: 1, userId, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://auth.test' }, tenantRootPrivateKey);
+    const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(browser)), label: 'Browser', boundAt: Date.now(), signingPrivateKey: browser });
+    expect((await vault.enrollDevice({ invite, binding })).status).toBe('ok');
+    invalidateDeviceAuthority();
+    const rpc = async (path: string): Promise<unknown> => {
+      const body = stringify({ v: 1, path, input: {} });
+      const signature = signRpcRequest({ deviceId: binding.deviceId, method: 'POST', path: '/rpc', body: new TextEncoder().encode(body), signingPrivateKey: browser });
+      const response = await SELF.fetch(`https://${accountHostname(domainsFromSettings(env), env.TENANT_ID)}/rpc`, { method: 'POST', body, headers: { 'content-type': 'application/result-rpc+devalue; sv=1', 'x-gitspace-user': userId, 'x-gitspace-device': signature } });
+      return parse(new TextDecoder().decode(await response.arrayBuffer()));
+    };
+    expect(await rpc('settings.git.get')).toMatchObject({ status: 'ok', value: { publicKey: 'ssh-ed25519 own' } });
+    expect(await rpc('settings.state')).toMatchObject({ status: 'ok', value: { git: { publicKey: 'ssh-ed25519 team', fingerprint: 'SHA256:team' } } });
   });
 });

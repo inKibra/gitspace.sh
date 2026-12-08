@@ -1,4 +1,4 @@
-// Your Slack links on Settings › Profile (TEAMS-DESIGN §7, Q-K3): the Slack users @GitSpace answers with what you can
+// Your Slack links on Settings › Slack (TEAMS-DESIGN §7, Q-K3): the Slack users @GitSpace answers with what you can
 // see in GitSpace. A reply to a Slack user GitSpace did not know links here with `?slack-link=<token>`, a one-time link
 // that works for 10 minutes. The page shows which Slack user and workspace it names, and only confirming links them, so
 // opening a forwarded link links nothing.
@@ -40,7 +40,7 @@ export function SlackLinkSettings() {
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Unlink the Slack account'));
     else { setProblem(null); setLinks(result.value.links); }
   };
-  return <Section title="Slack" description="Slack users @GitSpace answers with what you can see in GitSpace. Mention @GitSpace or message it in Slack: when it doesn’t know you, it sends you a link to confirm here.">
+  return <Section title="Linked Slack users" description="Mention @GitSpace or message it in Slack: when it doesn’t know you, it sends you a link to confirm here.">
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack links">{links?.length ? links.map((link, index) => <Row key={link.slackUserId} index={index}
       title={<span data-slack-link={link.slackUserId}>@{link.slackName}</span>}

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, type RuntimeAccountBrowserPairingCode, type RuntimeAccountBrowserRelayStatus, type RuntimeProjectBrowserPreferences, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
-import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputCopy, InputField, InputGroup, Switch, TabsSubtle, TabsSubtleItem, TabsSubtlePanel } from '@gitspace/ui';
-import { Cloud01, Monitor01, Plus, Trash01 } from '@untitledui/icons';
+import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputCopy, InputField, InputGroup, Switch, TabsSubtlePanel } from '@gitspace/ui';
+import { ScopeTabs, useSettingsScope } from './settings/scope.js';
+import { Cloud01, Monitor01, Plus, RefreshCcw01, SearchMd, Trash01 } from '@untitledui/icons';
 import { accountBrowserStatus, confirmAccountBrowser, downloadAccountBrowserExtension, pairAccountBrowser, projectBrowserSettings, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
 import { approveChrome, projectApprovals, withPower } from './browser-approvals.js';
-import { EmptyState, StatusDot } from './GitSpaceShell.js';
+import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { formatClock } from './capture/CapturePlayer.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
@@ -41,8 +42,42 @@ export interface BrowserPluginsState {
 /** What the pairing dialog was opened for: a new Chrome (with a project to approve it in), or resuming one pairing. */
 export interface PairChromeRequest { projectId: string | null; pairingId?: string }
 
+/** What the address asks of Browsers, read once and then dropped from it: `tab` (`browsers` opens Plugins on its
+ * Browsers), `pair=<project>` opens the pairing dialog with that project chosen, `resume=<pairingId>` (an extension that
+ * paired itself from its folder) that pairing's dialog where Resume opens it, and `manage=<pairingId>` (Approve… in a
+ * Chrome's popup) that Chrome's Manage Chrome. */
+export function useLinkedPairing() {
+  const [linked] = useState(() => typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search));
+  const [pairing, setPairing] = useState<PairChromeRequest | null>(() => linked.get('resume') ? { projectId: null, pairingId: linked.get('resume')! } : linked.has('pair') ? { projectId: linked.get('pair') || null } : null);
+  useEffect(() => {
+    if (!linked.has('pair') && !linked.has('manage') && !linked.has('resume')) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('pair');
+    url.searchParams.delete('manage');
+    url.searchParams.delete('resume');
+    window.history.replaceState(window.history.state, '', url);
+  }, [linked]);
+  return { tab: linked.get('tab'), manage: linked.get('manage'), pairing, setPairing };
+}
+
+/** Settings › Browsers: the paired Chromes by Team | Yours (`BrowserPlugins`), pairing one, and the built-in cloud
+ * browser. `kicker`: the team's name. */
+export function BrowsersSettings({ kicker, projects, browsers }: { kicker: string; projects: readonly Project[]; browsers: BrowserPluginsState }) {
+  const { manage, pairing, setPairing } = useLinkedPairing();
+  const [query, setQuery] = useState('');
+  return <PageCanvas>
+    <PageHeader kicker={kicker} title="Browsers" description="The team’s paired Chromes and your own, and the built-in cloud browser."
+      actions={<><Button variant="ghost" leadingIcon={RefreshGlyph} disabled={browsers.loading} onClick={() => void browsers.refresh()}>Refresh</Button><Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setPairing({ projectId: null })}>Pair a Chrome</Button></>} />
+    <InputGroup className="w-full max-w-xs pb-4"><InputField index={0} label="Filter Chromes" labelHidden icon={SearchGlyph} placeholder="Search Chromes" value={query} onChange={setQuery} /></InputGroup>
+    <BrowserPlugins projects={projects} browsers={browsers} query={query} onPair={setPairing} manage={manage} />
+    {pairing ? <PairChromeDialog request={pairing} projects={projects} browsers={browsers} onClose={() => setPairing(null)} /> : null}
+  </PageCanvas>;
+}
+
 const ChromeGlyph = glyph(Monitor01);
 const CloudGlyph = glyph(Cloud01);
+const RefreshGlyph = glyph(RefreshCcw01);
+const SearchGlyph = glyph(SearchMd);
 const PlusGlyph = glyph(Plus);
 const POLL_MS = 2_000;
 
@@ -117,23 +152,20 @@ function describeChrome(pairing: ConfirmedPairing): string {
   return [pairing.chromeVersion ? `Chrome ${pairing.chromeVersion}` : 'Chrome', pairing.platform, pairing.extension ? `extension ${pairing.extension.version ?? 'from before versions were reported'}` : null].filter(part => part !== null).join(' · ');
 }
 
-/** The Team | Yours choice of Plugins → Browsers and the Browsers page, as Settings › Machines has it. */
-const BROWSER_SCOPES = ['Team', 'Yours'] as const;
-
 /** A Chrome's badge, as Settings › Machines badges machines: the team's, the viewer's, or another person's. */
 export function ChromeOwnerBadge({ pairing }: { pairing: Pick<Pairing, 'owner' | 'yours'> }) {
   return <Badge color={pairing.owner === null ? 'gray' : 'blue'}>{pairing.owner === null ? 'Team' : pairing.yours ? 'Yours' : `${pairing.owner.name}’s`}</Badge>;
 }
 
-/** The Team | Yours toggle and the Chromes of the chosen scope: Team lists the team's and, for Owners and Admins,
- * everyone else's own; Yours the viewer's own. Owners and Admins start on Team, everyone else on Yours. */
+/** The Team | Yours toggle (`useSettingsScope`, so `?whose=` names a side) and the Chromes of the chosen scope: Team
+ * lists the team's and, for Owners and Admins, everyone else's own; Yours the viewer's own. Owners and Admins start on
+ * Team, everyone else on Yours. */
 export function useChromeScope(status: RuntimeAccountBrowserRelayStatus | null | undefined, idPrefix: string) {
   const manager = status?.teamManager ?? false;
-  const [chosen, setChosen] = useState<'Team' | 'Yours' | null>(null);
-  const scope = chosen ?? (manager ? 'Team' : 'Yours');
-  const index = BROWSER_SCOPES.indexOf(scope);
+  const { scope, choose } = useSettingsScope(manager);
+  const index = scope === 'Yours' ? 1 : 0;
   const listed = (pairing: Pairing) => scope === 'Yours' ? pairing.yours : pairing.owner === null || (manager && !pairing.yours);
-  const tabs = <TabsSubtle selectedIndex={index} idPrefix={idPrefix} onSelect={selected => setChosen(BROWSER_SCOPES[selected] ?? 'Team')}>{BROWSER_SCOPES.map((item, position) => <TabsSubtleItem index={position} label={item} key={item} />)}</TabsSubtle>;
+  const tabs = <ScopeTabs scope={scope} onChoose={choose} idPrefix={idPrefix} />;
   return { scope, index, listed, tabs };
 }
 

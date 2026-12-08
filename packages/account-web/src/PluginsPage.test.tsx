@@ -30,7 +30,7 @@ const composioProps = {
 describe('PluginsPage', () => {
   it('renders account connections and their machine targets independently of runtime discovery', () => {
     const now = new Date();
-    const html = renderToStaticMarkup(<Toasts><PluginsPage
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
       projects={[{ id: 'project-a', name: 'GitSpace' }]}
       connections={[{
         principalId: 'principal-a', scope: 'team', id: 'paper', label: 'Paper Desktop', enabled: true,
@@ -56,7 +56,7 @@ describe('PluginsPage', () => {
 
   it('renders connected and available Composio plugins as plugins', () => {
     const now = new Date();
-    const html = renderToStaticMarkup(<Toasts><PluginsPage
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
       {...composioProps}
       composioCatalog={{ configured: true, toolkits: [{ slug: 'github', name: 'GitHub', description: 'Manage GitHub work', logoUrl: null, toolsCount: 42 }] }}
       projects={[{ id: 'project-a', name: 'GitSpace' }]}
@@ -83,7 +83,7 @@ describe('PluginsPage', () => {
 
   it('offers Reconnect on an expired Composio plugin and says why', () => {
     const now = new Date();
-    const html = renderToStaticMarkup(<Toasts><PluginsPage
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
       {...composioProps}
       projects={[]}
       connections={[{
@@ -104,14 +104,14 @@ describe('PluginsPage', () => {
     expect(html).toContain('>Reconnect<');
   });
 
-  it('opens on the team’s plugins, read only to someone who can’t manage them, with their own counted under Yours', () => {
+  it('opens a Member on their own plugins, with the team’s counted under Team', () => {
     const now = new Date();
     const plugin = (scope: McpConnectionScope, id: string, label: string): McpConnectionRpcView => ({
       principalId: scope === 'team' ? 'account-a' : 'p-maya', scope, id, label, enabled: true,
       target: { kind: 'cloud' }, transport: { type: 'composio', toolkit: 'linear', connectedAccountId: `ca_${id}`, toolPolicy: { groups: { readOnly: true, write: true, destructive: true }, allow: [], deny: [] } }, timeoutMs: 30_000,
       status: 'expired', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
     });
-    const html = renderToStaticMarkup(<Toasts><PluginsPage
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
       {...composioProps}
       teamRefusal="Your account role (Member) can't manage team plugins and skills"
       composioCatalog={{ configured: true, toolkits: [{ slug: 'linear', name: 'Linear', description: null, logoUrl: null, toolsCount: 12 }] }}
@@ -121,16 +121,14 @@ describe('PluginsPage', () => {
     /></Toasts>);
     expect(html).toContain('Team · 1');
     expect(html).toContain('Yours · 1');
-    expect(html).toContain('Ledger Linear');
-    expect(html).not.toContain('Maya’s Linear');
-    expect(html).toContain('Owners and Admins add and change the team’s plugins');
-    expect(html).toContain('Manage plugin');
-    for (const change of ['>Reconnect<', 'Disconnect Ledger Linear', '>Connect plugin<']) expect(html).not.toContain(change);
+    expect(html).toContain('Maya’s Linear');
+    expect(html).not.toContain('Ledger Linear');
+    expect(html).toContain('data-plugins-owner="personal"');
   });
 
   it('reads a server pinned to an offline machine as unavailable, with the reason', () => {
     const now = new Date();
-    const html = renderToStaticMarkup(<Toasts><PluginsPage
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
       {...composioProps}
       projects={[{ id: 'riverbend', name: 'Riverbend' }]}
       connections={[{

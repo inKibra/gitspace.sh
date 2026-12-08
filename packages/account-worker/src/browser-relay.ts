@@ -475,7 +475,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     const failure = await this.ctx.blockConcurrencyWhile(async (): Promise<BrowserRequestFailure | null> => {
       const current = await this.projectPreferences(projectId);
       if (current.revision !== expectedRevision) return { ok: false, status: 409, code: 'PROJECT_BROWSER_UPDATE_REJECTED', message: 'Project Chrome settings revision conflict' };
-      const confirmed = (await this.registry()).pairings.filter(pairing => pairing.state === 'confirmed');
+      const pairings = (await this.registry()).pairings, confirmed = pairings.filter(pairing => pairing.state === 'confirmed');
       const paired = (item: { pairingId: string; generation: number }) => confirmed.find(pairing => pairing.pairingId === item.pairingId && pairing.generation === item.generation);
       const seen = (pairingId: string | null) => confirmed.find(pairing => pairing.pairingId === pairingId && browserVisible({ owner: pairing.ownerPrincipal }, viewer));
       const refused = (pairing: StoredPairing): BrowserRequestFailure | null => {
@@ -485,6 +485,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       // Approvals of Chromes the viewer does not see stay; those of Chromes forgotten, re-paired or reset go.
       const approvals = current.approvals.filter(prior => { const pairing = paired(prior); return pairing !== undefined && !browserVisible({ owner: pairing.ownerPrincipal }, viewer); });
       for (const approval of preferences.approvals) {
+        // A Chrome the viewer doesn't see is unknown to them, as `refusal` answers; one they see waits on its fingerprint.
+        if (!pairings.some(pairing => pairing.pairingId === approval.pairingId && browserVisible({ owner: pairing.ownerPrincipal }, viewer))) return { ok: false, status: 404, code: 'PAIRING_NOT_FOUND', message: 'Unknown browser pairing' };
         const pairing = seen(approval.pairingId);
         if (!pairing) return { ok: false, status: 409, code: 'PROJECT_BROWSER_UPDATE_REJECTED', message: 'Browser fingerprint confirmation required' };
         const prior = current.approvals.find(item => item.pairingId === approval.pairingId && item.generation === pairing.generation);
@@ -711,7 +713,9 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
   /** `viewer` forgets a pairing (`browserUnpairRefusal`: its owner, or an Owner or Admin). The unpair is recorded first
    * (`BrowserTeam.chromeUnpaired`: the account audit log, and the owner's notice when `viewer` is someone else): the
    * audit row is written in the vault's own transaction, so when the vault cannot be reached the Chrome stays paired
-   * and the caller is told to try again, and no Chrome is ever unpaired without its row. */
+   * and the caller is told to try again, and no Chrome is ever unpaired without its row. The transaction that drops the
+   * pairing also drops every project's approvals of it, clears each project default naming it (bumping that project's
+   * revision), and deletes its Everything grants. */
   async unpair(viewer: BrowserViewer, pairingId: string): Promise<BrowserRelayAnswer<RuntimeAccountBrowserRelayStatus>> {
     const refused = await this.refusal(viewer, pairingId, browserUnpairRefusal);
     if (refused) return refused;
@@ -723,7 +727,21 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       console.warn(JSON.stringify({ event: 'browser_unpair_unrecorded', pairingId, error: String(error) }));
       return { ok: false, status: 503, code: 'UNPAIR_UNRECORDED', message: `"${chromeName(pairing)}" is still paired: GitSpace could not write its unpairing to the audit log. Try again.` };
     }
-    await this.ctx.blockConcurrencyWhile(async () => { const registry = await this.registry(); registry.pairings = registry.pairings.filter(item => item.pairingId !== pairingId); await this.ctx.storage.put('browser.relay.pairings', registry); this.bound(pairingId)?.socket.close(1008, 'Browser unpaired'); this.disconnect(pairingId); });
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const registry = await this.registry();
+      registry.pairings = registry.pairings.filter(item => item.pairingId !== pairingId);
+      await this.ctx.storage.transaction(async tx => {
+        await tx.put('browser.relay.pairings', registry);
+        for (const [key, stored] of await tx.list({ prefix: 'browser.relay.project:' })) {
+          const settings = ProjectSettings.parse(stored), approvals = settings.approvals.filter(item => item.pairingId !== pairingId);
+          const defaultPairingId = settings.defaultPairingId === pairingId ? null : settings.defaultPairingId;
+          if (approvals.length !== settings.approvals.length || defaultPairingId !== settings.defaultPairingId) await tx.put(key, { revision: settings.revision + 1, defaultPairingId, approvals });
+        }
+        for (const key of (await tx.list({ prefix: `${EVERYTHING}${pairingId}:` })).keys()) await tx.delete(key);
+      });
+      this.bound(pairingId)?.socket.close(1008, 'Browser unpaired');
+      this.disconnect(pairingId);
+    });
     await this.shareLinks.endPairing(pairingId);
     this.watches.endPairing(pairingId);
     return { ok: true, value: await this.status(viewer) };

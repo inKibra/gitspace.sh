@@ -78,7 +78,7 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
+async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'inference' | 'passkeys', onChanged = () => {}) {
   await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
   await settle();
 }
@@ -120,7 +120,7 @@ it('shows the bot’s profile under its own header, and renames it as the viewer
 it('offers the bot API keys only, saved through its own client', async () => {
   rpc.providersList.mockResolvedValue(ok({ providers: [provider({ id: 'openai', name: 'OpenAI', supportsOAuth: false, loginable: false, supportsApiKey: true }), provider({ id: 'anthropic', name: 'Anthropic', supportsApiKey: true }), provider({ id: 'openai-codex', name: 'OpenAI Codex' })] }));
   rpc.providersUsage.mockResolvedValue(ok({ reports: [], errors: [] }));
-  await open('my-inference');
+  await open('inference');
   expect(document.body.querySelector('h1')?.textContent).toBe('Inference');
   expect(document.body.textContent).toContain('A bot can’t use a subscription: give it its own API key.');
   // Anthropic takes a key, so it is listed with no sign-in; Codex is a subscription only, so it is not.

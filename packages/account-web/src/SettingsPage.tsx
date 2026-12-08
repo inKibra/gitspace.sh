@@ -64,6 +64,7 @@ import { desiredLabel, installManaged, machineReleaseText, machineRollup, RELEAS
 import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
+import { ScopeBadge, ScopeTabs, useSettingsScope } from './settings/scope.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
 import { aiServiceOptions } from './inference-settings.js';
@@ -99,7 +100,8 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   /** Onboarding cannot leave the Inference step by Continue until the Default profile has a runnable Default model;
   * with no provider connected (`connect-provider`) it can skip the step. */
   inferenceGate: OnboardingInferenceGate;
-  gitIdentity: { generation: number; publicKey: string; fingerprint: string; updatedAt: string; updatedBy: string } | null;
+  /** The SSH key team machines use (`settings.state`); its `publicKey` null for whoever doesn't manage team machines. */
+  teamGitIdentity: { generation: number; publicKey: string | null; fingerprint: string; updatedAt: string; updatedBy: string } | null;
   onChange: (settings: UserSettings) => void;
   onSave: (settings: UserSettings) => Promise<void>;
   onSetRuntimeSetting: (path: string, value: RuntimeSettingValue) => Promise<void>;
@@ -452,22 +454,55 @@ export function RuntimeSyncBadge({ runtimeSync }: Pick<SettingsPageProps, 'runti
   return <Badge color={runtimeSync.status === 'synced' ? 'green' : runtimeSync.status === 'offline' || runtimeSync.status === 'connecting' ? 'gray' : 'amber'}>{runtimeSync.status === 'synced' ? <>Synced</> : runtimeSync.message ?? runtimeSync.status}</Badge>;
 }
 
-export function GitSettings({ settings, gitIdentity, onChange }: Pick<SettingsPageProps, 'settings' | 'gitIdentity' | 'onChange'>) {
+export function GitSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
   const update = (field: keyof UserSettings['git'], value: string) => onChange(replace(settings, 'git', { ...settings.git, [field]: value }));
   return <>
     <Group title="Commit identity"><SettingRows>
       <SettingRow title="Author name" description="Applied to GitSpace repositories on every machine."><TextField label="Author name" value={settings.git.authorName} placeholder="Your name" onChange={(value) => update('authorName', value)} /></SettingRow>
       <SettingRow title="Author email" description="Applied to GitSpace repositories on every machine."><TextField label="Author email" type="email" value={settings.git.authorEmail} placeholder="you@example.com" onChange={(value) => update('authorEmail', value)} /></SettingRow>
     </SettingRows></Group>
-    <Group title="SSH identity">
-      {gitIdentity
-        ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{gitIdentity.fingerprint}</span> · <span className="tabular-nums">generation {gitIdentity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="green">Shared</Badge></CardFooter></Card></SettingRows>
-        : <EmptyState icon={icon(GitBranch01, 20)} title="Git identity unavailable" description="The connected machine could not materialize the cloud identity." />}
-      {gitIdentity ? <InputCopy value={gitIdentity.publicKey} label="Copy GitSpace public key" /> : null}
-      <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">GitHub as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. Your GitHub account still needs access to the repository.</p>
-    </Group>
+    <OwnSshKey />
     <PersonGitHubSettings />
   </>;
+}
+
+/** The SSH key the viewer's own machines use (`settings.git.get`): their first own machine creates it. Team machines use
+ * the team's, under Settings › GitHub. */
+function OwnSshKey() {
+  const [identity, setIdentity] = useState<{ generation: number; publicKey: string; fingerprint: string } | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void rpcClient.settings.git.get({}).then((result) => {
+      if (result.status === 'error') setError(rpcErrorMessage(result.error, 'settings.git.get'));
+      else setIdentity(result.value);
+    });
+  }, []);
+  return <Group title="Your SSH key">
+    <p className="text-caption text-muted-foreground">The key your own machines use to reach Git hosts. Team machines use the team’s key, under the team’s GitHub settings.</p>
+    {error ? <p role="alert" className="text-caption text-destructive">{error}</p>
+      : identity === undefined ? <p role="status" className="text-caption text-muted-foreground">Loading your SSH key…</p>
+      : identity === null ? <EmptyState icon={icon(GitBranch01, 20)} title="No SSH key of yours yet" description="Your first own machine creates it. Add a machine as yours under Settings › Machines." />
+      : <div data-own-ssh-key={identity.fingerprint} className="flex flex-col gap-3">
+        <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{identity.fingerprint}</span> · <span className="tabular-nums">generation {identity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="blue">Yours</Badge></CardFooter></Card></SettingRows>
+        <InputCopy value={identity.publicKey} label="Copy your public key" />
+        <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">your GitHub account as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. Your GitHub account still needs access to the repository.</p>
+      </div>}
+  </Group>;
+}
+
+/** The SSH key team machines use: its public key and how to register it for those who manage team machines, its
+ * fingerprint for everyone else. */
+function TeamSshKey({ identity }: { identity: SettingsPageProps['teamGitIdentity'] }) {
+  return <Group title="Team machines’ SSH key">
+    {identity === null ? <EmptyState icon={icon(GitBranch01, 20)} title="No team SSH key yet" description="The first team machine creates it." />
+      : <div data-team-ssh-key={identity.fingerprint} className="flex flex-col gap-3">
+        <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{identity.fingerprint}</span> · <span className="tabular-nums">generation {identity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="gray">Team</Badge></CardFooter></Card></SettingRows>
+        {identity.publicKey === null ? <p className="text-caption text-muted-foreground">Owners and Admins see its public key and register it.</p> : <>
+          <InputCopy value={identity.publicKey} label="Copy the team machines’ public key" />
+          <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">GitHub as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. The GitHub account it is added to still needs access to the repository.</p>
+        </>}
+      </div>}
+  </Group>;
 }
 
 /** The scope, capabilities and lifetime of a new client. With `ceiling` (an MCP grant from a server that sends one):
@@ -972,7 +1007,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
   // Owners and Admins manage team machines and give machines (`account.resources`); anyone manages their own.
   const manager = machineViewer === null || whyAccount(machineViewer.accountRole, 'account.resources') === null;
   const yours = (machine: SettingsMachineView) => machine.owner !== undefined && machine.owner === machineViewer?.principalId;
-  const [scope, setScope] = useState<'Team' | 'Yours'>(manager ? 'Team' : 'Yours');
+  const { scope, choose: setScope } = useSettingsScope(manager);
   // Team: the team's machines and, for Owners and Admins, everyone else's own. Yours: the viewer's own.
   const listed = machines.filter((machine) => scope === 'Yours' ? yours(machine) : machine.owner === undefined || (manager && !yours(machine)));
   const [giving, setGiving] = useState<string | null>(null);
@@ -1022,7 +1057,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
       <p className="text-caption text-muted-foreground">Cloud machines are temporary. Stop saves supported workspace state before discarding the machine disk. Start runs a fresh machine environment and restores saved workspaces, not installed packages or machine-local configuration.</p>
       <p className="text-caption text-muted-foreground">GitSpace does not save ignored files or other files outside its workspace checkpoints, including files in the machine&apos;s home directory. After an unexpected interruption, the last completed checkpoint is the recovery limit; uncheckpointed work may be lost. Bake persistent tools into your selected image.</p>
       <p className="text-caption text-muted-foreground">A team machine joins any workspace and uses the team SSH key; Owners and Admins manage it. A machine of yours joins only workspaces you hold and uses your own SSH key; you manage it, and Owners and Admins can give it to someone else or to the team.</p>
-      {subtleTabs(['Team', 'Yours'], scope, (value) => setScope(value === 'Yours' ? 'Yours' : 'Team'), 'machine-scope')}
+      <ScopeTabs scope={scope} onChoose={setScope} idPrefix="machine-scope" />
       <TabsSubtlePanel index={scope === 'Yours' ? 1 : 0} selectedIndex={scope === 'Yours' ? 1 : 0} idPrefix="machine-scope" className="flex flex-col gap-3">
       {listed.length ? <SettingRows>{listed.map((machine) => {
         const manages = manager || yours(machine);
@@ -1054,7 +1089,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
             </div> : null}
           </CardHeader>
           <CardFooter>
-            <Badge color={machine.owner === undefined ? 'gray' : 'blue'}>{machine.owner === undefined ? 'Team' : yours(machine) ? 'Yours' : `${machinePeople.find((person) => person.principalId === machine.owner)?.name ?? 'Someone'}’s`}</Badge>
+            <ScopeBadge whose={machine.owner === undefined ? 'team' : yours(machine) ? 'yours' : { name: machinePeople.find((person) => person.principalId === machine.owner)?.name ?? 'Someone' }} />
             <Badge color={machine.state === 'online' ? 'green' : machine.state === 'error' ? 'amber' : 'gray'}>{machine.state === 'sleeping' ? 'stopping' : machine.state === 'resuming' ? 'starting' : machine.provider !== 'physical' && machine.state === 'offline' && machine.desiredState === 'offline' ? 'stopped' : machine.state}</Badge>
             {manager ? <Button variant="ghost" disabled={busy} onClick={() => { setGiving(machine.id); setRecipient(machine.owner ?? 'team'); }}>Give to …</Button> : null}
             {manages ? <Button variant="ghost" onClick={() => { setEditing(machine.id); setNotes(machine.notes); }}>Notes</Button> : null}
@@ -1486,7 +1521,7 @@ function GitHubOrganizationRow({ login, title, index, summary, state, children, 
     </div>
   </Card>;
 }
-export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall, onRotateGitHubKey, onGitHubAction }: Pick<SettingsPageProps, 'github' | 'onStartGitHubApp' | 'onStartGitHubInstall' | 'onRotateGitHubKey' | 'onGitHubAction'>) {
+export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onStartGitHubInstall, onRotateGitHubKey, onGitHubAction }: Pick<SettingsPageProps, 'github' | 'teamGitIdentity' | 'onStartGitHubApp' | 'onStartGitHubInstall' | 'onRotateGitHubKey' | 'onGitHubAction'>) {
   const shape = useShape();
   const [callback, setCallback] = useState(() => typeof window === 'undefined' ? null : githubCallbackOutcome(window.location.search));
   const [unrecorded] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('github') === 'request-unrecorded');
@@ -1524,8 +1559,9 @@ export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall,
     catch (cause) { setActionError(rpcErrorMessage(cause, 'Install GitHub App')); }
   };
   const banner = callback ? <p role={callback.error ? 'alert' : 'status'} className={`${shape.container} bg-surface-2 px-3 py-2 text-body shadow-surface-1 ${callback.error ? 'text-destructive' : 'text-foreground'}`}>{callback.text}</p> : null;
-  if (!github) return <>{banner}<Group title="GitHub App"><EmptyState icon={icon(GitPullRequest, 20)} title="Loading GitHub…" description="Asking GitSpace Cloud for your GitHub App." /></Group></>;
-  if (!github.app) return <>{banner}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} /></>;
+  const teamKey = <TeamSshKey identity={teamGitIdentity} />;
+  if (!github) return <>{banner}<Group title="GitHub App"><EmptyState icon={icon(GitPullRequest, 20)} title="Loading GitHub…" description="Asking GitSpace Cloud for your GitHub App." /></Group>{teamKey}</>;
+  if (!github.app) return <>{banner}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} />{teamKey}</>;
   const app = github.app;
   let index = 0;
   const rows = [
@@ -1657,6 +1693,7 @@ export function GitHubSettings({ github, onStartGitHubApp, onStartGitHubInstall,
         </DialogFooter>
       </DialogContent> : null}
     </Dialog>
+    {teamKey}
   </>;
 }
 export function DefaultsSettings({ settings, machines, onChange }: Pick<SettingsPageProps, 'settings' | 'machines' | 'onChange'>) {
@@ -1673,7 +1710,7 @@ const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string;
   'runtime-providers': { kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Settings → Inference after setup.' },
   voice: { kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
   runtime: { kicker: 'Runtime', title: 'Shared Advanced settings', description: 'Shared runtime configuration for every inference profile. Manage Models, Agents, and Providers under Settings → Inference.' },
-  git: { kicker: 'Git', title: 'Shared Git identity', description: 'One GitSpace SSH identity and commit attribution shared by your enrolled machines.' },
+  git: { kicker: 'Git', title: 'Git identity', description: 'How commits from turns you start are authored, the SSH key your own machines use, and your GitHub. Team machines’ SSH key is under Settings › GitHub.' },
   defaults: { kicker: 'Defaults', title: 'Workspace defaults', description: 'Cloud-owned defaults for new work.' },
 };
 export function SaveState({ saving, error }: Pick<SettingsPageProps, 'saving' | 'error'>) {

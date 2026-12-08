@@ -65,7 +65,7 @@ describe('GitSpace credits in the vault', () => {
     platformState('test-gateway');
     const credentials = await vault();
     await runInDurableObject(credentials, async instance => {
-      await expect(instance.cloudEnableCredits(personalCredentialsId(env.ACCOUNT_ID))).rejects.toThrow('GitSpace credits pay for the team, so they go in a team profile, not under My inference.');
+      await expect(instance.cloudEnableCredits(personalCredentialsId(env.ACCOUNT_ID))).rejects.toThrow('GitSpace credits pay for the team, so they go in a team profile, not among your own accounts (Inference, Yours).');
     });
     expect((await credentials.cloudProviders(personalCredentialsId(env.ACCOUNT_ID))).map(provider => provider.id)).not.toContain(GITSPACE_PROVIDER);
   });
