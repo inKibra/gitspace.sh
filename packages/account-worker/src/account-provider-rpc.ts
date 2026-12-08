@@ -10,8 +10,9 @@ import {
   listPersonalProvidersContract, setPersonalProviderApiKeyContract, disablePersonalProviderAccountContract,
   enablePersonalProviderAccountContract, removePersonalProviderAccountContract, startPersonalProviderLoginContract,
   personalProviderLoginEventsContract, respondPersonalProviderLoginContract, cancelPersonalProviderLoginContract,
-  personalProviderUsageContract, enableProviderCreditsContract, creditsViewContract,
+  personalProviderUsageContract, enableProviderCreditsContract, creditsViewContract, type CredentialSpendRow,
 } from '@gitspace/protocol/rpc-contract';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { acrossRelease } from './release-worker.js';
 import { creditRefusalSentence, CreditsViewSchema, GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import { accountHost } from './host.js';
@@ -25,9 +26,28 @@ function assertTeamProfile(profileId: string): void {
   if (personalCredentialsOwner(profileId) !== null) throw new Error('Inference profile is unavailable');
 }
 
+/** `rows` as a caller reads them (TEAMS-DESIGN §4, §7): every row for an Owner or Admin (`own` null). For a Member
+ * (`own` their principal; a bot acting is one) a row whose payer or starter is another principal joins one row per day
+ * and model marked `others`, without payer, starter, project or workspace; the team's accounts (null payer), `system`
+ * and an unrecorded starter name no one. A bot's sponsor is an Owner or Admin, so reads the bot's rows. Newest day
+ * first, then by cost. */
+export function visibleSpend(rows: readonly CredentialSpendRow[], own: string | null): CredentialSpendRow[] {
+  if (own === null) return [...rows];
+  const named = (id: string | null | undefined) => id !== null && id !== undefined && id !== SYSTEM_ACTOR && id !== own;
+  const kept: CredentialSpendRow[] = [];
+  const others = new Map<string, CredentialSpendRow>();
+  for (const row of rows) {
+    if (!named(row.principalId) && !named(row.actorId)) { kept.push(row); continue; }
+    const key = `${row.day}\n${row.model}`;
+    const sum = others.get(key) ?? { day: row.day, principalId: null, model: row.model, actorId: null, projectId: null, workspaceId: null, requests: 0, input: 0, output: 0, costUsd: 0, others: true };
+    others.set(key, { ...sum, requests: sum.requests + row.requests, input: sum.input + row.input, output: sum.output + row.output, costUsd: sum.costUsd + row.costUsd });
+  }
+  return [...kept, ...others.values()].sort((left, right) => right.day.localeCompare(left.day) || right.costUsd - left.costUsd);
+}
+
 /** Provider management never routes through a machine or exports refresh credentials. Its writes need account
  * administration, which the account RPC checks before dispatch. */
-export function providerCloudProcedures(env: Env, userId: string) {
+export function providerCloudProcedures(env: Env, userId: string, ownSpend: string | null) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   /** Changes the accounts of the provider's credential store, then answers the provider as it now is. */
@@ -102,7 +122,8 @@ export function providerCloudProcedures(env: Env, userId: string) {
   const serviceUsage = server.implement(serviceUsageContract).handler(async ({ input, errors }) => {
     try {
       assertTeamProfile(input.profileId);
-      return ok({ rows: await acrossRelease(() => vault.serviceUsage(input.profileId, input.days)), payers: await acrossRelease(() => vault.credentialSpend(input.profileId, input.days)) });
+      const payers = await acrossRelease(() => vault.credentialSpend(input.profileId, input.days));
+      return ok({ rows: await acrossRelease(() => vault.serviceUsage(input.profileId, input.days)), payers: visibleSpend(payers, ownSpend) });
     } catch (error) { return err(errors.OperationFailed({ operation: 'read service usage', message: message(error) })); }
   });
   const models = server.implement(listAvailableModelsContract).handler(async ({ input, errors }) => {

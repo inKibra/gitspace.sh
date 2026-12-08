@@ -114,7 +114,12 @@ roles. **Owners count as Admins in every rule** in this doc.
 - **Presence** (where someone is, what they are doing) shows only to people who share a project with them. Everyone
   else sees online or offline.
 - **Sessions › Everyone** is for Owners and Admins only.
-- **Usage:** Members see team totals plus their own.
+- **Usage:** Members see team totals plus their own. Built for who paid (`providers.serviceUsage` `payers`): a Member,
+  or a bot acting, reads by name the rows whose payer and starter are themself, the team's accounts or GitSpace
+  automation; the rest come as one row per day and model marked `others`, without payer, starter, project or
+  workspace, so the rows still sum to the team's total.
+  A bot's sponsor is an Owner or Admin and reads everything. Plan windows (`providers.usage`) are the team accounts'
+  and name no person.
 - **Browsers:** a project's Leads may take over or stop browser tabs in their projects.
 - **Share links** can be revoked by the sharer, Owners, Admins and the project's Leads.
 - **Machines:** a project's Leads see that project's team MCP servers (section 13).

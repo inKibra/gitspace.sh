@@ -2263,11 +2263,13 @@ export type ServiceUsageRow = InputOf<typeof ServiceUsageRowCodec>;
  * the person whose own accounts paid; null for the profile's), the model, who started the turns (`actorId`, `system`
  * for turns no one started) in which `projectId`'s `workspaceId`, and what it spent. Counts only, never text. The
  * starter, project and workspace are null for spending recorded before GitSpace kept them or outside a workspace turn,
- * and absent from a worker on the release before them. */
+ * and absent from a worker on the release before them. `others` marks what a Member reads in place of rows naming other
+ * people (TEAMS-DESIGN §4): their spending summed per day and model, without payer, starter, project or workspace. */
 export const CredentialSpendRowCodec = wire.object({
   day: wire.string, principalId: wire.nullable(wire.string), model: wire.string,
   actorId: wire.optional(wire.nullable(wire.string)), projectId: wire.optional(wire.nullable(wire.string)), workspaceId: wire.optional(wire.nullable(wire.string)),
   requests: wire.integer({ min: 0 }), input: wire.integer({ min: 0 }), output: wire.integer({ min: 0 }), costUsd: wire.number,
+  others: wire.optional(wire.literal(true)),
 });
 export type CredentialSpendRow = InputOf<typeof CredentialSpendRowCodec>;
 /** One profile's Service usage and what paid for its model requests (`payers`) over the last `days` UTC days, newest day

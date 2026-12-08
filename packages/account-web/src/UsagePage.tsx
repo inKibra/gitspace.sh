@@ -162,14 +162,14 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
       <section className="flex flex-col gap-3" aria-label="Who paid">
         <div className="flex flex-col gap-1">
           <h2 className="text-subtitle font-semibold text-foreground">Who paid</h2>
-          <p className="text-caption text-muted-foreground">Whose accounts paid for model requests: a holder’s own while they hold a workspace, else the team’s; and who started the turns they ran for, whoever paid. A subscription’s requests cost nothing here; its plan pays.</p>
+          <p className="text-caption text-muted-foreground">Whose accounts paid for model requests: a holder’s own while they hold a workspace, else the team’s; and who started the turns they ran for, whoever paid. A subscription’s requests cost nothing here; its plan pays. Owners and Admins see each person; a Member sees their own, and everyone else’s as one total.</p>
         </div>
         {paid.length === 0 ? <p className="text-caption text-muted-foreground">No model request was paid in the last {USAGE_PAGE_DAYS} days.</p>
           : <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <PaidTable label="By payer" head="Paid by" rows={paid} today={today}
-              group={(row) => row.principalId === null ? { key: ':team', name: 'Team’s accounts' } : { key: row.principalId, name: `${nameOf(row.principalId)} · own accounts` }} />
+              group={(row) => row.others ? { key: ':others', name: 'Everyone else' } : row.principalId === null ? { key: ':team', name: 'Team’s accounts' } : { key: row.principalId, name: `${nameOf(row.principalId)} · own accounts` }} />
             <PaidTable label="By person" head="Started by" rows={paid} today={today}
-              group={(row) => row.actorId === undefined || row.actorId === null ? { key: ':unknown', name: 'Not recorded' }
+              group={(row) => row.others ? { key: ':others', name: 'Everyone else' } : row.actorId === undefined || row.actorId === null ? { key: ':unknown', name: 'Not recorded' }
                 : row.actorId === SYSTEM_ACTOR ? { key: SYSTEM_ACTOR, name: 'GitSpace automation' } : { key: row.actorId, name: nameOf(row.actorId) }} />
           </div>}
       </section>

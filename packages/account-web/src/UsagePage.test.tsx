@@ -140,6 +140,15 @@ it('says when no account reports usage and nothing was spent', async () => {
   expect(container.querySelector('table')).toBeNull();
 });
 
+it('shows a Member’s own payer rows by name and the rest of the team as one total, as the server sends them', async () => {
+  const others: CredentialSpendRow = { day: '2026-11-30', principalId: null, model: 'anthropic/claude-test', actorId: null, projectId: null, workspaceId: null, requests: 3, input: 900, output: 100, costUsd: 2, others: true };
+  await act(() => root.render(<UsagePage profiles={[{ ...EMPTY_PROFILE, payers: [paid('2026-11-30', 'p-maya', 0, 12_000, 'p-maya'), paid('2026-11-30', null, 1, 1_000, 'system'), others] }]}
+    error={null} credits={NOT_OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
+  const rows = (table: string) => Array.from(container.querySelectorAll(`section[aria-label="${table}"] tbody tr`), (row) => Array.from(row.querySelectorAll('td'), (cell) => cell.textContent));
+  expect(rows('By payer')).toEqual([['Everyone else', '3', '1,000', '$2.00', '$2.00'], ['Team’s accounts', '2', '1,000', '$1.00', '$1.00'], ['Maya · own accounts', '2', '12,000', '$0.00', '$0.00']]);
+  expect(rows('By person')).toEqual([['Everyone else', '3', '1,000', '$2.00', '$2.00'], ['GitSpace automation', '2', '1,000', '$1.00', '$1.00'], ['Maya', '2', '12,000', '$0.00', '$0.00']]);
+});
+
 it('shows why the profiles could not be read in place of the loading line', async () => {
   await act(() => root.render(<UsagePage profiles={undefined} error="Inference: vault unavailable" credits={NOT_OFFERED} workspaces={[]} projects={[]} now={NOW} nameOf={nameOf} onOpenInference={() => undefined} onOpenProject={() => undefined} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Inference: vault unavailable');
