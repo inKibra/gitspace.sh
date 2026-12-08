@@ -1,4 +1,4 @@
-import { accountObject, accountPrincipalIds } from './account-objects.js';
+import { accountObject, accountPrincipalIds, spaceContextName } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -209,7 +209,7 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
   }
   for (const { workspaceId, projectId } of locations) {
     names.set(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`);
-    const context = JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId]);
+    const context = spaceContextName(env.ACCOUNT_ID, projectId, workspaceId);
     names.set(env.SPACE_CONTEXT.idFromName(context).toString(), context);
   }
   return incidents.map(incident => incident.name !== null ? incident : { ...incident, name: names.get(incident.objectId) ?? null });

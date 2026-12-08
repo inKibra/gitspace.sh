@@ -1,3 +1,4 @@
+import { browserSessionName } from './account-objects.js';
 import { z } from 'zod';
 import { BROWSER_RUN_LIMIT_MS, RuntimeAccountBrowserPreparationSchema, RuntimeAccountBrowserGrantSchema, RuntimeAccountBrowserGroupRowSchema, RuntimeAccountBrowserSignedGrantSchema, RuntimeAccountBrowserAuthorizationSchema, canonicalBrowserAuthorization, signRuntimeAccountBrowserGrant, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeBrowserAuthorityCertificate, type RuntimeBrowserArguments, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserHolder, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import type { ToolServices } from '@gitspace/runtime-core';
@@ -91,7 +92,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     // Scripts run in the workspace's browser session, on either browser; other steps on your Chrome go to the relay.
     if (scope.placement.kind === 'cloud' || command.type === 'execute' && command.args.action === 'run') {
       if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-      return env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${identity.projectId}:${identity.workspaceId}`).execute(authorization);
+      return env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).execute(authorization);
     }
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
     return env.RELAY.getByName(env.RELAY_NAME).browserRelayExecute(authorization);
@@ -117,7 +118,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     // The cloud browser is the workspace's own: its session object captures the tab, never opening a browser to do so.
     if (placement.kind === 'cloud') {
       if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-      return env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${identity.projectId}:${identity.workspaceId}`).preview(targetId);
+      return env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).preview(targetId);
     }
     if (!root) throw new Error('Logged-in Chrome relay is main-agent-only');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
@@ -136,7 +137,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const placement = storedGrantSchema.parse(stored).body.placement;
     if (placement.kind === 'cloud') {
       if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-      const session = env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${identity.projectId}:${identity.workspaceId}`);
+      const session = env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
       if (command.action !== 'captureStart') return session.captureStop({ ...identity, captureId: command.captureId });
       if (!command.targetId) throw new Error('A capture names its tab');
       return session.captureStart({ ...identity, captureId: command.captureId, groupId: command.groupId, targetId: command.targetId });
@@ -154,7 +155,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const placement = storedGrantSchema.parse(stored).body.placement;
     if (placement.kind === 'cloud') {
       if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-      const session = env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${identity.projectId}:${identity.workspaceId}`);
+      const session = env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
       if ((command.action === 'takeOver' || command.action === 'resume') && command.targetId) {
         const target = { ...identity, targetId: command.targetId };
         const change = command.action === 'takeOver' ? await session.takeOver({ ...target, device: command.device ?? null }) : await session.resume(target);

@@ -1,5 +1,5 @@
 /// <reference path="./global-props.d.ts" />
-import { accountObject } from './account-objects.js';
+import { accountObject, browserSessionName } from './account-objects.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { BROWSER_RUN_LIMIT_MS, RuntimeBrowserHolderSchema, type RuntimeAccountBrowserAuthorization, type RuntimeBrowserCapture, type RuntimeBrowserHolder, type RuntimeBrowserPreview, type RuntimeSecureInputField, type RuntimeToolResult } from '@gitspace/protocol-runtime';
@@ -271,7 +271,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   /** You take a cloud tab over from GitSpace (docs/APERTURE-DESIGN.md §7.2) from `device`: none of the agent's commands
    * reach it until `resume`. Taking it again from another device moves `device`; it stays yours since the first take. */
   async takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange> {
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${input.projectId}:${input.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, input.projectId, input.workspaceId)) throw new Error('Browser session belongs to another workspace');
     if (!this.browser) throw new Error('The cloud browser is not running');
     const page = (await browserPages(await this.browser)).find(tab => tab.targetId === input.targetId);
     if (!page) throw new Error('That tab is not open in the cloud browser');
@@ -285,7 +285,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
 
   /** Resume agent on a cloud tab you hold: the agent's commands reach it again, and its earlier refs on it are stale. */
   async resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange> {
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${input.projectId}:${input.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, input.projectId, input.workspaceId)) throw new Error('Browser session belongs to another workspace');
     const before = [...this.held.values()];
     if (this.held.delete(input.targetId)) {
       await this.keepHolders(input);
@@ -313,7 +313,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
    * the field the request names, only while the tab shows its origin (`secureFillField`). With no browser open, or the
    * tab gone, there is nothing to fill. The value is used for this call only. */
   async secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<SecureFillOutcome> {
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${input.projectId}:${input.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, input.projectId, input.workspaceId)) throw new Error('Browser session belongs to another workspace');
     if (!this.browser) return { refused: 'The cloud browser closed, so the tab is gone' };
     const shim = await this.browser;
     if (!(await browserPages(shim)).some(tab => tab.targetId === input.targetId)) return { refused: 'The tab is closed' };
@@ -329,7 +329,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   /** Starts recording a cloud tab's screencast into the workspace's drive (you, from the Browser tab). The browser
    * must be open already: a capture never opens one. */
   async captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture> {
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${input.projectId}:${input.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, input.projectId, input.workspaceId)) throw new Error('Browser session belongs to another workspace');
     if (!this.browser) throw new Error('The cloud browser is not running');
     await this.used();
     return this.captures.start(await this.browser, workspaceDrive(this.env, input), input);
@@ -337,7 +337,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
 
   /** Stops a cloud capture and saves it; one whose recording was lost when the browser closed is saved as failed. */
   async captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture> {
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${input.projectId}:${input.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, input.projectId, input.workspaceId)) throw new Error('Browser session belongs to another workspace');
     return this.captures.stop(input.captureId, undefined, workspaceDrive(this.env, input));
   }
 
@@ -345,7 +345,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
   async execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult> {
     const { command, scope } = authorization.body;
     // Each workspace has its own session object; a call for another workspace must never mint its service cookies here.
-    if (this.ctx.id.name !== `${this.env.ACCOUNT_ID}:${scope.projectId}:${scope.workspaceId}`) throw new Error('Browser session belongs to another workspace');
+    if (this.ctx.id.name !== browserSessionName(this.env.ACCOUNT_ID, scope.projectId, scope.workspaceId)) throw new Error('Browser session belongs to another workspace');
     this.workspace = { projectId: scope.projectId, workspaceId: scope.workspaceId };
     await this.used();
     if (command.type === 'execute' && command.args.action === 'run') return this.run(authorization, command.args.script);

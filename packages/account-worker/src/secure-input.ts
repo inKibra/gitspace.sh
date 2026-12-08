@@ -1,4 +1,4 @@
-import { accountObject } from './account-objects.js';
+import { accountObject, browserSessionName } from './account-objects.js';
 import { RuntimeSecureInputPageRequestSchema, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeScriptPromptRequest, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputQuestion, type RuntimeSecureInputView } from '@gitspace/protocol-runtime';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
@@ -117,7 +117,7 @@ export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; 
   if (!field) return { refused: 'The request names no field' };
   if (request.source === 'cloud') {
     if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-    return env.BROWSER_SESSION.getByName(`${env.ACCOUNT_ID}:${identity.projectId}:${identity.workspaceId}`).secureFill({ ...identity, targetId: request.targetId, origin: request.origin, field, value: input.value });
+    return env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).secureFill({ ...identity, targetId: request.targetId, origin: request.origin, field, value: input.value });
   }
   if (!env.RELAY || request.pairingId === null) throw new Error('Account Chrome relay unavailable');
   if (await input.storage.get(`runtime.browser.revoked:${request.groupId}`)) return { refused: `The workspace's group on ${request.browser} has ended` };

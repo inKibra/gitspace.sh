@@ -1,4 +1,4 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, principalObject, spaceContextName } from './account-objects.js';
 import { environmentRunKey, workspaceHolders } from './acting-person.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
@@ -1181,7 +1181,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ].join('\n\n');
     try {
       const spaceId = identity.workspaceId;
-      const entry = await accountObject(this.env.SPACE_CONTEXT, JSON.stringify([this.env.ACCOUNT_ID, identity.projectId, spaceId])).appendJournalEntry({
+      const entry = await accountObject(this.env.SPACE_CONTEXT, spaceContextName(this.env.ACCOUNT_ID, identity.projectId, spaceId)).appendJournalEntry({
         projectId: identity.projectId, spaceId, id: `cloud-destroy:${crypto.randomUUID()}`, kind: 'narrative', phase: 'cloud/destroy',
         title: succeeded ? 'Deleted this workspace\'s cloud resources' : `cloud/destroy ${run.status}; recorded resources may remain`,
         body, outcome: succeeded ? 'Deleted' : run.failure?.message ?? run.status, decisions: [], evidence: [], createdBy: 'environment',

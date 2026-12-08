@@ -1,4 +1,4 @@
-import { accountObject } from './account-objects.js';
+import { accountObject, spaceContextName } from './account-objects.js';
 import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
@@ -1016,7 +1016,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
       return { ...created, identity: owned, ready: false, initialized: [], error: { operation: 'workspace.create', message: operation.error ?? `Creation is still ${operation.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`,
         recovery: operation.state === 'failed' ? 'Retry the creation (retryCreate) or delete the workspace; do not create it again.' : 'Read the workspace later; do not create it again.' } };
     }
-    const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([userId, owned.projectId, owned.spaceId]));
+    const context = accountObject(env.SPACE_CONTEXT, spaceContextName(userId, owned.projectId, owned.spaceId));
     const initialized: string[] = [];
     let initializing = 'goal';
     const publish = async (entity: string, value: { id: string; revision: number }) => {
