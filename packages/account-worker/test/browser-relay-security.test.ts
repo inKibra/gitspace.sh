@@ -3,7 +3,7 @@ import { runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import { BROWSER_EVERYTHING_MS, BROWSER_EXTENSION_PROTOCOL, BROWSER_POWERS_UPDATE, browserBase64, signRuntimeBrowserAuthorityCertificate, signRuntimeAccountBrowserGrant, signRuntimeAccountBrowserAuthorization, type BrowserEverything, type BrowserPower } from '@gitspace/protocol-runtime';
-import { hostedBrowserRelay, type HostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
+import { OWNER_VIEWER, hostedBrowserRelay, type HostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
 
 const sockets: WebSocket[] = [];
 afterEach(() => { vi.restoreAllMocks(); });
@@ -19,7 +19,7 @@ async function fixture(run: (relay: HostedBrowserRelay, state: DurableObjectStat
 const trust = { algorithm: 'Ed25519' as const, accountId: env.ACCOUNT_ID, publicKey: 'AA==' };
 
 test('a Chrome extension reaches the relay through the public route and is challenged', async () => {
-  await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(trust);
+  await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(trust, env.ACCOUNT_ID);
   const response = await SELF.fetch(new URL('/api/browser-relay/extension', env.ACCOUNT_URL), { headers: { upgrade: 'websocket', origin, 'cf-connecting-ip': '192.0.2.9' } });
   expect(response.status).toBe(101);
   const socket = response.webSocket;
@@ -432,7 +432,7 @@ test('a pairing a machine starts replaces that machine\'s pairing still waiting 
 }));
 
 test('the extension redeems a pairing code through the public route, from an extension origin only', async () => {
-  const started = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(trust);
+  const started = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(trust, env.ACCOUNT_ID);
   const post = (supplied: string) => SELF.fetch(new URL('/api/browser-relay/pairing-code', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': 'application/json', origin: supplied, 'cf-connecting-ip': '192.0.2.40' }, body: JSON.stringify({ code: started.code }) });
   expect((await post('https://evil.test')).status).toBe(403);
   const response = await post(origin);
@@ -447,12 +447,12 @@ test('the account counts the workspaces whose cloud browser is open: a closed on
       vi.setSystemTime(new Date('2026-10-25T12:00:00.000Z'));
       for (const session of ['account:project:one', 'account:project:two', 'account:project:three']) await relay.browserRelayCloudOpen(session, true);
       await relay.browserRelayCloudOpen('account:project:two', false);
-      expect((await relay.browserRelayStatus()).cloudWorkspaces).toBe(2);
+      expect((await relay.browserRelayStatus(OWNER_VIEWER)).cloudWorkspaces).toBe(2);
       vi.setSystemTime(new Date('2026-10-25T12:06:00.000Z'));
       // Still in use: its session says so again.
       await relay.browserRelayCloudOpen('account:project:one', true);
       vi.setSystemTime(new Date('2026-10-25T12:11:00.000Z'));
-      expect((await relay.browserRelayStatus()).cloudWorkspaces).toBe(1);
+      expect((await relay.browserRelayStatus(OWNER_VIEWER)).cloudWorkspaces).toBe(1);
     } finally { vi.useRealTimers(); }
   });
 });

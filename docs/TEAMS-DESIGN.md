@@ -120,7 +120,8 @@ roles. **Owners count as Admins in every rule** in this doc.
   workspace, so the rows still sum to the team's total.
   A bot's sponsor is an Owner or Admin and reads everything. Plan windows (`providers.usage`) are the team accounts'
   and name no person.
-- **Browsers:** a project's Leads may take over or stop browser tabs in their projects.
+- **Browsers:** a project's Leads may take over or stop browser tabs in their projects. Built with one deviation: on a
+  person's own paired Chrome, Take over, Watch, share links and Allow everything are its owner's alone (Stop is not).
 - **Share links** can be revoked by the sharer, Owners, Admins and the project's Leads.
 - **Machines:** a project's Leads see that project's team MCP servers (section 13).
 
@@ -214,6 +215,17 @@ resources a turn uses.
   every workspace where a project turns a skill on, automations' turns included. A person's own list (Yours) starts
   with every skill off; a skill they turn on is on in turns they start and in workspaces they hold, even where the
   team's is off. A bot's turn uses the bot's own list as a person's does.
+- **Browsers (paired Chrome):** a Chrome is the person's who paired it; an Owner or Admin may pair one as the team's
+  (Plugins › Browsers, Mine / The team's, as Add machine asks). A person sees their own and the team's; Owners and
+  Admins see every one, with its owner's name. Its owner alone confirms, names and notes it, approves it for projects
+  and sets its powers; a team Chrome is managed by Owners and Admins and approved by a project's Leads, Owners and
+  Admins. Its owner and every Owner and Admin unpair it; each unpair is in the audit log, and an owner whose Chrome
+  someone else unpaired is told who. A personal Chrome runs agent steps and scripts only in a turn
+  its owner starts or in a workspace they hold; automations' and bots' turns use team Chromes only, and the agent's
+  Chrome list and refusals say why one is not available. Comments and captures made at a Chrome are its owner's. A
+  Chrome's popup adds tabs only to workspaces it may be used in: a personal Chrome's owner's projects, a team Chrome's
+  approving projects. Chromes paired before owners existed were unpaired once by that release, and the Owners and
+  Admins told.
 - **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
   manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
   added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:

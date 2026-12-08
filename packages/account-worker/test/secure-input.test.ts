@@ -41,7 +41,7 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
   await storage.put(`${BROWSER_GROUP_ROWS}${groupId}`, { pairingId, browser: 'Studio desktop', groupId, groupName: 'Workspace', origins: ['github.com'], expiresAt: '2026-12-25T12:00:00.000Z', reportedAt: '2026-11-19T10:00:00.000Z',
     tabs: [{ targetId: 'sign-in', url: 'https://github.com/login', title: 'Sign in to GitHub', addedBy: 'agent', site: null, usable: true }, { targetId: 'gitlab', url: 'https://gitlab.com/users/sign_in', title: 'GitLab', addedBy: 'you', site: 'gitlab.com', usable: true }], held: [] });
   await storage.put('runtime.browser.account.group:cloud', cloudGroupId);
-  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, ...chrome }] };
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, owner: null, yours: false, canApprove: false, unavailable: null, ...chrome }] };
   const recorded: Omit<SecureInputRecord, 'state'>[] = [];
   const held: RuntimeBrowserHolder[] = [];
   const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
@@ -50,11 +50,11 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
       CREDENTIALS: { getByName: () => ({ secureInputRecord(record: Omit<SecureInputRecord, 'state'>) { recorded.push(record); } }) },
       ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
       FLEET_CATALOG: { getByName: () => ({ getMachine: async () => null }) },
-      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused }) },
+      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null }) },
       BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: async () => held, takeOver: unused, resume: unused, secureFill: unused,
         async overview() { return { tabs: [{ targetId: 'login', url: 'https://accounts.example.com/login?next=1', title: 'Log in' }], running: 0, held }; } }) },
     },
-    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }) });
+    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }), use: async () => ({ actor: 'account', holders: [] }) });
   const ask = (args: object) => authority.secureInput({ conversationId: 'main', questionId: 'question-1', callId: 'call-1', args: RuntimeAskSecureInputArgumentsSchema.parse({ kind: 'password', purpose: 'Sign in to GitHub as octocat', selector: '#password', ...args }) });
   return { ask, recorded };
 }
@@ -136,7 +136,7 @@ async function autofilling() {
         async overview() { return { tabs, running: 0, held: [] }; },
         async secureFill(input) { filled.push(input); return browserAnswer; } }) },
     },
-    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }) });
+    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ id: 'main', root: true, tools: null }), browserEvent: unused, attachments: { list: () => [], execute: unused } }), use: async () => ({ actor: env.ACCOUNT_ID, holders: [] }) });
   const fill = (as: ActingPerson, args: object = {}) => {
     actor = as;
     return browser.fillSecret({ conversationId: 'main', args: RuntimeFillSecretArgumentsSchema.parse({ secret: 'GITHUB_PASSWORD', source: 'headless', targetId: 'sign-in', origin: 'https://github.com', selector: '#password', ...args }) });

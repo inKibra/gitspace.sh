@@ -15,6 +15,7 @@ import type { UserRelayDO } from '../src/index.js';
 import { workspaceDrive } from '../src/workspace-drive.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { OWNER_USE, OWNER_VIEWER, answered } from './fixtures/hosted-browser-relay.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 type Command = { method: string; params: Record<string, unknown>; targetId: string };
@@ -44,7 +45,7 @@ function frame(socket: WebSocket) { return new Promise<unknown>(resolve => socke
  * yours, a page Playwright can adopt; `answer` gives a page command's result, and every command is recorded. */
 async function chrome(relay: UserRelayDO, root: Identity, projectId: string, protocol: number, answer: (command: Command) => unknown) {
   // GitSpace starts the pairing; the extension redeems its short code for the pairing's details.
-  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey })).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
+  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, env.ACCOUNT_ID)).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
   if (!redeemed.ok) throw new Error(redeemed.message);
   const pairing = redeemed.value;
   const response = await relay.fetch(new Request('https://account.test/api/browser-relay/extension', { headers: { upgrade: 'websocket', origin: `chrome-extension://${'a'.repeat(32)}`, 'cf-connecting-ip': '192.0.2.1' } }));
@@ -55,11 +56,11 @@ async function chrome(relay: UserRelayDO, root: Identity, projectId: string, pro
   const proof = browserBase64(new Uint8Array(await crypto.subtle.sign('Ed25519', identity.key.privateKey, encoder.encode(`gitspace-browser-relay-v2:client:${serverNonce}:${clientNonce}`))));
   const paired = frame(socket); socket.send(JSON.stringify({ pairing: 'client', pairingId: pairing.pairingId, clientNonce, publicKey: identity.publicKey, proof, code: pairing.code })); await paired;
   const ready = frame(socket); socket.send(JSON.stringify({ hello: true, Browser: 'Chrome/131.0.0.0', protocol })); await ready;
-  const status = (await relay.browserRelayStatus()).pairings.find(item => item.pairingId === pairing.pairingId);
+  const status = (await relay.browserRelayStatus(OWNER_VIEWER)).pairings.find(item => item.pairingId === pairing.pairingId);
   if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
-  await relay.browserRelayConfirm(pairing.pairingId, status.pairedKeyFingerprint);
-  const settings = await relay.browserRelayProjectSettings(projectId);
-  await relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: pairing.pairingId, approvals: [{ pairingId: pairing.pairingId }] });
+  await answered(relay.browserRelayConfirm(OWNER_VIEWER, pairing.pairingId, status.pairedKeyFingerprint));
+  const settings = await relay.browserRelayProjectSettings(projectId, OWNER_USE);
+  await answered(relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: pairing.pairingId, approvals: [{ pairingId: pairing.pairingId }] }, OWNER_VIEWER, true));
   const commands: Command[] = [];
   const url = 'https://example.com/docs';
   socket.addEventListener('message', event => {
@@ -77,7 +78,7 @@ async function chrome(relay: UserRelayDO, root: Identity, projectId: string, pro
     }
     socket.send(JSON.stringify({ id, result }));
   });
-  return { socket, commands, placement: await relay.browserRelayPlacement(projectId, pairing.pairingId) };
+  return { socket, commands, placement: await relay.browserRelayPlacement(projectId, pairing.pairingId, OWNER_USE) };
 }
 
 /** A signed `browser.run` authorization for the Chrome's workspace group, as the workspace object signs it. */

@@ -2449,6 +2449,11 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('bot.sponsored'), bot: wire.object({ principalId: wire.string, name: wire.string, handle: wire.string }) }),
   /** The reader's machine profile proposal was declined: the profile's `name` and the `reason`. */
   wire.object({ ...noticeBase, kind: wire.literal('machine-profile.declined'), profile: wire.object({ name: wire.string, reason: wire.string }) }),
+  /** To each Owner and Admin, once: the release that gave each paired Chrome an owner unpaired the `count` Chromes paired
+   * before it, so everyone pairs theirs again. */
+  wire.object({ ...noticeBase, kind: wire.literal('chromes.unpaired'), count: wire.integer({ min: 1 }) }),
+  /** The actor, an Owner or Admin, unpaired the reader's own Chrome `name`. */
+  wire.object({ ...noticeBase, kind: wire.literal('chrome.unpaired'), name: wire.string }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
 export const listPrincipalNoticesContract = gitspaceRpc

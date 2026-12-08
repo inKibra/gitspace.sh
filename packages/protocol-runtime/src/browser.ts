@@ -9,7 +9,7 @@ import { BROWSER_DEBUG_DURATION_MS, BROWSER_DEBUG_KINDS, BROWSER_STORAGE_KINDS, 
 const id = z.string().min(1).max(256);
 const source = z.enum(['relay', 'headless']).default('headless').describe('headless: the cloud browser (the default); relay: the user\'s Chrome, main agent only.');
 /** `on` puts a headless step on that machine's headless browser instead of the cloud browser. */
-const selection = { source, on: RuntimeDispatchSelectionSchema.shape.on.describe('Only for a port with no service URL; prefer the cloud browser.'), pairingId: z.string().uuid().optional().describe('With relay: the user\'s Chrome, from chromes; the project default when omitted.') };
+const selection = { source, on: RuntimeDispatchSelectionSchema.shape.on.describe('Only for a port with no service URL; prefer the cloud browser.'), pairingId: z.string().uuid().optional().describe('With relay: a Chrome from chromes that is available here; the project default when omitted.') };
 const tab = { ...selection, targetId: id.describe('The tab, as tabs lists it.') };
 const capture = z.string().uuid().describe('The capture\'s id, as capture://<id> names it.');
 const scriptSites = z.array(BrowserOriginPatternSchema).max(32).optional().describe('On the user\'s Chrome: the granted sites (exact patterns) the script may use; every granted site that allows scripts when omitted.');
@@ -36,9 +36,9 @@ export const RuntimeBrowserArgumentsSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('storage').describe('Read, set or clear a site\'s cookies or storage.'), ...tab, op: z.enum(BROWSER_STORAGE_OPS).describe('get, set or clear.'), kind: z.enum(BROWSER_STORAGE_KINDS).describe('Which storage.'), site: BrowserStorageSiteSchema.describe('The approved site: one lowercase hostname.'), name: z.string().min(1).max(4096).optional().describe('The cookie, the storage key, or the IndexedDB database.'), store: z.string().min(1).max(1024).optional().describe('The IndexedDB object store.'), key: z.string().max(4096).optional().describe('The IndexedDB record key.'), value: z.string().max(16_384).optional().describe('What set writes.') }),
 ]);
 export type RuntimeBrowserArguments = z.infer<typeof RuntimeBrowserArgumentsSchema>;
-/** `chromes` touches no browser: it lists the project's Chromes (names, pairing ids, online, approved, default) for the
- * agent to choose from. */
-export const RuntimeBrowserChromesArgumentsSchema = z.strictObject({ action: z.literal('chromes').describe('List the project\'s Chromes: name, pairingId, online, approved, default, note.') });
+/** `chromes` touches no browser: it lists the Chromes this workspace may see (names, whose, pairing ids, online,
+ * approved, default, and why one is not available here) for the agent to choose from. */
+export const RuntimeBrowserChromesArgumentsSchema = z.strictObject({ action: z.literal('chromes').describe('List the project\'s Chromes: name, whose it is, pairingId, online, approved, default, note, and why one is not available here (a person\'s own Chrome works only while they start the turn or hold this workspace; automations and bots use team Chromes only).') });
 // Comments for the agent (docs/APERTURE-DESIGN.md §9, `browser-comments.ts`). None touches a browser.
 /** `comments`: the workspace's comment threads (`gitspace.page-comments`), newest first; `open` (the default) leaves
  * resolved ones out. Subagents read them too. */
@@ -212,6 +212,10 @@ export const RuntimeBrowserNoteSchema = z.string().trim().max(2048);
 /** The operating system a Chrome's extension reports in its hello. */
 export const RuntimeBrowserPlatformSchema = z.enum(['Windows', 'macOS', 'Linux', 'ChromeOS']);
 export type RuntimeBrowserPlatform = z.infer<typeof RuntimeBrowserPlatformSchema>;
+/** Whose a paired Chrome is (TEAMS-DESIGN §7): the person who paired it, by principal and name, or null for the
+ * team's, which an Owner or Admin paired as the team's. */
+export const RuntimeBrowserOwnerSchema = z.strictObject({ principalId: id, name: z.string().max(128) }).nullable();
+export type RuntimeBrowserOwner = z.infer<typeof RuntimeBrowserOwnerSchema>;
 const browserPairingStatus = {
   connected: z.boolean(), pairingId: z.string().uuid(), generation: z.number().int().nonnegative(), name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, extension: RuntimeBrowserExtensionSchema.nullable(),
   /** Chrome's major version and OS as the Chrome last said them at its hello, kept while it is offline; null before
@@ -220,20 +224,23 @@ const browserPairingStatus = {
   /** When the relay last heard from the Chrome, coarsely: its connect, its disconnect, and its messages at most every
    * ten minutes. Null before it was first heard from since this was recorded. */
   seenAt: z.iso.datetime().nullable(),
-  /** When you confirmed its fingerprint. LEGACY: null for Chromes confirmed before this was recorded; drop the null
-   * once each of them has been paired again. */
+  /** When its fingerprint was confirmed; null until it is. */
   pairedAt: z.iso.datetime().nullable(),
   /** Agents using the Chrome now, in every workspace of the account. */
   agentsUsing: z.number().int().nonnegative(),
+  /** Whose it is; `yours`: the reader's own. `canManage`: the reader confirms, names and notes it (its owner; a team
+   * Chrome's Owners and Admins). `canUnpair`: the reader forgets it (its owner, and every Owner and Admin). */
+  owner: RuntimeBrowserOwnerSchema, yours: z.boolean(), canManage: z.boolean(), canUnpair: z.boolean(),
 };
 export const RuntimeAccountBrowserIdentitySchema = z.discriminatedUnion('state', [
   z.strictObject({ ...browserPairingStatus, state: z.literal('awaiting-key'), pairedKeyFingerprint: z.null(), expiresAt: z.iso.datetime() }),
   z.strictObject({ ...browserPairingStatus, state: z.literal('pending-confirmation'), pairedKeyFingerprint: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.null() }),
   z.strictObject({ ...browserPairingStatus, state: z.literal('confirmed'), pairedKeyFingerprint: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.null() }),
 ]);
-/** The account's paired Chromes for Plugins → Browsers, and `cloudWorkspaces`: how many of its workspaces have their
- * cloud browser open now. */
-export const RuntimeAccountBrowserRelayStatusSchema = z.strictObject({ pairings: z.array(RuntimeAccountBrowserIdentitySchema), cloudWorkspaces: z.number().int().nonnegative() });
+/** The Chromes the reader sees for Plugins → Browsers (their own and the team's; every one for Owners and Admins), and
+ * `cloudWorkspaces`: how many of the account's workspaces have their cloud browser open now. `teamManager`: the reader
+ * pairs and manages team Chromes (an Owner or Admin). */
+export const RuntimeAccountBrowserRelayStatusSchema = z.strictObject({ pairings: z.array(RuntimeAccountBrowserIdentitySchema), cloudWorkspaces: z.number().int().nonnegative(), teamManager: z.boolean() });
 export type RuntimeAccountBrowserRelayStatus = z.infer<typeof RuntimeAccountBrowserRelayStatusSchema>;
 /** A project's approval of one Chrome, with the powers it gives agents there (`browser-powers.ts`). Its name and note
  * belong to the Chrome. */
@@ -245,8 +252,13 @@ export const RuntimeProjectBrowserPreferencesSchema = z.strictObject({ defaultPa
 export type RuntimeProjectBrowserPreferences = z.infer<typeof RuntimeProjectBrowserPreferencesSchema>;
 /** A project's Chromes. `takeover`: the Chrome is online with an extension whose hello said it can be taken over
  * (`takeover`, from 5.10); `powersSupported`: online with one whose hello said `powers` (from 5.11); `secureInput`:
- * online with one whose hello said `secureInput` (from 5.14). */
-export const RuntimeProjectBrowserSettingsSchema = z.strictObject({ projectId: id, revision: z.number().int().nonnegative(), defaultPairingId: z.string().uuid().nullable(), browsers: z.array(projectBrowserApproval.extend({ name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, generation: z.number().int().nonnegative(), connected: z.boolean(), approved: z.boolean(), takeover: z.boolean().default(false), powersSupported: z.boolean().default(false), secureInput: z.boolean().default(false) })).max(32) });
+ * online with one whose hello said `secureInput` (from 5.14). `owner`: whose it is. Read by a person (Plugins →
+ * Browsers): `yours` marks their own, `canApprove` the Chromes whose approval and powers they change here (their own;
+ * a team Chrome's for the project's Leads, Owners and Admins), and `unavailable` is null. Read for a workspace: `yours`
+ * and `canApprove` are false, and `unavailable` says why its agents cannot use the Chrome there now (another person's
+ * Chrome they don't hold the workspace with, an automation or a bot's turn), null when they can. */
+export const RuntimeProjectBrowserSettingsSchema = z.strictObject({ projectId: id, revision: z.number().int().nonnegative(), defaultPairingId: z.string().uuid().nullable(), browsers: z.array(projectBrowserApproval.extend({ name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, generation: z.number().int().nonnegative(), connected: z.boolean(), approved: z.boolean(), takeover: z.boolean().default(false), powersSupported: z.boolean().default(false), secureInput: z.boolean().default(false),
+  owner: RuntimeBrowserOwnerSchema, yours: z.boolean(), canApprove: z.boolean(), unavailable: z.string().max(512).nullable() })).max(32) });
 export type RuntimeProjectBrowserSettings = z.infer<typeof RuntimeProjectBrowserSettingsSchema>;
 export const RuntimeBrowserArtifactSchema = z.strictObject({ id, url: z.string().max(8192), mediaType: z.string().max(128), bytes: z.number().int().nonnegative(), expiresAt: z.iso.datetime() });
 export const RuntimeBrowserArtifactPageSchema = z.strictObject({ artifact: RuntimeBrowserArtifactSchema, offset: z.number().int().nonnegative(), data: z.string().max(90000), nextOffset: z.number().int().nonnegative().nullable() });
@@ -345,13 +357,15 @@ export const BrowserSitesSourceSchema = z.discriminatedUnion('kind', [
 export type BrowserSitesSource = z.infer<typeof BrowserSitesSourceSchema>;
 /** The workspace's browsers for the Inspector's Browser tab (`manage` `overview`): the approved sites and where they are
  * declared (`source`), the cloud browser, the attached
- * machines' headless browsers, every Chrome confirmed on the account with whether this project approved it, and the
+ * machines' headless browsers, the Chromes this workspace may see (the team's, its holders' own, and others' this
+ * project approved) with whether this project approved each, and the
  * workspace's recent runs. `groupId` is the workspace's group on that browser, null until one exists; on a Chrome,
  * `groupColor` is its colour in Chrome's tab strip (null until its extension reports it) and `agents` who acts there
  * now (empty while it is offline). `held`: the tabs you hold (§7.2); `takeover`: the Chrome's extension can be taken over
  * from GitSpace (from 5.10; offer "Update the extension" instead where it cannot). The cloud browser always can.
  * `powers`: what this project's approval gives agents on that Chrome; `powersSupported`: its extension enforces powers
- * (from 5.11); `everything`: Everything is on for this workspace there until `expiresAt`, else null. */
+ * (from 5.11); `everything`: Everything is on for this workspace there until `expiresAt`, else null. `owner`: whose the
+ * Chrome is; `unavailable`: why a turn of the workspace's holders cannot use it now, null when it can. */
 export const RuntimeBrowserOverviewSchema = z.strictObject({
   sites: z.strictObject({ origins: z.array(z.strictObject({ pattern: BrowserOriginPatternSchema, level: BrowserSiteLevelSchema })), source: BrowserSitesSourceSchema }),
   cloud: z.strictObject({ groupId: z.string().uuid().nullable(), running: z.number().int().nonnegative(), tabs: z.array(RuntimeBrowserTabViewSchema).max(200), held: z.array(RuntimeBrowserHolderSchema).max(200).default([]) }),
@@ -360,6 +374,7 @@ export const RuntimeBrowserOverviewSchema = z.strictObject({
     groupId: z.string().uuid().nullable(), groupName: id.nullable(), groupColor: RuntimeBrowserGroupColorSchema.nullable(), running: z.number().int().nonnegative(), agents: z.array(RuntimeBrowserGroupAgentSchema).max(32), tabs: z.array(RuntimeBrowserTabViewSchema).max(200),
     held: z.array(RuntimeBrowserHolderSchema).max(200).default([]), takeover: z.boolean().default(false),
     powers: BrowserPowersSchema.default([]), powersSupported: z.boolean().default(false), everything: BrowserEverythingSchema.nullable().default(null),
+    owner: RuntimeBrowserOwnerSchema, unavailable: z.string().max(512).nullable(),
   })).max(32),
   /** Headless browsers on the workspace's attached machines (agents' headless steps run there when one is ready);
    * `error` when that machine could not answer. */

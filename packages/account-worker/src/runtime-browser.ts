@@ -17,6 +17,7 @@ import { CAPTURE_FILES, captureFolder, captureName, captureView, captureViews, r
 import { browserRunSummary, logBrowserRun, recentBrowserRuns, viewNames, type BrowserRunEnd, type BrowserRunRow } from './browser-runs.js';
 import { COMMENT_CROPS, workspaceCommentThreads, writeWorkspaceComment, type CommentWritten } from './browser-comments.js';
 import type { SessionControlServices } from '@gitspace/runtime-core/session-controls';
+import type { BrowserUse } from './browser-owners.js';
 import type { RuntimeAccountBrowserAuthorization, RuntimeAccountBrowserPlacement } from '@gitspace/protocol-runtime';
 import type { RuntimeTakeoverTab } from '@gitspace/protocol-runtime';
 import { SECURE_INPUT_TTL_MS, type RuntimeAskSecureInputArguments, type RuntimeFillSecretArguments, type RuntimeSecretFilled, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
@@ -70,7 +71,9 @@ type BrowserEnvironment = {
   BROWSER_SESSION?: { getByName(name: string): { execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; overview(): Promise<{ tabs: { targetId: string; url: string; title: string }[]; running: number; held: RuntimeBrowserHolder[] }>; preview(targetId: string): Promise<RuntimeBrowserPreview>; closeTab(targetId: string): Promise<void>; captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture>; captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture>;
     holders(): Promise<RuntimeBrowserHolder[]>; takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange>; resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange>;
     secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
-  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId?: string): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
+  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string, use: BrowserUse): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
+    // Whose a Chrome is (`browser-owners.ts`): its owner alone watches, takes over, shares and allows Everything on it.
+    & { browserRelayOwnerRefusal(target: { pairingId: string } | { groupId: string }, principalId: string): Promise<string | null> }
     // Capture share links (`browser-capture-share.ts`), kept by the relay.
     & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
     // Browser powers and Everything (`browser-powers.ts`), kept by the relay per approval and per workspace.
@@ -146,6 +149,9 @@ export type RuntimeBrowserAuthorityOptions = {
    * `origin`, once its rule fills it there by browser autofill (`autofillSecret`), and `used`, which records the fill;
    * throws why not. */
   secret(input: { conversationId: string; name: string; origin: string }): Promise<{ value: string; used(): Promise<void> }>;
+  /** Whose Chromes conversation `conversationId` may use (`browser-owners.ts`): the person it acts as and the
+   * workspace's holders; for null, a turn of the holders, as the Browser tab shows it. */
+  use(conversationId: string | null): Promise<BrowserUse>;
 };
 export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOptions): RuntimeBrowserAuthority {
   const { storage, env, identity } = options;
@@ -234,7 +240,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     let chrome: ChromePowers | undefined;
     if (args.source === 'relay') {
       if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-      const relay = env.RELAY.getByName(env.RELAY_NAME), placement = await relay.browserRelayPlacement(identity.projectId, args.pairingId);
+      const relay = env.RELAY.getByName(env.RELAY_NAME), placement = await relay.browserRelayPlacement(identity.projectId, args.pairingId, await options.use(input.conversationId));
       chrome = placement.kind === 'account-relay' ? (await relay.browserRelayPowers(identity.projectId, identity.workspaceId)).find(item => item.pairingId === placement.pairingId) : undefined;
     }
     const everything = chrome?.supported && chrome.everything ? chrome.everything : null;
@@ -324,17 +330,20 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const reply = (text: string): RuntimeToolResult => ({ status: 'completed', requestId: input.requestId, attemptId: input.attemptId, content: [{ type: 'text', text }] });
     if (!conversation.root) return reply('The user’s Chrome (source:"relay") is main-agent-only; subagents use the headless browser.');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-    const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId);
-    if (!settings.browsers.length) return reply('No Chrome is paired with this account. Ask the user to pair one in Plugins → Browsers.');
-    const approved = settings.browsers.filter(browser => browser.approved);
-    const powers = settings.browsers.some(browser => browser.approved) ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
+    const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(input.conversationId));
+    if (!settings.browsers.length) return reply('No Chrome is paired with this account that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
+    const approved = settings.browsers.filter(browser => browser.approved), usable = approved.filter(browser => browser.unavailable === null);
+    const powers = approved.length ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     const rows = settings.browsers.map(browser => {
       const chrome = powers.find(item => item.pairingId === browser.pairingId);
       const granted = chrome ? [...chrome.powers, ...(chrome.everything ? [`Everything until ${chrome.everything.expiresAt}`] : [])] : [];
-      return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${browser.pairingId === settings.defaultPairingId ? ', default' : ''}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
+      return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.owner ? `${browser.owner.name}’s` : 'the team’s'}, ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${browser.pairingId === settings.defaultPairingId ? ', default' : ''}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.unavailable ? `. Not available here: ${browser.unavailable}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
     });
-    const rule = settings.defaultPairingId ? 'source:"relay" uses the default Chrome unless you pass an approved pairingId.' : approved.length === 1 ? 'source:"relay" uses the one approved Chrome unless you pass another approved pairingId.' : approved.length ? 'No Chrome is the default: pass the pairingId of an approved Chrome with source:"relay".' : 'None is approved for this project: ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.';
-    return reply(`Chromes paired with this account:\n${rows.join('\n')}\n${rule} Only an approved, online Chrome takes calls; an offline one is never replaced by another.`);
+    const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.'
+      : !usable.length ? 'None of the approved Chromes is available here: a person’s own Chrome is used only while they hold this workspace, and automations and bots’ turns use team Chromes only.'
+      : usable.some(browser => browser.pairingId === settings.defaultPairingId) ? 'source:"relay" uses the default Chrome unless you pass another available pairingId.'
+      : usable.length === 1 ? 'source:"relay" uses the one available approved Chrome unless you pass another available pairingId.' : 'No available Chrome is the default: pass the pairingId of an available approved Chrome with source:"relay".';
+    return reply(`Chromes this workspace may see:\n${rows.join('\n')}\n${rule} Only an approved, online Chrome available here takes calls; an offline one is never replaced by another.`);
   }
   /** `comments`: the workspace's comment threads as the agent reads them, newest first, crops as drive addresses. It
    * touches no browser and signs nothing, so subagents read them too. */
@@ -487,7 +496,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       }
     }));
     const chromes: RuntimeBrowserOverview['chromes'] = [];
-    const settings = conversation.root && env.RELAY ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId) : undefined;
+    const settings = conversation.root && env.RELAY ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(null)) : undefined;
     const powers = settings && env.RELAY && settings.browsers.some(browser => browser.approved) ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     if (settings) {
       const document = await workspaceBrowsersDocument(storage);
@@ -502,7 +511,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
           // An offline Chrome's last report may still list agents its extension no longer runs.
           agents: browser.connected ? row?.agents ?? [] : [],
           tabs: row?.tabs.map(tab => ({ targetId: tab.targetId, url: tab.url, title: tab.title, addedBy: tab.addedBy, usable: tab.usable, holder: held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' })) ?? [],
-          held, takeover: browser.takeover, powers: browser.powers, powersSupported: browser.powersSupported, everything: powers.find(item => item.pairingId === browser.pairingId)?.everything ?? null });
+          held, takeover: browser.takeover, powers: browser.powers, powersSupported: browser.powersSupported, everything: powers.find(item => item.pairingId === browser.pairingId)?.everything ?? null, owner: browser.owner, unavailable: browser.unavailable });
       }
     }
     const runs = (await recentBrowserRuns(storage)).map(({ where, ...run }) => ({ ...run, where: where.kind === 'chrome' ? { kind: where.kind, name: settings?.browsers.find(browser => browser.pairingId === where.pairingId)?.name ?? null } : where }));
@@ -623,7 +632,9 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (command.action === 'everything') {
       if (!command.pairingId || command.on === undefined) throw new Error('Everything names the Chrome and whether it begins or ends');
       if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-      await env.RELAY.getByName(env.RELAY_NAME).browserRelayEverything(identity.projectId, identity.workspaceId, command.pairingId, command.on);
+      const relay = env.RELAY.getByName(env.RELAY_NAME), refusal = await relay.browserRelayOwnerRefusal({ pairingId: command.pairingId }, by);
+      if (refusal) throw new Error(refusal);
+      await relay.browserRelayEverything(identity.projectId, identity.workspaceId, command.pairingId, command.on);
       return null;
     }
     // A tab you add to this workspace from your Chrome's popup goes into the workspace's group there.
@@ -640,6 +651,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     }
     if (command.action === 'stop' || command.action === 'closeTab' || command.action === 'focusTab' || command.action === 'takeOver' || command.action === 'resume') {
       if (!command.groupId) throw new Error('Stop, Close tab, Focus in Chrome, Take over and Resume agent name the group');
+      // A person's own Chrome is taken over and handed back by that person alone.
+      if ((command.action === 'takeOver' || command.action === 'resume') && env.RELAY) {
+        const refusal = await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: command.groupId }, by);
+        if (refusal) throw new Error(refusal);
+      }
       await account.control(conversationId, { ...command, groupId: command.groupId });
       return null;
     }
@@ -649,7 +665,14 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       await account.control(conversationId, { ...command, groupId: command.groupId });
       return null;
     }
-    if (command.action === 'shares' || command.action === 'shareCreate' || command.action === 'shareRevoke' || command.action === 'shareConnect') return share(conversationId, command);
+    if (command.action === 'shares' || command.action === 'shareCreate' || command.action === 'shareRevoke' || command.action === 'shareConnect') {
+      // A tab of a person's own Chrome is shared by that person alone.
+      if (command.action === 'shareCreate' && command.groupId && env.RELAY) {
+        const refusal = await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: command.groupId }, by);
+        if (refusal) throw new Error(refusal);
+      }
+      return share(conversationId, command);
+    }
     // A group names its browser: a machine's headless group is previewed on that machine, any other by the account.
     if (command.action === 'preview') {
       const stored = command.groupId ? await storage.get(`runtime.browser.grant:${command.groupId}`) : undefined;
@@ -689,15 +712,17 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const statuses = results.map(value => RuntimeBrowserStatusSchema.parse(value));
     return RuntimeBrowserStatusSchema.parse({ groups: statuses.flatMap(item => item.groups).slice(0, 200), records: statuses.flatMap(item => item.records).slice(0, 200) });
   }
-  /** The Chrome a call on your Chrome names, as the browser tool would use it: the one `pairingId` names, else the
-   * project's default, else its only approved one. It must be approved for this project. */
-  async function projectChrome(pairingId: string | undefined) {
+  /** The Chrome a call of conversation `conversationId` on your Chrome names, as the browser tool would use it: the one
+   * `pairingId` names, else the project's default, else its only approved one. It must be approved for this project and
+   * available to the conversation (`browser-owners.ts`). */
+  async function projectChrome(pairingId: string | undefined, conversationId: string) {
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-    const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId);
-    const approved = settings.browsers.filter(browser => browser.approved);
-    const browser = pairingId ? settings.browsers.find(item => item.pairingId === pairingId) : settings.browsers.find(item => item.pairingId === settings.defaultPairingId) ?? (approved.length === 1 ? approved[0] : undefined);
-    if (!browser) throw new Error(pairingId ? 'No Chrome with that pairingId is paired with this account: web_browser chromes lists them.' : 'This project has no default Chrome: pass the pairingId of the Chrome with the tab (web_browser chromes lists them).');
+    const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(conversationId));
+    const approved = settings.browsers.filter(browser => browser.approved && browser.unavailable === null);
+    const browser = pairingId ? settings.browsers.find(item => item.pairingId === pairingId) : approved.find(item => item.pairingId === settings.defaultPairingId) ?? (approved.length === 1 ? approved[0] : undefined);
+    if (!browser) throw new Error(pairingId ? 'No Chrome with that pairingId is one this workspace may see: web_browser chromes lists them.' : 'This project has no default Chrome available here: pass the pairingId of the Chrome with the tab (web_browser chromes lists them).');
     if (!browser.approved) throw new Error(`Chrome "${browser.name}" is not approved for this project.`);
+    if (browser.unavailable) throw new Error(browser.unavailable);
     return browser;
   }
   /** A tab of the cloud browser's group, or why there is none: a machine's headless browser's tabs are not ones a
@@ -720,7 +745,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const { groupId, tab, held } = await cloudTab(args.targetId, 'be taken over');
       return { source: 'cloud', pairingId: null, browser: 'Cloud browser', groupId, targetId: tab.targetId, url: tab.url, title: tab.title, holder: held ? 'you' : 'agent' };
     }
-    const browser = await projectChrome(args.pairingId);
+    const browser = await projectChrome(args.pairingId, input.conversationId);
     if (!browser.connected) throw new Error(`Chrome "${browser.name}" is offline: the user can take over its tabs only while it is online.`);
     if (!browser.takeover) throw new Error(`The GitSpace extension on Chrome "${browser.name}" cannot hand a tab to the user: ask the user to update the extension (5.10 or later), then ask again.`);
     const row = (await workspaceBrowsersDocument(storage)).chrome.find(group => group.pairingId === browser.pairingId);
@@ -731,13 +756,13 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
   /** The tab a secure fill goes into (docs/APERTURE-DESIGN.md §10.1): a tab of the workspace's group on your Chrome or
    * on the cloud browser that shows `args.origin` now. On your Chrome the origin must be an approved site and the
    * Chrome online with an extension that fills secure input (5.14 and later). */
-  async function fillTab(args: RuntimeAskSecureInputArguments | RuntimeFillSecretArguments) {
+  async function fillTab(args: RuntimeAskSecureInputArguments | RuntimeFillSecretArguments, conversationId: string) {
     let tab: { source: 'chrome' | 'cloud'; pairingId: string | null; browser: string; groupId: string; url: string; title: string };
     if (args.source === 'headless') {
       const cloud = await cloudTab(args.targetId, 'take secure input');
       tab = { source: 'cloud', pairingId: null, browser: 'Cloud browser', groupId: cloud.groupId, url: cloud.tab.url, title: cloud.tab.title };
     } else {
-      const browser = await projectChrome(args.pairingId);
+      const browser = await projectChrome(args.pairingId, conversationId);
       if (!browser.connected) throw new Error(`Chrome "${browser.name}" is offline: it takes secure input only while it is online.`);
       if (!browser.secureInput) throw new Error(`The GitSpace extension on Chrome "${browser.name}" cannot fill secure input: ask the user to update the extension (5.14 or later), then ask again, or use ask_takeover.`);
       const row = (await workspaceBrowsersDocument(storage)).chrome.find(group => group.pairingId === browser.pairingId);
@@ -757,7 +782,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const { args } = input;
     if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent asks for secure input.');
     if (!env.CREDENTIALS) throw new Error('This account has no credential vault');
-    const tab = await fillTab(args);
+    const tab = await fillTab(args, input.conversationId);
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), now = Date.now();
     const request: RuntimeSecureInputQuestion = {
       requestId: id, url: new URL(`/secure-input/${id}`, env.ACCOUNT_URL).href, source: tab.source, pairingId: tab.pairingId, browser: tab.browser, groupId: tab.groupId,
@@ -777,9 +802,9 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
   async function fillSecret(input: { conversationId: string; args: RuntimeFillSecretArguments }): Promise<RuntimeSecretFilled> {
     const { args } = input;
     if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent has GitSpace fill a secret.');
-    const tab = await fillTab(args);
+    const tab = await fillTab(args, input.conversationId);
     const { value, used } = await options.secret({ conversationId: input.conversationId, name: args.secret, origin: args.origin });
-    const filled = await secureFillTab({ storage, env, identity, conversationId: input.conversationId, value, request: {
+    const filled = await secureFillTab({ storage, env, identity, conversationId: input.conversationId, use: await options.use(input.conversationId), value, request: {
       source: tab.source, pairingId: tab.pairingId, browser: tab.browser, groupId: tab.groupId, targetId: args.targetId, origin: args.origin,
       ...(args.selector === undefined ? { ref: args.ref } : { selector: args.selector }), kind: 'password', requestId: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
     } });

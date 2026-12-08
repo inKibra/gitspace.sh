@@ -25,6 +25,8 @@ const cloudGroup = '00000000-0000-4000-8000-0000000000ac';
 const machineGroup = '00000000-0000-4000-8000-0000000000bb';
 const snapshot = RuntimeSnapshotSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', cursor: 0, conversations: [], attachments: [], tasks: [], questions: [], documents: {} });
 const empty = { groupId: null, groupName: null, groupColor: null, running: 0, agents: [], tabs: [] };
+/** The viewer's own Chrome, usable in this workspace. */
+const brads = { owner: { principalId: 'brad', name: 'Brad' }, unavailable: null };
 const started = '2026-10-24T12:00:00.000Z';
 /** The main agent's script on a Chrome, begun 12 s before `started`. */
 const acting: RuntimeBrowserGroupAgent = { agent: 'main', tool: 'run', commands: 4, startedAt: '2026-10-24T11:59:48.000Z', doing: 'Clicking “Medium”' };
@@ -74,7 +76,7 @@ function thread(id: number, text: string, by: RuntimeBrowserComment['by'], field
 function reply(id: number, root: string, text: string, by: RuntimeBrowserComment['by']): RuntimeBrowserComment {
   return { id: `00000000-0000-4000-8000-0000000001f${id}`, threadId: root, parentId: root, source: { kind: 'chrome', pairingId: work }, page: { url: 'https://app.example.com/login', title: 'Login' }, anchor: null, by, text, createdAt: started, resolved: null };
 }
-const chromeWithTab = (): z.input<typeof RuntimeBrowserOverviewSchema>['chromes'] => [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 0, agents: [], tabs: [{ targetId: 'tab-a', url: 'https://app.example.com/login', title: 'Login', addedBy: 'you', usable: true }] }];
+const chromeWithTab = (): z.input<typeof RuntimeBrowserOverviewSchema>['chromes'] => [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 0, agents: [], tabs: [{ targetId: 'tab-a', url: 'https://app.example.com/login', title: 'Login', addedBy: 'you', usable: true }], ...brads }];
 function run(id: number, fields: Partial<RuntimeBrowserRun> = {}): RuntimeBrowserRun {
   return { attemptId: `attempt-${id}`, at: started, where: { kind: 'cloud' }, tool: 'run', summary: `Run ${id}`, outcome: 'ok', durationMs: 1200, details: [], ...fields };
 }
@@ -91,7 +93,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   vi.clearAllMocks();
-  overview = { sites: { origins: [{ pattern: 'httpbin.org', level: 'interact' }, { pattern: 'github.com', level: 'read' }, { pattern: 'localhost', level: 'full' }], source: { kind: 'repository', commit: null } }, cloud: { groupId: null, running: 0, tabs: [] }, machines: [], chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: false, isDefault: false, ...empty }], runs: [] };
+  overview = { sites: { origins: [{ pattern: 'httpbin.org', level: 'interact' }, { pattern: 'github.com', level: 'read' }, { pattern: 'localhost', level: 'full' }], source: { kind: 'repository', commit: null } }, cloud: { groupId: null, running: 0, tabs: [] }, machines: [], chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: false, isDefault: false, ...empty, ...brads }], runs: [] };
   previews = {};
   captures = [];
   shares = [];
@@ -154,20 +156,20 @@ it('shows each approved site as host · level', async () => {
 });
 
 it('offers to approve a confirmed Chrome when none is approved here, making it the default', async () => {
-  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 4, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: 'staging admin', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false }] };
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 4, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: 'staging admin', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: brads.owner, yours: true, canApprove: true, unavailable: null }] };
   vi.mocked(projectBrowserSettings).mockResolvedValue(settings);
   vi.mocked(updateProjectBrowserSettings).mockImplementation(async () => { overview = { ...overview, chromes: overview.chromes.map(chrome => ({ ...chrome, approved: true, isDefault: true })) }; return settings; });
   await render();
-  expect(container.textContent).toContain("Agents here can't use your Chrome yet");
+  expect(container.textContent).toContain("Agents here can't use a Chrome yet");
   expect(container.textContent).toContain('Work Chrome is paired and online, but not approved for Ledger');
   await act(async () => button('Approve Work Chrome for Ledger').click());
   expect(updateProjectBrowserSettings).toHaveBeenCalledWith('project', 4, { defaultPairingId: work, approvals: [{ pairingId: work, powers: [] }] });
-  expect(container.textContent).not.toContain("Agents here can't use your Chrome yet");
+  expect(container.textContent).not.toContain("Agents here can't use a Chrome yet");
   expect(container.querySelector(`[aria-label="Work Chrome"]`)?.textContent).toContain('Project default');
 });
 
 it('turns a power on for an approved Chrome from its card, keeping its other powers, and asks for 5.11 before offering Everything', async () => {
-  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 7, defaultPairingId: work, browsers: [{ pairingId: work, name: 'Work Chrome', note: '', generation: 1, connected: true, approved: true, takeover: false, powers: ['record'], powersSupported: false, secureInput: false }] };
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 7, defaultPairingId: work, browsers: [{ pairingId: work, name: 'Work Chrome', note: '', generation: 1, connected: true, approved: true, takeover: false, powers: ['record'], powersSupported: false, secureInput: false, owner: brads.owner, yours: true, canApprove: true, unavailable: null }] };
   vi.mocked(projectBrowserSettings).mockResolvedValue(settings);
   vi.mocked(updateProjectBrowserSettings).mockImplementation(async (_projectId, _revision, preferences) => {
     overview = { ...overview, chromes: overview.chromes.map(chrome => ({ ...chrome, powers: preferences.approvals[0]!.powers })) };
@@ -233,7 +235,7 @@ it('links to pairing when no Chrome is confirmed on the account', async () => {
 });
 
 it('shows each tab with who opened it and its preview, or why there is none, and no recovery section without records', async () => {
-  overview = { ...overview, chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 2, agents: [], tabs: [
+  overview = { ...overview, chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 2, agents: [], ...brads, tabs: [
     { targetId: 'tab-a', url: 'https://app.example.com/login', title: 'Login', addedBy: 'agent', usable: true },
     { targetId: 'tab-b', url: 'https://app.example.com/settings', title: 'Settings', addedBy: 'you', usable: true },
   ] }] };
@@ -310,7 +312,7 @@ it('rereads the overview and visible previews every ten seconds', async () => {
 });
 
 it('revokes this workspace\'s group on a Chrome only after you confirm, then shows it without a group', async () => {
-  overview = { ...overview, chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 0, agents: [], tabs: [] }] };
+  overview = { ...overview, chromes: [{ pairingId: work, name: 'Work Chrome', note: '', connected: true, approved: true, isDefault: true, groupId: group, groupName: 'feature-login', groupColor: null, running: 0, agents: [], tabs: [], ...brads }] };
   const confirm = vi.fn(() => false);
   vi.stubGlobal('confirm', confirm);
   await render();
@@ -322,6 +324,22 @@ it('revokes this workspace\'s group on a Chrome only after you confirm, then sho
   await act(async () => button('Revoke access').click());
   expect(commands('browserRevoke').map(([input]) => input.command)).toEqual([{ type: 'browserRevoke', groupId: group }]);
   expect(container.querySelector('[aria-label="Work Chrome"]')?.textContent).toContain('No tab group yet');
+});
+
+it('says whose each approved Chrome is and whether this workspace’s agents can use it now, and why not', async () => {
+  overview = { ...overview, chromes: [
+    { ...chromeWithTab()[0]!, owner: null },
+    { ...chromeWithTab()[0]!, pairingId: home, name: 'Ana Chrome', isDefault: false, groupId: homeGroup, owner: { principalId: 'ana', name: 'Ana' }, unavailable: 'Only workspaces Ana holds use her Chrome' },
+  ] };
+  await render();
+  const team = labelled('Work Chrome');
+  const anas = labelled('Ana Chrome');
+  expect(team.textContent).toContain('Team Chrome · online');
+  expect(team.textContent).toContain('Usable now');
+  expect(team.textContent).not.toContain('Not usable now');
+  expect(anas.textContent).toContain('Ana’s Chrome · online');
+  expect(anas.textContent).toContain('Not usable now');
+  expect(anas.textContent).toContain('Only workspaces Ana holds use her Chrome.');
 });
 
 it('shows each attached machine\'s headless browser with its tabs and previews, and revokes its group on that machine', async () => {

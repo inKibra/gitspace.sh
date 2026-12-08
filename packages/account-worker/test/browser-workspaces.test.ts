@@ -1,12 +1,14 @@
 import { env, exports } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
+import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { browserBase64, signRuntimeAccountBrowserAuthorization, signRuntimeAccountBrowserGrant, signRuntimeBrowserAuthorityCertificate } from '@gitspace/protocol-runtime';
 import { browserSignedText } from '../src/browser-upload.js';
 import type { UserRelayDO } from '../src/index.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
+import { OWNER_USE, OWNER_VIEWER, answered } from './fixtures/hosted-browser-relay.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 const MessageSchema = z.object({ id: z.number().optional(), operation: z.string().optional() }).catchall(z.unknown());
@@ -17,6 +19,9 @@ const Reply = z.object({ status: z.string(), value: z.record(z.string(), z.unkno
 const Workspaces = z.object({ workspaces: z.array(z.object({ projectId: z.string(), project: z.string(), workspaceId: z.string(), name: z.string(), approved: z.boolean() })) });
 const encoder = new TextEncoder();
 afterEach(() => { vi.restoreAllMocks(); });
+// The account's vault names its first Owner, whose Chrome these tests pair: a person's Chrome offers the workspaces of
+// the projects its owner sees, read through the vault's people (`workspaceRequest`). A vault already set up refuses again.
+beforeEach(async () => { await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) }); });
 
 async function keys(): Promise<Identity> { const key = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']); return { key, publicKey: browserBase64(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey))) }; }
 function frame(socket: WebSocket) { return new Promise<unknown>(resolve => socket.addEventListener('message', event => resolve(JSON.parse(String(event.data))), { once: true })); }
@@ -43,7 +48,7 @@ async function project(name: string, workspaces: string[], archived: string[] = 
 /** A paired, confirmed Chrome whose extension says `hello` (an extension from 5.12 says `addTab`); it answers the
  * relay's commands with `answer`. */
 async function chrome(relay: UserRelayDO, root: Identity, ip: string, hello: object, answer: (message: Message) => unknown): Promise<Chrome> {
-  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey })).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
+  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, env.ACCOUNT_ID)).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
   if (!redeemed.ok) throw new Error(redeemed.message);
   const pairing = redeemed.value;
   const socket = (await relay.fetch(new Request('https://account.test/api/browser-relay/extension', { headers: { upgrade: 'websocket', origin: `chrome-extension://${'a'.repeat(32)}`, 'cf-connecting-ip': ip } }))).webSocket;
@@ -61,14 +66,14 @@ async function chrome(relay: UserRelayDO, root: Identity, ip: string, hello: obj
     const { id } = message;
     void Promise.resolve().then(() => message.operation === 'tabs' ? [] : answer(message)).then(result => socket.send(JSON.stringify({ id, result: result ?? {} })), (error: unknown) => socket.send(JSON.stringify({ id, error: { message: error instanceof Error ? error.message : String(error) } })));
   });
-  const status = (await relay.browserRelayStatus()).pairings.find(item => item.pairingId === pairing.pairingId);
+  const status = (await relay.browserRelayStatus(OWNER_VIEWER)).pairings.find(item => item.pairingId === pairing.pairingId);
   if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
-  await relay.browserRelayConfirm(pairing.pairingId, status.pairedKeyFingerprint);
+  await answered(relay.browserRelayConfirm(OWNER_VIEWER, pairing.pairingId, status.pairedKeyFingerprint));
   return { identity, pairingId: pairing.pairingId, generation: pairing.generation, ready, received };
 }
 async function approve(relay: UserRelayDO, projectId: string, browser: Chrome) {
-  const settings = await relay.browserRelayProjectSettings(projectId);
-  await relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: browser.pairingId, approvals: [{ pairingId: browser.pairingId }] });
+  const settings = await relay.browserRelayProjectSettings(projectId, OWNER_USE);
+  await answered(relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: browser.pairingId, approvals: [{ pairingId: browser.pairingId }] }, OWNER_VIEWER, true));
 }
 /** A workspace request the Chrome's popup signs with its pairing key (`label` workspace unless said otherwise). */
 async function signed(browser: Chrome, body: object, label: 'workspace' | 'share' = 'workspace') {
@@ -86,7 +91,7 @@ function workspacesMakeGroups(root: Identity) {
   vi.spyOn(SpaceAuthorityDO.prototype, 'browserTabGroup').mockImplementation(async (raw, pairingId) => {
     const { projectId, workspaceId } = z.object({ projectId: z.string(), workspaceId: z.string() }).parse(raw);
     asked.push({ projectId, workspaceId, pairingId });
-    const relay = env.RELAY.getByName(env.RELAY_NAME), placement = await relay.browserRelayPlacement(projectId, pairingId);
+    const relay = env.RELAY.getByName(env.RELAY_NAME), placement = await relay.browserRelayPlacement(projectId, pairingId, OWNER_USE);
     const groupId = groups.get(`${workspaceId}:${pairingId}`) ?? crypto.randomUUID();
     groups.set(`${workspaceId}:${pairingId}`, groupId);
     const signer = await keys(), expiresAt = new Date(Date.now() + 60_000).toISOString(), issuedAt = new Date().toISOString(), attemptId = crypto.randomUUID();

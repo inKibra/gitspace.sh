@@ -396,6 +396,10 @@ const noticeWorkspaceSchema = z.object({ workspaceId: z.string(), name: z.string
 const botNoticeDetailSchema = z.object({ bot: z.object({ principalId: z.string(), name: z.string(), handle: z.string() }) });
 /** A `machine-profile.declined` notice's detail: the profile proposed and why it was declined. */
 const profileDeclinedNoticeDetailSchema = z.object({ profile: z.object({ name: z.string(), reason: z.string() }) });
+/** A `chromes.unpaired` notice's detail: how many Chromes this release unpaired because they had no owner. */
+const chromesUnpairedNoticeDetailSchema = z.object({ count: z.number().int().positive() });
+/** A `chrome.unpaired` notice's detail: the name of the reader's Chrome that was unpaired. */
+const chromeUnpairedNoticeDetailSchema = z.object({ name: z.string() });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
@@ -1962,6 +1966,32 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.needsYouChanged();
   }
 
+  /** Tells each active Owner and Admin, once, that the release giving each paired Chrome an owner unpaired the
+   * `count` Chromes paired before it, so their people pair them again (TEAMS-DESIGN §7). A vault that names no Owner or
+   * Admin tells the account's first Owner. */
+  leaveChromesUnpairedNotice(count: number): void {
+    const staff = this.teamPeople().filter((person) => person.kind === 'person' && person.status === 'active' && (person.accountRole === 'owner' || person.accountRole === 'admin')).map((person) => person.principalId);
+    const owner = this.config()?.user_id;
+    const to = staff.length > 0 ? staff : owner === undefined ? [] : [owner];
+    const detail = JSON.stringify(chromesUnpairedNoticeDetailSchema.parse({ count }));
+    for (const principalId of to) this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'chromes.unpaired', ?, ?)", principalId, Date.now(), SYSTEM_ACTOR, detail);
+    this.needsYouChanged();
+  }
+
+  /** Audits `actor` unpairing a paired Chrome (`chrome.unpair`, subject its owner, null for a team Chrome) and, when
+   * the actor is not its owner (an Owner or Admin unpairing someone's Chrome), leaves the owner a `chrome.unpaired`
+   * notice naming the actor and the Chrome, both in one transaction (TEAMS-DESIGN §5, §7). The relay calls it before
+   * it forgets the pairing (`AccountBrowserRelay.unpair`). */
+  recordChromeUnpaired(input: { actor: string; owner: string | null; name: string; pairingId: string }): void {
+    this.ctx.storage.transactionSync(() => {
+      this.audit({ actor: input.actor, action: 'chrome.unpair', subject: input.owner, detail: { name: input.name, pairingId: input.pairingId } });
+      if (input.owner !== null && input.owner !== input.actor) {
+        this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'chrome.unpaired', ?, ?)", input.owner, Date.now(), input.actor, JSON.stringify(chromeUnpairedNoticeDetailSchema.parse({ name: input.name })));
+      }
+    });
+    if (input.owner !== null && input.owner !== input.actor) this.needsYouChanged();
+  }
+
   /** Leaves each of `to` a handle notice from `actor`. */
   leaveHandleNotices(input: { to: readonly string[]; actor: string; notice: HandleNotice }): void {
     const at = Date.now();
@@ -1989,6 +2019,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'provider.signin-refused') return { ...base, kind: 'provider.signin-refused', account: signInNoticeDetailSchema.parse(detail) };
       if (row.kind === 'bot.sponsored') return { ...base, kind: 'bot.sponsored', ...botNoticeDetailSchema.parse(detail) };
       if (row.kind === 'machine-profile.declined') return { ...base, kind: 'machine-profile.declined', ...profileDeclinedNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'chromes.unpaired') return { ...base, kind: 'chromes.unpaired', ...chromesUnpairedNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'chrome.unpaired') return { ...base, kind: 'chrome.unpaired', ...chromeUnpairedNoticeDetailSchema.parse(detail) };
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
@@ -6489,10 +6521,12 @@ const worker = {
         }
         if (body.operation === 'browser.pair') {
           // `gitspace browser install`: the code Pair a Chrome makes, left in the extension's folder; you still confirm
-          // the Chrome's fingerprint on a signed-in device.
+          // the Chrome's fingerprint on a signed-in device. The Chrome is the machine owner's, and a team machine's is a
+          // team Chrome, which an Owner or Admin confirms (`browser-owners.ts`).
           z.object({}).strict().parse(body.payload);
           if (body.userId !== env.ACCOUNT_ID) throw new Error('Browser pairing account identity mismatch');
-          const value = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust(), body.machineId);
+          const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(body.machineId);
+          const value = await env.RELAY.getByName(env.RELAY_NAME).browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust(), machine?.owner ?? null, body.machineId);
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation === 'account.issues.list' || body.operation === 'account.issues.resolve') {

@@ -91,6 +91,9 @@ export async function serveBrowserWatch(request: Request, env: Env): Promise<Res
   if (denied) return denied;
   let refusal: (action: ProjectAction) => string | null;
   try { ({ refusal } = await requireVisibleWorkspace(env, env.ACCOUNT_ID, { principalId, accountRole }, RuntimeIdentitySchema.parse({ projectId, workspaceId }), false)); } catch (error) { return fail(404, 'WORKSPACE_UNAVAILABLE', described(error)); }
+  // A person's own Chrome is watched by that person alone (`browser-owners.ts`).
+  const owned = query.data.source === 'chrome' ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: query.data.groupId }, principalId) : null;
+  if (owned) return fail(403, 'BROWSER_FORBIDDEN', owned);
   // A project's Leads take over and stop its browser tabs (TEAMS-DESIGN §4): taking over is their project role's, and
   // steering the agent's browser is driving, so the watcher also holds the handle.
   const control = device.kind === 'browser' && deviceCanAdminister(device, 'account.admin') && device.capabilities.includes('session.prompt') && refusal('workspace.takeover') === null

@@ -23,18 +23,18 @@ async function fixture(chrome: Partial<RuntimeProjectBrowserSettings['browsers']
   await storage.put('runtime.browser.account.group:cloud', cloudGroupId);
   const attachments = machines.map(machineId => RuntimeAttachmentSchema.parse({ ...identity, machineId, attachmentId: `${machineId}-attachment`, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, updatedAt: '2026-10-25T10:00:00.000Z', online: true, capabilities: ['browser.headless'] }));
   const machine: Pick<FleetMachineDefinition, 'kind' | 'desiredState'> = { kind: 'physical', desiredState: 'online' };
-  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: false, secureInput: false, ...chrome }] };
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: false, secureInput: false, owner: null, yours: false, canApprove: false, unavailable: null, ...chrome }] };
   const env: RuntimeBrowserAuthorityOptions['env'] = {
     ACCOUNT_ID: 'account', RELAY_NAME: 'relay', ACCOUNT_URL: 'https://account.test',
     ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
     FLEET_CATALOG: { getByName: () => ({ getMachine: async () => machine }) },
-    RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused }) },
+    RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null }) },
     BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: unused, takeOver: unused, resume: unused, secureFill: unused,
       async overview() { return { tabs: [{ targetId: 'checkout', url: 'https://shop.example/pay', title: 'Pay' }, { targetId: 'captcha', url: 'https://example.com/', title: 'Check' }], running: 0, held: [held('captcha')] }; } }) },
   };
   const conversation = { root: true };
   const authority = createRuntimeBrowserAuthority({ storage, env, identity, selectExecution: unused, approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
-    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ root: conversation.root }), browserEvent: unused, attachments: { list: () => attachments, execute: unused } }) });
+    runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ root: conversation.root }), browserEvent: unused, attachments: { list: () => attachments, execute: unused } }), use: async () => ({ actor: 'account', holders: [] }) });
   const ask = (args: object) => authority.takeoverTab({ conversationId: 'main', args: RuntimeAskTakeoverArgumentsSchema.parse({ reason: 'Sign in', ...args }) });
   return { ask, conversation };
 }

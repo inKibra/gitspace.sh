@@ -1,5 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import { environmentRunKey, workspaceHolders } from './acting-person.js';
+import { workspaceBrowserUse } from './browser-owners.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
 import { workspaceLiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
@@ -783,7 +784,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     try {
       const host = new URL(record.request.origin).hostname;
       const approved = record.request.source === 'cloud' || approvedBrowserSites((await this.refreshBrowserOrigins(identity)).state).some(site => browserOriginMatches(site.pattern, host));
-      result = approved ? await secureFillTab({ storage: this.ctx.storage, env: this.env, identity, conversationId: record.conversationId, request: record.request, value })
+      result = approved ? await secureFillTab({ storage: this.ctx.storage, env: this.env, identity, conversationId: record.conversationId, use: await workspaceBrowserUse(this.env, this.ctx.storage, identity.workspaceId, record.conversationId), request: record.request, value })
         : { refused: `${host} is no longer an approved site of this workspace` };
     } catch (error) {
       result = { refused: `The fill did not run: ${error instanceof Error ? error.message : String(error)}` };

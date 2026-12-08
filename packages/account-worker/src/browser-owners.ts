@@ -1,0 +1,116 @@
+// Whose a paired Chrome is and who may do what with it (TEAMS-DESIGN §4, §5, §7). A Chrome is the person's who paired it,
+// or the team's when an Owner or Admin paired it as the team's. A person sees their own and the team's; Owners and
+// Admins see every one. Its owner alone confirms, names and notes it, approves it for projects and gives it powers;
+// a team Chrome's Owners and Admins manage it, and a project's Leads, Owners and Admins approve it there. Its owner and
+// every Owner and Admin unpair it. A personal Chrome is used only in a turn of its owner or while they hold the
+// workspace; automations and bots' turns use team Chromes only.
+import { PROCEDURE_POLICY, whyAccount, type AccountRole } from '@gitspace/protocol/teams';
+import { accountObject } from './account-objects.js';
+import { browserShareAccount } from './browser-share.js';
+import { actingFor, workspaceHolders } from './acting-person.js';
+import { projectRefusal } from './runtime-access.js';
+
+/** What an Owner or Admin may do with team Chromes, and what Plugins → Browsers' Team pairing takes: the account action
+ * of `runtime.browserTrust`, the trust root a pairing is minted under. */
+export const TEAM_BROWSER_ACTION = PROCEDURE_POLICY['runtime.browserTrust'].account;
+
+/** A person or bot of the account as the relay names Chrome owners, with their account role. */
+export interface BrowserPerson { principalId: string; name: string; bot: boolean; accountRole: AccountRole }
+
+/** What the relay reads of the team, and tells it: its people; the one notice of the Chromes this release unpaired; and
+ * each Chrome unpaired, by `actor`, of `owner` (null: the team's), named `name`, audited and, when the actor is not
+ * its owner, told to the owner. */
+export interface BrowserTeam {
+  people(): Promise<readonly BrowserPerson[]>;
+  chromesUnpaired(count: number): Promise<void>;
+  chromeUnpaired(unpaired: { actor: string; owner: string | null; name: string; pairingId: string }): Promise<void>;
+}
+
+/** A signed-in person acting on Chromes from GitSpace: their principal and account role. */
+export interface BrowserViewer { principalId: string; accountRole: AccountRole }
+
+/** Who a workspace's use of Chromes is for: `actor`, the person a turn acts as (null for an automation's or the
+ * system's), and the workspace's handle holders. */
+export interface BrowserUse { actor: string | null; holders: readonly string[] }
+
+/** Whether `role` pairs and manages team Chromes (Owners and Admins). */
+export function teamBrowserManager(role: AccountRole): boolean {
+  return whyAccount(role, TEAM_BROWSER_ACTION) === null;
+}
+
+/** A Chrome as these rules read it: `owner` its owner's principal (null: the team's), `ownerName` their name, `name`
+ * the Chrome's. */
+export interface OwnedChrome { owner: string | null; ownerName: string; name: string }
+
+/** Whose Chromes a conversation of workspace `workspaceId` may use: the person it acts as now (`actingFor`; null for an
+ * automation's or the system's turn) and the workspace's handle holders. With no conversation (the Browser tab), a turn
+ * of its holders: the first of them acting. */
+export async function workspaceBrowserUse(env: Env, storage: DurableObjectStorage, workspaceId: string, conversationId: string | null): Promise<BrowserUse> {
+  const [holders, actor] = await Promise.all([workspaceHolders(env, workspaceId), conversationId === null ? null : actingFor(storage, conversationId)]);
+  if (actor === null) return { actor: holders[0] ?? null, holders };
+  return { actor: actor.system ? null : actor.principalId, holders };
+}
+
+/** Whether `viewer` approves team Chromes in project `projectId`: an Owner or Admin, or one of its people whose project
+ * role edits its settings (its Leads). */
+export async function browserProjectManager(env: Env, viewer: BrowserViewer, projectId: string): Promise<boolean> {
+  if (teamBrowserManager(viewer.accountRole)) return true;
+  return projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'project.settings') === null;
+}
+
+/** Whether `viewer` sees `chrome` in Plugins → Browsers: the team's, their own, or any for an Owner or Admin. */
+export function browserVisible(chrome: Pick<OwnedChrome, 'owner'>, viewer: BrowserViewer): boolean {
+  return chrome.owner === null || chrome.owner === viewer.principalId || teamBrowserManager(viewer.accountRole);
+}
+
+/** Why `principalId` may not watch, take over, share or allow Everything on `chrome`; null when they may. A personal
+ * Chrome's owner alone does; a team Chrome is left to the workspace's own rules (the handle, project roles). */
+export function browserOwnerRefusal(chrome: OwnedChrome, principalId: string): string | null {
+  return chrome.owner === null || chrome.owner === principalId ? null : `Only ${chrome.ownerName} does that on "${chrome.name}": it is their Chrome`;
+}
+
+/** Why `viewer` may not confirm, name or note `chrome`; null when they may: its owner, and for a team Chrome its Owners
+ * and Admins. */
+export function browserManageRefusal(chrome: OwnedChrome, viewer: BrowserViewer): string | null {
+  if (chrome.owner === null) return teamBrowserManager(viewer.accountRole) ? null : `Owners and Admins manage the team’s Chrome "${chrome.name}"`;
+  return browserOwnerRefusal(chrome, viewer.principalId);
+}
+
+/** Why `viewer` may not unpair `chrome`; null when they may: its owner, and every Owner and Admin (TEAMS-DESIGN §5). */
+export function browserUnpairRefusal(chrome: OwnedChrome, viewer: BrowserViewer): string | null {
+  if (chrome.owner === viewer.principalId || teamBrowserManager(viewer.accountRole)) return null;
+  return chrome.owner === null ? `Owners and Admins unpair the team’s Chrome "${chrome.name}"` : `Only ${chrome.ownerName}, an Owner or an Admin unpairs "${chrome.name}"`;
+}
+
+/** Why `viewer` may not approve `chrome` for a project or change its powers there; null when they may. A personal
+ * Chrome's owner alone decides; a team Chrome's are the project's Leads, Owners and Admins (`projectManager`). */
+export function browserApproveRefusal(chrome: OwnedChrome, viewer: BrowserViewer, projectManager: boolean): string | null {
+  if (chrome.owner === null) return projectManager ? null : `Approving the team’s Chrome "${chrome.name}" in a project takes one of its Leads, an Owner or an Admin`;
+  return chrome.owner === viewer.principalId ? null : `Only ${chrome.ownerName} approves "${chrome.name}" for projects: it is their Chrome`;
+}
+
+/** Why a workspace's agents may not use `chrome` for `use` now, null when they may: a team Chrome always; a personal one
+ * in a person's turn while its owner is that person or holds the workspace. `bot`: whether `use.actor` is a bot. */
+export function browserUseRefusal(chrome: OwnedChrome, use: BrowserUse, bot: boolean): string | null {
+  if (chrome.owner === null) return null;
+  const only = `"${chrome.name}" is ${chrome.ownerName}’s Chrome, used only while ${chrome.ownerName} holds this workspace`;
+  if (use.actor === null) return `${only}; automations use team Chromes only`;
+  if (bot) return `${only}; a bot’s turns use team Chromes only`;
+  return chrome.owner === use.actor || use.holders.includes(chrome.owner) ? null : only;
+}
+
+/** The team as the relay reads it: its people from the vault, by display name, else email; the first Owner without
+ * either by the account's name, as comments name them elsewhere; the notice to its Owners and Admins; and each unpair,
+ * audited with its notice in the vault (`recordChromeUnpaired`). */
+export function browserTeam(env: Env): BrowserTeam {
+  const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  return {
+    people: async () => {
+      const people = await vault().teamPeople();
+      const account = people.some(person => person.principalId === env.ACCOUNT_ID && !person.displayName && !person.email) ? await browserShareAccount(env).name() : null;
+      return people.map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? (person.principalId === env.ACCOUNT_ID && account ? account : person.principalId), bot: person.kind === 'bot', accountRole: person.accountRole }));
+    },
+    chromesUnpaired: async (count) => { await vault().leaveChromesUnpairedNotice(count); },
+    chromeUnpaired: async (unpaired) => { await vault().recordChromeUnpaired(unpaired); },
+  };
+}

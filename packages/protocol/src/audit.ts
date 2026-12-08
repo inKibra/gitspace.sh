@@ -42,6 +42,8 @@ const DIRECT_ACTIONS = {
   'mcp-oauth.grant': 'team',
   'mcp-client.slice': 'team',
   'browser-invite.create': 'team',
+  /** A paired Chrome unpaired: `subject` its owner (null for a team Chrome), `name` and `pairingId` the Chrome's. */
+  'chrome.unpair': 'team',
   /** A refused passkey step-up: the only refused attempt the log keeps (TEAMS-DESIGN step 4, Q-A7). */
   'step-up.failed': 'team',
   'prompt.submit': 'prompt',
@@ -692,6 +694,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'mcp-oauth.grant': said = `Connected ${text(detail, 'label') || 'an MCP client'}`; break;
     case 'mcp-client.slice': said = `${text(detail, 'change') === 'widen' ? 'Widened' : 'Narrowed'} the access of ${text(detail, 'label') || 'an MCP client'}`; break;
     case 'browser-invite.create': said = 'Created a browser invitation'; break;
+    case 'chrome.unpair': said = entry.subject === null ? `Unpaired the team Chrome ${text(detail, 'name')}` : entry.subject === entry.actor ? `Unpaired their Chrome ${text(detail, 'name')}` : `Unpaired ${possessive(subject)} Chrome ${text(detail, 'name')}`; break;
     case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
     case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;

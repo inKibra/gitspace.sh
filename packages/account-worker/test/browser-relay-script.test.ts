@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { SCRIPT_TAKEN_REFUSAL } from '@gitspace/browser-extension';
 import { BROWSER_EXTENSION_PROTOCOL, browserBase64, signRuntimeAccountBrowserAuthorization, signRuntimeAccountBrowserGrant, signRuntimeBrowserAuthorityCertificate, type RuntimeAccountBrowserPlacement } from '@gitspace/protocol-runtime';
 import type { UserRelayDO } from '../src/index.js';
+import { OWNER_USE, OWNER_VIEWER, answered } from './fixtures/hosted-browser-relay.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 type Operation = { operation: string; [field: string]: unknown };
@@ -18,7 +19,7 @@ function frame(socket: WebSocket) { return new Promise<unknown>(resolve => socke
  * `open` with a url adds an agent tab; every operation is recorded. */
 async function chrome(relay: UserRelayDO, root: Identity, protocol: number) {
   // GitSpace starts the pairing; the extension redeems its short code for the pairing's details.
-  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey })).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
+  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, env.ACCOUNT_ID)).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
   if (!redeemed.ok) throw new Error(redeemed.message);
   const pairing = redeemed.value;
   const response = await relay.fetch(new Request('https://account.test/api/browser-relay/extension', { headers: { upgrade: 'websocket', origin: `chrome-extension://${'a'.repeat(32)}`, 'cf-connecting-ip': '192.0.2.1' } }));
@@ -29,11 +30,11 @@ async function chrome(relay: UserRelayDO, root: Identity, protocol: number) {
   const proof = browserBase64(new Uint8Array(await crypto.subtle.sign('Ed25519', identity.key.privateKey, new TextEncoder().encode(`gitspace-browser-relay-v2:client:${serverNonce}:${clientNonce}`))));
   const paired = frame(socket); socket.send(JSON.stringify({ pairing: 'client', pairingId: pairing.pairingId, clientNonce, publicKey: identity.publicKey, proof, code: pairing.code })); await paired;
   const ready = frame(socket); socket.send(JSON.stringify({ hello: true, Browser: 'Chrome/131.0.0.0', protocol })); await ready;
-  const status = (await relay.browserRelayStatus()).pairings.find(item => item.pairingId === pairing.pairingId);
+  const status = (await relay.browserRelayStatus(OWNER_VIEWER)).pairings.find(item => item.pairingId === pairing.pairingId);
   if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
-  await relay.browserRelayConfirm(pairing.pairingId, status.pairedKeyFingerprint);
-  const settings = await relay.browserRelayProjectSettings('project');
-  await relay.browserRelaySetProjectSettings('project', settings.revision, { defaultPairingId: pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] });
+  await answered(relay.browserRelayConfirm(OWNER_VIEWER, pairing.pairingId, status.pairedKeyFingerprint));
+  const settings = await relay.browserRelayProjectSettings('project', OWNER_USE);
+  await answered(relay.browserRelaySetProjectSettings('project', settings.revision, { defaultPairingId: pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] }, OWNER_VIEWER, true));
   const operations: Operation[] = [];
   const tabs = [{ targetId: 'your-tab', title: 'Docs', url: 'https://example.com/docs', addedBy: 'you' }];
   socket.addEventListener('message', event => {
@@ -58,7 +59,7 @@ async function chrome(relay: UserRelayDO, root: Identity, protocol: number) {
     }
     socket.send(JSON.stringify({ id, result }));
   });
-  return { socket, operations, placement: await relay.browserRelayPlacement('project', pairing.pairingId) };
+  return { socket, operations, placement: await relay.browserRelayPlacement('project', pairing.pairingId, OWNER_USE) };
 }
 
 /** A signed `browser.run` authorization for the Chrome's workspace group, as the workspace object signs it. */

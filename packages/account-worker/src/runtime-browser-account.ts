@@ -21,16 +21,18 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
   const { storage, env, identity } = options;
   const savedSchema = z.object({ fingerprint: z.string(), card: RuntimeAccountBrowserPreparationSchema });
   const storedGrantSchema = RuntimeAccountBrowserSignedGrantSchema.extend({ body: RuntimeAccountBrowserGroupRowSchema });
-  async function placement(args: RuntimeBrowserArguments): Promise<RuntimeAccountBrowserPlacement> {
+  /** The browser a call of conversation `conversationId` uses: the cloud browser, or the Chrome the relay picks for
+   * whom the conversation acts as and the workspace's holders (`browser-owners.ts`). */
+  async function placement(args: RuntimeBrowserArguments, conversationId: string): Promise<RuntimeAccountBrowserPlacement> {
     if (args.source === 'headless') { if (args.pairingId) throw new Error('Chrome pairing requires relay source'); return { kind: 'cloud', accountId: env.ACCOUNT_ID }; }
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-    return env.RELAY.getByName(env.RELAY_NAME).browserRelayPlacement(identity.projectId, args.pairingId);
+    return env.RELAY.getByName(env.RELAY_NAME).browserRelayPlacement(identity.projectId, args.pairingId, await options.use(conversationId));
   }
   async function prepare(input: Input, args: RuntimeBrowserArguments, sites: Sites) {
     if (args.action === 'run' && args.on) throw new Error('Scripts run in the cloud browser or your Chrome, never on a machine; remove "on".');
     const fingerprint = canonicalBrowserAuthorization({ ...input, signal: undefined, args });
     const key = `runtime.browser.prepare:${input.attemptId}`;
-    const current = await placement(args);
+    const current = await placement(args, input.conversationId);
     const prior = await storage.get(key);
     if (prior) { const saved = savedSchema.parse(prior); if (saved.fingerprint !== fingerprint) throw new Error('Browser attempt identity reused'); if (await storage.get(`runtime.browser.revoked:${saved.card.groupId}`)) throw new Error('Browser group revoked'); if (canonicalBrowserAuthorization(saved.card.placement) !== canonicalBrowserAuthorization(current)) throw new Error('Browser placement changed'); return saved.card; }
     const groupKey = `runtime.browser.account.group:${current.kind === 'account-relay' ? current.pairingId : 'cloud'}`;
@@ -54,7 +56,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (Date.parse(card.expiresAt) <= Date.now() || await storage.get(`runtime.browser.revoked:${card.groupId}`)) throw new Error('Browser group expired or revoked');
     if (canonicalBrowserAuthorization({ origins: sites.origins, stepsOnly: sites.stepsOnly, read: sites.read }) !== canonicalBrowserAuthorization({ origins: card.origins, stepsOnly: card.stepsOnly, read: card.read ?? [] })) throw new Error('Approved environment browser origins changed');
     if (card.placement.kind === 'account-relay' && canonicalBrowserAuthorization({ powers: sites.powers, everything: sites.everything }) !== canonicalBrowserAuthorization({ powers: card.powers ?? [], everything: card.everything ?? null })) throw new Error('Browser powers or Everything changed since this call was prepared; call again');
-    if (canonicalBrowserAuthorization(card.placement) !== canonicalBrowserAuthorization(await placement(args))) throw new Error('Browser placement changed');
+    if (canonicalBrowserAuthorization(card.placement) !== canonicalBrowserAuthorization(await placement(args, input.conversationId))) throw new Error('Browser placement changed');
     // A single step on a tab you hold (docs/APERTURE-DESIGN.md §7.2) waits for you to hand it back, for as long as its
     // authority would last and the call does; still yours then, the step says so. A script never waits: its next
     // command on that tab stops it.
@@ -121,7 +123,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     }
     if (!root) throw new Error('Logged-in Chrome relay is main-agent-only');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
-    const browser = (await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId)).browsers.find(item => item.pairingId === placement.pairingId);
+    const browser = (await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(conversationId))).browsers.find(item => item.pairingId === placement.pairingId);
     if (!browser?.connected) return none(`${browser ? `"${browser.name}"` : 'This Chrome'} is offline: open it to see this tab`);
     try {
       const reply = z.object({ image: z.string().nullable(), reason: z.string().nullable() }).parse(await managed(conversationId, root, placement, { action: 'preview', groupId, targetId }));
@@ -185,7 +187,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
       if (placement.kind !== 'account-relay') throw new Error('Only tabs on your Chrome can be shared');
       return managed(conversationId, conversation.root, placement, command);
     }
-    const { browsers } = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId);
+    const { browsers } = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(conversationId));
     const carrier = browsers.find(browser => browser.approved && browser.connected) ?? browsers[0];
     if (!carrier) {
       if (command.action === 'shares') return [];
@@ -201,7 +203,8 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
       return preview(conversationId, conversation.root, command.groupId, command.targetId);
     }
     const relay = conversation.root ? env.RELAY?.getByName(env.RELAY_NAME) : undefined;
-    const settings = relay ? await relay.browserRelayProjectSettings(identity.projectId) : undefined;
+    const use = relay ? await options.use(conversationId) : undefined;
+    const settings = relay && use ? await relay.browserRelayProjectSettings(identity.projectId, use) : undefined;
     if (command.groupId) {
       const stored = await storage.get(`runtime.browser.account.grant:${command.groupId}`);
       if (!stored) throw new Error('Account browser group unavailable');
@@ -210,7 +213,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
       if (command.action === 'revoke') await storage.put(`runtime.browser.revoked:${grant.groupId}`, true);
     } else {
       placements.push({ kind: 'cloud', accountId: env.ACCOUNT_ID });
-      if (relay) for (const browser of settings?.browsers ?? []) if (browser.approved && browser.connected) placements.push(await relay.browserRelayPlacement(identity.projectId, browser.pairingId));
+      if (relay && use) for (const browser of settings?.browsers ?? []) if (browser.approved && browser.connected && browser.unavailable === null) placements.push(await relay.browserRelayPlacement(identity.projectId, browser.pairingId, use));
     }
     const statuses: z.infer<typeof RuntimeBrowserStatusSchema>[] = [];
     for (const placement of placements) {

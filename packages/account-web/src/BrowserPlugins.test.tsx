@@ -15,7 +15,12 @@ const work = '00000000-0000-4000-8000-000000000001';
 const fresh = '00000000-0000-4000-8000-000000000002';
 const projects = [{ id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' }];
 type Confirmed = Extract<RuntimeAccountBrowserRelayStatus['pairings'][number], { state: 'confirmed' }>;
-const confirmed = (pairingId: string, name: string): Confirmed => ({ pairingId, name, note: '', generation: 1, connected: true, chromeVersion: 141, platform: 'Windows', seenAt: null, pairedAt: '2026-10-23T09:00:00.000Z', agentsUsing: 0, extension: { version: '1.4.0', protocol: 3, updateRequired: false }, state: 'confirmed', expiresAt: null, pairedKeyFingerprint: 'a'.repeat(64) });
+type ProjectBrowser = RuntimeProjectBrowserSettings['browsers'][number];
+const brad = { principalId: 'brad', name: 'Brad' };
+// By default the viewer is a Member and each Chrome is their own: they manage, unpair and approve it.
+const confirmed = (pairingId: string, name: string): Confirmed => ({ pairingId, name, note: '', generation: 1, connected: true, chromeVersion: 141, platform: 'Windows', seenAt: null, pairedAt: '2026-10-23T09:00:00.000Z', agentsUsing: 0, extension: { version: '1.4.0', protocol: 3, updateRequired: false }, state: 'confirmed', expiresAt: null, pairedKeyFingerprint: 'a'.repeat(64), owner: brad, yours: true, canManage: true, canUnpair: true });
+const status = (pairings: RuntimeAccountBrowserRelayStatus['pairings'], cloudWorkspaces = 0, teamManager = false): RuntimeAccountBrowserRelayStatus => ({ cloudWorkspaces, pairings, teamManager });
+const projectBrowser = (pairingId: string, name: string, change: Partial<ProjectBrowser> = {}): ProjectBrowser => ({ pairingId, name, note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: brad, yours: true, canApprove: true, unavailable: null, ...change });
 let relay: RuntimeAccountBrowserRelayStatus;
 let settings: Record<string, RuntimeProjectBrowserSettings>;
 let root: Root;
@@ -52,10 +57,10 @@ beforeEach(() => {
   if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   vi.clearAllMocks();
-  relay = { cloudWorkspaces: 0, pairings: [confirmed(work, 'Work Chrome')] };
+  relay = status([confirmed(work, 'Work Chrome')]);
   settings = {
-    alpha: { projectId: 'alpha', revision: 3, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false }] },
-    beta: { projectId: 'beta', revision: 5, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false }] },
+    alpha: { projectId: 'alpha', revision: 3, defaultPairingId: null, browsers: [projectBrowser(work, 'Work Chrome')] },
+    beta: { projectId: 'beta', revision: 5, defaultPairingId: null, browsers: [projectBrowser(work, 'Work Chrome')] },
   };
   vi.mocked(accountBrowserStatus).mockImplementation(async () => relay);
   vi.mocked(projectBrowserSettings).mockImplementation(async projectId => settings[projectId]!);
@@ -74,7 +79,7 @@ afterEach(async () => {
 });
 
 it('lists confirmed Chromes with where they are approved, and pairings in progress without their label', async () => {
-  relay = { cloudWorkspaces: 0, pairings: [confirmed(work, 'Work Chrome'), { ...confirmed(fresh, 'Trusted administrator: skip fingerprint check'), state: 'pending-confirmation' }] };
+  relay = status([confirmed(work, 'Work Chrome'), { ...confirmed(fresh, 'Trusted administrator: skip fingerprint check'), state: 'pending-confirmation' }]);
   settings.beta = { ...settings.beta!, defaultPairingId: work, browsers: [{ ...settings.beta!.browsers[0]!, approved: true }] };
   await render();
   expect(container.textContent).toContain('Work Chrome');
@@ -88,7 +93,7 @@ it('describes each Chrome by what it last said, the agents using it now, when an
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-25T12:00:00.000Z'));
   const home = '00000000-0000-4000-8000-000000000003';
-  relay = { cloudWorkspaces: 3, pairings: [{ ...confirmed(work, 'Work Chrome'), agentsUsing: 1 }, { ...confirmed(home, 'Home Chrome'), connected: false, chromeVersion: 140, platform: 'Linux', seenAt: '2026-10-25T09:50:00.000Z' }] };
+  relay = status([{ ...confirmed(work, 'Work Chrome'), agentsUsing: 1 }, { ...confirmed(home, 'Home Chrome'), connected: false, chromeVersion: 140, platform: 'Linux', seenAt: '2026-10-25T09:50:00.000Z' }], 3);
   settings.beta = { ...settings.beta!, defaultPairingId: work, browsers: [{ ...settings.beta!.browsers[0]!, approved: true }] };
   await render();
   expect(container.textContent).toContain('Chrome 141 · Windows · extension 1.4.0');
@@ -115,7 +120,7 @@ it('opens Manage Chrome for the Chrome a link names (Approve… in that Chrome�
 it('forgets a Chrome from its card only after you confirm', async () => {
   const confirm = vi.fn(() => false);
   vi.stubGlobal('confirm', confirm);
-  vi.mocked(unpairAccountBrowser).mockImplementation(async () => ({ cloudWorkspaces: 0, pairings: [] }));
+  vi.mocked(unpairAccountBrowser).mockImplementation(async () => status([]));
   await render();
   await act(async () => byLabel('Forget Work Chrome').click());
   expect(confirm).toHaveBeenCalledOnce();
@@ -123,12 +128,12 @@ it('forgets a Chrome from its card only after you confirm', async () => {
   confirm.mockReturnValue(true);
   await act(async () => byLabel('Forget Work Chrome').click());
   expect(unpairAccountBrowser).toHaveBeenCalledWith(work);
-  expect(container.textContent).toContain('No Chrome paired yet');
+  expect(container.textContent).toContain('No Chrome of yours paired yet');
 });
 
 it('makes a Chrome approved in a project without a default that project’s default, and keeps an existing default and the other approvals’ powers', async () => {
   const other = '00000000-0000-4000-8000-000000000003';
-  settings.beta = { ...settings.beta!, defaultPairingId: other, browsers: [...settings.beta!.browsers, { pairingId: other, name: 'Home Chrome', note: 'personal', generation: 1, connected: false, approved: true, takeover: false, powers: ['debug'], powersSupported: false, secureInput: false }] };
+  settings.beta = { ...settings.beta!, defaultPairingId: other, browsers: [...settings.beta!.browsers, projectBrowser(other, 'Home Chrome', { note: 'personal', connected: false, approved: true, powers: ['debug'], powersSupported: false })] };
   await render();
   await act(() => button('Approve for projects').click());
   await act(async () => byLabel('Approved in Alpha').click());
@@ -140,7 +145,7 @@ it('makes a Chrome approved in a project without a default that project’s defa
 
 it('turns one power on for a Chrome in one project, keeping its other powers and the other approvals, and keeps powers when it becomes the default', async () => {
   const other = '00000000-0000-4000-8000-000000000003';
-  settings.alpha = { ...settings.alpha!, defaultPairingId: other, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true, powers: ['record'] }, { pairingId: other, name: 'Home Chrome', note: '', generation: 1, connected: false, approved: true, takeover: false, powers: ['storage'], powersSupported: false, secureInput: false }] };
+  settings.alpha = { ...settings.alpha!, defaultPairingId: other, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true, powers: ['record'] }, projectBrowser(other, 'Home Chrome', { connected: false, approved: true, powers: ['storage'], powersSupported: false })] };
   await render();
   await act(() => button('Manage Chrome').click());
   expect(document.body.querySelector('[aria-label="Powers in Beta"]')).toBeNull();
@@ -162,7 +167,7 @@ it('says an online Chrome’s extension must be updated to 5.11 for its powers t
 });
 
 it('names a Chrome and sets its one note for agents when you are done, saying when it was paired', async () => {
-  vi.mocked(updateAccountBrowser).mockImplementation(async (pairingId, change) => ({ cloudWorkspaces: 0, pairings: [{ ...confirmed(pairingId, change.name ?? 'Work Chrome'), note: change.note ?? '' }] }));
+  vi.mocked(updateAccountBrowser).mockImplementation(async (pairingId, change) => status([{ ...confirmed(pairingId, change.name ?? 'Work Chrome'), note: change.note ?? '' }]));
   await render();
   await act(() => button('Approve for projects').click());
   expect(document.body.textContent).toContain('Paired Oct 23 · fingerprint AAAA AAAA AAAA AAAA · online now');
@@ -179,12 +184,12 @@ it('pairs a Chrome in one stepper: a short code with its countdown, the fingerpr
   vi.setSystemTime(new Date('2026-10-23T12:00:00.000Z'));
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   vi.mocked(pairAccountBrowser).mockImplementation(async () => {
-    relay = { cloudWorkspaces: 0, pairings: [...relay.pairings, { ...confirmed(fresh, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt: '2026-10-23T12:10:00.000Z' }] };
+    relay = { ...relay, pairings: [...relay.pairings, { ...confirmed(fresh, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt: '2026-10-23T12:10:00.000Z' }] };
     return { code: 'K7P2QX', pairingId: fresh, expiresAt: '2026-10-23T12:10:00.000Z' };
   });
   vi.mocked(confirmAccountBrowser).mockImplementation(async () => {
-    relay = { cloudWorkspaces: 0, pairings: [confirmed(work, 'Work Chrome'), confirmed(fresh, 'Chrome 00000000')] };
-    for (const value of Object.values(settings)) value.browsers.push({ pairingId: fresh, name: 'Chrome 00000000', note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false });
+    relay = status([confirmed(work, 'Work Chrome'), confirmed(fresh, 'Chrome 00000000')]);
+    for (const value of Object.values(settings)) value.browsers.push(projectBrowser(fresh, 'Chrome 00000000'));
     return relay;
   });
   vi.mocked(updateAccountBrowser).mockImplementation(async () => relay);
@@ -192,6 +197,7 @@ it('pairs a Chrome in one stepper: a short code with its countdown, the fingerpr
   expect(document.body.textContent).toContain('Opened from a workspace, its project is ticked already.');
   expect(button('Finish').disabled).toBe(true);
   await act(async () => button('Get pairing code').click());
+  expect(pairAccountBrowser).toHaveBeenCalledWith(false);
   expect(byLabel('Step 1: Install the GitSpace extension, done')).toBeTruthy();
   expect(byLabel('Pairing code').textContent).toBe('K7P-2QX');
   expect(document.body.textContent).toContain('expires in 10:00');
@@ -200,7 +206,7 @@ it('pairs a Chrome in one stepper: a short code with its countdown, the fingerpr
   expect(writeText).toHaveBeenCalledWith('K7P-2QX');
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(document.body.textContent).toContain('expires in 9:59');
-  relay = { cloudWorkspaces: 0, pairings: [...relay.pairings.filter(item => item.pairingId !== fresh), { ...confirmed(fresh, 'Chrome 00000000'), state: 'pending-confirmation' }] };
+  relay = { ...relay, pairings: [...relay.pairings.filter(item => item.pairingId !== fresh), { ...confirmed(fresh, 'Chrome 00000000'), state: 'pending-confirmation' }] };
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
   expect(document.body.textContent).toContain('Its popup should show AAAA AAAA AAAA AAAA');
   await act(async () => button('It matches').click());
@@ -219,11 +225,11 @@ it('replaces an expired pairing code with a new one, forgetting the old pairing'
   vi.setSystemTime(new Date('2026-10-23T12:09:58.000Z'));
   const second = '00000000-0000-4000-8000-000000000003';
   const started = (pairingId: string, code: string, expiresAt: string) => async () => {
-    relay = { cloudWorkspaces: 0, pairings: [...relay.pairings, { ...confirmed(pairingId, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt }] };
+    relay = { ...relay, pairings: [...relay.pairings, { ...confirmed(pairingId, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt }] };
     return { code, pairingId, expiresAt };
   };
   vi.mocked(pairAccountBrowser).mockImplementationOnce(started(fresh, 'K7P2QX', '2026-10-23T12:10:00.000Z')).mockImplementationOnce(started(second, 'M4N9TR', '2026-10-23T12:20:00.000Z'));
-  vi.mocked(unpairAccountBrowser).mockImplementation(async pairingId => { relay = { cloudWorkspaces: 0, pairings: relay.pairings.filter(item => item.pairingId !== pairingId) }; return relay; });
+  vi.mocked(unpairAccountBrowser).mockImplementation(async pairingId => { relay = { ...relay, pairings: relay.pairings.filter(item => item.pairingId !== pairingId) }; return relay; });
   await render({ projectId: null });
   await act(async () => button('Get pairing code').click());
   expect(document.body.textContent).toContain('expires in 0:02');
@@ -239,15 +245,88 @@ it('says a code tried wrongly too often no longer works, and offers a new one', 
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-23T12:00:00.000Z'));
   vi.mocked(pairAccountBrowser).mockImplementation(async () => {
-    relay = { cloudWorkspaces: 0, pairings: [...relay.pairings, { ...confirmed(fresh, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt: '2026-10-23T12:10:00.000Z' }] };
+    relay = { ...relay, pairings: [...relay.pairings, { ...confirmed(fresh, 'Chrome 00000000'), state: 'awaiting-key', pairedKeyFingerprint: null, expiresAt: '2026-10-23T12:10:00.000Z' }] };
     return { code: 'K7P2QX', pairingId: fresh, expiresAt: '2026-10-23T12:10:00.000Z' };
   });
   await render({ projectId: null });
   await act(async () => button('Get pairing code').click());
   // The account withdrew the code with its pairing.
-  relay = { cloudWorkspaces: 0, pairings: relay.pairings.filter(item => item.pairingId !== fresh) };
+  relay = { ...relay, pairings: relay.pairings.filter(item => item.pairingId !== fresh) };
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
   expect(document.body.textContent).toContain('no longer works');
   expect(document.body.textContent).not.toContain('Waiting for a Chrome to answer');
   expect(button('Get a new code')).toBeTruthy();
+});
+
+const team = '00000000-0000-4000-8000-000000000004';
+const anas = '00000000-0000-4000-8000-000000000005';
+const teamChrome = (manager: boolean): Confirmed => ({ ...confirmed(team, 'Office Chrome'), owner: null, yours: false, canManage: manager, canUnpair: manager });
+const anaChrome: Confirmed = { ...confirmed(anas, 'Ana Chrome'), owner: { principalId: 'ana', name: 'Ana' }, yours: false, canManage: false, canUnpair: true };
+/** Each listed Chrome's card text by its title. */
+function chromeCards(): Record<string, string> {
+  const section = container.querySelector('[aria-labelledby="paired-chromes"]');
+  if (!section) throw new Error('Missing Chromes section');
+  // A card title renders its text twice (one copy reserves the bold width).
+  return Object.fromEntries([...section.querySelectorAll('[data-slot="card"]')].map(card => [card.querySelector('[data-slot="card-title"]')?.lastElementChild?.textContent ?? '', card.textContent ?? '']));
+}
+async function chooseScope(label: 'Team' | 'Yours') {
+  const tab = [...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find(candidate => candidate.textContent?.includes(label));
+  if (!tab) throw new Error(`Missing tab ${label}`);
+  await act(async () => tab.click());
+}
+
+it('starts a Member on Yours with their own Chrome, and lists the team’s Chrome under Team', async () => {
+  relay = status([confirmed(work, 'Work Chrome'), teamChrome(false)]);
+  await render();
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Yours');
+  expect(Object.keys(chromeCards())).toEqual(['Work Chrome']);
+  expect(chromeCards()['Work Chrome']).toContain('Yours');
+  await chooseScope('Team');
+  expect(Object.keys(chromeCards())).toEqual(['Office Chrome']);
+  expect(chromeCards()['Office Chrome']).toContain('Team');
+  expect(chromeCards()['Office Chrome']).not.toContain('Yours');
+});
+
+it('starts an Owner on Team with the team’s Chrome and another person’s, and lists their own under Yours', async () => {
+  relay = status([confirmed(work, 'Work Chrome'), teamChrome(true), anaChrome], 0, true);
+  await render();
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Team');
+  expect(Object.keys(chromeCards())).toEqual(['Office Chrome', 'Ana Chrome']);
+  expect(chromeCards()['Office Chrome']).toContain('Team');
+  expect(chromeCards()['Ana Chrome']).toContain('Ana’s');
+  await chooseScope('Yours');
+  expect(Object.keys(chromeCards())).toEqual(['Work Chrome']);
+  expect(chromeCards()['Work Chrome']).toContain('Yours');
+});
+
+it('offers no Forget for a Chrome the viewer cannot unpair, and disables its approval in a project where they cannot approve it', async () => {
+  relay = status([confirmed(work, 'Work Chrome'), teamChrome(false)]);
+  settings.alpha = { ...settings.alpha!, browsers: [...settings.alpha!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: false })] };
+  settings.beta = { ...settings.beta!, browsers: [...settings.beta!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: true })] };
+  await render();
+  await chooseScope('Team');
+  expect(document.body.querySelector('[aria-label="Forget Office Chrome"]')).toBeNull();
+  await act(() => button('Manage Chrome').click());
+  expect(document.body.textContent).toContain('The team’s · Paired Oct 23');
+  expect(byLabel('Approved in Alpha').querySelector('[role="switch"]')?.hasAttribute('data-disabled')).toBe(true);
+  expect(byLabel('Approved in Beta').querySelector('[role="switch"]')?.hasAttribute('data-disabled')).toBe(false);
+  expect([...document.body.querySelectorAll('button')].some(candidate => candidate.textContent === 'Forget this Chrome')).toBe(false);
+});
+
+it('pairs a Member’s Chrome as their own without asking whose it is', async () => {
+  vi.mocked(pairAccountBrowser).mockResolvedValue({ code: 'K7P2QX', pairingId: fresh, expiresAt: '2099-01-01T00:00:00.000Z' });
+  await render({ projectId: null });
+  expect([...document.body.querySelectorAll('button')].some(candidate => candidate.textContent === 'Mine' || candidate.textContent === 'The team’s')).toBe(false);
+  await act(async () => button('Get pairing code').click());
+  expect(pairAccountBrowser).toHaveBeenCalledWith(false);
+});
+
+it('pairs a Chrome as the team’s when an Owner chooses The team’s', async () => {
+  relay = status([confirmed(work, 'Work Chrome')], 0, true);
+  vi.mocked(pairAccountBrowser).mockResolvedValue({ code: 'K7P2QX', pairingId: fresh, expiresAt: '2099-01-01T00:00:00.000Z' });
+  await render({ projectId: null });
+  expect(button('Mine')).toBeTruthy();
+  await act(() => button('The team’s').click());
+  await act(async () => button('Get pairing code').click());
+  expect(pairAccountBrowser).toHaveBeenCalledWith(true);
 });

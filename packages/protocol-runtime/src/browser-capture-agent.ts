@@ -190,7 +190,7 @@ export function captureSummary(input: { capture: RuntimeBrowserCapture; steps: r
     threads.length ? `${threads.length} comment ${threads.length === 1 ? 'thread' : 'threads'}` : null,
   ].filter(track => track !== null);
   const lines = [
-    `Capture ${JSON.stringify(capture.name)} (${captureMention(capture.captureId)}), recorded by ${capture.by === 'you' ? 'the user' : 'an agent'} on ${capture.browser || capture.source}, started ${capture.startedAt}${durationMs !== null ? `, ${captureClock(durationMs)} long` : ''}; ${capture.state}${capture.reason ? ` (${capture.reason})` : ''}.`,
+    `Capture ${JSON.stringify(capture.name)} (${captureMention(capture.captureId)}), recorded by ${capture.by === 'you' ? capture.person?.name ?? 'the user' : 'an agent'} on ${capture.browser || capture.source}, started ${capture.startedAt}${durationMs !== null ? `, ${captureClock(durationMs)} long` : ''}; ${capture.state}${capture.reason ? ` (${capture.reason})` : ''}.`,
     `Page: ${JSON.stringify(capture.page.title)} ${capture.page.url}`,
     `Tracks: ${tracks.length ? tracks.join('; ') : 'none'}.`,
     capture.skill ? `Saved as a skill: ${capture.skill.path} in commit ${capture.skill.commit}.` : 'Not saved as a skill in the repository.',

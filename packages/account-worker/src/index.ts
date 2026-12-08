@@ -53,6 +53,7 @@ import { serveServiceTokenRefresh } from './service-tokens.js';
 import { SERVICE_TOKEN_REFRESH_PATH } from '@gitspace/protocol-environment';
 import { ServiceSessions, ServiceSessionSchema, sameServiceCaller, type ServiceSession, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_COOKIE, SERVICE_SESSION_MS, SERVICE_STATE_COOKIE } from './service-sessions.js';
 import { AccountBrowserRelay, BROWSER_SCRIPT_PATH, browserRelayArchive } from './browser-relay.js';
+import { browserProjectManager, browserTeam, teamBrowserManager, type BrowserUse, type BrowserViewer } from './browser-owners.js';
 import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serveBrowserUpload, type BrowserSignedRequest, type BrowserUploadStep } from './browser-upload.js';
 import { BROWSER_COMMENT_PATH, BROWSER_WORKSPACES_PATH, type RuntimeBrowserCommentThread } from '@gitspace/protocol-runtime';
 import { BROWSER_SHARE_PATH, bearerMatchesSecret, browserShareAccount, serveBrowserShare } from './browser-share.js';
@@ -350,7 +351,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
     return view.serviceDeviceAuthority(deviceId, Date.now());
   });
-  private readonly browserRelay = new AccountBrowserRelay(this.ctx, this.env, identity => workspaceDrive(this.env, identity), browserShareAccount(this.env), () => this.scheduleAlarm(), deviceId => browserWatchDeviceActive(this.env, deviceId));
+  private readonly browserRelay = new AccountBrowserRelay(this.ctx, this.env, identity => workspaceDrive(this.env, identity), browserShareAccount(this.env), () => this.scheduleAlarm(), deviceId => browserWatchDeviceActive(this.env, deviceId), browserTeam(this.env));
   async serviceApprove(input: { hostname: string; deviceId: string; state: string; returnTo: string }) {
     const ticket = await this.serviceSessions.approve(input);
     await this.scheduleAlarm();
@@ -451,20 +452,28 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (!service || machine?.readyState !== 1) return;
     machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.websocket.close', requestId: service.requestId, code: 1000, reason: '' } satisfies TunnelRequestMessage));
   }
-  browserRelayPair(trust: RuntimeBrowserTrust, machineId?: string) { return this.browserRelay.pair(trust, machineId); }
+  /** Paired Chromes (`browser-relay.ts`), each a person's or the team's (`browser-owners.ts`): pairing one for `owner`
+   * (null: the team's), and what a person (`viewer`) sees and does in Plugins → Browsers. */
+  browserRelayPair(trust: RuntimeBrowserTrust, owner: string | null, machineId?: string) { return this.browserRelay.pair(trust, owner, machineId); }
   /** A short pairing code your Chrome's extension redeems (public `/api/browser-relay/pairing-code`), limited per address and code. */
   browserRelayRedeemPairingCode(code: string, ip: string, endpoint: string) { return this.browserRelay.redeemPairingCode(code, ip, endpoint); }
-  browserRelayStatus() { return this.browserRelay.status(); }
-  browserRelayPlacement(projectId: string, pairingId?: string) { return this.browserRelay.placement(projectId, pairingId); }
-  browserRelayProjectSettings(projectId: string) { return this.browserRelay.projectSettings(projectId); }
-  browserRelaySetProjectSettings(projectId: string, expectedRevision: number, preferences: z.input<typeof RuntimeProjectBrowserPreferencesSchema>) { return this.browserRelay.setProjectSettings(projectId, expectedRevision, preferences); }
+  browserRelayStatus(viewer: BrowserViewer) { return this.browserRelay.status(viewer); }
+  /** The Chrome a workspace's call uses, and the project's Chromes as the workspace sees them, for `use`. */
+  browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse) { return this.browserRelay.placement(projectId, pairingId, use); }
+  browserRelayProjectSettings(projectId: string, use: BrowserUse) { return this.browserRelay.projectSettings(projectId, use); }
+  browserRelayProjectSettingsFor(projectId: string, viewer: BrowserViewer, projectManager: boolean) { return this.browserRelay.projectSettingsFor(projectId, viewer, projectManager); }
+  browserRelaySetProjectSettings(projectId: string, expectedRevision: number, preferences: z.input<typeof RuntimeProjectBrowserPreferencesSchema>, viewer: BrowserViewer, projectManager: boolean) { return this.browserRelay.setProjectSettings(projectId, expectedRevision, preferences, viewer, projectManager); }
   /** Browser powers (`browser-powers.ts`): what a workspace's agents may do beyond its sites on each approved Chrome,
    * and Everything for the workspace on one Chrome, allowed for an hour or ended. */
   browserRelayPowers(projectId: string, workspaceId: string) { return this.browserRelay.powers(projectId, workspaceId); }
   browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean) { return this.browserRelay.everything(projectId, workspaceId, pairingId, on); }
-  browserRelayUnpair(pairingId: string) { return this.browserRelay.unpair(pairingId); }
-  browserRelayConfirm(pairingId: string, fingerprint: string) { return this.browserRelay.confirm(pairingId, fingerprint); }
-  browserRelaySetChrome(pairingId: string, change: { name?: string; note?: string }) { return this.browserRelay.setChrome(pairingId, change); }
+  browserRelayUnpair(viewer: BrowserViewer, pairingId: string) { return this.browserRelay.unpair(viewer, pairingId); }
+  browserRelayConfirm(viewer: BrowserViewer, pairingId: string, fingerprint: string) { return this.browserRelay.confirm(viewer, pairingId, fingerprint); }
+  browserRelaySetChrome(viewer: BrowserViewer, pairingId: string, change: { name?: string; note?: string }) { return this.browserRelay.setChrome(viewer, pairingId, change); }
+  /** A confirmed Chrome's name, extension protocol and owner; and why a person may not watch, take over, share or
+   * allow Everything on a Chrome from GitSpace (its owner alone, for a personal one). */
+  browserRelayChrome(pairingId: string) { return this.browserRelay.chrome(pairingId); }
+  browserRelayOwnerRefusal(target: { pairingId: string } | { groupId: string }, principalId: string) { return this.browserRelay.ownerRefusal(target, principalId); }
   browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization) { return this.browserRelay.execute(authorization); }
   /** Secure input's fill on one of your Chromes (`secure-input.ts`): the signed request, then the value. */
   browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string) { return this.browserRelay.secureFill(authorization, value); }
@@ -516,6 +525,8 @@ export class UserRelayDO extends BudgetedDurableObject {
     // Ping-mode machines are answered without waking the relay; the answer's time extends their heartbeat lease.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(RELAY_PING_MESSAGE, RELAY_PONG_MESSAGE));
     ctx.blockConcurrencyWhile(async () => {
+      // Chromes paired before they had owners are unpaired once, and the Owners and Admins told.
+      await this.browserRelay.start();
       // Relay authorizations are bounded by the 60-second clock window, not single-use nonces.
       ctx.storage.sql.exec('DROP TABLE IF EXISTS auth_nonces');
       // The machines this relay last reported connected.
@@ -1317,34 +1328,37 @@ export default {
         const ticket = await relay.serviceApprove({ ...parsed.data, deviceId: auth.value.device.deviceId });
         return Response.json({ status: 'ok', value: { callback: `https://${parsed.data.hostname}/__gitspace/auth?ticket=${encodeURIComponent(ticket)}` } });
       }
-      if (url.pathname.endsWith('/pair')) return Response.json({ status: 'ok', value: await relay.browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust()) });
-      if (url.pathname.endsWith('/status')) return Response.json({ status: 'ok', value: await relay.browserRelayStatus() });
+      // Every Chrome is a person's or the team's (`browser-owners.ts`): the signed-in person sees and acts as themselves.
+      const viewer: BrowserViewer = { principalId: auth.value.principalId, accountRole: auth.value.accountRole };
       let raw: unknown;
-      try { raw = JSON.parse(new TextDecoder().decode(body)); } catch { return jsonError(400, 'PAIRING_REQUEST_INVALID', 'Invalid browser pairing request'); }
+      try { raw = body.byteLength ? JSON.parse(new TextDecoder().decode(body)) : {}; } catch { return jsonError(400, 'PAIRING_REQUEST_INVALID', 'Invalid browser pairing request'); }
+      if (url.pathname.endsWith('/pair')) {
+        // A Chrome is the pairing person's own; an Owner or Admin may pair one as the team's.
+        const whose = z.object({ team: z.boolean().optional() }).safeParse(raw);
+        if (!whose.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'Invalid browser pairing request');
+        if (whose.data.team && !teamBrowserManager(viewer.accountRole)) return jsonError(403, 'BROWSER_FORBIDDEN', 'Owners and Admins pair team Chromes: pair this one as yours');
+        return Response.json({ status: 'ok', value: await relay.browserRelayPair(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust(), whose.data.team ? null : viewer.principalId) });
+      }
+      if (url.pathname.endsWith('/status')) return Response.json({ status: 'ok', value: await relay.browserRelayStatus(viewer) });
       if (url.pathname.endsWith('/project-status') || url.pathname.endsWith('/project-update')) {
         const project = z.object({ projectId: z.string().min(1).max(256) }).safeParse(raw);
         if (!project.success) return jsonError(400, 'PROJECT_BROWSER_REQUEST_INVALID', 'Project identity is required');
-        if (url.pathname.endsWith('/project-status')) return Response.json({ status: 'ok', value: await relay.browserRelayProjectSettings(project.data.projectId) });
+        const manager = await browserProjectManager(env, viewer, project.data.projectId);
+        if (url.pathname.endsWith('/project-status')) return Response.json({ status: 'ok', value: await relay.browserRelayProjectSettingsFor(project.data.projectId, viewer, manager) });
         const update = z.object({ expectedRevision: z.number().int().nonnegative(), preferences: RuntimeProjectBrowserPreferencesSchema }).safeParse(raw);
         if (!update.success) return jsonError(400, 'PROJECT_BROWSER_REQUEST_INVALID', `Invalid project Chrome preferences: ${update.error.issues.map(issue => issue.message).join('; ')}`);
-        try {
-          const value = await relay.browserRelaySetProjectSettings(project.data.projectId, update.data.expectedRevision, update.data.preferences);
-          return Response.json({ status: 'ok', value });
-        } catch (error) {
-          return jsonError(409, 'PROJECT_BROWSER_UPDATE_REJECTED', error instanceof Error ? error.message : 'Project Chrome update rejected');
-        }
+        return browserRouteReply(await relay.browserRelaySetProjectSettings(project.data.projectId, update.data.expectedRevision, update.data.preferences, viewer, manager));
       }
       if (url.pathname.endsWith('/chrome')) {
         const change = z.object({ pairingId: z.string().uuid(), name: RuntimeBrowserNameSchema.optional(), note: RuntimeBrowserNoteSchema.optional() }).safeParse(raw);
         if (!change.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser and a valid name or note are required');
-        try { return Response.json({ status: 'ok', value: await relay.browserRelaySetChrome(change.data.pairingId, { name: change.data.name, note: change.data.note }) }); }
-        catch (error) { return jsonError(404, 'PAIRING_NOT_FOUND', error instanceof Error ? error.message : 'Unknown browser pairing'); }
+        return browserRouteReply(await relay.browserRelaySetChrome(viewer, change.data.pairingId, { name: change.data.name, note: change.data.note }));
       }
       const parsed = z.object({ pairingId: z.string().uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).safeParse(raw);
-      if (!parsed.success || (url.pathname.endsWith('/confirm') && !parsed.data.fingerprint)) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser identity is required');
-      const value = url.pathname.endsWith('/unpair') ? await relay.browserRelayUnpair(parsed.data.pairingId)
-        : await relay.browserRelayConfirm(parsed.data.pairingId, parsed.data.fingerprint!);
-      return Response.json({ status: 'ok', value });
+      if (!parsed.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser identity is required');
+      if (url.pathname.endsWith('/unpair')) return browserRouteReply(await relay.browserRelayUnpair(viewer, parsed.data.pairingId));
+      if (!parsed.data.fingerprint) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser identity is required');
+      return browserRouteReply(await relay.browserRelayConfirm(viewer, parsed.data.pairingId, parsed.data.fingerprint));
     }
     if (url.pathname === '/api/services/fetch' || url.pathname === '/api/services/trust') {
       const machineId = request.headers.get('x-gitspace-machine') ?? '';

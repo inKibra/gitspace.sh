@@ -57,6 +57,7 @@ import { scopeOfView, scopePhrase, type ScriptPrompt, type ScriptResolution, typ
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
+import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
@@ -305,6 +306,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       actor: await actingFor(ctx.storage, conversationId), projectId: identity.projectId,
       workspaceId: identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId, name, origin,
     }),
+    // Whose Chromes a conversation uses: the person it acts as and the holders (TEAMS-DESIGN §7, `browser-owners.ts`).
+    use: conversationId => workspaceBrowserUse(env, ctx.storage, identity.workspaceId, conversationId),
   });
   const active = new Map<string, AbortController>();
   // Reclaim the retired history search copy; history tools read Pi entries directly.

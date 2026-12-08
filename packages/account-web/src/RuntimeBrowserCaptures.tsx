@@ -141,7 +141,7 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
       const started = new Date(capture.startedAt);
       const when = recording ? 'capturing now' : started.toLocaleString([], started.toDateString() === today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       const meta = capture.skill ? `Agent saved it to ${capture.skill.path} in ${capture.skill.commit.slice(0, 7)}`
-        : [capture.by === 'you' ? 'You' : 'Agent', ...(capture.by === 'agent' && screenshot(capture) ? ['capture() in a run'] : []), capture.browser, capture.page.url.replace(/^https?:\/\//u, ''), when].join(' · ');
+        : [capture.by === 'you' ? capture.person?.name ?? 'You' : 'Agent', ...(capture.by === 'agent' && screenshot(capture) ? ['capture() in a run'] : []), capture.browser, capture.page.url.replace(/^https?:\/\//u, ''), when].join(' · ');
       const live = shares?.find(other => other.captureId === capture.captureId && other.endedAt === null) ?? null;
       return <li key={capture.captureId} aria-label={capture.name} className="flex min-w-0 flex-wrap items-center gap-3 p-2.5">
         <span className="relative flex aspect-[16/10] w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-surface-2">
@@ -253,7 +253,7 @@ function CaptureDialog({ view, request, identity, onClose }: { view: RuntimeBrow
       <DialogTitle className="sr-only">{capture.name}</DialogTitle>
       <CapturePlayer
         capture={capture} files={view.files} threads={threads} threadsError={error} as="You" canComment canResolve actions={actions}
-        header={<p className="min-w-0 flex-1 truncate pr-8 text-caption"><strong>{capture.name}</strong> · {capture.by === 'you' ? 'by you' : 'by an agent'} · {capture.browser}{length ? ` · ${formatClock(length)}` : ''} · <span title={capture.page.url}>{capture.page.url.replace(/^https?:\/\//u, '')}</span></p>}
+        header={<p className="min-w-0 flex-1 truncate pr-8 text-caption"><strong>{capture.name}</strong> · {capture.by === 'you' ? `by ${capture.person?.name ?? 'you'}` : 'by an agent'} · {capture.browser}{length ? ` · ${formatClock(length)}` : ''} · <span title={capture.page.url}>{capture.page.url.replace(/^https?:\/\//u, '')}</span></p>}
       />
     </DialogContent>
   </Dialog>;

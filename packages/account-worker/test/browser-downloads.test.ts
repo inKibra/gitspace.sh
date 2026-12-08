@@ -13,6 +13,7 @@ import { BROWSER_UPLOAD_HEADER, browserSignedText } from '../src/browser-upload.
 import { DriveFiles } from '../src/drive-files.js';
 import type { UserRelayDO } from '../src/index.js';
 import { workspaceDrive, type WorkspaceDrive } from '../src/workspace-drive.js';
+import { OWNER_USE, OWNER_VIEWER, answered as relayAnswered } from './fixtures/hosted-browser-relay.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
 type Chrome = { socket: WebSocket; identity: Identity; pairingId: string; generation: number; placement: RuntimeAccountBrowserPlacement };
@@ -44,7 +45,7 @@ async function workspace() {
 
 /** A paired Chrome, confirmed and approved for the project, whose extension answers every request with `{}`. */
 async function chrome(relay: UserRelayDO, root: Identity, projectId: string, ip: string): Promise<Chrome> {
-  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey })).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
+  const redeemed = await relay.browserRelayRedeemPairingCode((await relay.browserRelayPair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, env.ACCOUNT_ID)).code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
   if (!redeemed.ok) throw new Error(redeemed.message);
   const pairing = redeemed.value;
   const socket = (await relay.fetch(new Request('https://account.test/api/browser-relay/extension', { headers: { upgrade: 'websocket', origin: `chrome-extension://${'a'.repeat(32)}`, 'cf-connecting-ip': ip } }))).webSocket;
@@ -58,12 +59,12 @@ async function chrome(relay: UserRelayDO, root: Identity, projectId: string, ip:
     const { id, operation } = Message.parse(JSON.parse(String(event.data)));
     socket.send(JSON.stringify({ id, result: operation === 'tabs' ? [] : {} }));
   });
-  const status = (await relay.browserRelayStatus()).pairings.find(item => item.pairingId === pairing.pairingId);
+  const status = (await relay.browserRelayStatus(OWNER_VIEWER)).pairings.find(item => item.pairingId === pairing.pairingId);
   if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
-  await relay.browserRelayConfirm(pairing.pairingId, status.pairedKeyFingerprint);
-  const settings = await relay.browserRelayProjectSettings(projectId);
-  await relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: pairing.pairingId, approvals: [{ pairingId: pairing.pairingId }] });
-  return { socket, identity, pairingId: pairing.pairingId, generation: pairing.generation, placement: await relay.browserRelayPlacement(projectId, pairing.pairingId) };
+  await relayAnswered(relay.browserRelayConfirm(OWNER_VIEWER, pairing.pairingId, status.pairedKeyFingerprint));
+  const settings = await relay.browserRelayProjectSettings(projectId, OWNER_USE);
+  await relayAnswered(relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: pairing.pairingId, approvals: [{ pairingId: pairing.pairingId }] }, OWNER_VIEWER, true));
+  return { socket, identity, pairingId: pairing.pairingId, generation: pairing.generation, placement: await relay.browserRelayPlacement(projectId, pairing.pairingId, OWNER_USE) };
 }
 
 /** A command the workspace object signs for the Chrome, in a new group: a single step (`tabs`) or a script run. */

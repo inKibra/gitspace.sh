@@ -55,6 +55,9 @@ const CaptureRecordSchema = z.strictObject({
   state: z.enum(['recording', 'saved', 'failed']), reason: z.string().max(1024).nullable(),
   tracks: RuntimeBrowserCaptureTracksSchema,
   skill: z.strictObject({ path: z.string().min(1).max(1024), commit: z.string().regex(/^[0-9a-f]{7,64}$/u) }).nullable().optional(),
+  /** Who a capture on a paired Chrome is by: its owner, by principal and name; a team Chrome's names the Chrome and no
+   * principal. Absent on other browsers' captures and on Chrome captures recorded before it was kept. */
+  person: z.strictObject({ principalId: z.string().min(1).max(256).optional(), name: z.string().max(128) }).optional(),
 });
 export type RuntimeBrowserCapture = z.infer<typeof CaptureRecordSchema>;
 /** Reads `capture.json`, version 2. LEGACY: version 1 records (written before 2026-10-25, without steps, layout,

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { BROWSER_EXTENSION_PROTOCOL, browserBase64, signRuntimeBrowserAuthorityCertificate, signRuntimeAccountBrowserGrant, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorizationBody, type RuntimeBrowserArguments } from '@gitspace/protocol-runtime';
 import { AccountBrowserRelay, type BrowserWorkspaces } from '../src/browser-relay.js';
 import { browserShareAccount } from '../src/browser-share.js';
-import { drivenBrowserRelay, hostedBrowserRelay, type HostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
+import { OWNER_USE, TEST_TEAM, drivenBrowserRelay, hostedBrowserRelay, type HostedBrowserRelay } from './fixtures/hosted-browser-relay.js';
 import { workspaceDrive } from '../src/workspace-drive.js';
 
 type Identity = { key: CryptoKeyPair; publicKey: string };
@@ -29,7 +29,6 @@ async function fixture(run: (relay: HostedBrowserRelay, chrome: (name: string, h
       const readyFrame = frame(socket); socket.send(JSON.stringify({ hello: true, Browser: name, protocol: BROWSER_EXTENSION_PROTOCOL, ...hello })); const ready = await readyFrame;
       const status = (await relay.status()).pairings.find(item => item.pairingId === pairing.pairingId);
       if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
-      await relay.confirm(pairing.pairingId, status.pairedKeyFingerprint);
       const operations: string[] = [], messages: unknown[] = [], revoked: string[] = [], notices: unknown[] = [];
       let paused: { reached: () => void; resume: Promise<void> } | undefined;
       const browser: Chrome = { pairingId: pairing.pairingId, generation: pairing.generation, socket, ready, operations, messages, revoked, notices, failRevoke: false, async reconnect() {
@@ -59,9 +58,11 @@ async function fixture(run: (relay: HostedBrowserRelay, chrome: (name: string, h
         active.send(JSON.stringify({ id: message.id, result: message.operation === 'tabs' ? [{ title: name }] : message.operation === 'preview' ? { image: 'jpeg-bytes', reason: null } : {} }));
       }); }
       listen(socket);
+      // Confirmed once it listens: a Chrome confirmed while connected hears `chromeInfo` right away.
+      await relay.confirm(pairing.pairingId, status.pairedKeyFingerprint);
       return browser;
     }
-    try { await run(relay, chrome, root, workspaces => { const restarted = new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: workspaces ?? env.SPACE_AUTHORITY, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true); relay = drivenBrowserRelay(restarted); return restarted; }, () => state.getWebSockets('browser')); } finally { for (const socket of sockets) socket.close(); }
+    try { await run(relay, chrome, root, workspaces => { const restarted = new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: workspaces ?? env.SPACE_AUTHORITY, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true, TEST_TEAM); relay = drivenBrowserRelay(restarted); return restarted; }, () => state.getWebSockets('browser')); } finally { for (const socket of sockets) socket.close(); }
   });
 }
 async function authorization(root: Identity, pairing: { pairingId: string; generation: number; approvalId?: string }, workspaceId = 'workspace', projectId = 'project', manage?: Extract<RuntimeAccountBrowserAuthorizationBody['command'], { type: 'manage' }>, args: RuntimeBrowserArguments = { action: 'tabs', source: 'relay', pairingId: pairing.pairingId }) {
@@ -104,7 +105,7 @@ test('offline approved Chrome remains discoverable and refuses dispatch without 
   await relay.setProjectSettings('project', 0, { defaultPairingId: a.pairingId, approvals: [{ pairingId: a.pairingId }, { pairingId: b.pairingId }] });
   const pending = await authorization(root, await relay.placement('project', a.pairingId));
   const closed = new Promise<void>(resolve => a.socket.addEventListener('close', () => resolve(), { once: true })); a.socket.close(); await closed;
-  expect((await relay.projectSettings('project')).browsers).toContainEqual({ pairingId: a.pairingId, generation: a.generation, name: 'Work', note: 'Local Chrome', connected: false, approved: true, takeover: false, powers: [], powersSupported: false, secureInput: false });
+  expect((await relay.projectSettings('project')).browsers).toContainEqual({ pairingId: a.pairingId, generation: a.generation, name: 'Work', note: 'Local Chrome', connected: false, approved: true, takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: env.ACCOUNT_ID, name: 'Someone' }, yours: false, canApprove: false, unavailable: null });
   const other = `"Chrome ${b.pairingId.slice(0, 8)}" (${b.pairingId}, online)`;
   await expect(relay.placement('project')).rejects.toThrow(`"Work" (${a.pairingId}) is approved but offline: its GitSpace extension is not connected. Ask the user to open that Chrome, or pass another approved pairingId: ${other}.`);
   await expect(relay.execute(pending)).rejects.toThrow(`"Work" (${a.pairingId}) is approved but offline: its GitSpace extension is not connected. Ask the user to open that Chrome.`); expect(b.operations).toEqual([]);
@@ -357,7 +358,7 @@ test('a Chrome whose hello an older release answered is asked to connect again, 
   socket.serializeAttachment(older);
   const closed = new Promise<void>(resolve => browser.socket.addEventListener('close', () => resolve(), { once: true }));
   const reader = restart();
-  expect((await reader.projectSettings('project')).browsers).toMatchObject([{ pairingId: browser.pairingId, connected: false, takeover: false }]);
+  expect((await reader.projectSettings('project', OWNER_USE)).browsers).toMatchObject([{ pairingId: browser.pairingId, connected: false, takeover: false }]);
   await closed;
 }));
 
@@ -456,35 +457,6 @@ test('a tab preview goes to the extension under signed authority', () => fixture
   expect(text?.type === 'text' ? JSON.parse(text.text) : null).toEqual({ image: 'jpeg-bytes', reason: null });
   expect(current.operations.slice(-2)).toEqual(['authorize', 'preview']);
 }));
-
-test('LEGACY: a name stored on a project approval names its Chrome until the project is next written, and then stays on the pairing', async () => {
-  await runInDurableObject(env.RELAY.getByName(crypto.randomUUID()), async (relay, state) => {
-    const pairingId = crypto.randomUUID(), root = await keys();
-    await state.storage.put('browser.relay.pairings', { pairings: [{ pairingId, generation: 1, state: 'confirmed', code: null, expiresAt: null, publicKey: root.publicKey, trust: { algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey } }] });
-    await state.storage.put('browser.relay.project:project', { revision: 1, defaultPairingId: pairingId, approvals: [{ pairingId, name: 'Work Chrome', generation: 1, approvalId: crypto.randomUUID() }] });
-    expect((await relay.browserRelayProjectSettings('other')).browsers.map(browser => browser.name)).toEqual(['Work Chrome']);
-    await relay.browserRelaySetProjectSettings('project', 1, { defaultPairingId: pairingId, approvals: [{ pairingId }] });
-    expect(JSON.stringify(await state.storage.get('browser.relay.project:project'))).not.toContain('Work Chrome');
-    expect((await relay.browserRelayStatus()).pairings.map(pairing => pairing.name)).toEqual(['Work Chrome']);
-  });
-});
-
-test('LEGACY: a Chrome paired before notes moved to it takes its current approvals’ notes once, joined, and keeps them when a project is written', async () => {
-  await runInDurableObject(env.RELAY.getByName(crypto.randomUUID()), async (relay, state) => {
-    const pairingId = crypto.randomUUID(), root = await keys();
-    await state.storage.put('browser.relay.pairings', { pairings: [{ pairingId, generation: 2, state: 'confirmed', code: null, expiresAt: null, publicKey: root.publicKey, trust: { algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, name: 'Work Chrome' }] });
-    const approval = (note: string, generation = 2) => ({ pairingId, note, generation, approvalId: crypto.randomUUID() });
-    await state.storage.put('browser.relay.project:alpha', { revision: 1, defaultPairingId: pairingId, approvals: [approval('Staging admin')] });
-    await state.storage.put('browser.relay.project:beta', { revision: 1, defaultPairingId: pairingId, approvals: [approval('Production')] });
-    await state.storage.put('browser.relay.project:gamma', { revision: 1, defaultPairingId: null, approvals: [approval('Staging admin')] });
-    // An approval of the Chrome before it was paired again approves nothing now.
-    await state.storage.put('browser.relay.project:old', { revision: 1, defaultPairingId: null, approvals: [approval('Before pairing again', 1)] });
-    await relay.browserRelaySetProjectSettings('alpha', 1, { defaultPairingId: pairingId, approvals: [{ pairingId }] });
-    expect(JSON.stringify(await state.storage.get('browser.relay.project:alpha'))).not.toContain('Staging admin');
-    expect((await relay.browserRelayStatus()).pairings[0]?.note).toBe('Staging admin; Production');
-    expect((await relay.browserRelayProjectSettings('alpha')).browsers[0]?.note).toBe('Staging admin; Production');
-  });
-});
 
 test('a Chrome whose extension takes them hears its name, when it was paired and its approving projects once confirmed, and again when renamed; another never does', () => fixture(async (relay, chrome) => {
   const informed = await chrome('Chrome/131.0.0.0', { chromeInfo: true });

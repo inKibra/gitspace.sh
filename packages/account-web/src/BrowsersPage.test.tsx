@@ -28,14 +28,15 @@ afterEach(async () => {
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 const FINGERPRINT = 'a'.repeat(64);
 type Pairing = RuntimeAccountBrowserRelayStatus['pairings'][number];
-const base = { generation: 1, note: '', extension: { version: '6.2.0', protocol: 6, updateRequired: false }, chromeVersion: 131, platform: 'macOS', seenAt: null, pairedAt: null, agentsUsing: 0 } as const;
+// The viewer's own Chromes by default.
+const base = { generation: 1, note: '', extension: { version: '6.2.0', protocol: 6, updateRequired: false }, chromeVersion: 131, platform: 'macOS', seenAt: null, pairedAt: null, agentsUsing: 0, owner: { principalId: 'brad', name: 'Brad' }, yours: true, canManage: true, canUnpair: true } as const;
 const studio: Pairing = { ...base, pairingId: '11111111-1111-4111-8111-111111111111', name: 'Studio Chrome', connected: true, seenAt: '2026-11-30T11:50:00Z', agentsUsing: 2, state: 'confirmed', pairedKeyFingerprint: FINGERPRINT, expiresAt: null };
 const laptop: Pairing = { ...base, pairingId: '22222222-2222-4222-8222-222222222222', name: 'Travel laptop', connected: false, platform: 'Windows', seenAt: '2026-11-30T09:00:00Z', extension: { version: '4.0.0', protocol: 4, updateRequired: true }, state: 'confirmed', pairedKeyFingerprint: FINGERPRINT, expiresAt: null };
 const kiosk: Pairing = { ...base, pairingId: '33333333-3333-4333-8333-333333333333', name: 'Front desk', connected: false, extension: null, chromeVersion: null, platform: null, state: 'pending-confirmation', pairedKeyFingerprint: FINGERPRINT, expiresAt: null };
 
 it('lists each paired Chrome with its connection, the agents using it and its extension, and sends Configure to Settings', async () => {
   const onConfigure = vi.fn<BrowsersPageProps['onConfigure']>();
-  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, laptop, kiosk], cloudWorkspaces: 3 }} error={null} now={NOW} onConfigure={onConfigure} />));
+  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, laptop, kiosk], cloudWorkspaces: 3, teamManager: false }} error={null} now={NOW} onConfigure={onConfigure} />));
   const card = (id: string) => container.querySelector<HTMLElement>(`[data-browser="${id}"]`)!;
   expect(container.textContent).toContain('1 of 2 Chromes connected · 2 agents using them · 3 workspaces have the cloud browser open');
   expect(card(studio.pairingId).textContent).toContain('Connected');
@@ -58,9 +59,9 @@ it('lists each paired Chrome with its connection, the agents using it and its ex
 
 it('with no Chrome paired, says how to pair one and still counts the cloud browsers', async () => {
   const onConfigure = vi.fn<BrowsersPageProps['onConfigure']>();
-  await act(() => root.render(<BrowsersPage status={{ pairings: [], cloudWorkspaces: 1 }} error={null} now={NOW} onConfigure={onConfigure} />));
+  await act(() => root.render(<BrowsersPage status={{ pairings: [], cloudWorkspaces: 1, teamManager: false }} error={null} now={NOW} onConfigure={onConfigure} />));
   expect(container.textContent).toContain('0 of 0 Chromes connected · 0 agents using them · 1 workspace has the cloud browser open');
-  expect(container.textContent).toContain('No paired Chrome');
+  expect(container.textContent).toContain('No Chrome of yours');
   expect(container.querySelector('[data-browser]')).toBeNull();
 });
 
@@ -68,4 +69,37 @@ it('shows why the browsers could not be read in place of the loading line', asyn
   await act(() => root.render(<BrowsersPage status={undefined} error="Read your browsers: relay unavailable" now={NOW} onConfigure={() => undefined} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Read your browsers: relay unavailable');
   expect(container.textContent).not.toContain('Loading browsers');
+});
+
+const office: Pairing = { ...studio, pairingId: '44444444-4444-4444-8444-444444444444', name: 'Office Chrome', owner: null, yours: false, canManage: false, canUnpair: false };
+const anas: Pairing = { ...studio, pairingId: '55555555-5555-4555-8555-555555555555', name: 'Ana Chrome', owner: { principalId: 'ana', name: 'Ana' }, yours: false, canManage: false, canUnpair: true };
+/** Each listed Chrome's card text by its pairing id. */
+function cards(): Record<string, string> {
+  return Object.fromEntries([...container.querySelectorAll<HTMLElement>('[data-browser]')].map(card => [card.dataset.browser ?? '', card.textContent ?? '']));
+}
+async function chooseScope(label: 'Team' | 'Yours') {
+  const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(candidate => candidate.textContent?.includes(label));
+  if (!tab) throw new Error(`Missing tab ${label}`);
+  await act(async () => tab.click());
+}
+
+it('starts a Member on their own Chromes, badged Yours, and lists the team’s under Team', async () => {
+  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, office], cloudWorkspaces: 0, teamManager: false }} error={null} now={NOW} onConfigure={() => undefined} />));
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Yours');
+  expect(Object.keys(cards())).toEqual([studio.pairingId]);
+  expect(cards()[studio.pairingId]).toContain('Yours');
+  await chooseScope('Team');
+  expect(Object.keys(cards())).toEqual([office.pairingId]);
+  expect(cards()[office.pairingId]).toContain('Team');
+});
+
+it('starts an Owner on the team’s Chromes and other people’s, badged by whose they are, and lists their own under Yours', async () => {
+  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, office, anas], cloudWorkspaces: 0, teamManager: true }} error={null} now={NOW} onConfigure={() => undefined} />));
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Team');
+  expect(Object.keys(cards())).toEqual([office.pairingId, anas.pairingId]);
+  expect(cards()[office.pairingId]).toContain('Team');
+  expect(cards()[anas.pairingId]).toContain('Ana’s');
+  await chooseScope('Yours');
+  expect(Object.keys(cards())).toEqual([studio.pairingId]);
+  expect(cards()[studio.pairingId]).toContain('Yours');
 });

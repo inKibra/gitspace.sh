@@ -387,8 +387,8 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     const run = crypto.randomUUID(), groupId = command.grant.body.groupId;
     const files = new ScriptRunFiles(workspaceDrive(this.env, scope), relay && relayToken && placement.kind === 'account-relay'
       ? { source: 'relay', groupId, chrome: async () => {
-        const pairing = (await relay.browserRelayStatus()).pairings.find(item => item.pairingId === placement.pairingId);
-        return { name: pairing?.name ?? 'Your Chrome', protocol: pairing?.extension?.protocol ?? 0 };
+        const chrome = await relay.browserRelayChrome(placement.pairingId);
+        return { name: chrome?.name ?? 'Your Chrome', protocol: chrome?.protocol ?? 0 };
       }, downloads: version => relay.browserRelayScriptDownloads(relayToken, version) }
       : { source: 'headless', groupId }, scope.workspaceId);
     this.runFiles.set(run, files);

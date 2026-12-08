@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, type RuntimeAccountBrowserPairingCode, type RuntimeAccountBrowserRelayStatus, type RuntimeProjectBrowserPreferences, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
-import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputCopy, InputField, InputGroup, Switch } from '@gitspace/ui';
+import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputCopy, InputField, InputGroup, Switch, TabsSubtle, TabsSubtleItem, TabsSubtlePanel } from '@gitspace/ui';
 import { Cloud01, Monitor01, Plus, Trash01 } from '@untitledui/icons';
 import { accountBrowserStatus, confirmAccountBrowser, downloadAccountBrowserExtension, pairAccountBrowser, projectBrowserSettings, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
 import { approveChrome, projectApprovals, withPower } from './browser-approvals.js';
@@ -29,7 +29,8 @@ export interface BrowserPluginsState {
   /** Reads the pairings only, as the pairing dialog does while it waits for the extension. */
   pollStatus(): Promise<RuntimeAccountBrowserRelayStatus>;
   downloadExtension(): Promise<void>;
-  pair(): Promise<RuntimeAccountBrowserPairingCode>;
+  /** Starts pairing a Chrome: the viewer's own, or (`team`, for an Owner or Admin) the team's. */
+  pair(team: boolean): Promise<RuntimeAccountBrowserPairingCode>;
   confirm(pairingId: string, fingerprint: string): Promise<void>;
   /** Names a Chrome or sets its note for agents. */
   updateChrome(pairingId: string, change: { name?: string; note?: string }): Promise<void>;
@@ -75,7 +76,7 @@ export function useBrowserPlugins(projects: readonly Project[]): BrowserPluginsS
   return {
     relay, settings, loading, error, refresh, pollStatus,
     downloadExtension: downloadAccountBrowserExtension,
-    pair: async () => { const value = await pairAccountBrowser(); await pollStatus(); return value; },
+    pair: async team => { const value = await pairAccountBrowser(team); await pollStatus(); return value; },
     // A confirmed Chrome joins every project's list, unapproved.
     confirm: async (pairingId, fingerprint) => { setRelay(await confirmAccountBrowser(pairingId, fingerprint)); setSettings(await loadSettings()); },
     updateChrome: async (pairingId, change) => { setRelay(await updateAccountBrowser(pairingId, change)); },
@@ -116,26 +117,50 @@ function describeChrome(pairing: ConfirmedPairing): string {
   return [pairing.chromeVersion ? `Chrome ${pairing.chromeVersion}` : 'Chrome', pairing.platform, pairing.extension ? `extension ${pairing.extension.version ?? 'from before versions were reported'}` : null].filter(part => part !== null).join(' · ');
 }
 
-/** Plugins → Browsers: your paired Chromes, pairing in progress, and the built-in cloud browser. `manage` opens that
- * Chrome's Manage Chrome. */
+/** The Team | Yours choice of Plugins → Browsers and the Browsers page, as Settings › Machines has it. */
+const BROWSER_SCOPES = ['Team', 'Yours'] as const;
+
+/** A Chrome's badge, as Settings › Machines badges machines: the team's, the viewer's, or another person's. */
+export function ChromeOwnerBadge({ pairing }: { pairing: Pick<Pairing, 'owner' | 'yours'> }) {
+  return <Badge color={pairing.owner === null ? 'gray' : 'blue'}>{pairing.owner === null ? 'Team' : pairing.yours ? 'Yours' : `${pairing.owner.name}’s`}</Badge>;
+}
+
+/** The Team | Yours toggle and the Chromes of the chosen scope: Team lists the team's and, for Owners and Admins,
+ * everyone else's own; Yours the viewer's own. Owners and Admins start on Team, everyone else on Yours. */
+export function useChromeScope(status: RuntimeAccountBrowserRelayStatus | null | undefined, idPrefix: string) {
+  const manager = status?.teamManager ?? false;
+  const [chosen, setChosen] = useState<'Team' | 'Yours' | null>(null);
+  const scope = chosen ?? (manager ? 'Team' : 'Yours');
+  const index = BROWSER_SCOPES.indexOf(scope);
+  const listed = (pairing: Pairing) => scope === 'Yours' ? pairing.yours : pairing.owner === null || (manager && !pairing.yours);
+  const tabs = <TabsSubtle selectedIndex={index} idPrefix={idPrefix} onSelect={selected => setChosen(BROWSER_SCOPES[selected] ?? 'Team')}>{BROWSER_SCOPES.map((item, position) => <TabsSubtleItem index={position} label={item} key={item} />)}</TabsSubtle>;
+  return { scope, index, listed, tabs };
+}
+
+/** Plugins → Browsers: the paired Chromes the viewer sees (theirs and the team's; every one for Owners and Admins), by
+ * Team | Yours, pairing in progress, and the built-in cloud browser. `manage` opens that Chrome's Manage Chrome. */
 export function BrowserPlugins({ projects, browsers, query, onPair, manage = null }: { projects: readonly Project[]; browsers: BrowserPluginsState; query: string; onPair(request: PairChromeRequest): void; manage?: string | null }) {
   const [managing, setManaging] = useState<string | null>(manage);
   const action = useSerialAction('Forget Chrome');
-  const pairings = browsers.relay?.pairings ?? [];
+  const chromeScope = useChromeScope(browsers.relay, 'browser-scope');
+  const pairings = (browsers.relay?.pairings ?? []).filter(chromeScope.listed);
   const normalized = query.trim().toLowerCase();
   const now = Date.now();
   const confirmed = pairings.filter((pairing): pairing is ConfirmedPairing => pairing.state === 'confirmed');
   const visible = confirmed.filter(pairing => `${pairing.name} ${describeChrome(pairing)}`.toLowerCase().includes(normalized));
   const inProgress = pairings.filter(pairing => pairing.state !== 'confirmed');
-  const managed = confirmed.find(pairing => pairing.pairingId === managing) ?? null;
+  const managed = (browsers.relay?.pairings ?? []).find((pairing): pairing is ConfirmedPairing => pairing.state === 'confirmed' && pairing.pairingId === managing) ?? null;
   const forget = (pairing: ConfirmedPairing) => {
     if (window.confirm(`Forget ${pairing.name}? Agents stop using it in every project, and using it again means pairing it again.`)) void action.run(pairing.pairingId, () => browsers.forget(pairing.pairingId));
   };
   return <div className="flex flex-col gap-8">
-    <section className="flex flex-col gap-3" aria-labelledby="your-chromes">
-      <div><h2 id="your-chromes" className="text-subtitle font-medium text-foreground">Your Chromes</h2><p className="text-body text-muted-foreground">Chromes running the GitSpace extension. Pairing lets your account reach a Chrome; agents in a project use it only once you approve it for that project.</p></div>
+    <section className="flex flex-col gap-3" aria-labelledby="paired-chromes">
+      <div><h2 id="paired-chromes" className="text-subtitle font-medium text-foreground">Chromes</h2><p className="text-body text-muted-foreground">Chromes running the GitSpace extension. Agents in a project use one only once it is approved for that project.</p></div>
+      <p className="text-caption text-muted-foreground">A team Chrome works in any workspace of the projects that approve it; Owners and Admins pair and manage it. A Chrome of yours works only in workspaces you hold, in projects you approve it for; you manage it, and Owners and Admins can unpair it.</p>
+      {chromeScope.tabs}
+      <TabsSubtlePanel index={chromeScope.index} selectedIndex={chromeScope.index} idPrefix="browser-scope" className="flex flex-col gap-3">
       {browsers.error ? <p role="alert" className="text-caption text-destructive">{browsers.error}<Button variant="ghost" size="compact" onClick={() => void browsers.refresh()}>Retry</Button></p> : null}
-      {browsers.relay === null && browsers.loading ? <EmptyState title="Loading your Chromes…" />
+      {browsers.relay === null && browsers.loading ? <EmptyState title="Loading Chromes…" />
         : visible.length ? <CardGroup orientation="inline" border="outlined" separated>{visible.map(pairing => {
           const approved = projects.filter(project => browsers.settings[project.id]?.browsers.some(browser => browser.pairingId === pairing.pairingId && browser.approved));
           const defaults = projects.filter(project => browsers.settings[project.id]?.defaultPairingId === pairing.pairingId);
@@ -150,24 +175,27 @@ export function BrowserPlugins({ projects, browsers, query, onPair, manage = nul
                 : <span className="text-caption text-[#b45309]">Paired, but not approved for any project, so no agent can use it.</span>}
             </CardHeader>
             <CardFooter className="gap-2">
+              <ChromeOwnerBadge pairing={pairing} />
               {pairing.extension?.updateRequired ? <Badge color="red">Update the extension</Badge> : <Badge color={pairing.connected ? 'green' : 'gray'}>{pairing.connected ? 'Online' : pairing.seenAt ? `Offline · seen ${ago(pairing.seenAt, now)}` : 'Offline'}</Badge>}
-              {approved.length ? <Button variant="ghost" onClick={() => setManaging(pairing.pairingId)}>Manage Chrome</Button> : <Button variant="secondary" onClick={() => setManaging(pairing.pairingId)}>Approve for projects</Button>}
-              <Button variant="tertiary" size="icon-compact" aria-label={`Forget ${pairing.name}`} disabled={action.pending !== null} loading={action.pending === pairing.pairingId} onClick={() => forget(pairing)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button>
+              {approved.length || !pairing.canManage ? <Button variant="ghost" onClick={() => setManaging(pairing.pairingId)}>Manage Chrome</Button> : <Button variant="secondary" onClick={() => setManaging(pairing.pairingId)}>Approve for projects</Button>}
+              {pairing.canUnpair ? <Button variant="tertiary" size="icon-compact" aria-label={`Forget ${pairing.name}`} disabled={action.pending !== null} loading={action.pending === pairing.pairingId} onClick={() => forget(pairing)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}
             </CardFooter>
           </Card>;
         })}</CardGroup>
-        : <EmptyState icon={<Monitor01 width={22} height={22} strokeWidth={1.5} />} title={confirmed.length ? 'No matching Chromes' : 'No Chrome paired yet'} description={confirmed.length ? 'Change the filter to see your Chromes.' : 'Pair your Chrome to let agents use your signed-in sites, in a tab group of their own.'} action={confirmed.length ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => onPair({ projectId: null })}>Pair a Chrome</Button>} />}
+        : <EmptyState icon={<Monitor01 width={22} height={22} strokeWidth={1.5} />} title={confirmed.length ? 'No matching Chromes' : chromeScope.scope === 'Team' ? 'No team Chrome paired yet' : 'No Chrome of yours paired yet'} description={confirmed.length ? 'Change the filter to see these Chromes.' : 'Pair your Chrome to let agents use your signed-in sites, in a tab group of their own.'} action={confirmed.length ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => onPair({ projectId: null })}>Pair a Chrome</Button>} />}
       {inProgress.length ? <CardGroup orientation="inline" border="outlined" separated aria-label="Pairing in progress">{inProgress.map(pairing => <Card size="compact" key={pairing.pairingId}>
         <CardMedia icon={ChromeGlyph} />
         {/* An unconfirmed pairing shows nothing the extension reported: its label could claim anything. */}
         <CardHeader><CardTitle>Unconfirmed Chrome</CardTitle><CardDescription>{pairing.state === 'awaiting-key' ? `Waiting for the extension · code expires ${new Date(pairing.expiresAt).toLocaleTimeString()}` : 'Fingerprint ready to compare'}</CardDescription></CardHeader>
         <CardFooter className="gap-2">
+          <ChromeOwnerBadge pairing={pairing} />
           <Badge color="amber">Pairing</Badge>
-          <Button variant="secondary" disabled={action.pending !== null} onClick={() => onPair({ projectId: null, pairingId: pairing.pairingId })}>Resume</Button>
-          <Button variant="tertiary" size="icon-compact" aria-label="Forget this unconfirmed Chrome" disabled={action.pending !== null} loading={action.pending === pairing.pairingId} onClick={() => void action.run(pairing.pairingId, () => browsers.forget(pairing.pairingId))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button>
+          {pairing.canManage ? <Button variant="secondary" disabled={action.pending !== null} onClick={() => onPair({ projectId: null, pairingId: pairing.pairingId })}>Resume</Button> : null}
+          {pairing.canUnpair ? <Button variant="tertiary" size="icon-compact" aria-label="Forget this unconfirmed Chrome" disabled={action.pending !== null} loading={action.pending === pairing.pairingId} onClick={() => void action.run(pairing.pairingId, () => browsers.forget(pairing.pairingId))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}
         </CardFooter>
       </Card>)}</CardGroup> : null}
       {action.error ? <p role="alert" className="text-caption text-destructive">{action.error}</p> : null}
+      </TabsSubtlePanel>
     </section>
     <section className="flex flex-col gap-3" aria-labelledby="cloud-browser">
       <div><h2 id="cloud-browser" className="text-subtitle font-medium text-foreground">Cloud browser</h2><p className="text-body text-muted-foreground">Headless Chromium with one profile per workspace. Always available, and not limited to a project&apos;s approved sites.</p></div>
@@ -200,13 +228,13 @@ function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing:
   // Every project reports the same extension for this Chrome; powers are stored either way and enforced from 5.11.
   const powersSupported = projects.some(project => browsers.settings[project.id]?.browsers.some(browser => browser.pairingId === id && browser.powersSupported));
   return <Dialog open onOpenChange={open => { if (!open && pending === null) onClose(); }}><DialogContent size="lg">
-    <DialogHeader><DialogTitle>{pairing.name}</DialogTitle><DialogDescription>{pairing.pairedAt ? `Paired ${day(pairing.pairedAt)} · fingerprint ` : 'Fingerprint '}<span className="font-mono" title={`SHA-256 ${pairing.pairedKeyFingerprint}`}>{shortFingerprint(pairing.pairedKeyFingerprint)}</span> · {seen}</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>{pairing.name}</DialogTitle><DialogDescription>{pairing.owner === null ? 'The team’s · ' : pairing.yours ? 'Yours · ' : `${pairing.owner.name}’s · `}{pairing.pairedAt ? `Paired ${day(pairing.pairedAt)} · fingerprint ` : 'Fingerprint '}<span className="font-mono" title={`SHA-256 ${pairing.pairedKeyFingerprint}`}>{shortFingerprint(pairing.pairedKeyFingerprint)}</span> · {seen}</DialogDescription></DialogHeader>
     <div className="flex max-h-[60dvh] flex-col gap-5 overflow-y-auto">
-      <InputGroup><InputField index={0} label="Name" value={name} onChange={setName} disabled={pending !== null} /><InputField index={1} label="Note for agents" value={note} onChange={setNote} placeholder="The account it is signed in to, say" disabled={pending !== null} /></InputGroup>
+      <InputGroup><InputField index={0} label="Name" value={name} onChange={setName} disabled={pending !== null || !pairing.canManage} /><InputField index={1} label="Note for agents" value={note} onChange={setNote} placeholder="The account it is signed in to, say" disabled={pending !== null || !pairing.canManage} /></InputGroup>
       {pairing.extension?.updateRequired ? <div className="flex flex-col gap-2"><p className="text-caption text-destructive">This GitSpace release refuses the extension as too old. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div>
         : pairing.connected && !powersSupported ? <div className="flex flex-col gap-2"><p className="text-caption text-[#b45309]">Update the extension in this Chrome to 5.11 for powers to work: the ones you turn on are kept, but this version cannot enforce them. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div> : null}
       <section className="flex flex-col gap-2" aria-label="Projects">
-        <div><h3 className="text-body font-medium text-foreground">Projects</h3><p className="text-caption text-muted-foreground">Approving is your personal permission, not a repository setting. Each workspace gets its own tab group; the project&apos;s approved sites still apply. The default answers requests that don&apos;t name a Chrome. Powers give agents in that project more on this Chrome.</p></div>
+        <div><h3 className="text-body font-medium text-foreground">Projects</h3><p className="text-caption text-muted-foreground">{pairing.owner === null ? 'A project’s Leads, Owners and Admins approve a team Chrome for it, not a repository setting.' : pairing.yours ? 'Approving is yours alone, not a repository setting.' : `Only ${pairing.owner.name} approves this Chrome for projects.`} Each workspace gets its own tab group; the project&apos;s approved sites still apply. The default answers requests that don&apos;t name a Chrome. Powers give agents in that project more on this Chrome.</p></div>
         {projects.length === 0 ? <p className="text-caption text-muted-foreground">Create a project first.</p> : <div className="flex flex-col divide-y divide-border rounded-xl border border-border">{projects.map(project => {
           const settings = browsers.settings[project.id];
           const browser = settings?.browsers.find(item => item.pairingId === id);
@@ -215,12 +243,12 @@ function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing:
           const isDefault = settings?.defaultPairingId === id;
           return <div key={project.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 break-words text-body">{project.name}</span>
-            {approved ? isDefault ? <Badge color="gray">Project default</Badge> : <Button variant="ghost" size="compact" disabled={pending !== null} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
-            <Switch aria-label={`Approved in ${project.name}`} label={approved ? 'Approved' : 'Not approved'} checked={approved} disabled={pending !== null || !settings} onToggle={() => update(project.id, `approve:${project.id}`, current => approved
+            {approved ? isDefault ? <Badge color="gray">Project default</Badge> : <Button variant="ghost" size="compact" disabled={pending !== null || !browser?.canApprove} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
+            <Switch aria-label={`Approved in ${project.name}`} label={approved ? 'Approved' : 'Not approved'} checked={approved} disabled={pending !== null || !settings || !browser?.canApprove} onToggle={() => update(project.id, `approve:${project.id}`, current => approved
               ? { defaultPairingId: current.defaultPairingId === id ? null : current.defaultPairingId, approvals: projectApprovals(current).filter(item => item.pairingId !== id) }
               : approveChrome(current, id))} />
             {approved ? <div role="group" aria-label={`Powers in ${project.name}`} className="flex w-full flex-col border-l-2 border-border pl-2">
-              {BROWSER_POWERS.map(power => <Switch key={power} size="compact" aria-label={`${BROWSER_POWER_LABELS[power]} in ${project.name}`} label={BROWSER_POWER_LABELS[power]} checked={powers.includes(power)} disabled={pending !== null}
+              {BROWSER_POWERS.map(power => <Switch key={power} size="compact" aria-label={`${BROWSER_POWER_LABELS[power]} in ${project.name}`} label={BROWSER_POWER_LABELS[power]} checked={powers.includes(power)} disabled={pending !== null || !browser?.canApprove}
                 onToggle={() => update(project.id, `power:${project.id}`, current => withPower(current, id, power, !powers.includes(power)))} />)}
             </div> : null}
           </div>;
@@ -229,8 +257,8 @@ function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing:
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
     </div>
     <DialogFooter>
-      <Button variant="tertiary" disabled={pending !== null} loading={pending === 'forget'} onClick={() => void run('forget', async () => { await browsers.forget(id); onClose(); })}>Forget this Chrome</Button>
-      <Button variant="secondary" disabled={pending !== null} loading={pending === 'done'} onClick={() => void run('done', async () => { await save(); onClose(); })}>Done</Button>
+      {pairing.canUnpair ? <Button variant="tertiary" disabled={pending !== null} loading={pending === 'forget'} onClick={() => void run('forget', async () => { await browsers.forget(id); onClose(); })}>Forget this Chrome</Button> : null}
+      <Button variant="secondary" disabled={pending !== null} loading={pending === 'done'} onClick={() => void run('done', async () => { if (pairing.canManage) await save(); onClose(); })}>Done</Button>
     </DialogFooter>
   </DialogContent></Dialog>;
 }
@@ -252,8 +280,11 @@ function PairStep({ number, title, done, children }: { number: number; title: st
 function pairingCode(code: string): string { return `${code.slice(0, 3)}-${code.slice(3)}`; }
 
 /** Pair a Chrome in one dialog, every step in view: download the extension, type the short pairing code into its popup,
- * compare the fingerprint the extension reports, then name the Chrome and approve it for projects. */
+ * compare the fingerprint the extension reports, then name the Chrome and approve it for projects. An Owner or Admin
+ * first chooses whether the Chrome is theirs or the team's, as Add machine asks. */
 export function PairChromeDialog({ request, projects, browsers, onClose }: { request: PairChromeRequest; projects: readonly Project[]; browsers: BrowserPluginsState; onClose(): void }) {
+  const [whose, setWhose] = useState<'mine' | 'team'>('mine');
+  const teamAllowed = browsers.relay?.teamManager ?? false;
   const [pairing, setPairing] = useState<RuntimeAccountBrowserPairingCode | null>(null);
   const [pairingId, setPairingId] = useState<string | null>(request.pairingId ?? null);
   const [confirmedHere, setConfirmedHere] = useState(false);
@@ -291,7 +322,7 @@ export function PairChromeDialog({ request, projects, browsers, onClose }: { req
   const createCode = () => void run('pair', async () => {
     // A new code replaces an expired one: its pairing is forgotten first.
     if (pairingId) await browsers.forget(pairingId);
-    const value = await browsers.pair();
+    const value = await browsers.pair(teamAllowed && whose === 'team');
     setNow(Date.now()); setPairing(value); setPairingId(value.pairingId); setCopied(false);
   });
   const copy = (code: string) => void run('copy', async () => { await navigator.clipboard.writeText(code); setCopied(true); });
@@ -300,8 +331,8 @@ export function PairChromeDialog({ request, projects, browsers, onClose }: { req
     const next = name.trim();
     if (next && next !== identity?.name) await browsers.updateChrome(pairingId, { name: next });
     for (const projectId of selected) {
-      const settings = browsers.settings[projectId];
-      if (settings && !settings.browsers.some(browser => browser.pairingId === pairingId && browser.approved)) await browsers.updateProject(projectId, settings.revision, approveChrome(settings, pairingId));
+      const settings = browsers.settings[projectId], browser = settings?.browsers.find(item => item.pairingId === pairingId);
+      if (settings && browser?.canApprove && !browser.approved) await browsers.updateProject(projectId, settings.revision, approveChrome(settings, pairingId));
     }
     onClose();
   });
@@ -334,7 +365,16 @@ export function PairChromeDialog({ request, projects, browsers, onClose }: { req
           : identity?.state === 'awaiting-key' ? Date.parse(identity.expiresAt) > now
             ? <p className="text-caption text-muted-foreground">Type the code shown when this pairing started; it works until <time dateTime={identity.expiresAt}>{new Date(identity.expiresAt).toLocaleTimeString()}</time>.</p>
             : <div className="flex flex-wrap items-center gap-2"><p className="text-caption text-muted-foreground">The code of this pairing expired.</p><Button variant="secondary" size="compact" disabled={pending !== null} loading={pending === 'pair'} onClick={createCode}>Get a new code</Button></div>
-          : pairingId === null ? <div><Button variant="secondary" size="compact" disabled={pending !== null} loading={pending === 'pair'} onClick={createCode}>Get pairing code</Button></div> : null}
+          : pairingId === null ? <div className="flex flex-col gap-2">
+            {teamAllowed ? <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant={whose === 'mine' ? 'primary' : 'secondary'} size="compact" disabled={pending !== null} onClick={() => setWhose('mine')}>Mine</Button>
+                <Button variant={whose === 'team' ? 'primary' : 'secondary'} size="compact" disabled={pending !== null} onClick={() => setWhose('team')}>The team’s</Button>
+              </div>
+              <p className="text-caption text-muted-foreground">{whose === 'mine' ? 'Mine: agents use it only in workspaces you hold, in projects you approve it for.' : 'The team’s: agents use it in any workspace of the projects that approve it; Owners and Admins manage it.'}</p>
+            </> : null}
+            <div><Button variant="secondary" size="compact" disabled={pending !== null} loading={pending === 'pair'} onClick={createCode}>Get pairing code</Button></div>
+          </div> : null}
       </PairStep>
       <PairStep number={3} title="Check it's your Chrome" done={confirmed}>
         {answered !== null ? <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-3 px-3 py-2">
@@ -355,7 +395,7 @@ export function PairChromeDialog({ request, projects, browsers, onClose }: { req
           return <div key={project.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 break-words text-body">{project.name}</span>
             {chosen && settings?.defaultPairingId === null ? <p className="text-caption text-muted-foreground">No default yet · this becomes it</p> : null}
-            <Switch aria-label={`Approve for ${project.name}`} label={chosen ? 'Approved' : 'Not approved'} checked={chosen} disabled={pending !== null || !confirmed || !settings} onToggle={() => setSelected(current => current.includes(project.id) ? current.filter(item => item !== project.id) : [...current, project.id])} />
+            <Switch aria-label={`Approve for ${project.name}`} label={chosen ? 'Approved' : 'Not approved'} checked={chosen} disabled={pending !== null || !confirmed || !settings?.browsers.some(item => item.pairingId === pairingId && item.canApprove)} onToggle={() => setSelected(current => current.includes(project.id) ? current.filter(item => item !== project.id) : [...current, project.id])} />
           </div>;
         })}</div> : <p className="text-caption text-muted-foreground">Create a project first.</p>}
         {request.projectId ? <p className="text-caption text-muted-foreground">Opened from a workspace, its project is ticked already.</p> : null}

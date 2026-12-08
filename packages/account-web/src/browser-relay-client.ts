@@ -5,7 +5,8 @@ import { currentDevice, deviceRejected } from './device-session.js';
 
 const signedFetch = createDeviceSignedFetch(currentDevice, deviceRejected);
 async function request(...[action, body]:
-  | [action: 'pair' | 'status' | 'extension.zip']
+  | [action: 'status' | 'extension.zip']
+  | [action: 'pair', body: { team: boolean }]
   | [action: 'unpair', body: { pairingId: string }]
   | [action: 'confirm', body: { pairingId: string; fingerprint: string }]
   | [action: 'chrome', body: { pairingId: string; name?: string; note?: string }]
@@ -26,9 +27,10 @@ export async function accountBrowserStatus() {
   const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('status')).json());
   return result.value;
 }
-/** Starts pairing a Chrome: its short code to type into the extension's popup. */
-export async function pairAccountBrowser() {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserPairingCodeSchema }).parse(await (await request('pair')).json());
+/** Starts pairing a Chrome, yours or (for an Owner or Admin) the team's: its short code to type into the extension's
+ * popup. */
+export async function pairAccountBrowser(team: boolean) {
+  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserPairingCodeSchema }).parse(await (await request('pair', { team })).json());
   return result.value;
 }
 export async function unpairAccountBrowser(pairingId: string) {

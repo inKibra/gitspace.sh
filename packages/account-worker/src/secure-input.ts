@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import type { BrowserUse } from './browser-owners.js';
 import { RuntimeSecureInputPageRequestSchema, signRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPlacement, type RuntimeScriptPromptRequest, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputOutcome, type RuntimeSecureInputPageRequest, type RuntimeSecureInputQuestion, type RuntimeSecureInputView } from '@gitspace/protocol-runtime';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { withDeviceAuthority, DEVICE_AUTHORITY_UNAVAILABLE } from './device-authority.js';
@@ -102,16 +103,16 @@ export async function secureInputAuthorized(env: Env, request: Request, body: Ui
 export type SecureFillEnvironment = RuntimeBrowserSigningEnvironment & {
   RELAY_NAME: string;
   BROWSER_SESSION?: { getByName(name: string): { secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
-  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId?: string): Promise<RuntimeAccountBrowserPlacement>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> } };
+  RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> } };
 };
 
 /**
  * Fills `value` into the field `request` names, on the browser its tab is on: the cloud browser's session object fills
  * it there; for your Chrome the workspace signs a `manage` `secureFill` naming the group, tab, origin, field, kind and
- * request (as the main conversation `conversationId`), and the relay hands it and the value to the extension. Either
- * fills only while the tab shows the request's origin. The value is not kept.
+ * request (as the main conversation `conversationId`, whose Chromes are `use`'s), and the relay hands it and the value
+ * to the extension. Either fills only while the tab shows the request's origin. The value is not kept.
  */
-export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; env: SecureFillEnvironment; identity: { projectId: string; workspaceId: string }; conversationId: string; request: SecureFillTarget; value: string }): Promise<RuntimeSecureFillResult> {
+export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; env: SecureFillEnvironment; identity: { projectId: string; workspaceId: string }; conversationId: string; use: BrowserUse; request: SecureFillTarget; value: string }): Promise<RuntimeSecureFillResult> {
   const { env, identity, request } = input;
   const field = secureInputField(request);
   if (!field) return { refused: 'The request names no field' };
@@ -122,7 +123,7 @@ export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; 
   if (!env.RELAY || request.pairingId === null) throw new Error('Account Chrome relay unavailable');
   if (await input.storage.get(`runtime.browser.revoked:${request.groupId}`)) return { refused: `The workspace's group on ${request.browser} has ended` };
   const relay = env.RELAY.getByName(env.RELAY_NAME);
-  const placement = await relay.browserRelayPlacement(identity.projectId, request.pairingId);
+  const placement = await relay.browserRelayPlacement(identity.projectId, request.pairingId, input.use);
   const signer = await runtimeBrowserSigning(input.storage, env, identity);
   const id = crypto.randomUUID(), deadlineAt = new Date(Date.now() + 60_000).toISOString();
   const authorization = await signRuntimeAccountBrowserAuthorization({

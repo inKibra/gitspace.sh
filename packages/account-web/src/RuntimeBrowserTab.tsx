@@ -279,7 +279,7 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
       </section>
       {approved.length === 0 ? overview.chromes.length ? <section aria-label="Chrome approval" className="flex flex-col gap-3 rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/10 p-3">
         <div>
-          <h3 className="text-body font-medium">Agents here can&apos;t use your Chrome yet</h3>
+          <h3 className="text-body font-medium">Agents here can&apos;t use a Chrome yet</h3>
           <p className="text-caption text-muted-foreground">{overview.chromes.length === 1 ? `${overview.chromes[0]!.name} is paired and ${overview.chromes[0]!.connected ? 'online' : 'offline'}, but not approved for ${projectName}. Approving makes it the project default, since ${projectName} has none.` : `${overview.chromes.length} Chromes are paired, but none is approved for ${projectName}. The one you approve becomes the project default, since ${projectName} has none.`}</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -297,7 +297,8 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
         // Remove the fallback once every paired extension reports `targetId`.
         const targeted = chrome.agents.some(agent => agent.targetId !== undefined);
         const acting = (targetId: string) => targeted ? chrome.agents.some(agent => agent.targetId === targetId) : active && chrome.tabs.length === 1;
-        return <BrowserCard key={chrome.pairingId} label={chrome.name} icon={<Monitor01 width={18} height={18} />} title={chrome.name} meta={`Your Chrome · ${chrome.connected ? 'online' : 'offline'}`} badges={<>{chrome.isDefault ? <Badge size="compact" color="gray">Project default</Badge> : null}<ChromePowerBadges powers={chrome.powers} /></>}>
+        return <BrowserCard key={chrome.pairingId} label={chrome.name} icon={<Monitor01 width={18} height={18} />} title={chrome.name} meta={`${chrome.owner === null ? 'Team Chrome' : `${chrome.owner.name}’s Chrome`} · ${chrome.connected ? 'online' : 'offline'}`} badges={<><Badge size="compact" color={chrome.unavailable === null ? 'green' : 'amber'}>{chrome.unavailable === null ? 'Usable now' : 'Not usable now'}</Badge>{chrome.isDefault ? <Badge size="compact" color="gray">Project default</Badge> : null}<ChromePowerBadges powers={chrome.powers} /></>}>
+          {chrome.unavailable === null ? null : <p className="text-caption text-[#b45309]">{chrome.unavailable}.</p>}
           {chrome.note ? <p className="whitespace-pre-wrap break-words text-caption text-muted-foreground">{chrome.note}</p> : null}
           <ChromePowers chrome={chrome} pending={pending} onPower={(power, on) => setPower(chrome, power, on)} onEverything={on => everything(chrome, on)} onExpire={() => void readOverview()} />
           {groupId === null ? <p className="text-caption text-muted-foreground">No tab group yet. It appears in this Chrome when an agent first uses it; drag tabs into it to share them.</p> : <>
